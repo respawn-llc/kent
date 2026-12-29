@@ -160,11 +160,30 @@ func (n *NativeResponse) WithReasoningType(typ *modelcontract.ReasoningType) *Na
 	return cloned
 }
 
+func savedPlaintextReasoning(body session.NativeResponseBody) bool {
+	if body.ReasoningType != nil {
+		return *body.ReasoningType == modelcontract.ReasoningTypeUnencrypted
+	}
+	for _, raw := range body.Items {
+		var item struct {
+			Type    ResponseItemType  `json:"type"`
+			Content []json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(raw, &item) != nil {
+			continue
+		}
+		if item.Type == ResponseItemTypeReasoning && len(item.Content) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func MessageFromNativeResponse(body session.NativeResponseBody) (Message, error) {
 	var policy responsesPolicy
 	switch body.Format {
 	case session.NativeResponseOpenAI:
-		policy = openAIResponsesPolicy{}
+		policy = openAIResponsesPolicy{showPlaintextReasoning: savedPlaintextReasoning(body)}
 	case session.NativeResponseGrok:
 		policy = grokResponsesPolicy{}
 	default:

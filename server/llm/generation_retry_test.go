@@ -22,6 +22,7 @@ func TestGenerationRetryBudgets(t *testing.T) {
 		{"message limit exhausted", &ProviderAPIError{ProviderType: "response.incomplete", ProviderCode: "max_messages"}, 0, 4, 7 * time.Second},
 		{"message limit recovers", &ProviderAPIError{ProviderType: "response.incomplete", ProviderCode: "max_messages"}, 3, 3, 3 * time.Second},
 		{"other incomplete", &ProviderAPIError{ProviderType: "response.incomplete", ProviderCode: "max_output_tokens"}, 0, 1, 0},
+		{"422 invalid parameters", &ProviderAPIError{StatusCode: textutil.Value(422)}, 0, 1, 0},
 		{"ordinary transient", io.ErrUnexpectedEOF, 0, 6, 31 * time.Second},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -125,6 +126,46 @@ func TestOrdinaryHTTP400KeepsImmediateFailureWithOverloadRetryEnabled(t *testing
 	if calls != 1 || !HasHTTPStatus(err, 400) {
 		t.Fatalf("calls=%d error=%v, want one immediate HTTP 400 failure", calls, err)
 	}
+}
+
+func TestGenerationRetryHonorsProviderRetryAfter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		retryAfter := 5 * time.Second
+		start := time.Now()
+		attempts := 0
+		_, err := GenerateWithRetry(t.Context(), func(context.Context, StreamCallbacks, func()) (Response, error) {
+			attempts++
+			if attempts == 2 {
+				return Response{}, nil
+			}
+			return Response{}, &ProviderAPIError{StatusCode: textutil.Value(429), RetryAfter: &retryAfter}
+		}, GenerationRetryOptions{Schedule: GenerationRetrySchedule{Failures: []time.Duration{time.Second}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if attempts != 2 || time.Since(start) != retryAfter {
+			t.Fatalf("attempts=%d elapsed=%s, want 2 attempts delayed by %s", attempts, time.Since(start), retryAfter)
+		}
+	})
+}
+
+func TestOverloadRetryWindowBoundsEffectiveRetryAfter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		retryAfter := 15 * time.Minute
+		start := time.Now()
+		attempts := 0
+		_, err := GenerateWithRetry(t.Context(), func(context.Context, StreamCallbacks, func()) (Response, error) {
+			attempts++
+			return Response{}, &ProviderAPIError{
+				StatusCode: textutil.Value(400),
+				Code:       UnifiedErrorCodeProviderOverload,
+				RetryAfter: &retryAfter,
+			}
+		}, GenerationRetryOptions{Policy: RetryAgentStep})
+		if attempts != 2 || time.Since(start) != retryAfter || err == nil {
+			t.Fatalf("attempts=%d elapsed=%s err=%v, want two attempts bounded by %s", attempts, time.Since(start), err, retryAfter)
+		}
+	})
 }
 
 func TestGenerationMessageLimitRetryCancellation(t *testing.T) {

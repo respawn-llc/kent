@@ -135,7 +135,7 @@ func (e *Engine) prepareReviewerAttempt(ctx context.Context, prepared preparedRe
 	}
 	request := prepared.source
 	request.FastMode = request.FastMode && destination.SupportsFastMode
-	if !llm.SupportsPromptCacheKeyProvider(destination) {
+	if !llm.SupportsPromptCacheObservationProvider(destination) {
 		request.PromptCacheKey = ""
 		request.PromptCacheScope = ""
 	}

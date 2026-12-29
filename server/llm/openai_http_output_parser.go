@@ -58,7 +58,7 @@ func (p *parsedResponseOutput) add(item responses.ResponseOutputItemUnion, index
 			p.CanonicalItems = append(p.CanonicalItems, source)
 		}
 	case "reasoning":
-		p.addReasoning(item, source)
+		p.addReasoning(item, source, policy)
 	case "compaction":
 		compaction := item.AsCompaction()
 		source.Type = ResponseItemTypeCompaction
@@ -199,7 +199,7 @@ func (p *parsedResponseOutput) addCall(source ResponseItem, id, callID, name, in
 	p.ToolCalls = append(p.ToolCalls, call)
 }
 
-func (p *parsedResponseOutput) addReasoning(item responses.ResponseOutputItemUnion, source ResponseItem) {
+func (p *parsedResponseOutput) addReasoning(item responses.ResponseOutputItemUnion, source ResponseItem, policy responsesPolicy) {
 	reasoningItem := item.AsReasoning()
 	source.Type = ResponseItemTypeReasoning
 	source.ID = textutil.OptionalTrimmedString(reasoningItem.ID)
@@ -224,6 +224,27 @@ func (p *parsedResponseOutput) addReasoning(item responses.ResponseOutputItemUni
 			ItemIdentity: identity,
 		}
 		source.ReasoningSummary = append(source.ReasoningSummary, entry)
+	}
+	if len(source.ReasoningSummary) == 0 && policy != nil && policy.plaintextReasoning() {
+		for partIndex, text := range source.VerbatimReasoning {
+			if strings.TrimSpace(text) == "" {
+				continue
+			}
+			index := int64(partIndex)
+			var identity *ReasoningItemIdentity
+			if source.ID != nil {
+				identity = &ReasoningItemIdentity{ItemID: *source.ID, PartIndex: &index}
+			}
+			source.ReasoningSummary = append(source.ReasoningSummary, ReasoningEntry{
+				Role: textutil.Value(reasoningRoleSummary),
+				Text: text,
+				SourceCoordinate: &ReasoningSourceCoordinate{
+					OutputIndex: textutil.Value(source.OutputIndex),
+					PartIndex:   textutil.Value(index),
+				},
+				ItemIdentity: identity,
+			})
+		}
 	}
 	p.CanonicalItems = append(p.CanonicalItems, source)
 	p.Reasoning = append(p.Reasoning, source.ReasoningSummary...)

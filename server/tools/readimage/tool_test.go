@@ -122,6 +122,25 @@ func TestCall_ImagePathReturnsInputImageContentItem(t *testing.T) {
 	}
 }
 
+func TestCall_PDFPathRespectsDocumentInputCapability(t *testing.T) {
+	workspace := t.TempDir()
+	writeReadImageTestFile(t, workspace, "doc.pdf", []byte("%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"))
+	rejected := newReadImageTestTool(t, workspace, true, WithDocumentInputs(func() bool { return false }))
+	if result := callReadImageTool(t, rejected, "call-no-documents", `{"path":"doc.pdf"}`); !result.IsError {
+		t.Fatalf("expected PDF rejection, got %s", result.Output)
+	}
+	accepted := newReadImageTestTool(t, workspace, true, WithDocumentInputs(func() bool { return true }))
+	if result := callReadImageTool(t, accepted, "call-documents", `{"path":"doc.pdf"}`); result.IsError {
+		t.Fatalf("expected PDF acceptance, got %s", result.Output)
+	}
+	imageTool := newReadImageTestTool(t, workspace, true, WithDocumentInputs(func() bool { return false }))
+	writeReadImageTestFile(t, workspace, "img.png", tinyPNG)
+	imageResult := callReadImageTool(t, imageTool, "call-image", `{"path":"img.png"}`)
+	if imageResult.IsError {
+		t.Fatalf("image was rejected: %s", imageResult.Output)
+	}
+}
+
 func TestCall_PDFPathReturnsInputFileContentItem(t *testing.T) {
 	workspace := t.TempDir()
 	pdfBytes := []byte("%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n")

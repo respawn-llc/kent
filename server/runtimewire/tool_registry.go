@@ -41,6 +41,7 @@ type LocalToolRuntimeContext struct {
 	EstimateText                    func(string) int
 	AllowNonCwdEdits                bool
 	SupportsVision                  func() bool
+	SupportsDocuments               func() bool
 	RawImageOriginalDetail          func() bool
 	AskQuestionBroker               *askquestion.AskQuestionBroker
 	QuestionsEnabledGetter          func() bool
@@ -123,6 +124,9 @@ func BuildLocalRuntimeHandler(def tools.Definition, ctx LocalToolRuntimeContext)
 		}
 		if ctx.RawImageOriginalDetail != nil {
 			opts = append(opts, readimagetool.WithRawImageOriginalDetail(ctx.RawImageOriginalDetail))
+		}
+		if ctx.SupportsDocuments != nil {
+			opts = append(opts, readimagetool.WithDocumentInputs(ctx.SupportsDocuments))
 		}
 		return readimagetool.New(ctx.FilesystemContext, ctx.SupportsVision, opts...)
 	default:
@@ -259,6 +263,7 @@ type LocalToolRegistryOptions struct {
 	EstimateText             func(string) int
 	AllowNonCwdEdits         bool
 	SupportsVision           func() bool
+	SupportsDocuments        func() bool
 	RawImageOriginalDetail   func() bool
 	Logger                   Logger
 	Background               *shelltool.Manager
@@ -319,6 +324,7 @@ func NewLocalToolRegistryBinding(opts LocalToolRegistryOptions) (*LocalToolRegis
 		EstimateText:                 opts.EstimateText,
 		AllowNonCwdEdits:             opts.AllowNonCwdEdits,
 		SupportsVision:               opts.SupportsVision,
+		SupportsDocuments:            opts.SupportsDocuments,
 		RawImageOriginalDetail:       opts.RawImageOriginalDetail,
 		AskQuestionBroker:            broker,
 		QuestionsEnabledGetter:       opts.QuestionsEnabledGetter,

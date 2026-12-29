@@ -36,6 +36,7 @@ type Tool struct {
 	outsideWorkspaceAudit  OutsideWorkspaceAuditLogger
 	rawImageOriginalDetail func() bool
 	supported              func() bool
+	supportsDocuments      func() bool
 }
 
 type OutsideWorkspaceAudit struct {
@@ -52,6 +53,7 @@ type options struct {
 	outsideWorkspaceApprover tools.FileAccessApprover
 	outsideWorkspaceAudit    OutsideWorkspaceAuditLogger
 	rawImageOriginalDetail   func() bool
+	supportsDocuments        func() bool
 }
 
 func WithWorkspacePermissions(permissions *tools.WorkspacePermissions) Option {
@@ -81,6 +83,12 @@ func WithOutsideWorkspaceAuditLogger(logger OutsideWorkspaceAuditLogger) Option 
 func WithRawImageOriginalDetail(enabled func() bool) Option {
 	return func(options *options) {
 		options.rawImageOriginalDetail = enabled
+	}
+}
+
+func WithDocumentInputs(supported func() bool) Option {
+	return func(options *options) {
+		options.supportsDocuments = supported
 	}
 }
 
@@ -126,6 +134,7 @@ func New(filesystemContext tools.FilesystemContext, supported func() bool, opts 
 		outsideWorkspaceAudit:  settings.outsideWorkspaceAudit,
 		rawImageOriginalDetail: settings.rawImageOriginalDetail,
 		supported:              supported,
+		supportsDocuments:      settings.supportsDocuments,
 	}, nil
 }
 
@@ -193,6 +202,9 @@ func (t *Tool) prepareAttachment(c tools.Call, resolvedPath string, data []byte,
 	}
 	if int64(len(contentData)) > maxFileSizeBytes {
 		return tools.ErrorResult(c, attachmentSizeMessage(resolvedPath, int64(len(contentData)))), nil
+	}
+	if contentMIME == "application/pdf" && t.supportsDocuments != nil && !t.supportsDocuments() {
+		return tools.ErrorResult(c, fmt.Sprintf("This model does not support PDF attachments. Extract the relevant text from %q or convert the relevant pages to images.", resolvedPath)), nil
 	}
 
 	detail := "auto"
