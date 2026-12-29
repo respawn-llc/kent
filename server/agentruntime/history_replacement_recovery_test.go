@@ -447,7 +447,7 @@ func TestCompactNowCompletesCommittedHistoryReplacementObserverFailure(t *testin
 			compactionStepID,
 			compactionModeManual,
 			compactionInstructionsInput{},
-			modelRequestRetriesAllowed,
+			llm.RetryOrdinary,
 		)
 		return compactErr
 	})
@@ -511,7 +511,7 @@ func TestCompactNowReconcilesLiveUsageWhenFinalUsageObserverFails(t *testing.T) 
 			compactionStepID,
 			compactionModeManual,
 			compactionInstructionsInput{},
-			modelRequestRetriesAllowed,
+			llm.RetryOrdinary,
 		)
 		return compactErr
 	})
@@ -539,7 +539,7 @@ func TestCompactNowReconcilesLiveUsageWhenFinalUsageObserverFails(t *testing.T) 
 	if compactedOutput == nil {
 		t.Fatal("committed compacted output missing")
 	}
-	expectedInputTokens := compactedOutput.estimateTokens(fixture.engine.connectionSnapshot().estimator)
+	expectedInputTokens := compactedOutput.estimateTokens(fixture.engine.connectionSnapshot().TokenEstimator)
 	if liveUsage.UsedTokens != expectedInputTokens {
 		t.Fatalf("live compacted usage = %+v, want estimated input tokens %d", liveUsage, expectedInputTokens)
 	}
@@ -588,7 +588,7 @@ func TestCompactNowClearsContractWhenMetadataObserverFails(t *testing.T) {
 			compactionStepID,
 			compactionModeManual,
 			compactionInstructionsInput{},
-			modelRequestRetriesAllowed,
+			llm.RetryOrdinary,
 		)
 		return compactErr
 	})
@@ -604,11 +604,11 @@ func TestCompactNowClearsContractWhenMetadataObserverFails(t *testing.T) {
 		t.Fatalf("persisted contract after committed replacement = %+v, want absent", persisted)
 	}
 
-	if _, err := fixture.engine.buildRequest(context.Background(), "next", false); err == nil {
+	if _, err := fixture.engine.buildRequest(context.Background(), nil, false); err == nil {
 		t.Fatal("context-free request prepared pending compaction")
 	}
 	buildActiveTurnRequestForTest(t, fixture.engine, nil, false)
-	request, requestErr := fixture.engine.buildRequest(context.Background(), "next", false)
+	request, requestErr := fixture.engine.buildRequest(context.Background(), nil, false)
 	if requestErr != nil {
 		t.Fatalf("inspect request after dispatch preparation: %v", requestErr)
 	}
@@ -676,6 +676,7 @@ func TestRealCompactionClearsPersistedCompactionSoonReminderStateAcrossReopenAnd
 		)
 	}
 
+	completeManualEligibilityAgentStep(t, engine)
 	scheduleManualCompactionAndWait(t, engine)
 	if engine.compaction.SoonReminderIssued() || store.Meta().CompactionSoonReminderIssued {
 		t.Fatalf(
@@ -784,12 +785,13 @@ func TestCompactionDispatchTaskAwarenessErrorRetainsPendingSummary(t *testing.T)
 		}},
 	}
 	engine := mustNewWorkflowTestEngine(t, store, client, &workflowruntime.CurrentNodeExecutionConfig{
+		PromptContract: workflowruntime.PromptContract{
+			CompletionMode: workflowruntime.CompletionModeTool,
+			Instructions:   workflowruntime.TaskInstructions{CurrentNode: mustTestCurrentNodeReference(t, "task-1", "node-1", nil)},
+		},
 		ScopeID:             scopeID,
-		Contract:            workflowruntime.CompletionContract{},
-		CompletionMode:      workflowruntime.CompletionModeTool,
 		Controller:          &externallyCompletedWorkflowController{},
 		TaskAwarenessSource: awareness,
-		Instructions:        workflowruntime.TaskInstructions{CurrentNode: mustTestCurrentNodeReference(t, "task-1", "node-1", nil)},
 	}, Config{Model: "gpt-6-sol"})
 	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist seed message: %v", err)
@@ -802,7 +804,7 @@ func TestCompactionDispatchTaskAwarenessErrorRetainsPendingSummary(t *testing.T)
 			compactionStepID,
 			compactionModeManual,
 			compactionInstructionsInput{},
-			modelRequestRetriesAllowed,
+			llm.RetryOrdinary,
 		)
 		return compactErr
 	})
@@ -909,10 +911,11 @@ func TestWorkflowBudgetResetFailureKeepsCommittedReplacementLive(t *testing.T) {
 	store := mustCreateFileTestSession(t)
 	var events []Event
 	engine := mustNewWorkflowTestEngine(t, store, &fakeClient{}, &workflowruntime.CurrentNodeExecutionConfig{
-		ScopeID:        scopeID,
-		Contract:       workflowruntime.CompletionContract{},
-		CompletionMode: workflowruntime.CompletionModeTool,
-		Controller:     controller,
+		PromptContract: workflowruntime.PromptContract{
+			CompletionMode: workflowruntime.CompletionModeTool,
+		},
+		ScopeID:    scopeID,
+		Controller: controller,
 	}, Config{
 		Model: "gpt-6-sol",
 		OnEvent: func(event Event) {
@@ -962,9 +965,6 @@ type workflowBudgetResetFailureController struct {
 	err error
 }
 
-func (c *workflowBudgetResetFailureController) ResetProtocolViolationBudget(
-	context.Context,
-	workflowruntime.ViolationResetRequest,
-) error {
+func (c *workflowBudgetResetFailureController) ResetProtocolViolationBudget(runtimeids.ExecutionScopeID) error {
 	return c.err
 }

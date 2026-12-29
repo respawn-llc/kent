@@ -22,6 +22,76 @@ import { TranscriptNoticeReviewerSlot } from "./TranscriptNoticeReviewerSlot";
 
 beforeAll(initializeI18n);
 
+it("gives the released preserved message a descriptive summary and keeps its saved text", async () => {
+  const user = userEvent.setup();
+  const detail = "Last user message before handoff\n\ncarry **this** forward";
+  const row = committed(
+    1,
+    {
+      case: "notice",
+      value: {
+        reason: NoticeReason.RUNTIME_DIAGNOSTIC,
+        severity: NoticeSeverity.INFO,
+        messageType: NoticeMessageType.COMPACTION_PRESERVED_USER_MESSAGE,
+        diagnostic: { code: "manual_compaction_carryover", detail },
+      },
+    },
+    { visibility: EntryVisibility.DETAIL },
+  );
+  const view = render(
+    <TestAppProviders skipAnimations services={createTestServices([])}>
+      <TranscriptNoticeRow row={row} />
+    </TestAppProviders>,
+  );
+  expect(view.container.textContent).toBe(appI18n.t("chatTranscript.notice.preservedUserMessage"));
+  await user.click(screen.getByRole("button", { name: appI18n.t("app.expand") }));
+  await waitFor(() => {
+    expect(screen.getByText(detail, { normalizer: (text) => text })).toBeVisible();
+  });
+  await user.click(screen.getByRole("button", { name: appI18n.t("chatTranscript.copy") }));
+  await waitFor(async () => {
+    expect(await navigator.clipboard.readText()).toBe(detail);
+  });
+});
+
+it.each(
+  [
+    ["Use the approved fixture.\n\n---\n\nCheck its output."],
+    ["Use the approved fixture.", "Keep **this text** literal.\nCheck the final output."],
+  ].map((instructions) => ({ instructions })),
+)("expands preserved instructions in order: $instructions", async ({ instructions }) => {
+  const user = userEvent.setup();
+  const row = committed(
+    1,
+    {
+      case: "notice",
+      value: {
+        reason: NoticeReason.PRESERVED_INSTRUCTIONS,
+        severity: NoticeSeverity.INFO,
+        preservedInstructions: instructions,
+      },
+    },
+    { visibility: EntryVisibility.ONGOING_COLLAPSED },
+  );
+  const view = render(
+    <TestAppProviders skipAnimations services={createTestServices([])}>
+      <TranscriptNoticeRow row={row} />
+    </TestAppProviders>,
+  );
+  const summary = appI18n.t("chatTranscript.notice.preservedInstructions", { count: instructions.length });
+  expect(screen.getByText(summary)).toBeVisible();
+  expect(view.container.textContent).toBe(summary);
+  await user.click(screen.getByRole("button", { name: appI18n.t("app.expand") }));
+  const expanded = instructions.join("\n\n");
+  await waitFor(() => {
+    expect(view.container.textContent).toContain(expanded);
+  });
+  await user.click(screen.getByRole("button", { name: appI18n.t("chatTranscript.copy") }));
+  await waitFor(async () => {
+    expect(await navigator.clipboard.readText()).toBe(expanded);
+  });
+});
+
 it("keeps the complete connection-switch warning visible without disclosure", async () => {
   const previous = "previous-connection-".repeat(50);
   const current = "replacement-connection-".repeat(50);

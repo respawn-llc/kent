@@ -36,7 +36,9 @@ func (s *BootstrapService) GetConnections(_ context.Context, req *authpb.GetConn
 	result.DefaultSelection = protoapi.ConnectionSelectionToProto(app.Settings.Connection)
 	for _, id := range slices.Sorted(maps.Keys(app.Settings.Connections)) {
 		definition := app.Settings.Connections[id]
-		result.Connections = append(result.Connections, protoapi.ConnectionToProto(id, definition))
+		entry := protoapi.ConnectionToProto(id, definition)
+		entry.GenerationEligible = definition.Protocol.SupportsGeneration()
+		result.Connections = append(result.Connections, entry)
 		if definition.Protocol.SupportsSubscriptionUsage() {
 			result.SubscriptionUsageConnectionIds = append(result.SubscriptionUsageConnectionIds, string(id))
 		}
@@ -83,6 +85,9 @@ func (s *BootstrapService) ConfigureConnection(_ context.Context, req *authpb.Co
 		id, definition, err := protoapi.ConnectionFromProto(change.PendingSetup)
 		if err != nil {
 			return nil, err
+		}
+		if !definition.Protocol.SupportsGeneration() {
+			return nil, &config.ConnectionReferenceError{Connection: &id}
 		}
 		s.pending.Store(&pendingConnection{id: id, definition: definition})
 	case *authpb.ConfigureConnectionRequest_DiscardSetup:

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/authmanager"
 	serverbootstrap "core/server/bootstrap"
@@ -45,7 +46,7 @@ func newChatCommandCore(t *testing.T, clientError error) (*Core, config.App, met
 	models := make(chan chatCommandModel, 8)
 	app := openCoreTestApp(t, resolved.Config, auth.EmptyState(), Options{
 		MetadataStore: metadataStore,
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		RuntimeClientFactory: func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			if clientError != nil {
 				return nil, clientError
 			}
@@ -56,7 +57,7 @@ func newChatCommandCore(t *testing.T, clientError error) (*Core, config.App, met
 			}
 			models <- chatCommandModel{sessionID: request.SessionID, client: model}
 			return model, nil
-		}),
+		},
 	}, testsetup.StaticConfigLoaders(resolved.Config))
 	t.Cleanup(func() {
 		for {
@@ -223,6 +224,47 @@ func TestNewChatGoalSetCreatesOneSessionAndAcceptsAction(t *testing.T) {
 	}
 	if record.Meta.InputDraft != "unsent text" {
 		t.Fatalf("Goal Set lost unsent draft: %q", record.Meta.InputDraft)
+	}
+}
+
+func createPausedGoalSession(t *testing.T, app *Core, cfg config.App, projectID string) (*runtimepb.GoalMutationRequest, session.GoalState) {
+	t.Helper()
+	store := createCoreSettingsSession(t, app, cfg, projectID)
+	if _, _, err := store.SetGoal("finish the task", session.GoalActorUser); err != nil {
+		t.Fatal(err)
+	}
+	goal, _, _, err := store.SetGoalStatus(session.GoalStatusPaused, session.GoalActorUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &runtimepb.GoalMutationRequest{
+		SessionId: requestfixture.Selector(t, store.Meta().SessionID), Actor: "user",
+	}, goal
+}
+
+func TestResumePausedGoalStartsTurnInDormantSession(t *testing.T) {
+	app, cfg, binding, models := newChatCommandCore(t, nil)
+	request, goal := createPausedGoalSession(t, app, cfg, binding.ProjectID)
+	response, err := app.RuntimeControlClient().ResumeGoal(t.Context(), request)
+	if err != nil || response.GetGoal().GetId() != goal.ID || response.GetGoal().GetStatus() != runtimepb.GoalStatus_RUNTIME_GOAL_STATUS_ACTIVE {
+		t.Fatalf("resume = %v, %v", response, err)
+	}
+	model := awaitChatCommandModel(t, models)
+	if model.sessionID != request.SessionId.GetSessionId() {
+		t.Fatalf("goal started in %s, want %v", model.sessionID, request.SessionId)
+	}
+}
+
+func TestResumePausedGoalKeepsGoalPausedOnRuntimeOpenFailure(t *testing.T) {
+	failure := errors.New("model client unavailable")
+	app, cfg, binding, _ := newChatCommandCore(t, failure)
+	request, goal := createPausedGoalSession(t, app, cfg, binding.ProjectID)
+	if _, err := app.RuntimeControlClient().ResumeGoal(t.Context(), request); !errors.Is(err, failure) {
+		t.Fatalf("resume error = %v, want %v", err, failure)
+	}
+	response, err := app.RuntimeControlClient().ShowGoal(t.Context(), &runtimepb.GoalShowRequest{SessionId: request.SessionId})
+	if err != nil || response.GetGoal().GetId() != goal.ID || response.GetGoal().GetStatus() != runtimepb.GoalStatus_RUNTIME_GOAL_STATUS_PAUSED {
+		t.Fatalf("goal after failed resume = %v, %v", response, err)
 	}
 }
 

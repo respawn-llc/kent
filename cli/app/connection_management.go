@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"core/shared/apicontract"
@@ -22,6 +23,9 @@ func (s *remoteAppServer) EnsureConnectionSetup(ctx context.Context) error {
 		return err
 	}
 	for _, definition := range catalog.Connections {
+		if !definition.GetGenerationEligible() {
+			continue
+		}
 		status, err := s.remote.GetBootstrapStatus(ctx, &authpb.GetBootstrapStatusRequest{
 			Target: &authpb.ConnectionTarget{Target: &authpb.ConnectionTarget_ConnectionId{ConnectionId: definition.Id}},
 		})
@@ -32,19 +36,19 @@ func (s *remoteAppServer) EnsureConnectionSetup(ctx context.Context) error {
 			return nil
 		}
 	}
-	return s.manageConnections(ctx, catalog)
+	return s.manageConnections(ctx, catalog, (*authpb.ConnectionDefinition).GetGenerationEligible)
 }
 
-func (s *remoteAppServer) manageConnections(ctx context.Context, catalog *authpb.ConnectionCatalog) error {
+func (s *remoteAppServer) manageConnections(ctx context.Context, catalog *authpb.ConnectionCatalog, eligible func(*authpb.ConnectionDefinition) bool) error {
 	for {
-		err := s.manageConnectionSelection(ctx, catalog)
+		err := s.manageConnectionSelection(ctx, catalog, eligible)
 		if !errors.Is(err, ErrAuthBack) {
 			return err
 		}
 	}
 }
 
-func (s *remoteAppServer) manageConnectionSelection(ctx context.Context, catalog *authpb.ConnectionCatalog) error {
+func (s *remoteAppServer) manageConnectionSelection(ctx context.Context, catalog *authpb.ConnectionCatalog, eligible func(*authpb.ConnectionDefinition) bool) error {
 	selectedTheme := s.PresentationTheme()
 	var workspace *string
 	if s.connection.WorkspaceRoot != "" {
@@ -54,12 +58,15 @@ func (s *remoteAppServer) manageConnectionSelection(ctx context.Context, catalog
 	options := []startupPickerOption{{ID: "add", Title: "Add connection"}}
 	existing := map[string]*authpb.ConnectionDefinition{}
 	for index, definition := range catalog.Connections {
+		if eligible != nil && !eligible(definition) {
+			continue
+		}
 		key := fmt.Sprintf("existing-%d", index)
 		options = append(options, startupPickerOption{ID: key, Title: definition.Id})
 		existing[key] = definition
 	}
 	choice := "add"
-	if len(catalog.Connections) > 0 {
+	if len(existing) > 0 {
 		picked, err := runStartupPickerFlow(newStartupPickerModel("**Provider connections**", "Provider connections", selectedTheme, startupPickerNotice{}, options))
 		if err != nil {
 			return err
@@ -76,12 +83,12 @@ func (s *remoteAppServer) manageConnectionSelection(ctx context.Context, catalog
 			return err
 		}
 		err = runConnectionForm(ctx, model, func() error {
-			selected = protoapi.ConnectionToProto(form.id, form.definition)
+			draft := protoapi.ConnectionToProto(form.id, form.definition)
 			if form.definition.Protocol.IsSubscription() {
-				return signInConnection(ctx, s.remote, selectedTheme, &authpb.ConnectionTarget{Target: &authpb.ConnectionTarget_AddConnection{AddConnection: selected}}, false, form.authenticationMethod())
+				return signInConnection(ctx, s.remote, selectedTheme, &authpb.ConnectionTarget{Target: &authpb.ConnectionTarget_AddConnection{AddConnection: draft}}, false, form.authenticationMethod())
 			}
-			_, err = runConnectionOperation(ctx, selectedTheme, func() (*emptypb.Empty, error) {
-				return s.remote.ConfigureConnection(ctx, &authpb.ConfigureConnectionRequest{Change: &authpb.ConfigureConnectionRequest_Add{Add: selected}})
+			_, err := runConnectionOperation(ctx, selectedTheme, func() (*emptypb.Empty, error) {
+				return s.remote.ConfigureConnection(ctx, &authpb.ConfigureConnectionRequest{Change: &authpb.ConfigureConnectionRequest_Add{Add: draft}})
 			})
 			return err
 		})
@@ -94,6 +101,13 @@ func (s *remoteAppServer) manageConnectionSelection(ctx context.Context, catalog
 		if err != nil {
 			return err
 		}
+		index := slices.IndexFunc(catalog.Connections, func(entry *authpb.ConnectionDefinition) bool {
+			return entry.GetId() == string(form.id)
+		})
+		if index < 0 {
+			return fmt.Errorf("added connection %q is missing from the catalog", form.id)
+		}
+		selected = catalog.Connections[index]
 	} else {
 		selected = existing[choice]
 		if selected == nil {
@@ -123,6 +137,9 @@ func (s *remoteAppServer) manageConnectionSelection(ctx context.Context, catalog
 	}
 	if err != nil {
 		return err
+	}
+	if !selected.GetGenerationEligible() {
+		return ErrAuthBack
 	}
 	if catalog.DefaultSelection != nil && len(catalog.DefaultSelection.Ids) == 1 && catalog.DefaultSelection.Ids[0] == selected.Id {
 		return nil

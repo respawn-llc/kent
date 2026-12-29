@@ -187,7 +187,8 @@ func (e TaskLabelTaskNotFoundError) Is(target error) bool {
 }
 
 type TaskLabelNotFoundError struct {
-	LabelID string
+	ProjectID string
+	LabelID   string
 }
 
 func (e TaskLabelNotFoundError) Error() string {
@@ -199,20 +200,14 @@ func (e TaskLabelNotFoundError) Is(target error) bool {
 }
 
 type TaskLabelWrongProjectError struct {
-	TaskID         string
-	TaskProjectID  string
+	TaskID         *workflow.TaskID
+	ProjectID      string
 	LabelID        string
 	LabelProjectID string
 }
 
 func (e TaskLabelWrongProjectError) Error() string {
-	return fmt.Sprintf(
-		"label %q belongs to project %q, not task %q project %q",
-		e.LabelID,
-		e.LabelProjectID,
-		e.TaskID,
-		e.TaskProjectID,
-	)
+	return fmt.Sprintf("label %q belongs to project %q, expected %q", e.LabelID, e.LabelProjectID, e.ProjectID)
 }
 
 func (e TaskLabelWrongProjectError) Is(target error) bool {

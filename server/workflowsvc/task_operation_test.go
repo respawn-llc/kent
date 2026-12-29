@@ -3,6 +3,7 @@ package workflowsvc
 import (
 	"context"
 	"core/server/worktreeservice"
+	"core/shared/workflowcontract"
 	"database/sql"
 	"errors"
 	"path/filepath"
@@ -161,7 +162,7 @@ func admitWorkflowServiceTask(ctx context.Context, service *Service, taskID work
 		return workflowstore.StartTaskResult{}, err
 	}
 	return service.currentNodeExecution.StartTask(ctx, taskID, &workflowstore.ExecutionTargetCandidate{
-		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: target.SourceWorkspaceID, SourceWorkspaceRoot: target.SourceWorkspaceRoot},
 	})
 }
@@ -203,7 +204,7 @@ func TestServiceAcceptedStartPreparesBeforeCutoverAndSurvivesClientCancellation(
 	ref, oid := "HEAD", strings.Repeat("a", 40)
 	root, worktreeID := filepath.Join(t.TempDir(), "managed"), "worktree-"+task.Task.Id
 	targets := &recordingExecutionTargetInfrastructure{
-		resolution: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeHead, RequestedRef: &ref, CommitOID: &oid, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		resolution: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeHead, RequestedRef: &ref, CommitOID: &oid, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 		materialize: func(id workflow.TaskID) (worktree.TaskWorktreeMaterialization, error) {
 			close(entered)
 			<-release

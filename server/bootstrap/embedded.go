@@ -103,7 +103,7 @@ func loadConfig(loadOpts config.LoadOptions, persistenceRoot string, plan launch
 	if strings.TrimSpace(plan.WorkspaceRoot) == "" {
 		app, err := config.LoadGlobal(loadOpts)
 		if err == nil {
-			_, err = llm.ResolveNanoTargets(app.Settings)
+			err = llm.ValidateAuxiliaryModels(app)
 		}
 		return ConfigPlan{Config: app}, err
 	}
@@ -117,7 +117,7 @@ func loadConfig(loadOpts config.LoadOptions, persistenceRoot string, plan launch
 	}
 	app, client, err := config.LoadInteractive(plan.WorkspaceRoot, *mainRoot, loadOpts)
 	if err == nil {
-		_, err = llm.ResolveNanoTargets(app.Settings)
+		err = llm.ValidateAuxiliaryModels(app)
 	}
 	return ConfigPlan{Config: app, Client: client}, err
 }

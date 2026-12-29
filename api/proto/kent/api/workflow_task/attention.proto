@@ -372,7 +372,11 @@ message AttentionNotificationID {
 }
 
 message WorkflowApprovalState {
-  optional string message = 2;
+  string source_node_name = 3 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.(kent.api.shared.nonblank) = true
+  ];
+  repeated string target_node_names = 4 [(buf.validate.field).repeated.items.string.min_len = 1];
 }
 
 message InterruptedCurrentNodeState {

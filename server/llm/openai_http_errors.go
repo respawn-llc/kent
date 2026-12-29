@@ -76,11 +76,11 @@ func (m responsesRequestErrorMapper) prematureEndError(rawResp *http.Response, c
 }
 
 func (m responsesRequestErrorMapper) prepareProviderError(err *ProviderAPIError, rawResp *http.Response) {
+	// Preserve transport retry hints, then strip untrusted diagnostic headers.
+	enrichProviderAPIErrorFromResponseHeaders(err, rawResp)
 	if m.credential != nil {
 		sanitizeOpenCodeProviderError(err, *m.credential)
-		return
 	}
-	enrichProviderAPIErrorFromResponseHeaders(err, rawResp)
 }
 
 func enrichProviderAPIErrorFromResponseHeaders(providerErr *ProviderAPIError, rawResp *http.Response) {

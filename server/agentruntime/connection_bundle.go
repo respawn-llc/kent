@@ -37,50 +37,36 @@ type PreparedConnection struct {
 	RawImageOriginalDetail bool
 }
 
-type connectionBundle struct {
-	id                     *config.ConnectionID
-	client                 *observedModelClient
-	estimator              llm.TokenEstimator
-	requestCapabilities    llm.ProviderCapabilities
-	transportCapabilities  llm.ProviderCapabilities
-	rawImageOriginalDetail bool
+func (prepared PreparedConnection) snapshot() *PreparedConnection {
+	prepared.ID = textutil.Pointer(prepared.ID)
+	return &prepared
 }
 
-func newConnectionBundle(prepared PreparedConnection) *connectionBundle {
-	return &connectionBundle{
-		id: textutil.Pointer(prepared.ID), client: newObservedModelClient(prepared.Client),
-		estimator:              prepared.TokenEstimator,
-		requestCapabilities:    prepared.RequestCapabilities,
-		transportCapabilities:  prepared.TransportCapabilities,
-		rawImageOriginalDetail: prepared.RawImageOriginalDetail,
-	}
-}
-
-func (e *Engine) connectionSnapshot() *connectionBundle {
+func (e *Engine) connectionSnapshot() *PreparedConnection {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.connection
 }
 
 func (e *Engine) EstimateText(text string) int {
-	return e.connectionSnapshot().estimator.EstimateText(text)
+	return e.connectionSnapshot().TokenEstimator.EstimateText(text)
 }
 
 func (e *Engine) RawImageOriginalDetail() bool {
-	return e.connectionSnapshot().rawImageOriginalDetail
+	return e.connectionSnapshot().RawImageOriginalDetail
 }
 
 type ConnectionResolver func(context.Context, ConnectionSelectionRequest) (*PreparedConnection, error)
 
-func (e *Engine) selectConnection(ctx context.Context, stepID string, request ConnectionSelectionRequest) (*connectionBundle, error) {
+func (e *Engine) selectConnection(ctx context.Context, stepID string, request ConnectionSelectionRequest) (*PreparedConnection, error) {
 	return e.selectConnectionWithPreparation(ctx, stepID, request, nil)
 }
 
-func (e *Engine) selectConnectionWithPreparation(ctx context.Context, stepID string, request ConnectionSelectionRequest, prepare func(*connectionBundle) error) (_ *connectionBundle, resultErr error) {
+func (e *Engine) selectConnectionWithPreparation(ctx context.Context, stepID string, request ConnectionSelectionRequest, prepare func(*PreparedConnection) error) (_ *PreparedConnection, resultErr error) {
 	current := e.connectionSnapshot()
 	var replacement *PreparedConnection
-	if e.cfg.ResolveConnection != nil && current.id != nil {
-		request.Current = *current.id
+	if e.cfg.ResolveConnection != nil && current.ID != nil {
+		request.Current = *current.ID
 		var err error
 		replacement, err = e.cfg.ResolveConnection(ctx, request)
 		if err != nil {
@@ -88,12 +74,12 @@ func (e *Engine) selectConnectionWithPreparation(ctx context.Context, stepID str
 		}
 	}
 	next := current
-	release := current.client
+	release := current.Client
 	if replacement != nil {
-		next = newConnectionBundle(*replacement)
-		release = next.client
-		defer func() { resultErr = errors.Join(resultErr, release.Close()) }()
-		if err := ValidateSessionProviderChange(e.eventLog, replacement.TransportCapabilities); err != nil {
+		next = replacement.snapshot()
+		release = next.Client
+		defer func() { resultErr = errors.Join(resultErr, closeModelClient(release)) }()
+		if err := ValidateSessionProviderChange(e.eventLog, next.TransportCapabilities); err != nil {
 			return nil, err
 		}
 	}
@@ -103,7 +89,7 @@ func (e *Engine) selectConnectionWithPreparation(ctx context.Context, stepID str
 		}
 	}
 	if replacement == nil {
-		if request.Refusal != nil && request.Failed != nil && current.id != nil && *request.Failed != *current.id {
+		if request.Refusal != nil && request.Failed != nil && current.ID != nil && *request.Failed != *current.ID {
 			// A concurrent request already changed the binding. The retry can
 			// use it, but the original provider refusal still belongs to this Step.
 			if err := e.steer(stepID, steering.ConnectionFallback[*outputReducer](nil, request.Refusal)); err != nil {
@@ -112,15 +98,15 @@ func (e *Engine) selectConnectionWithPreparation(ctx context.Context, stepID str
 		}
 		return next, nil
 	}
-	if err := e.store.SetConnectionID(*replacement.ID); err != nil {
+	if err := e.store.SetConnectionID(*next.ID); err != nil {
 		return nil, err
 	}
 	e.mu.Lock()
 	e.connection = next
-	e.transcriptState.bindTokenEstimator(next.estimator)
+	e.transcriptState.bindTokenEstimator(next.TokenEstimator)
 	e.mu.Unlock()
-	release = current.client
-	notice := config.ConnectionReplacement{Previous: *current.id, Current: *replacement.ID}
+	release = current.Client
+	notice := config.ConnectionReplacement{Previous: *current.ID, Current: *next.ID}
 	if err := e.steer(stepID, steering.ConnectionFallback[*outputReducer](&notice, request.Refusal)); err != nil {
 		return nil, err
 	}
@@ -134,8 +120,8 @@ func (e *Engine) selectConnectionWithPreparation(ctx context.Context, stepID str
 // bundle. Transient retries remain within that attempt's existing retry policy.
 func withConnectionFallback[T any](
 	ctx context.Context,
-	selectConnection func(context.Context, ConnectionSelectionRequest) (*connectionBundle, error),
-	operation func(*connectionBundle) (T, error),
+	selectConnection func(context.Context, ConnectionSelectionRequest) (*PreparedConnection, error),
+	operation func(*PreparedConnection) (T, error),
 ) (T, error) {
 	var zero T
 	visited := make(map[config.ConnectionID]struct{})
@@ -145,13 +131,13 @@ func withConnectionFallback[T any](
 		return zero, err
 	}
 	for {
-		if current.id != nil {
-			visited[*current.id] = struct{}{}
+		if current.ID != nil {
+			visited[*current.ID] = struct{}{}
 		}
 		result, err := operation(current)
 		reason := ConnectionUsageExhausted
 		var removed *llmerrors.ConnectionRemovedError
-		if errors.As(err, &removed) && current.id != nil && removed.ID == *current.id {
+		if errors.As(err, &removed) && current.ID != nil && removed.ID == *current.ID {
 			reason = ConnectionRemoved
 		} else if !llm.IsUsageExhaustionError(err) {
 			return result, err
@@ -159,7 +145,7 @@ func withConnectionFallback[T any](
 		causes = append(causes, err)
 		refusal := llmerrors.ProviderRefusalFromError(err)
 		next, selectionErr := selectConnection(ctx, ConnectionSelectionRequest{
-			Reason: reason, Failed: textutil.Pointer(current.id), Visited: maps.Clone(visited),
+			Reason: reason, Failed: textutil.Pointer(current.ID), Visited: maps.Clone(visited),
 			Refusal: refusal,
 		})
 		if selectionErr != nil {

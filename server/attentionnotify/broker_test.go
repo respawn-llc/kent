@@ -164,57 +164,6 @@ func TestBrokerClosesLaggingSubscriberWithStreamGap(t *testing.T) {
 	fixture.requireStreamGap("Next", err)
 }
 
-func TestQuestionBatchTrackerPublishesOncePerBatchAndResolvesAfterClears(t *testing.T) {
-	fixture := newBrokerFixture(t)
-	sub := fixture.subscribeDesktop()
-	tracker, batch := fixture.questionBatch()
-	session := fixture.subscribeSession(batch.Target.SessionID)
-	fixture.noError("Prepare", tracker.Prepare(batch))
-	fixture.noError("MarkMaterialized ask-1", tracker.MarkMaterialized(batch.StepID, "ask-1"))
-	first := fixture.next(sub)
-	if event := fixture.next(session); event.Sequence != first.Sequence {
-		t.Fatalf("Session pending event = %+v, want sequence %d", event, first.Sequence)
-	}
-	if first.Pending.Question.DisplayCount != 2 {
-		t.Fatalf("first question state = %+v", first.Pending.Question)
-	}
-	if first.Pending.Question.Preview != "question from agent" {
-		t.Fatalf("first preview = %q", first.Pending.Question.Preview)
-	}
-	batch.Preview = "later question from agent"
-	fixture.noError("Prepare emitted batch update", tracker.Prepare(batch))
-	fixture.noError("MarkMaterialized ask-2", tracker.MarkMaterialized(batch.StepID, "ask-2"))
-	fixture.requireNoEvent(sub, "second materialized ask redelivered batch attention")
-	fixture.noError("MarkDurablyCleared ask-1", tracker.MarkDurablyCleared(batch.StepID, "ask-1"))
-	fixture.noError("MarkDurablyCleared ask-2", tracker.MarkDurablyCleared(batch.StepID, "ask-2"))
-	resolved := fixture.next(sub)
-	if resolved.Type != clientui.AttentionNotificationEventResolved || !attentionNotificationEventIDMatches(resolved, attentionNotificationID(clientui.AttentionNotificationKindQuestion, batch.StepID)) {
-		t.Fatalf("resolved event = %+v", resolved)
-	}
-	if event := fixture.next(session); event.Sequence != resolved.Sequence {
-		t.Fatalf("Session resolved event = %+v, want sequence %d", event, resolved.Sequence)
-	}
-	if err := tracker.MarkMaterialized(batch.StepID, "ask-1"); !errors.Is(err, ErrBatchNotFound) {
-		t.Fatalf("MarkMaterialized after resolved = %v, want ErrBatchNotFound", err)
-	}
-}
-
-func TestQuestionBatchTrackerResolvesWithoutRepublishingWhenAskSkipped(t *testing.T) {
-	fixture := newBrokerFixture(t)
-	sub := fixture.subscribeDesktop()
-	tracker, batch := fixture.questionBatch()
-	fixture.noError("Prepare", tracker.Prepare(batch))
-	fixture.noError("MarkMaterialized ask-1", tracker.MarkMaterialized(batch.StepID, "ask-1"))
-	_ = fixture.next(sub)
-	fixture.noError("MarkSkipped ask-2", tracker.MarkSkipped(batch.StepID, "ask-2"))
-	fixture.requireNoEvent(sub, "skipped ask published duplicate pending attention")
-	fixture.noError("MarkDurablyCleared ask-1", tracker.MarkDurablyCleared(batch.StepID, "ask-1"))
-	resolved := fixture.next(sub)
-	if resolved.Type != clientui.AttentionNotificationEventResolved || !attentionNotificationEventIDMatches(resolved, attentionNotificationID(clientui.AttentionNotificationKindQuestion, batch.StepID)) {
-		t.Fatalf("resolved event = %+v", resolved)
-	}
-}
-
 type brokerFixture struct {
 	*testing.T
 	*Broker
@@ -282,16 +231,6 @@ func (f brokerFixture) noError(operation string, err error) {
 	f.Helper()
 	if err != nil {
 		f.Fatalf("%s: %v", operation, err)
-	}
-}
-
-func (f brokerFixture) questionBatch() (*QuestionBatchTracker, QuestionBatch) {
-	return NewQuestionBatchTracker(f.Broker), QuestionBatch{
-		StepID:         "22222222-2222-4222-8222-222222222222",
-		Target:         testQuestionTarget(),
-		Preview:        "question from agent",
-		PreparedAskIDs: []string{"ask-1", "ask-2"},
-		OccurredAt:     testTime(),
 	}
 }
 

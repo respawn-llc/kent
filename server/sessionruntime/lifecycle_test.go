@@ -707,7 +707,7 @@ func TestGoalLifecycleDurabilityAbortRetiresCurrentGeneration(t *testing.T) {
 	plan := authorityTestRuntimePlan(t, fixture, client, func(event runtime.Event) {
 		if event.Kind == runtime.EventToolCallStarted &&
 			event.ToolCall != nil &&
-			event.ToolCall.ID == "lifecycle-question" {
+			event.ToolCall.ToolCallID == "lifecycle-question" {
 			blockOnce.Do(func() {
 				blocker, blockErr = filemode.BlockEventLogAppends(
 					filepath.Join(failedResource.store.Dir(), "events.jsonl"),
@@ -720,8 +720,8 @@ func TestGoalLifecycleDurabilityAbortRetiresCurrentGeneration(t *testing.T) {
 		toolspec.ToolAskQuestion,
 		toolspec.ToolWebSearch,
 	}
-	plan.options.Settings.Model = "gpt-5.6-sol"
-	plan.options.Settings.WebSearch = "native"
+	plan.options.ActiveSettings.Model = "gpt-5.6-sol"
+	plan.options.ActiveSettings.WebSearch = "native"
 	capabilities := llm.ProviderCapabilities{
 		ProviderID:                    "openai",
 		SupportsResponsesAPI:          true,

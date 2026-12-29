@@ -338,23 +338,30 @@ func (b metaContextBuilder) Build(opts metaContextBuildOptions) (metaContextBuil
 	return result, nil
 }
 
-func metaContextSessionModeForMessages(messages []llm.Message) (metaContextSessionMode, error) {
+func scanMetaContext(items []llm.ResponseItem, transcriptItem func(llm.ResponseItem)) ([]llm.Message, metaContextSessionMode) {
+	var messages []llm.Message
 	mode := metaContextSessionModeOrdinary
-	for _, message := range messages {
-		classification, ok := classifyMetaContextMessage(message)
-		if !ok {
-			continue
+	for _, item := range items {
+		if item.Type == llm.ResponseItemTypeMessage && item.Role != nil && *item.Role == llm.RoleDeveloper {
+			message := item.Message()
+			if classification, ok := classifyMetaContextMessage(message); ok {
+				messages = append(messages, message)
+				switch classification.kind {
+				case metaContextKindActiveGoalContinuation:
+					mode = metaContextSessionModeGoal
+				case metaContextKindWorkflow:
+					mode = metaContextSessionModeWorkflow
+				case metaContextKindWorkflowExit:
+					mode = metaContextSessionModeWorkflowExit
+				}
+				continue
+			}
 		}
-		switch classification.kind {
-		case metaContextKindActiveGoalContinuation:
-			mode = metaContextSessionModeGoal
-		case metaContextKindWorkflow:
-			mode = metaContextSessionModeWorkflow
-		case metaContextKindWorkflowExit:
-			mode = metaContextSessionModeWorkflowExit
+		if transcriptItem != nil {
+			transcriptItem(item)
 		}
 	}
-	return mode, nil
+	return messages, mode
 }
 
 func activeGoalContinuationMetaMessage(goal session.GoalState) (llm.Message, bool) {
@@ -519,22 +526,8 @@ func headlessModeMetaMessage() (llm.Message, bool) {
 	return llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeHeadlessMode), Content: textutil.Value(content)}, true
 }
 
-func workflowModeMetaMessage(kind prompts.WorkflowTaskPromptKind, mode workflowruntime.CompletionMode, cfg *workflowruntime.PromptContract, awareness workflowruntime.TaskAwareness) (llm.Message, bool, error) {
-	if cfg != nil {
-		content, err := workflowTaskInstructionsContent(kind, mode, cfg, awareness)
-		if err != nil {
-			return llm.Message{}, false, err
-		}
-		if strings.TrimSpace(content) == "" {
-			return llm.Message{}, false, nil
-		}
-		return llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeWorkflowMode), Content: textutil.Value(content)}, true, nil
-	}
-	return llm.Message{}, false, nil
-}
-
-func buildWorkflowAssignmentMessage(assignment WorkflowAssignment) (llm.Message, error) {
-	kind, err := workflowAssignmentPromptKind(assignment.ContextMode)
+func buildWorkflowAssignmentMessage(assignment workflowruntime.PromptContract) (llm.Message, error) {
+	kind, err := workflowAssignmentPromptKind(workflow.ContextMode(assignment.Instructions.ContextMode))
 	if err != nil {
 		return llm.Message{}, err
 	}
@@ -553,28 +546,28 @@ func workflowAssignmentPromptKind(contextMode workflow.ContextMode) (prompts.Wor
 }
 
 func buildWorkflowAssignmentMessageForKind(
-	assignment WorkflowAssignment,
+	assignment workflowruntime.PromptContract,
 	kind prompts.WorkflowTaskPromptKind,
 ) (llm.Message, error) {
-	message, ok, err := workflowModeMetaMessage(
-		kind,
-		assignment.CompletionMode,
-		&assignment.Prompt,
-		assignment.Prompt.TaskAwareness,
-	)
+	content, err := workflowTaskInstructionsContent(kind, &assignment)
 	if err != nil {
 		return llm.Message{}, err
 	}
-	if !ok {
+	if strings.TrimSpace(content) == "" {
 		return llm.Message{}, errors.New("workflow assignment message is empty")
 	}
-	message.SourcePath = textutil.OptionalTrimmedString(assignment.Prompt.Identity)
-	return message, nil
+	return llm.Message{
+		Role:        llm.RoleDeveloper,
+		MessageType: textutil.Value(llm.MessageTypeWorkflowMode),
+		Content:     textutil.Value(content),
+		SourcePath:  textutil.OptionalTrimmedString(assignment.Identity()),
+	}, nil
 }
 
-func workflowTaskInstructionsContent(kind prompts.WorkflowTaskPromptKind, mode workflowruntime.CompletionMode, cfg *workflowruntime.PromptContract, awareness workflowruntime.TaskAwareness) (string, error) {
+func workflowTaskInstructionsContent(kind prompts.WorkflowTaskPromptKind, cfg *workflowruntime.PromptContract) (string, error) {
+	mode, awareness := cfg.CompletionMode, cfg.TaskAwareness
 	instructions := cfg.Instructions
-	completionInstructions, err := workflowCompletionInstructionsFragment(mode, instructions.WorkflowID, workflowruntime.CompletionContract{Transitions: cfg.Transitions})
+	completionInstructions, err := workflowCompletionInstructionsFragment(mode, instructions.WorkflowID, cfg.Contract)
 	if err != nil {
 		return "", err
 	}
@@ -596,7 +589,7 @@ func workflowTaskInstructionsContent(kind prompts.WorkflowTaskPromptKind, mode w
 		CompletionMode:                 string(mode),
 		TaskNumberOfComments:           awareness.CommentCount,
 		TaskUnsatisfiedDependencyCount: awareness.UnsatisfiedDependencyCount,
-		Transitions:                    workflowInstructionTransitions(instructions.Transitions),
+		Transitions:                    workflowInstructionTransitions(cfg.Contract.Transitions),
 		TransitionPrompt:               instructions.TransitionPrompt,
 	}, completionInstructions)
 }
@@ -625,7 +618,7 @@ func workflowCompletionPromptArgs(workflowID runtimeids.WorkflowID, contract wor
 	}
 }
 
-func workflowCompletionPromptTransitions(in []workflowruntime.CompletionTransition) []prompts.WorkflowCompletionTransition {
+func workflowCompletionPromptTransitions(in []workflow.CompletionTransition) []prompts.WorkflowCompletionTransition {
 	out := make([]prompts.WorkflowCompletionTransition, 0, len(in))
 	for _, transition := range in {
 		id := strings.TrimSpace(transition.ID)
@@ -654,7 +647,7 @@ func workflowCompletionPromptParameters(in []workflow.Parameter) []prompts.Workf
 	return out
 }
 
-func workflowInstructionTransitions(in []workflowruntime.TransitionInstruction) []prompts.WorkflowTransition {
+func workflowInstructionTransitions(in []workflow.CompletionTransition) []prompts.WorkflowTransition {
 	out := make([]prompts.WorkflowTransition, 0, len(in))
 	for _, transition := range in {
 		id := strings.TrimSpace(transition.ID)

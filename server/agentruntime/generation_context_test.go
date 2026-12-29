@@ -101,7 +101,7 @@ func TestPreparingCompactionCountsSavedOutputOnce(t *testing.T) {
 				t.Fatalf("compaction: receipt=%+v error=%v", receipt, err)
 			}
 			buildActiveTurnRequestForTest(t, engine, nil, false)
-			want := llm.EstimateItemsTokens(engine.connectionSnapshot().estimator, engine.transcriptRuntimeState().SnapshotItems())
+			want := llm.EstimateItemsTokens(engine.connectionSnapshot().TokenEstimator, engine.transcriptRuntimeState().SnapshotItems())
 			if got := engine.ContextUsage().UsedTokens; got != want {
 				t.Fatalf("prepared context usage = %d, want %d without counting saved output twice", got, want)
 			}
@@ -130,7 +130,7 @@ func TestCompactionKindsLeaveContextPendingUntilLiveDispatch(t *testing.T) {
 					client.responses = append([]llm.Response{finalOutputItemResponse("summary")}, client.responses...)
 				}
 				engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{
-					Model: "gpt-6-sol", CompactionMode: providerMode,
+					Decision: testCompactionDecision(), Model: "gpt-6-sol", CompactionMode: providerMode,
 				})
 				if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
 					t.Fatal(err)

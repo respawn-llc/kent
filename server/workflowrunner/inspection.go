@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"core/server/launch"
-	"core/server/llm"
 	"core/server/metadata"
 	"core/server/sessionstore"
 	"core/server/workflowruntime"
@@ -14,35 +13,6 @@ import (
 	"core/shared/config"
 	"core/shared/runtimeids"
 )
-
-func BuildCurrentNodeRuntimeConfig(
-	ctx context.Context,
-	metadataStore *metadata.Store,
-	input workflowstore.CurrentNodeStartContext,
-	scopeID runtimeids.ExecutionScopeID,
-	taskPromptDelivery workflowruntime.TaskPromptDelivery,
-	completionMode workflowruntime.CompletionMode,
-	maxInvalidCompletionAttempts int,
-	useRequiredToolCalls bool,
-	controller workflowruntime.Controller,
-	taskAwarenessSource workflowruntime.TaskAwarenessSource,
-) (*workflowruntime.CurrentNodeExecutionConfig, error) {
-	instructions, err := BuildCurrentSessionTaskInstructions(ctx, metadataStore, input)
-	if err != nil {
-		return nil, err
-	}
-	return &workflowruntime.CurrentNodeExecutionConfig{
-		ScopeID:                      scopeID,
-		TaskPromptDelivery:           taskPromptDelivery,
-		Contract:                     workflowruntime.CompletionContract{Transitions: workflowCompletionTransitions(input.TransitionOptions, input.TransitionIDs)},
-		CompletionMode:               completionMode,
-		MaxInvalidCompletionAttempts: maxInvalidCompletionAttempts,
-		UseAutomaticToolChoice:       !useRequiredToolCalls,
-		Controller:                   controller,
-		TaskAwarenessSource:          taskAwarenessSource,
-		Instructions:                 instructions,
-	}, nil
-}
 
 // PersistedWorkflowInspection is the workflow-owned prompt reconstruction for
 // a persisted Session-bound Current Node.
@@ -87,31 +57,18 @@ func BuildPersistedWorkflowInspection(
 	if err != nil {
 		return PersistedWorkflowInspection{}, err
 	}
-	mode, err := persistedInspectionCompletionMode(plan, input)
+	mode, err := persistedInspectionCompletionMode(ctx, plan, input)
 	if err != nil {
 		return PersistedWorkflowInspection{}, err
 	}
-	instructions, err := BuildCurrentSessionTaskInstructions(ctx, metadataStore, input)
+	prompt, err := currentNodePrompt(ctx, metadataStore, input, plan, taskAwarenessSource)
 	if err != nil {
-		return PersistedWorkflowInspection{}, err
+		return PersistedWorkflowInspection{}, fmt.Errorf("load persisted workflow prompt: %w", err)
 	}
-	awareness := workflowruntime.TaskAwareness{}
-	if taskAwarenessSource != nil {
-		awareness, err = taskAwarenessSource.TaskAwareness(ctx, instructions.CurrentNode.TaskID)
-		if err != nil {
-			return PersistedWorkflowInspection{}, fmt.Errorf("load persisted workflow Task awareness: %w", err)
-		}
-	}
+	prompt.CompletionMode = mode
 	return PersistedWorkflowInspection{
-		Plan: plan,
-		Prompt: &workflowruntime.PromptContract{
-			Identity:               workflowruntime.CurrentNodePromptIdentity(instructions.CurrentNode),
-			CompletionMode:         mode,
-			UseAutomaticToolChoice: !plan.ActiveSettings.Workflow.UseRequiredToolCalls,
-			Instructions:           instructions,
-			Transitions:            workflowCompletionTransitions(input.TransitionOptions, input.TransitionIDs),
-			TaskAwareness:          awareness,
-		},
+		Plan:          plan,
+		Prompt:        &prompt,
 		ExecutionRoot: executionRoot.EffectiveRoot(),
 	}, nil
 }
@@ -127,34 +84,15 @@ func requireCurrentNodeExecutionRoot(input workflowstore.CurrentNodeStartContext
 	return root, nil
 }
 
-func persistedInspectionCompletionMode(plan launch.SessionPlan, input workflowstore.CurrentNodeStartContext) (workflowruntime.CompletionMode, error) {
-	if plan.WorkflowSnapshot != nil {
-		mode, err := workflowruntime.ParseCompletionMode(string(plan.WorkflowSnapshot.CompletionMode))
-		if err != nil {
-			return "", fmt.Errorf("parse retained Session completion mode: %w", err)
-		}
-		return mode, nil
+func persistedInspectionCompletionMode(ctx context.Context, plan launch.SessionPlan, input workflowstore.CurrentNodeStartContext) (workflowruntime.CompletionMode, error) {
+	configured, err := configuredCompletionMode(plan, input, plan.ActiveSettings.Workflow.CompletionMode)
+	if err != nil {
+		return "", err
 	}
-	configured := plan.ActiveSettings.Workflow.CompletionMode
-	if input.Node.CompletionMode != "" {
-		configured = config.WorkflowCompletionMode(input.Node.CompletionMode)
+	if plan.WorkflowSnapshot != nil || configured == config.WorkflowCompletionModeStructuredOutput {
+		return workflowruntime.CompletionMode(configured), nil
 	}
-	if configured == config.WorkflowCompletionModeStructuredOutput {
-		return workflowruntime.CompletionModeStructuredOutput, nil
-	}
-	selection := workflowruntime.CompletionModeSelection{
-		ConfiguredMode:         configured,
-		HasContinueSessionEdge: input.HasContinueSessionOutgoingEdge,
-		ShellAvailable:         toolIDEnabled(plan.EnabledTools, "exec_command"),
-	}
-	if workflowCompletionModeNeedsProviderCapabilities(selection) {
-		provider, err := llm.ResolveEffectiveProviderCapabilities(plan.Locked, plan.ActiveSettings)
-		if err != nil {
-			return "", err
-		}
-		selection.ProviderCapabilities = provider
-	}
-	mode, err := workflowruntime.SelectCompletionMode(selection)
+	mode, err := selectCompletionMode(ctx, plan, input, configured, plan.Locked)
 	if err != nil {
 		return "", fmt.Errorf("select persisted workflow completion mode: %w", err)
 	}

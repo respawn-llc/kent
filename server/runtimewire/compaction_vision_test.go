@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"core/internal/testharness/scriptedllm"
+	"core/server/launch"
 	"core/server/sessionstore"
 	"core/server/tools"
 	"core/shared/config"
@@ -32,10 +33,14 @@ func TestCompactionEnablesAstraImageHandlerInExistingRuntime(t *testing.T) {
 	active.ThinkingLevel = "medium"
 	active.CompactionMode = "local"
 	wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
-		Settings:          active,
-		EnabledTools:      []toolspec.ID{toolspec.ToolViewImage},
 		FilesystemContext: runtimeWireFilesystemContext(t, root),
 		Client:            client,
+		RuntimeSettings: launch.RuntimeSettings{
+			ActiveSettings:        active,
+			EnabledTools:          []toolspec.ID{toolspec.ToolViewImage},
+			QuestionsEnabled:      true,
+			AutoCompactionEnabled: true,
+		},
 	}, RuntimeDependencies{
 		Store: store,
 	})

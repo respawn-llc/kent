@@ -197,13 +197,13 @@ func openCodeRuntime(t *testing.T, store *session.Store, settings config.Setting
 	var events []runtime.Event
 	var mu sync.Mutex
 	inputs := RuntimeInputs{
-		Settings:          settings,
-		EnabledTools:      []toolspec.ID{toolspec.ToolExecCommand},
+		RuntimeSettings:   runtimeWireSettings(settings),
 		FilesystemContext: runtimeWireFilesystemContext(t, store.Meta().WorkspaceRoot),
-		ConnectionScope:   config.ConnectionScope{Selection: &members},
 	}
+	inputs.EnabledTools = []toolspec.ID{toolspec.ToolExecCommand}
+	inputs.ConnectionScope = config.ConnectionScope{Selection: &members}
 	if settings.Reviewer.Connection != nil {
-		inputs.Sources = map[string]config.Origin{
+		inputs.Source.Sources = map[string]config.Origin{
 			"reviewer.connection": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "reviewer.connection"}},
 		}
 	}

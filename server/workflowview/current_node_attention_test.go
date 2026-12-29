@@ -219,7 +219,7 @@ func TestAttentionProjectsUnavailableAndAvailableApprovalsOnTheSamePage(t *testi
 				req.TransitionGroups[i].SourceNodeID = alternateNode
 				req.TransitionGroups[i].TransitionID = "alternate_done"
 				group.ID = replacementGroup
-				req.TransitionGroups = append(req.TransitionGroups, group, workflowstore.TransitionGroupRecord{
+				req.TransitionGroups = append(req.TransitionGroups, group, workflow.TransitionGroup{
 					ID: alternateGroup, WorkflowID: fixture.workflowID, SourceNodeID: fixture.agentNodeID,
 					TransitionID: "alternate", DisplayName: "Alternate",
 				})

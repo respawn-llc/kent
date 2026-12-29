@@ -28,6 +28,16 @@ import type { TranscriptFlatRowIconTone } from "./TranscriptFlatRow";
 
 export type TranscriptNotice = ChatCommittedValue<"notice">;
 
+export const decisionNoticeKeys = {
+  [NoticeReason.DECISION_AUTHENTICATION]: "chatTranscript.notice.decision_authentication",
+  [NoticeReason.DECISION_FALLBACK]: "chatTranscript.notice.decision_fallback",
+  [NoticeReason.DECISION_SELECTION_FAILURE]: "chatTranscript.notice.decision_selection_failure",
+} as const;
+
+export function decisionNoticeReason(reason: NoticeReason): reason is keyof typeof decisionNoticeKeys {
+  return Object.hasOwn(decisionNoticeKeys, reason);
+}
+
 export type TranscriptNoticeBody =
   Readonly<{ kind: "markdown"; text: string }> | Readonly<{ kind: "plain_text"; text: string }>;
 
@@ -184,9 +194,11 @@ export function noticeReasonLabel(notice: TranscriptNotice): string {
 
 function noticeCompactText(notice: TranscriptNotice, { compact, sourcePath }: TranscriptNoticeProse): string {
   if (
+    notice.reason === NoticeReason.PRESERVED_INSTRUCTIONS ||
     notice.messageType === NoticeMessageType.AGENT_STEER ||
     notice.messageType === NoticeMessageType.WORKSPACES ||
-    notice.messageType === NoticeMessageType.IDLE_RESUME_REMINDER
+    notice.messageType === NoticeMessageType.IDLE_RESUME_REMINDER ||
+    notice.messageType === NoticeMessageType.COMPACTION_PRESERVED_USER_MESSAGE
   )
     return compact;
   const typedText = firstPresent(notice.compactLabel, notice.condensedText, notice.legacyText, sourcePath);
@@ -196,7 +208,12 @@ function noticeCompactText(notice: TranscriptNotice, { compact, sourcePath }: Tr
 
 function noticeDefaultExpanded(notice: TranscriptNotice, visibility: EntryVisibility): boolean {
   if (notice.messageType === NoticeMessageType.USER_SHELL_COMMAND) return false;
-  if (isKnownDeveloperContext(notice) || notice.reason === NoticeReason.COMPACTION) return false;
+  if (
+    isKnownDeveloperContext(notice) ||
+    notice.reason === NoticeReason.COMPACTION ||
+    notice.reason === NoticeReason.PRESERVED_INSTRUCTIONS
+  )
+    return false;
   if (notice.diagnostic?.code === "reviewer_suggestions") return false;
   if (notice.messageType === NoticeMessageType.ERROR_FEEDBACK) return true;
   if (isEmptyUnknownContext(notice, visibility)) return true;
@@ -223,7 +240,7 @@ function noticeIcon(notice: TranscriptNotice): LucideIcon {
   if (notice.severity === NoticeSeverity.ERROR) return CircleX;
   const typedIcon = noticeMessageTypeIcon(notice);
   if (typedIcon !== undefined) return typedIcon;
-  const reasonIcon = noticeReasonIcons[notice.reason];
+  const reasonIcon = noticeReasonIcon(notice);
   if (reasonIcon !== undefined) return reasonIcon;
   const diagnosticIcon = noticeDiagnosticIcon(notice);
   if (diagnosticIcon !== undefined) return diagnosticIcon;
@@ -245,8 +262,12 @@ function noticeMessageTypeIcon(notice: TranscriptNotice): LucideIcon | undefined
   return notice.messageType === undefined ? undefined : noticeMessageTypeIcons[notice.messageType];
 }
 
-const noticeReasonIcons: Record<NoticeReason, LucideIcon | undefined> = {
+const noticeReasonIcons: Record<
+  Exclude<NoticeReason, keyof typeof decisionNoticeKeys>,
+  LucideIcon | undefined
+> = {
   [NoticeReason.COMPACTION]: BroomSparkles,
+  [NoticeReason.PRESERVED_INSTRUCTIONS]: BroomSparkles,
   [NoticeReason.CACHE_WARNING]: Database,
   [NoticeReason.TOOL_OUTPUT_REPAIR]: Wrench,
   [NoticeReason.PROVIDER_MODEL_MISMATCH]: Server,
@@ -259,6 +280,10 @@ const noticeReasonIcons: Record<NoticeReason, LucideIcon | undefined> = {
   [NoticeReason.REASONING_OMISSION]: undefined,
   [NoticeReason.UNSPECIFIED]: undefined,
 };
+
+function noticeReasonIcon(notice: TranscriptNotice): LucideIcon | undefined {
+  return decisionNoticeReason(notice.reason) ? TriangleAlert : noticeReasonIcons[notice.reason];
+}
 
 function noticeDiagnosticIcon(notice: TranscriptNotice): LucideIcon | undefined {
   switch (notice.diagnostic?.code) {

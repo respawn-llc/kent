@@ -10,16 +10,12 @@ import (
 	"github.com/openai/openai-go/v3/shared"
 )
 
-type plainResponsesPolicy struct{}
+type deepseekResponsesPolicy struct{ plainResponsesPolicy }
 
-func (plainResponsesPolicy) isHostedCustomToolCall(string) bool { return false }
+type plainResponsesPolicy struct{ openAIResponsesPolicy }
 
-func (plainResponsesPolicy) usage(raw responses.ResponseUsage, window int) (Usage, error) {
-	return openAIResponsesPolicy{}.usage(raw, window)
-}
-
-func (plainResponsesPolicy) compact(_ context.Context, transport *HTTPTransport, _ ResponsesRequest, _ responsesDispatchPreparation, _ int) (ResponsesCompactionResponse, error) {
-	return ResponsesCompactionResponse{}, fmt.Errorf("provider %s does not support remote compaction", transport.registration.Variant.ProviderID)
+func (plainResponsesPolicy) compact(_ context.Context, transport *HTTPTransport, _ Request, _ responsesDispatchPreparation) (CompactionResponse, error) {
+	return CompactionResponse{}, fmt.Errorf("provider %s does not support remote compaction", transport.registration.Variant.ProviderID)
 }
 
 func (plainResponsesPolicy) reasoningDelta(entry ReasoningEntry) ReasoningSummaryDelta {
@@ -33,17 +29,11 @@ func (plainResponsesPolicy) reasoningEntries(entries []ReasoningEntry) []Reasoni
 	return entries
 }
 
-func (plainResponsesPolicy) prepareDispatch(string, string, *CodexDispatchContext, *responses.ResponseNewParamsServiceTier, ProviderVariantContract) (*codexDispatchProjection, error) {
-	return nil, nil
-}
-
-type deepseekResponsesPolicy struct{ plainResponsesPolicy }
-
-func (deepseekResponsesPolicy) requestHeaders(string, ResponsesRequest, responsesDispatchPreparation) http.Header {
+func (deepseekResponsesPolicy) requestHeaders(string, Request, responsesDispatchPreparation) http.Header {
 	return http.Header{}
 }
 
-func (deepseekResponsesPolicy) configurePayload(_ responsesRequestPayloadBuilder, request ResponsesRequest, _ OpenAIAuthMode, out *responses.ResponseNewParams) error {
+func (deepseekResponsesPolicy) configurePayload(_ responsesRequestPayloadBuilder, request Request, _ OpenAIAuthMode, out *responses.ResponseNewParams) error {
 	effort := strings.TrimSpace(request.ReasoningEffort)
 	out.Reasoning = shared.ReasoningParam{Effort: shared.ReasoningEffort(effort)}
 	out.Include = nil
@@ -55,8 +45,14 @@ func newDeepSeekErrorReducer(providerID string) ProviderErrorReducer {
 	return responsesErrorReducer{
 		providerID: providerID, decode: decodeResponsesErrorPayload,
 		classify: func(status *int, code, _ string) UnifiedErrorCode {
-			if status != nil && *status == http.StatusPaymentRequired {
-				return UnifiedErrorCodeUsageExhausted
+			// https://api-docs.deepseek.com/quick_start/error_codes/
+			if status != nil {
+				switch *status {
+				case http.StatusPaymentRequired:
+					return UnifiedErrorCodeUsageExhausted
+				case http.StatusServiceUnavailable:
+					return UnifiedErrorCodeProviderOverload
+				}
 			}
 			return classifyResponsesErrorCode(status, code)
 		},

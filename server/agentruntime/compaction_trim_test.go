@@ -126,20 +126,21 @@ func TestRemoteCompactionCollapsesToolPayloadAfterOverflowAndPersistsCacheWarnin
 	if err != nil {
 		t.Fatalf("marshal initial input: %v", err)
 	}
-	seedRequest, err := eng.buildRequest(context.Background(), "", true)
+	seedRequest, err := eng.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("build seed request: %v", err)
 	}
 	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, cacheStepID string) error {
-		_, err := eng.generateWithRetryClient(context.Background(), cacheStepID, newObservedModelClient(&fakeClient{responses: []llm.Response{{
+		_, err := eng.generateWithRetryClient(context.Background(), cacheStepID, &fakeClient{responses: []llm.Response{{
 			Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("seeded")},
 			Usage:     llm.Usage{CachedInputTokens: textutil.Value(512)},
-		}}}), seedRequest, llm.StreamCallbacks{}, nil)
+		}}}, seedRequest, llm.StreamCallbacks{}, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("seed cache lineage: %v", err)
 	}
 
+	completeManualEligibilityAgentStep(t, eng)
 	scheduleManualCompactionAndWait(t, eng)
 	if len(client.compactionCalls) != 2 {
 		t.Fatalf("compaction calls = %d, want overflow repair retry", len(client.compactionCalls))
@@ -241,6 +242,7 @@ func TestRemoteCompactionDoesNotRepairUnsupportedViewImagePayload(t *testing.T) 
 	eng.cfg.OnEvent = func(event Event) {
 		events = append(events, event)
 	}
+	completeManualEligibilityAgentStep(t, eng)
 	scheduleManualCompactionAndWait(t, eng)
 	if !hasEventKind(events, EventCompactionFailed) {
 		t.Fatalf("unsupported view-image compaction events = %+v, want failed event", events)
@@ -287,6 +289,7 @@ func TestRemoteCompactionFailsFastWhenOverflowHasNoCollapsibleToolPayload(t *tes
 	eng.cfg.OnEvent = func(event Event) {
 		events = append(events, event)
 	}
+	completeManualEligibilityAgentStep(t, eng)
 	scheduleManualCompactionAndWait(t, eng)
 	if !hasEventKind(events, EventCompactionFailed) {
 		t.Fatalf("ordinary-history overflow events = %+v, want failed event", events)
@@ -322,6 +325,7 @@ func TestCompactionTransientRetryObservesCacheLineageOnce(t *testing.T) {
 	}
 	restoreStep()
 
+	completeManualEligibilityAgentStep(t, eng)
 	scheduleManualCompactionAndWait(t, eng)
 	if len(client.compactionCalls) != 2 {
 		t.Fatalf("compaction calls = %d, want one transient retry", len(client.compactionCalls))

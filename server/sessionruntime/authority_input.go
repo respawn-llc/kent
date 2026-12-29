@@ -11,6 +11,11 @@ import (
 )
 
 func (a *Authority) prepareSessionExecution(ctx context.Context, sessionID runtimeids.SessionID) (ExecutionHandle, error) {
+	// A Workflow assignment can reach an ordinary Chat turn while it is running.
+	// Join that turn; only an idle Session needs Workflow reactivation.
+	if current, live := a.SessionExecution(sessionID); live {
+		return current, nil
+	}
 	a.mu.Lock()
 	owner := a.workflowSessions
 	a.mu.Unlock()

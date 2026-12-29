@@ -516,7 +516,7 @@ func (e *Engine) FastModeEnabled() bool {
 }
 
 func (e *Engine) FastModeAvailable() bool {
-	return llm.SupportsFastModeProvider(e.connectionSnapshot().transportCapabilities)
+	return llm.SupportsFastModeProvider(e.connectionSnapshot().TransportCapabilities)
 }
 
 func (e *Engine) ReviewerFrequency() string {
@@ -566,7 +566,7 @@ func (e *Engine) initReviewerClient() error {
 	return e.reviewerRuntimeStateLocked().EnsureClient()
 }
 
-func (e *Engine) reviewerTurnConfigSnapshot() (string, *observedModelClient) {
+func (e *Engine) reviewerTurnConfigSnapshot() (string, llm.Client) {
 	e.mu.Lock()
 	reviewerState := e.reviewerRuntimeStateLocked()
 	normalized, ok := NormalizeReviewerFrequency(e.cfg.Reviewer.Frequency)
@@ -720,6 +720,7 @@ type storedLocalEntry struct {
 	// AfterToolCallID keeps atomically persisted operator feedback visually
 	// attached after the tool result that caused it.
 	AfterToolCallID *runtimeids.ToolCallID `json:"after_tool_call_id,omitempty"`
+	transcript.LocalNoticePayload
 }
 
 type historyReplacementPayload struct {
@@ -838,7 +839,7 @@ func (e *Engine) transcriptRuntimeState() *transcriptRuntimeState {
 	defer e.mu.Unlock()
 	if e.transcriptState == nil {
 		e.transcriptState = newTranscriptRuntimeState(transcriptWorkingDir(e.cfg.TranscriptWorkingDir, e.store.Meta().WorkspaceRoot))
-		e.transcriptState.bindTokenEstimator(e.connection.estimator)
+		e.transcriptState.bindTokenEstimator(e.connection.TokenEstimator)
 	}
 	return e.transcriptState
 }

@@ -185,6 +185,9 @@ func openCodeRetryAfter(headers http.Header, now time.Time) *time.Duration {
 		return textutil.Value(time.Duration(seconds) * time.Second)
 	}
 	if at, err := http.ParseTime(header); err == nil {
+		if date, err := http.ParseTime(headers.Get("Date")); err == nil {
+			now = date
+		}
 		return textutil.Value(max(at.Sub(now), 0))
 	}
 	return nil

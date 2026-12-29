@@ -103,7 +103,9 @@ func checkCompletedToolArguments(t *testing.T, variant ProviderVariantContract, 
 	accumulator := newResponseStreamAccumulator(StreamCallbacks{}, 4096, variant.ResponsesPolicy)
 	accumulator.openCodeCredential = credential
 	accumulator.completed = &completion
-	accumulator.finalizedOutput = []indexedResponseOutputItem{{Item: item}}
+	if err := accumulator.finalizedOutput.add(item, 0, variant.ResponsesPolicy); err != nil {
+		t.Fatal(err)
+	}
 	evidence := modelcontract.ProviderUsageEvidence{ProviderID: textutil.Value(variant.ProviderID)}
 	mapper := responsesRequestErrorMapper{providerID: variant.ProviderID, credential: credential}
 	resp, err := responseFromStreamAccumulator(accumulator, &http.Response{StatusCode: http.StatusOK}, evidence, mapper)

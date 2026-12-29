@@ -70,7 +70,7 @@ func TestEventLogV2QuestionCompletionCorruptionMatrix(t *testing.T) {
 				test.answer,
 				test.committedAt,
 			)
-			if _, err := decodeEventRecordV2(line); err == nil {
+			if _, err := decodeEventRecordForVersion(EventLogVersionV2, line); err == nil {
 				t.Fatal("corrupt v2 Question completion decoded successfully")
 			}
 		})
@@ -86,7 +86,7 @@ func TestEventLogV1QuestionCompletionAllowsAbsentV2Facts(t *testing.T) {
 		nil,
 		nil,
 	)
-	if _, err := decodeEventRecordV1(line); err != nil {
+	if _, err := decodeEventRecordForVersion(EventLogVersionV1, line); err != nil {
 		t.Fatalf("decode v1 Question completion without v2 facts: %v", err)
 	}
 }
@@ -113,7 +113,7 @@ func TestEventLogV2QuestionCompletionWireAddsNoQuestionOrSuggestionCopy(t *testi
 	if err != nil {
 		t.Fatalf("create v2 Question completion: %v", err)
 	}
-	line, err := encodeEventRecordV2(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV2, record)
 	if err != nil {
 		t.Fatalf("encode v2 Question completion: %v", err)
 	}
@@ -145,17 +145,17 @@ func TestEventLogV2RejectsOversizedDiscriminators(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create oversized-tool fixture: %v", err)
 		}
-		if _, err := encodeEventRecordV2(record); err == nil {
+		if _, err := encodeEventRecordForVersion(EventLogVersionV2, record); err == nil {
 			t.Fatal("v2 encoder accepted oversized tool name")
 		}
-		line, err := encodeEventRecordV1(record)
+		line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 		if err != nil {
 			t.Fatalf("v1 encoder rejected compatible oversized tool name: %v", err)
 		}
-		if _, err := decodeEventRecordV2(line); err == nil {
+		if _, err := decodeEventRecordForVersion(EventLogVersionV2, line); err == nil {
 			t.Fatal("v2 decoder accepted oversized tool name")
 		}
-		if _, err := decodeEventRecordV1(line); err != nil {
+		if _, err := decodeEventRecordForVersion(EventLogVersionV1, line); err != nil {
 			t.Fatalf("v1 decoder rejected compatible oversized tool name: %v", err)
 		}
 	})
@@ -165,10 +165,10 @@ func TestEventLogV2RejectsOversizedDiscriminators(t *testing.T) {
 		line.WriteString(`{"seq":1,"kind":"message","`)
 		line.Write(bytes.Repeat([]byte{'x'}, eventRecordDiscriminatorMaxBytes+1))
 		line.WriteString(`":null,"payload":{"role":"user","content":"message"}}`)
-		if _, err := decodeEventRecordV2(line.Bytes()); err == nil {
+		if _, err := decodeEventRecordForVersion(EventLogVersionV2, line.Bytes()); err == nil {
 			t.Fatal("v2 decoder accepted oversized event field name")
 		}
-		if _, err := decodeEventRecordV1(line.Bytes()); err != nil {
+		if _, err := decodeEventRecordForVersion(EventLogVersionV1, line.Bytes()); err != nil {
 			t.Fatalf("v1 decoder rejected compatible oversized event field name: %v", err)
 		}
 	})
@@ -178,10 +178,10 @@ func TestEventLogV2RejectsOversizedDiscriminators(t *testing.T) {
 		line.WriteString(`{"seq":1,"kind":"message","payload":{"role":"user","content":"message","`)
 		line.Write(bytes.Repeat([]byte{'x'}, eventRecordDiscriminatorMaxBytes+1))
 		line.WriteString(`":null}}`)
-		if _, err := decodeEventRecordV2(line.Bytes()); err == nil {
+		if _, err := decodeEventRecordForVersion(EventLogVersionV2, line.Bytes()); err == nil {
 			t.Fatal("v2 decoder accepted oversized payload field name")
 		}
-		if _, err := decodeEventRecordV1(line.Bytes()); err != nil {
+		if _, err := decodeEventRecordForVersion(EventLogVersionV1, line.Bytes()); err != nil {
 			t.Fatalf("v1 decoder rejected compatible oversized payload field name: %v", err)
 		}
 	})
@@ -202,11 +202,11 @@ func TestEventLogV2AcceptsDiscriminatorsAtLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create boundary-tool fixture: %v", err)
 	}
-	line, err := encodeEventRecordV2(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV2, record)
 	if err != nil {
 		t.Fatalf("encode boundary tool name: %v", err)
 	}
-	decoded, err := decodeEventRecordV2(line)
+	decoded, err := decodeEventRecordForVersion(EventLogVersionV2, line)
 	if err != nil {
 		t.Fatalf("decode boundary tool name: %v", err)
 	}
@@ -222,7 +222,7 @@ func TestEventLogV2AcceptsDiscriminatorsAtLimit(t *testing.T) {
 	unknownFieldLine.WriteString(`{"seq":1,"kind":"message","`)
 	unknownFieldLine.Write(bytes.Repeat([]byte{'x'}, eventRecordDiscriminatorMaxBytes))
 	unknownFieldLine.WriteString(`":null,"payload":{"role":"user","content":"message"}}`)
-	if _, err := decodeEventRecordV2(unknownFieldLine.Bytes()); err != nil {
+	if _, err := decodeEventRecordForVersion(EventLogVersionV2, unknownFieldLine.Bytes()); err != nil {
 		t.Fatalf("decode boundary event field name: %v", err)
 	}
 }
@@ -250,30 +250,30 @@ func TestEventLogV2MessageToolNameLimit(t *testing.T) {
 	}
 
 	t.Run("at limit", func(t *testing.T) {
-		line, err := encodeEventRecordV2(
+		line, err := encodeEventRecordForVersion(EventLogVersionV2,
 			makeRecord(t, eventRecordDiscriminatorMaxBytes),
 		)
 		if err != nil {
 			t.Fatalf("encode boundary message tool name: %v", err)
 		}
-		if _, err := decodeEventRecordV2(line); err != nil {
+		if _, err := decodeEventRecordForVersion(EventLogVersionV2, line); err != nil {
 			t.Fatalf("decode boundary message tool name: %v", err)
 		}
 	})
 
 	t.Run("oversized", func(t *testing.T) {
 		record := makeRecord(t, eventRecordDiscriminatorMaxBytes+1)
-		if _, err := encodeEventRecordV2(record); err == nil {
+		if _, err := encodeEventRecordForVersion(EventLogVersionV2, record); err == nil {
 			t.Fatal("v2 encoder accepted oversized message tool name")
 		}
-		line, err := encodeEventRecordV1(record)
+		line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 		if err != nil {
 			t.Fatalf("v1 encoder rejected compatible oversized message tool name: %v", err)
 		}
-		if _, err := decodeEventRecordV2(line); err == nil {
+		if _, err := decodeEventRecordForVersion(EventLogVersionV2, line); err == nil {
 			t.Fatal("v2 decoder accepted oversized message tool name")
 		}
-		if _, err := decodeEventRecordV1(line); err != nil {
+		if _, err := decodeEventRecordForVersion(EventLogVersionV1, line); err != nil {
 			t.Fatalf("v1 decoder rejected compatible oversized message tool name: %v", err)
 		}
 	})
@@ -299,30 +299,30 @@ func TestEventLogV2ToolRoleMessageNameLimit(t *testing.T) {
 	}
 
 	t.Run("at limit", func(t *testing.T) {
-		line, err := encodeEventRecordV2(
+		line, err := encodeEventRecordForVersion(EventLogVersionV2,
 			makeRecord(t, eventRecordDiscriminatorMaxBytes),
 		)
 		if err != nil {
 			t.Fatalf("encode boundary tool-role message name: %v", err)
 		}
-		if _, err := decodeEventRecordV2(line); err != nil {
+		if _, err := decodeEventRecordForVersion(EventLogVersionV2, line); err != nil {
 			t.Fatalf("decode boundary tool-role message name: %v", err)
 		}
 	})
 
 	t.Run("oversized", func(t *testing.T) {
 		record := makeRecord(t, eventRecordDiscriminatorMaxBytes+1)
-		if _, err := encodeEventRecordV2(record); err == nil {
+		if _, err := encodeEventRecordForVersion(EventLogVersionV2, record); err == nil {
 			t.Fatal("v2 encoder accepted oversized tool-role message name")
 		}
-		line, err := encodeEventRecordV1(record)
+		line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 		if err != nil {
 			t.Fatalf("v1 encoder rejected compatible oversized tool-role message name: %v", err)
 		}
-		if _, err := decodeEventRecordV2(line); err == nil {
+		if _, err := decodeEventRecordForVersion(EventLogVersionV2, line); err == nil {
 			t.Fatal("v2 decoder accepted oversized tool-role message name")
 		}
-		if _, err := decodeEventRecordV1(line); err != nil {
+		if _, err := decodeEventRecordForVersion(EventLogVersionV1, line); err != nil {
 			t.Fatalf("v1 decoder rejected compatible oversized tool-role message name: %v", err)
 		}
 	})

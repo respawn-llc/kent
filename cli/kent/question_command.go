@@ -842,7 +842,7 @@ func openConfiguredSessionRemote(ctx context.Context, sessionID string) (*client
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, questionCommandTimeout)
 	defer cancel()
-	remote, err := client.DialConfiguredRemoteForSession(dialCtx, cfg, sessionID)
+	remote, err := client.DialRemoteForSession(dialCtx, client.ConfiguredTarget(cfg), sessionID)
 	if err != nil {
 		return nil, err
 	}

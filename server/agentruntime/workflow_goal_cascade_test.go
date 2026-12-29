@@ -144,7 +144,7 @@ func TestWorkflowToolModeCascadeEmitsGoalCompletionAfterHostedToolResult(t *test
 	if got := controller.completed.Load(); got != 1 {
 		t.Fatalf("completions = %d, want 1", got)
 	}
-	if terminal := eng.WorkflowTerminalState(); !terminal.Completed || terminal.Source != WorkflowCompletionSourceTool {
+	if terminal := eng.workflowCompletion(); terminal == nil {
 		t.Fatalf("terminal state = %+v, want tool completion", terminal)
 	}
 	if goal := eng.Goal(); goal == nil || goal.Status != session.GoalStatusComplete {

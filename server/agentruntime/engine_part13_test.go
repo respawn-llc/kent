@@ -139,7 +139,7 @@ func TestTriggerHandoffSchedulesCompactionAndAppendsFutureMessageWithPreservedUs
 	client := &fakeClient{
 		responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("summary")}}},
 	}
-	eng := mustNewHandoffTestEngine(t, store, client, Config{})
+	eng := mustNewHandoffTestEngine(t, store, client, Config{Decision: testCompactionDecision()})
 	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
@@ -204,7 +204,7 @@ func TestTriggerHandoffWithProviderCompactionCarriesPreservedUserMessageInOrder(
 			Usage: llm.Usage{InputTokens: textutil.Value(1_000), OutputTokens: textutil.Value(100), WindowTokens: 200_000, ContextUsage: &llm.ContextUsage{Tokens: 1_000, MeasurementPoint: llm.ContextMeasurementInput}},
 		}},
 	}
-	eng := mustNewHandoffTestEngine(t, store, client, Config{
+	eng := mustNewHandoffTestEngine(t, store, client, Config{Decision: testCompactionDecision(),
 		Model:          "gpt-6-sol",
 		CompactionMode: "native",
 	})
@@ -864,7 +864,7 @@ func TestCacheWarningObservationPublishesAndPropagatesCommittedAppendError(t *te
 			return err
 		}
 		observer.armed = true
-		return observed.complete(modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(0)})
+		return observed.finishAttempt(nil, nil, modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(0)})
 	})
 	if !errors.Is(err, errProbeCommittedObserverFailure) {
 		t.Fatalf("cache observation error = %v, want committed append observer error propagated", err)

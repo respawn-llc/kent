@@ -16,14 +16,13 @@ import (
 //
 //   - registration: the actual selected connection registration, independent of
 //     effective or locked capabilities; selects provider policy.
-//   - request: the provider-DTO request (project from a provider-agnostic Request
-//     via RequestAsResponses, the same projection the live ResponsesClient uses).
+//   - request: the prepared Session request.
 //   - store: mirrors the transport's Store flag (Responses API persistence),
 //     sourced from the session's provider settings.
 //   - modelVerbosity: mirrors the transport's ModelVerbosity setting.
 //   - mode: the auth mode consumed by the selected provider policy.
 //   - capabilities: the effective session capabilities, not transport identity.
-func MarshalResponsesWirePayload(registration ProviderVariantRegistration, request ResponsesRequest, store bool, modelVerbosity string, mode OpenAIAuthMode, capabilities ProviderCapabilities) (json.RawMessage, error) {
+func MarshalResponsesWirePayload(registration ProviderVariantRegistration, request Request, store bool, modelVerbosity string, mode OpenAIAuthMode, capabilities ProviderCapabilities) (json.RawMessage, error) {
 	transport, err := NewHTTPTransport(nil, registration)
 	if err != nil {
 		return nil, err

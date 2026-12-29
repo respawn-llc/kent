@@ -7,6 +7,8 @@ import { basename, usePathFormatter } from "@/app-facade";
 import { firstPresent } from "@/shared/text";
 
 import {
+  decisionNoticeKeys,
+  decisionNoticeReason,
   noticeReasonLabel,
   projectNotice,
   type TranscriptNotice,
@@ -136,6 +138,9 @@ function compactNoticeText(
   if (notice.messageType === NoticeMessageType.IDLE_RESUME_REMINDER) {
     return t("chatTranscript.notice.idleResumeReminder");
   }
+  if (notice.messageType === NoticeMessageType.COMPACTION_PRESERVED_USER_MESSAGE) {
+    return t("chatTranscript.notice.preservedUserMessage");
+  }
   return structuredNoticeText(notice, t, false, formatPath);
 }
 
@@ -145,7 +150,7 @@ function structuredNoticeText(
   expanded: boolean,
   formatPath: (path: string) => string,
 ): string {
-  const reasonText = noticeReasonRenderers[notice.reason]?.(notice, t, expanded);
+  const reasonText = reasonNoticeText(notice, t, expanded);
   if (reasonText !== undefined) return reasonText;
   const worktreeText = worktreeNoticeText(notice, t, expanded, formatPath);
   if (worktreeText !== undefined) return worktreeText;
@@ -180,14 +185,20 @@ function diagnosticNoticeText(
       ) ?? noticeReasonLabel(notice));
 }
 
-const noticeReasonRenderers: Record<
-  NoticeReason,
-  ((notice: TranscriptNotice, t: Translate, expanded: boolean) => string | undefined) | undefined
+type NoticeTextRenderer = (notice: TranscriptNotice, t: Translate, expanded: boolean) => string | undefined;
+
+const noticeTextRenderers: Record<
+  Exclude<NoticeReason, keyof typeof decisionNoticeKeys>,
+  NoticeTextRenderer | undefined
 > = {
   [NoticeReason.THINKING_UPDATE]: (notice, t) =>
     t("chatTranscript.notice.thinkingSet", { effort: notice.thinkingEffort }),
   [NoticeReason.CACHE_WARNING]: cacheWarningText,
   [NoticeReason.COMPACTION]: compactionText,
+  [NoticeReason.PRESERVED_INSTRUCTIONS]: (notice, t, expanded) =>
+    expanded
+      ? notice.preservedInstructions.join("\n\n")
+      : t("chatTranscript.notice.preservedInstructions", { count: notice.preservedInstructions.length }),
   [NoticeReason.TOOL_OUTPUT_REPAIR]: toolOutputRepairText,
   [NoticeReason.PROVIDER_MODEL_MISMATCH]: providerModelMismatchText,
   [NoticeReason.REASONING_OMISSION]: (_, t) => t("chatTranscript.notice.reasoningOmission"),
@@ -204,6 +215,12 @@ const noticeReasonRenderers: Record<
   [NoticeReason.RUNTIME_DIAGNOSTIC]: undefined,
   [NoticeReason.UNSPECIFIED]: undefined,
 };
+
+function reasonNoticeText(notice: TranscriptNotice, t: Translate, expanded: boolean): string | undefined {
+  return decisionNoticeReason(notice.reason)
+    ? t(decisionNoticeKeys[notice.reason], { connection: notice.decisionConnectionId })
+    : noticeTextRenderers[notice.reason]?.(notice, t, expanded);
+}
 
 function connectionFallbackText(notice: TranscriptNotice, t: Translate): string | undefined {
   const fallback = notice.connectionFallback;

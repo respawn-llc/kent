@@ -33,13 +33,13 @@ type openCodeResponsesPolicy struct {
 	sessionID runtimeids.SessionID
 }
 
-func (p openCodeResponsesPolicy) requestHeaders(string, ResponsesRequest, responsesDispatchPreparation) http.Header {
+func (p openCodeResponsesPolicy) requestHeaders(string, Request, responsesDispatchPreparation) http.Header {
 	headers := make(http.Header)
 	headers.Set("X-OpenCode-Session", p.sessionID.String())
 	return headers
 }
 
-func (openCodeResponsesPolicy) configurePayload(_ responsesRequestPayloadBuilder, request ResponsesRequest, _ OpenAIAuthMode, out *responses.ResponseNewParams) error {
+func (openCodeResponsesPolicy) configurePayload(_ responsesRequestPayloadBuilder, request Request, _ OpenAIAuthMode, out *responses.ResponseNewParams) error {
 	applySamplingControls(request, out)
 	return applyResponseTextConfig(request, "", out)
 }

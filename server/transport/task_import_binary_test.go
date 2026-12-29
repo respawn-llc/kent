@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"core/internal/testharness/httpclient"
 	"core/shared/apicontract"
 	remoteclient "core/shared/client"
 	taskimportpb "core/shared/protoapi/gen/kent/api/task_import"
@@ -48,7 +49,7 @@ func TestImportBinaryStructuredProgress(t *testing.T) {
 	}
 	server := httptest.NewServer(rpcwire.NewWebSocketTransport().Handler(gateway.handleConn))
 	defer server.Close()
-	client, err := remoteclient.DialRemoteURLForProject(t.Context(), "ws"+server.URL[len("http"):], appCore.ProjectID())
+	client, err := remoteclient.DialRemoteForProject(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)), appCore.ProjectID())
 	if err != nil {
 		t.Fatal(err)
 	}
