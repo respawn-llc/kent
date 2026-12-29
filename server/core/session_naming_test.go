@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"core/internal/testharness/chatfixture"
 	modelstub "core/internal/testharness/pty/blackbox"
 	"core/internal/testharness/testsetup"
 	"core/server/authmanager"
@@ -120,7 +119,9 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 		t.Fatal(err)
 	}
 	defer sessionAttention.Close()
-	chatfixture.OpenRuntime(t, app.ChatMutationClient(), app.SessionTranscriptClient(), id)
+	// Open without a shell Step. Its asynchronous status changes could
+	// otherwise arrive on the Turn's catalog subscription.
+	openCatalogRuntime(t, app, resolved.Config, binding.ProjectID, store.Identity().ID, nil, nil, true, false)
 	if err := meta.UpdateSessionExecutionTarget(t.Context(), metadata.SessionExecutionTargetUpdate{
 		SessionID: id, Workspace: &metadata.SessionExecutionTargetUpdateWorkspace{ID: binding.WorkspaceID},
 		Worktree: &metadata.SessionExecutionTargetUpdateWorktree{ID: worktreeID},
@@ -163,6 +164,14 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 	// Keep the main response and naming response behind separate gates.
 	// Consume both status invalidations before naming can commit, so neither
 	// can stand in for the publication of the saved name.
+	select {
+	case first := <-requests:
+		if first != "gpt-6-sol" {
+			t.Fatalf("main model = %s", first)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
 	requireCatalogChange("Turn start")
 	requireCatalogSessionStatus(t, app, binding.ProjectID, id, projectpb.SessionCategory_SESSION_CATEGORY_MAIN, projectpb.SessionStatus_SESSION_STATUS_WORKING)
 	close(releaseMain)
@@ -170,9 +179,6 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 	requireCatalogSessionStatus(t, app, binding.ProjectID, id, projectpb.SessionCategory_SESSION_CATEGORY_MAIN, projectpb.SessionStatus_SESSION_STATUS_IDLE)
 	if optOut {
 		close(releaseNano)
-		if first := <-requests; first != "gpt-6-sol" {
-			t.Fatalf("main model = %s", first)
-		}
 		select {
 		case model := <-requests:
 			t.Fatalf("opted-out naming requested model %s", model)
