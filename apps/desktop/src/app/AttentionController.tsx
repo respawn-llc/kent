@@ -72,11 +72,13 @@ function OwnedAttentionController() {
 
 function MainNativeAttention() {
   const services = useAppServices();
+  const status = useStatusController();
+  const { t } = useTranslation();
   const roots = useOwnedSidebarRoots();
   const openSessionChat = useOpenAttentionSession(useAppNavigation().openSessionChat);
   const activation = useMemo(
-    () => createNativeAttentionActivation({ services, roots, openSessionChat }),
-    [services, roots, openSessionChat],
+    () => createNativeAttentionActivation({ services, roots, openSessionChat, status, t }),
+    [services, roots, openSessionChat, status, t],
   );
   const permission = useMemo(() => createAttentionPermission(services), [services]);
   useAtomSuspense(activation.activate);

@@ -286,6 +286,56 @@ describe("native notification activation host boundary", () => {
     await pending;
   });
 
+  it("withdraws only the old activation listener after an overlapping registration", async () => {
+    const first = registrationSignal<string>();
+    const second = registrationSignal<string>();
+    const release = registrationSignal<undefined>();
+    const active = new Set<string>();
+    const registration = z.object({ channel: z.object({ notification: z.uuid() }), ready: z.boolean() });
+    mockIPC(
+      async (command, payload) => {
+        if (command !== "main_window_ready") throw new Error(`Unexpected command: ${command}`);
+        const { channel, ready } = registration.parse(payload);
+        const key = channel.notification;
+        if (!ready) {
+          active.delete(key);
+        } else if (active.size === 0) {
+          active.add(key);
+          first.signal(key);
+          await release.registered;
+        } else {
+          active.add(key);
+          second.signal(key);
+        }
+        return null;
+      },
+      { shouldMockEvents: true },
+    );
+    mockWindows("native-dialog-new-chat-123");
+    const bridge = createTauriNativeNotifications({ platform: "macos" });
+    const observe = () =>
+      Stream.toAsyncIterable(bridge.activations(async () => undefined))[Symbol.asyncIterator]();
+    const previous = observe();
+    const before = previous.next();
+    const oldKey = await first.registered;
+    const closing = previous.return?.();
+    const current = observe();
+    const after = current.next();
+    try {
+      const currentKey = await second.registered;
+      release.signal(undefined);
+      await closing;
+      await before;
+      expect(oldKey).not.toBe(currentKey);
+      expect([...active]).toEqual([currentKey]);
+    } finally {
+      release.signal(undefined);
+      await current.return?.();
+      await after;
+    }
+    expect(active.size).toBe(0);
+  });
+
   it("preserves host activation targets and withdraws readiness on teardown", async () => {
     const ready = registrationSignal<undefined>();
     const readiness: unknown[] = [];
@@ -321,12 +371,13 @@ describe("native notification activation host boundary", () => {
       activations.length,
     );
     await ready.registered;
-    expect(readiness).toEqual([{ channel: "notification", ready: true }]);
+    const { channel } = z.object({ channel: z.object({ notification: z.uuid() }) }).parse(readiness[0]);
+    expect(readiness).toEqual([{ channel, ready: true }]);
     for (const activation of activations) await emit(attentionActivationEvent, activation);
     expect(await collector.consumed).toEqual(activations);
     expect(readiness).toEqual([
-      { channel: "notification", ready: true },
-      { channel: "notification", ready: false },
+      { channel, ready: true },
+      { channel, ready: false },
     ]);
   });
 });

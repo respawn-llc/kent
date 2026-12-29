@@ -6,7 +6,11 @@ use crate::{attention_stream, os_notifications, AttentionNotificationActivation}
 #[cfg(not(test))]
 use os_notifications::send as send_system;
 use serde::Serialize;
-use std::{collections::HashMap, sync::Mutex as RegistryLock, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Mutex as RegistryLock,
+    time::Duration,
+};
 use tauri::{AppHandle, Emitter, Manager};
 #[cfg(test)]
 use tests::send_system;
@@ -133,10 +137,53 @@ impl Receiver {
 type ReceiverKey = String;
 
 #[derive(Default)]
-struct Receivers(RegistryLock<HashMap<String, Receiver>>);
+struct ReceiverRegistry {
+    active: HashMap<String, Receiver>,
+    // A window can outlive its webview's listener. Once the route has been
+    // reported, a reload gap must never revive the window's creation address.
+    reported: HashSet<String>,
+}
+
+enum ReceiverRelease<'a> {
+    Unregister(&'a str),
+    Reload,
+    Destroyed,
+}
+
+impl ReceiverRegistry {
+    fn insert(&mut self, label: String, receiver: Receiver) -> Option<Receiver> {
+        if receiver.display.is_some() {
+            self.reported.insert(label.clone());
+        }
+        self.active.insert(label, receiver)
+    }
+
+    fn set_display(&mut self, label: &str, key: &str, display: ChatDisplay) -> bool {
+        let Some(receiver) = self.active.get_mut(label).filter(|r| r.key == key) else {
+            return false;
+        };
+        receiver.display = Some(display);
+        self.reported.insert(label.to_owned());
+        true
+    }
+
+    fn remove(&mut self, label: &str, reason: ReceiverRelease<'_>) -> Option<Receiver> {
+        match reason {
+            ReceiverRelease::Destroyed => {
+                self.reported.remove(label);
+            }
+            ReceiverRelease::Unregister(key) if self.active.get(label)?.key != key => return None,
+            ReceiverRelease::Unregister(_) | ReceiverRelease::Reload => {}
+        }
+        self.active.remove(label)
+    }
+}
+
+#[derive(Default)]
+struct Receivers(RegistryLock<ReceiverRegistry>);
 
 impl Receivers {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Receiver>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, ReceiverRegistry> {
         self.0.lock().expect("Attention receiver registry")
     }
 
@@ -149,6 +196,7 @@ impl Receivers {
     ) -> Result<bool, String> {
         if !self
             .lock()
+            .active
             .get(label)
             .is_some_and(|receiver| receiver.key == key)
         {
@@ -166,7 +214,7 @@ impl Receivers {
                 visible(&window).then(|| {
                     let focused = focused(&window);
                     let receivers = self.lock();
-                    let receiver = receivers.get(&label);
+                    let receiver = receivers.active.get(&label);
                     Window {
                         receiver: receiver.map(|value| value.key.clone()),
                         picker: receiver.and_then(Receiver::picker).cloned(),
@@ -181,6 +229,7 @@ impl Receivers {
     fn invalidate<R: tauri::Runtime>(&self, app: &AppHandle<R>) {
         let targets: Vec<_> = self
             .lock()
+            .active
             .iter()
             .map(|(label, receiver)| (label.clone(), receiver.key.clone()))
             .collect();
@@ -230,7 +279,7 @@ impl Owner {
         let dedicated = crate::main_window::native_chat_window_label(session_id);
         let mut windows = app.webview_windows();
         let receivers = self.receivers.lock();
-        let display = |label: &str| receivers.get(label).and_then(|r| r.display.as_ref());
+        let display = |label: &str| receivers.active.get(label).and_then(|r| r.display.as_ref());
         let label = windows
             .keys()
             .filter(|label| label.as_str() != "main")
@@ -241,7 +290,7 @@ impl Owner {
             })
             .min_by_key(|label| (*label != &dedicated, *label))
             // A dedicated Chat can receive a click before its first route report.
-            .or_else(|| display(&dedicated).is_none().then_some(&dedicated))?
+            .or_else(|| (!receivers.reported.contains(&dedicated)).then_some(&dedicated))?
             .clone();
         drop(receivers);
         windows.remove(&label)
@@ -336,6 +385,7 @@ impl Owner {
             Some(Shown::Toast {
                 label, receiver, ..
             }) => receivers
+                .active
                 .get(label)
                 .is_some_and(|current| current.key == *receiver),
             Some(Shown::Native) => os_notifications::is_active(app, id),
@@ -389,22 +439,15 @@ impl Owner {
     }
 
     pub(super) fn window_closed(app: &AppHandle, label: &str) {
-        Self::remove_receiver(app, label, None);
+        Self::remove_receiver(app, label, ReceiverRelease::Destroyed);
     }
 
-    fn remove_receiver(app: &AppHandle, label: &str, expected: Option<&str>) {
-        let owner = app.state::<Self>();
-        let removed = {
-            let mut receivers = owner.receivers.lock();
-            if expected.is_some_and(|key| {
-                !receivers
-                    .get(label)
-                    .is_some_and(|receiver| receiver.key == key)
-            }) {
-                return;
-            }
-            receivers.remove(label)
-        };
+    pub(super) fn window_loading(app: &AppHandle, label: &str) {
+        Self::remove_receiver(app, label, ReceiverRelease::Reload);
+    }
+
+    fn remove_receiver(app: &AppHandle, label: &str, reason: ReceiverRelease<'_>) {
+        let removed = app.state::<Self>().receivers.lock().remove(label, reason);
         if let Some(receiver) = removed {
             Self::retire_presentations(app, receiver.key);
         }
@@ -597,6 +640,7 @@ impl Delivery {
     ) {
         let picker = receivers
             .lock()
+            .active
             .get(label)
             .and_then(Receiver::picker)
             .cloned();
@@ -656,24 +700,25 @@ pub(super) fn register_attention_receiver(
 
 #[tauri::command]
 pub(super) fn unregister_attention_receiver(window: tauri::WebviewWindow, key: ReceiverKey) {
-    Owner::remove_receiver(window.app_handle(), window.label(), Some(&key));
+    Owner::remove_receiver(
+        window.app_handle(),
+        window.label(),
+        ReceiverRelease::Unregister(&key),
+    );
 }
 
 #[tauri::command]
 pub(super) fn attention_chat_display(
     window: tauri::WebviewWindow,
     key: ReceiverKey,
-    display: Option<ChatDisplay>,
+    display: ChatDisplay,
 ) {
     let owner = window.state::<Owner>();
-    if let Some(receiver) = owner
+    if !owner
         .receivers
         .lock()
-        .get_mut(window.label())
-        .filter(|receiver| receiver.key == key)
+        .set_display(window.label(), &key, display)
     {
-        receiver.display = display;
-    } else {
         return;
     }
     Owner::window_focused(window.app_handle().clone(), window.label().to_owned());
@@ -691,6 +736,7 @@ pub(super) async fn attention_toast_closed(
     if !owner
         .receivers
         .lock()
+        .active
         .get(window.label())
         .is_some_and(|receiver| receiver.key == key)
     {
@@ -870,7 +916,7 @@ mod tests {
         assert_eq!(destination(SESSION), None);
         show(new_chat, Some(SESSION), false);
         assert_eq!(destination(SESSION).as_deref(), Some(new_chat));
-        assert!(owner.receivers.lock()[new_chat].picker().is_none());
+        assert!(owner.receivers.lock().active[new_chat].picker().is_none());
 
         show(new_chat, Some("next"), true);
         assert_eq!(destination(SESSION), None);
@@ -883,6 +929,45 @@ mod tests {
         show(&dedicated, Some("other"), false);
         assert_eq!(destination("old"), None);
         assert_eq!(destination("other").as_deref(), Some(dedicated.as_str()));
+
+        // Reload removes the listener while the window retains its creation label.
+        owner
+            .receivers
+            .lock()
+            .remove(&dedicated, ReceiverRelease::Reload);
+        assert_eq!(destination("old"), None);
+        owner.receivers.lock().insert(
+            dedicated.clone(),
+            Receiver {
+                key: "next".into(),
+                display: None,
+            },
+        );
+        assert_eq!(destination("old"), None);
+        let display = || ChatDisplay {
+            chat: None,
+            picker_visible: false,
+        };
+        assert!(!owner
+            .receivers
+            .lock()
+            .set_display(&dedicated, "stale", display()));
+        assert!(owner
+            .receivers
+            .lock()
+            .set_display(&dedicated, "next", display()));
+        owner
+            .receivers
+            .lock()
+            .remove(&dedicated, ReceiverRelease::Unregister("next"));
+        assert_eq!(destination("old"), None);
+
+        // A newly created window with a reused label starts with a fresh route.
+        owner
+            .receivers
+            .lock()
+            .remove(&dedicated, ReceiverRelease::Destroyed);
+        assert_eq!(destination("old").as_deref(), Some(dedicated.as_str()));
         show("closed", Some(SESSION), false);
         assert_eq!(destination(SESSION), None);
     }

@@ -1,6 +1,7 @@
 import { afterEach, expect, it, onTestFinished, vi } from "bun:test";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast, type ToastT } from "sonner";
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -404,6 +405,36 @@ it("opens the addressed question from the main window and applies it after chat 
   expect(view.answer).not.toHaveBeenCalled();
 });
 
+it.each(["main", "separate"] as const)(
+  "reports an activation registration failure once in the %s window",
+  async (windowKind) => {
+    const notifications = hostNotifications();
+    const register = vi.fn(async () => {
+      throw new Error("Host registration failed");
+    });
+    vi.spyOn(notifications.bridge, "activations").mockImplementation((overflow) =>
+      nativeObservation<NativeNotificationActivation>(register, overflow),
+    );
+    const view = renderChat(notifications.bridge, windowKind === "main" ? { mainPath: sessionPath } : {});
+    onTestFinished(view.unmount);
+    const failure = () =>
+      toast
+        .getToasts()
+        .filter((notice): notice is ToastT => !("dismiss" in notice))
+        .find((notice) => notice.title === appI18n.t("app.attention.activationFailed"));
+    onTestFinished(() => {
+      const notice = failure();
+      if (notice !== undefined) toast.dismiss(notice.id);
+    });
+    await waitFor(() => {
+      expect(failure()?.type).toBe("error");
+      expect(view.handlers).toHaveLength(1);
+    });
+    expect(failure()?.duration).not.toBe(Infinity);
+    expect(register).toHaveBeenCalledTimes(1);
+  },
+);
+
 it("selects the addressed question in an already open main-window Session", async () => {
   const notifications = hostNotifications();
   const view = renderChat(notifications.bridge, {
@@ -466,17 +497,18 @@ it(
       },
     });
     onTestFinished(view.unmount);
-    const create = async (id: string, previous: string) => {
+    const create = async (id: string) => {
+      const currentEditor = screen.getByRole("textbox");
       fireEvent.keyDown(window, { key: "n", metaKey: true });
       await waitFor(() => {
-        expect(screen.queryByText(previous)).not.toBeInTheDocument();
+        expect(currentEditor.isConnected).toBe(false);
       });
       await submitDeliveringSession(view, "Start a Session", id);
     };
     expect(await screen.findByText("Message 11")).toBeInTheDocument();
-    await create(first, "Message 11");
+    await create(first);
     expect(await screen.findByText("Message 22")).toBeInTheDocument();
-    await create(second, "Message 22");
+    await create(second);
     expect(await screen.findByText("Message 33")).toBeInTheDocument();
     const expectDisplay = (sessionID: string) => {
       expect(notifications.bridge.reportChatDisplay).toHaveBeenLastCalledWith({

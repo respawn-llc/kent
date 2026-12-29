@@ -95,8 +95,14 @@ function openAttentionTarget(
   );
 }
 
+type ActivationContext = Readonly<{
+  services: AppServices;
+  status: StatusController;
+  t: TFunction;
+}>;
+
 export function observeAttentionActivation(
-  { nativeBridge, logger }: AppServices,
+  { services: { nativeBridge, logger }, status, t }: ActivationContext,
   activate: (value: NativeNotificationActivation) => void,
 ) {
   return nativeBridge.notifications
@@ -108,24 +114,29 @@ export function observeAttentionActivation(
         }),
       ),
       Effect.catch((error) =>
-        Effect.promise(async () =>
-          logger.append("warn", "Listening for native attention notification activation failed.", {
+        Effect.promise(async () => {
+          status.push({
+            id: "notification-activation-failed",
+            tone: "danger",
+            title: t("app.attention.activationFailed"),
+          });
+          await logger.append("warn", "Listening for native attention notification activation failed.", {
             error: errorMessage(error),
-          }),
-        ),
+          });
+        }),
       ),
       Effect.as(null),
     );
 }
 
-export function createNativeAttentionActivation(navigation: AttentionNavigation) {
+export function createNativeAttentionActivation(navigation: AttentionNavigation & ActivationContext) {
   const activate = Atom.fn<NativeNotificationTarget>()(
     (target) => openAttentionTarget(navigation, target).pipe(Effect.as(null)),
     { concurrent: true, initialValue: null },
   );
   const observation = Atom.make(
     (get) =>
-      observeAttentionActivation(navigation.services, (value) => {
+      observeAttentionActivation(navigation, (value) => {
         get.set(activate, value.target);
       }),
     { initialValue: null },
@@ -372,7 +383,7 @@ export function createAttentionViewModel({
       { initialValue: null },
     );
     const activation = Atom.make(
-      observeAttentionActivation(services, (value) => {
+      observeAttentionActivation({ services, status, t }, (value) => {
         get.set(activate, { target: value.target, notification: null });
       }),
       { initialValue: null },

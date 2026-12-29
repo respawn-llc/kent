@@ -215,11 +215,12 @@ export function createTauriNativeNotifications({
     activations: (reportOverflow) =>
       nativeObservation(async (handler) => {
         const current = getCurrentWebviewWindow();
+        const channel = { notification: crypto.randomUUID() };
         const unlisten = await current.listen<unknown>(tauriActivationEvent, (event) => {
           handler(nativeNotificationActivationSchema.parse(event.payload));
         });
         const setReady = async (ready: boolean): Promise<void> => {
-          await invoke("main_window_ready", { channel: "notification", ready });
+          await invoke("main_window_ready", { channel, ready });
         };
         try {
           await setReady(true);

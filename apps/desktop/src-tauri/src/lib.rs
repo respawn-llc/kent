@@ -295,7 +295,7 @@ pub fn run() {
         })
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                attention::Owner::window_closed(webview.app_handle(), webview.label());
+                attention::Owner::window_loading(webview.app_handle(), webview.label());
                 speech::close_window(&webview.window());
                 webview
                     .state::<main_window::State>()

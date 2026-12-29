@@ -1,4 +1,7 @@
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Mutex,
+};
 use tauri::{Emitter, EventTarget, Manager};
 
 use crate::AttentionNotificationActivation;
@@ -74,7 +77,7 @@ impl State {
             .lock()
             .expect("Notification delivery state poisoned");
         if let Some(notification) = notifications.get_mut(label) {
-            notification.ready = false;
+            notification.listeners.clear();
         }
     }
 
@@ -92,17 +95,38 @@ impl State {
             .send(app, label, NOTIFICATION, activation)
     }
 
-    fn notification_ready<R: tauri::Runtime>(
+    fn set_ready<R: tauri::Runtime>(
         &self,
         app: &tauri::AppHandle<R>,
         label: &str,
+        channel: Channel,
+        ready: bool,
     ) -> Result<(), String> {
-        self.notifications
-            .lock()
-            .map_err(|error| error.to_string())?
-            .entry(label.to_owned())
-            .or_default()
-            .set_ready(app, label, NOTIFICATION, true)
+        match channel {
+            Channel::Navigation if label == "main" => self
+                .navigation
+                .lock()
+                .map_err(|error| error.to_string())?
+                .set_ready(app, label, channel, ready),
+            Channel::Navigation => {
+                Err("Only the main window can register navigation delivery".into())
+            }
+            Channel::Notification(_) => {
+                let mut windows = self
+                    .notifications
+                    .lock()
+                    .map_err(|error| error.to_string())?;
+                let delivery = if ready {
+                    windows.entry(label.to_owned()).or_default()
+                } else if let Some(delivery) = windows.get_mut(label) {
+                    delivery
+                } else {
+                    // A late release must not recreate a destroyed window.
+                    return Ok(());
+                };
+                delivery.set_ready(app, label, channel, ready)
+            }
+        }
     }
 
     pub fn initial_startup(&self) -> bool {
@@ -155,14 +179,15 @@ pub fn complete_main_startup(window: tauri::WebviewWindow, state: tauri::State<'
 }
 
 struct Delivery<T> {
-    ready: bool,
+    // During a route transition two activation scopes can overlap in one window.
+    listeners: HashSet<Channel>,
     pending: Option<T>,
 }
 
 impl<T> Default for Delivery<T> {
     fn default() -> Self {
         Self {
-            ready: false,
+            listeners: HashSet::new(),
             pending: None,
         }
     }
@@ -176,7 +201,7 @@ impl<T: Clone + serde::Serialize> Delivery<T> {
         event: &str,
         value: T,
     ) -> Result<(), String> {
-        if self.ready {
+        if !self.listeners.is_empty() {
             app.emit_to(EventTarget::webview_window(label), event, value)
                 .map_err(|error| error.to_string())
         } else {
@@ -190,19 +215,23 @@ impl<T: Clone + serde::Serialize> Delivery<T> {
         &mut self,
         app: &tauri::AppHandle<R>,
         label: &str,
-        event: &str,
+        channel: Channel,
         ready: bool,
     ) -> Result<(), String> {
         if !ready {
-            self.ready = false;
+            self.listeners.remove(&channel);
             return Ok(());
         }
         if let Some(value) = &self.pending {
+            let event = match channel {
+                Channel::Navigation => NAVIGATION,
+                Channel::Notification(_) => NOTIFICATION,
+            };
             app.emit_to(EventTarget::webview_window(label), event, value)
                 .map_err(|error| error.to_string())?;
         }
         self.pending = None;
-        self.ready = true;
+        self.listeners.insert(channel);
         Ok(())
     }
 }
@@ -404,11 +433,11 @@ fn open<R: tauri::Runtime>(
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum Channel {
     Navigation,
-    Notification,
+    Notification(String),
 }
 
 #[tauri::command]
@@ -418,21 +447,8 @@ pub async fn main_window_ready(
     channel: Channel,
     ready: bool,
 ) -> Result<(), String> {
-    let label = window.label();
-    let state = app.state::<State>();
-    match channel {
-        Channel::Navigation if label == "main" => state
-            .navigation
-            .lock()
-            .map_err(|error| error.to_string())?
-            .set_ready(&app, label, NAVIGATION, ready),
-        Channel::Navigation => Err("Only the main window can register navigation delivery".into()),
-        Channel::Notification if ready => state.notification_ready(&app, label),
-        Channel::Notification => {
-            state.loading(label);
-            Ok(())
-        }
-    }
+    app.state::<State>()
+        .set_ready(&app, window.label(), channel, ready)
 }
 
 #[cfg(target_os = "macos")]
@@ -526,13 +542,37 @@ mod tests {
             }
         };
         let next = || received.recv_timeout(Duration::from_secs(2)).unwrap();
-        state.notification_ready(app.handle(), "main").unwrap();
+        let set_ready = |label: &str, key: &str, ready| {
+            let channel: Channel =
+                serde_json::from_value(serde_json::json!({"notification": key})).unwrap();
+            state
+                .set_ready(app.handle(), label, channel, ready)
+                .unwrap();
+        };
+        set_ready("main", "main-listener", true);
         activate_system(app.handle(), activation("session"));
         assert!(received.try_recv().is_err());
-        state.notification_ready(app.handle(), &popup).unwrap();
+        set_ready(&popup, "first", true);
         let (label, event) = next();
         assert_eq!(label, popup);
         assert_eq!(event["target"]["action"]["kind"], "latest");
+
+        // A new receiver becomes ready before the previous stream finishes closing.
+        set_ready(&popup, "next", true);
+        set_ready(&popup, "first", false);
+        activate_system(app.handle(), activation("session"));
+        assert_eq!(next().0, popup);
+
+        // A reload invalidates all listeners. A delayed cleanup from the old
+        // page must not withdraw readiness from the newly registered page.
+        state.loading(&popup);
+        activate_system(app.handle(), activation("session"));
+        assert!(received.try_recv().is_err());
+        set_ready(&popup, "after-reload", true);
+        assert_eq!(next().0, popup);
+        set_ready(&popup, "next", false);
+        activate_system(app.handle(), activation("session"));
+        assert_eq!(next().0, popup);
 
         activate_system(app.handle(), activation("another-session"));
         let (label, event) = next();
