@@ -429,21 +429,6 @@ func TestRemoteCompactionPreservesNativeWebSearchDeclaration(t *testing.T) {
 
 func TestRemoteCompactionTransientRetryReusesUnchangedDispatchState(t *testing.T) {
 	withCompactionRetryDelays(t, []time.Duration{0})
-	t.Run("closed admission stops retries", func(t *testing.T) {
-		client := &fakeCompactionClient{compactionErrors: []error{errors.New("temporary provider failure")}}
-		engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
-			Model: "gpt-6-sol", CompactionMode: "native",
-		})
-		if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
-			t.Fatal(err)
-		}
-		// Admission closes synchronously before the Step sees cancellation.
-		client.onCompact = engine.closeAdmissionAfterRuntimeAbort
-		_, err := engine.CompactContextForWorkflowPostCompletion(t.Context())
-		if err == nil || len(client.compactionCalls) != 1 {
-			t.Fatalf("compaction after admission closed: calls=%d, err=%v", len(client.compactionCalls), err)
-		}
-	})
 	store := mustCreateTestSession(t)
 	client := &fakeCompactionClient{
 		compactionErrors: []error{

@@ -254,9 +254,6 @@ func (e *Engine) maybeReserveEagerCompaction(activeKind ActiveKind, assistant ll
 			_, _, compactErr := e.compactNow(stepCtx, stepID, compactionModeAuto, compactionInstructionsInput{}, llm.RetrySingleAttempt)
 			return compactErr
 		})
-		if fatal, ok := resultGroupFatalFromError(err); ok {
-			return fatal
-		}
 		e.surfaceRunError(err)
 		return nil
 	}) {
