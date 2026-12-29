@@ -205,7 +205,6 @@ func (m *uiModel) reduceWorktreeMessage(msg tea.Msg) uiFeatureUpdateResult {
 			m.layout().syncViewport()
 			return handledUIFeatureUpdate(m, m.startNextWorktreeSwitch())
 		}
-		pendingWorkRefreshCmd := m.requestPendingWorkRefreshIfSuccessful(request.sessionID, msg.err == nil && msg.ack != nil)
 		ownsPicker := request.picker != nil && request.picker == m.worktrees.list && m.worktrees.phase == uiWorktreeOverlayPhaseList
 		if msg.err != nil {
 			followUp := m.startNextWorktreeSwitch()
@@ -218,7 +217,10 @@ func (m *uiModel) reduceWorktreeMessage(msg tea.Msg) uiFeatureUpdateResult {
 			m.layout().syncViewport()
 			return handledUIFeatureUpdate(m, tea.Batch(followUp, m.reconcileSpinnerTicking(false)))
 		}
-		var overlayCmd tea.Cmd
+		var pendingWorkRefreshCmd, overlayCmd tea.Cmd
+		if msg.ack != nil {
+			pendingWorkRefreshCmd = m.requestPendingWorkRefresh(request.sessionID)
+		}
 		if ownsPicker {
 			overlayCmd = m.restoreTranscriptSurface()
 			m.closeWorktreeOverlay()

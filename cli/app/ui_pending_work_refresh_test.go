@@ -12,7 +12,9 @@ import (
 
 func TestPendingWorkRefreshHydrationScopeAndCoalescing(t *testing.T) {
 	sessionA, sessionB := ongoingTestSessionID(), runtimeids.NewSessionID()
-	m := newProjectedStaticUIModel()
+	m := newProjectedClosedUIModel(&runtimeControlFakeClient{})
+	stale := m.advancePendingWorkRefreshScope(sessionA)().(pendingWorkRefreshDoneMsg)
+	stale.pendingWork = pendingWorkRefreshTestWork("stale")
 	m.pendingWorkRefresh.collection = pendingWorkRefreshTestWork("prior")
 	controller := newOngoingTranscriptController(
 		&ongoingSurfaceSpy{}, m.ongoingFrameInput,
@@ -22,9 +24,9 @@ func TestPendingWorkRefreshHydrationScopeAndCoalescing(t *testing.T) {
 		t.Fatalf("accepted hydration = cmd %v, error %v", cmd, err)
 	}
 	assertPendingWorkTexts(t, m)
-	m.applyPendingWorkRefreshDone(pendingWorkRefreshDoneMsg{pendingWork: pendingWorkRefreshTestWork("stale")})
+	m.applyPendingWorkRefreshDone(stale)
 	assertPendingWorkTexts(t, m)
-	m.applyPendingWorkRefreshDone(pendingWorkRefreshDoneMsg{generation: 1, pendingWork: pendingWorkRefreshTestWork("current")})
+	m.applyPendingWorkRefreshDone(pendingWorkRefreshDoneMsg{request: m.pendingWorkRefresh.inFlight, pendingWork: pendingWorkRefreshTestWork("current")})
 	assertPendingWorkTexts(t, m, "current")
 
 	if m.requestPendingWorkRefresh(sessionB) != nil || m.requestPendingWorkRefresh(sessionA) == nil {
@@ -34,18 +36,18 @@ func TestPendingWorkRefreshHydrationScopeAndCoalescing(t *testing.T) {
 		t.Fatal("overlapping refresh started another request")
 	}
 	followUp := m.applyPendingWorkRefreshDone(pendingWorkRefreshDoneMsg{
-		generation: 1, pendingWork: pendingWorkRefreshTestWork("latest"),
+		request: m.pendingWorkRefresh.inFlight, pendingWork: pendingWorkRefreshTestWork("latest"),
 	})
 	if followUp == nil {
 		t.Fatal("overlapping refresh did not schedule one follow-up")
 	}
-	m.applyPendingWorkRefreshDone(pendingWorkRefreshDoneMsg{generation: 1, err: errors.New("follow-up failed")})
+	m.applyPendingWorkRefreshDone(pendingWorkRefreshDoneMsg{request: m.pendingWorkRefresh.inFlight, err: errors.New("follow-up failed")})
 	assertPendingWorkTexts(t, m, "latest")
 
 	m.advancePendingWorkRefreshScope(sessionB)
 	m.advancePendingWorkRefreshScope(sessionB)
 	assertPendingWorkTexts(t, m)
-	m.applyPendingWorkRefreshDone(pendingWorkRefreshDoneMsg{generation: 3, err: errors.New("initial fetch failed")})
+	m.applyPendingWorkRefreshDone(pendingWorkRefreshDoneMsg{request: m.pendingWorkRefresh.inFlight, err: errors.New("initial fetch failed")})
 	assertPendingWorkTexts(t, m)
 }
 
@@ -87,10 +89,10 @@ func TestPendingWorkRefreshTriggersUseCapturedSession(t *testing.T) {
 	for _, trigger := range triggers {
 		for _, captured := range []runtimeids.SessionID{sessionID, runtimeids.NewSessionID()} {
 			m := newProjectedStaticUIModel()
-			m.pendingWorkRefresh = pendingWorkRefreshOwner{sessionID: sessionID, generation: 1}
+			m.resetPendingWorkRefreshScope(sessionID)
 			trigger.apply(m, captured)
 			want := !trigger.capturesSession || captured == sessionID
-			if got := m.pendingWorkRefresh.inFlight; got != want {
+			if got := m.pendingWorkRefresh.inFlight != nil; got != want {
 				t.Fatalf("%s refresh in flight = %t, want %t", trigger.name, got, want)
 			}
 		}
