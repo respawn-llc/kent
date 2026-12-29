@@ -490,11 +490,19 @@ it("reports a failed background read alongside the retained Sessions and retries
     });
   });
   expect(await screen.findByRole("alert")).toHaveTextContent("catalog refresh failed");
-  expect(screen.getByRole("button", { name: "Review chat" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Review chat" })).toHaveAccessibleDescription(
+    appI18n.t("home.prototype.sessionStatus.working"),
+  );
 
-  fixture.sessions = [{ ...row, name: "Reviewed chat", status: "idle" }];
+  // Only the status changes, so a stale row cannot pass via a title change.
+  fixture.sessions = [{ ...row, status: "idle" }];
   fireEvent.click(screen.getByRole("button", { name: appI18n.t("app.retry") }));
-  expect(await screen.findByRole("button", { name: "Reviewed chat" })).toBeVisible();
+  expect(
+    await screen.findByRole("button", {
+      name: "Review chat",
+      description: appI18n.t("home.prototype.sessionStatus.idle"),
+    }),
+  ).toBeVisible();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(events.startCount).toBe(starts);
 });
