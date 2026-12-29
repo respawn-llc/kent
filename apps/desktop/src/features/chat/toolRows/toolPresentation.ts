@@ -100,6 +100,7 @@ export type ToolPresentation =
 export type ToolTextSection = Readonly<{
   content: string;
   id: "input" | "output";
+  label?: string;
 }> &
   (Readonly<{ kind: "plain" }> | Readonly<{ kind: "source"; languageHint: string }>);
 
@@ -114,6 +115,10 @@ export type ToolPresentationStrings = Readonly<{
   foundInWebPage(url: string, pattern: string): string;
   webActivity: string;
   searchingWeb: string;
+  sentToShell(id: bigint, input: string): string;
+  polledShell(id: bigint, ms: bigint): string;
+  input: string;
+  output: string;
   viewedImage(path: string): string;
   formatPath(path: string): string;
 }>;
@@ -230,7 +235,7 @@ function resolveNonPatchTool(
     case "view-image":
       return resolveViewImage(context, strings) ?? { ...resolveGeneric(context), copyPayload: undefined };
     case "shell-input":
-      return resolveShellInput(context);
+      return resolveShellInput(context, strings);
     case "shell-command":
       return resolveShellCommand(context, strings);
     case undefined:
@@ -367,11 +372,22 @@ function viewImageOutcome(
 
 function resolveShellInput(
   context: ResolutionContext,
+  strings: ToolPresentationStrings,
 ): Extract<ToolPresentation, Readonly<{ kind: "shell-input" }>> {
+  const { shellSessionId, shellInput, shellPollMs } = context.meta ?? {};
+  const compact =
+    shellSessionId !== undefined && shellInput !== undefined
+      ? strings.sentToShell(shellSessionId, shellInput)
+      : shellSessionId !== undefined && shellPollMs !== undefined
+        ? strings.polledShell(shellSessionId, shellPollMs)
+        : (meaningful(context.meta?.compactText) ?? context.input ?? context.tool.toolName ?? null);
   return {
     kind: "shell-input",
-    body: textSections(context.input, context.output),
-    compact: meaningful(context.meta?.compactText) ?? context.input ?? context.tool.toolName ?? null,
+    body: textSections(shellInput, context.output, {
+      input: strings.input,
+      output: strings.output,
+    }),
+    compact,
     copyPayload: buildToolCopyPayload("output-only", undefined, context.committed?.text),
     icon: "terminal",
     iconTone: toolIconTone(context.item, context.meta),
@@ -538,11 +554,30 @@ function toolIconTone(
   return "success";
 }
 
-function textSections(...values: readonly (string | undefined)[]): readonly ToolTextSection[] {
-  const [input, output] = values;
+function textSections(
+  input?: string,
+  output?: string,
+  sectionLabels?: Readonly<Record<"input" | "output", string>>,
+): readonly ToolTextSection[] {
   const sections: ToolTextSection[] = [];
-  if (input !== undefined) sections.push({ content: input, id: "input", kind: "plain" });
-  if (output !== undefined) sections.push({ content: output, id: "output", kind: "plain" });
+  if (input !== undefined) {
+    const label = sectionLabels?.input;
+    sections.push({
+      content: input,
+      id: "input",
+      kind: "plain",
+      ...(label === undefined ? {} : { label }),
+    });
+  }
+  if (output !== undefined) {
+    const label = sectionLabels?.output;
+    sections.push({
+      content: output,
+      id: "output",
+      kind: "plain",
+      ...(label === undefined ? {} : { label }),
+    });
+  }
   return sections;
 }
 

@@ -1,0 +1,268 @@
+package runtime
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"testing"
+
+	"core/internal/testharness/toolfixture"
+	"core/server/llm"
+	session "core/server/sessionstore"
+	"core/server/tools"
+	"core/shared/textutil"
+	"core/shared/toolspec"
+	"core/shared/transcriptmodel"
+)
+
+func TestAcceptedShellInputUsesAndPersistsTheSelectedOriginalField(t *testing.T) {
+	for _, format := range []struct {
+		name   string
+		custom bool
+	}{
+		{name: "function call"},
+		{name: "custom call", custom: true},
+	} {
+		t.Run(format.name, func(t *testing.T) {
+			testAcceptedShellInputUsesAndPersistsTheSelectedOriginalField(t, format.custom)
+		})
+	}
+}
+
+func testAcceptedShellInputUsesAndPersistsTheSelectedOriginalField(t *testing.T, custom bool) {
+	const inputFromInput = "  value from input\nsecond line  "
+	const inputFromStdin = "value from stdin"
+	arguments, err := json.Marshal(struct {
+		SessionID int    `json:"session_id"`
+		Input     string `json:"input"`
+		Stdin     string `json:"stdin"`
+	}{SessionID: 12, Input: inputFromInput, Stdin: inputFromStdin})
+	if err != nil {
+		t.Fatalf("encode native Shell input arguments: %v", err)
+	}
+	providerItem := struct {
+		Type      string `json:"type"`
+		ID        string `json:"id"`
+		CallID    string `json:"call_id"`
+		Name      string `json:"name"`
+		Arguments string `json:"arguments,omitempty"`
+		Input     string `json:"input,omitempty"`
+	}{
+		Type: "function_call", ID: "call-stdin", CallID: "call-stdin",
+		Name: string(toolspec.ToolWriteStdin), Arguments: string(arguments),
+	}
+	if custom {
+		providerItem.Type = "custom_tool_call"
+		providerItem.Arguments = ""
+		providerItem.Input = string(arguments)
+	}
+	originalProviderItem, err := json.Marshal(providerItem)
+	if err != nil {
+		t.Fatalf("encode native Shell input provider item: %v", err)
+	}
+
+	assistant, err := llm.MessageFromNativeResponse(session.NativeResponseBody{
+		Format: session.NativeResponseOpenAI,
+		Items:  [][]byte{originalProviderItem},
+	})
+	if err != nil {
+		t.Fatalf("decode native Shell input call: %v", err)
+	}
+
+	handler := toolfixture.InputCaptureHandler{Inputs: make(chan json.RawMessage, 1)}
+	store := mustCreateFileTestSession(t)
+	client := &fakeClient{responses: []llm.Response{
+		{
+			Assistant: assistant,
+			ToolCalls: assistant.ToolCalls,
+			Usage:     llm.Usage{WindowTokens: 200000},
+		},
+		{
+			Assistant: llm.Message{
+				Role:    llm.RoleAssistant,
+				Content: textutil.Value("done"),
+				Phase:   textutil.Value(llm.MessagePhaseFinal),
+			},
+			Usage: llm.Usage{WindowTokens: 200000},
+		},
+	}}
+	started := make(chan *transcript.ToolCallMeta, 1)
+	completed := make(chan *transcript.ToolCallMeta, 1)
+	engine := mustNewTestEngine(
+		t,
+		store,
+		client,
+		newTestToolRegistry(t, tools.HandlerRegistration{
+			ID: toolspec.ToolWriteStdin, Handler: handler,
+		}),
+		Config{Model: "gpt-6-sol", OnEvent: func(event Event) {
+			switch event.Kind {
+			case EventToolCallStarted:
+				if event.ToolCall != nil {
+					started <- event.ToolCall.Presentation
+				}
+			case EventToolCallCompleted:
+				if event.ToolResult != nil {
+					completed <- event.ToolResult.Presentation
+				}
+			}
+		}},
+	)
+	if _, err := engine.SubmitUserMessage(context.Background(), "write the selected text"); err != nil {
+		t.Fatalf("submit Shell input: %v", err)
+	}
+
+	executableInput := <-handler.Inputs
+	var decodedInput struct {
+		Chars string `json:"chars"`
+	}
+	if err := json.Unmarshal(executableInput, &decodedInput); err != nil {
+		t.Fatalf("decode executable Shell input %s: %v", executableInput, err)
+	}
+	selectedValue := decodedInput.Chars
+	var selectedField string
+	switch selectedValue {
+	case inputFromInput:
+		selectedField = "input"
+	case inputFromStdin:
+		selectedField = "stdin"
+	default:
+		t.Fatalf("accepted Shell input = %q", selectedValue)
+	}
+
+	startMeta := <-started
+	if startMeta == nil || startMeta.ShellInput == nil || *startMeta.ShellInput != selectedValue {
+		t.Fatalf("live Shell input start = %+v, want %q", startMeta, selectedValue)
+	}
+	expectedPresentation := tools.BuildCallTranscriptMeta(
+		string(toolspec.ToolWriteStdin),
+		tools.ToolCallContext{},
+		executableInput,
+	)
+	if startMeta.Command != expectedPresentation.Command {
+		t.Fatalf("live Shell input summary = %q, want summary for the accepted input %q",
+			startMeta.Command, expectedPresentation.Command)
+	}
+	completionMeta := <-completed
+	if completionMeta == nil || completionMeta.ShellInput == nil || *completionMeta.ShellInput != selectedValue {
+		t.Fatalf("live Shell input completion = %+v, want %q", completionMeta, selectedValue)
+	}
+	if completionMeta.Command != expectedPresentation.Command {
+		t.Fatalf("completed Shell input summary = %q, want summary for the accepted input %q",
+			completionMeta.Command, expectedPresentation.Command)
+	}
+
+	events, err := collectTestEventRecords(store)
+	if err != nil {
+		t.Fatalf("read persisted Session events: %v", err)
+	}
+	var (
+		savedCall       *llm.Message
+		savedCompletion *transcript.ToolCallMeta
+	)
+	for _, event := range events {
+		switch mustSessionEventPayload(event.Record).(type) {
+		case session.MessageRecord:
+			message := persistedMessageForTest(t, event)
+			if message.NativeResponse != nil && len(message.ToolCalls) == 1 {
+				savedCall = &message
+			}
+		case session.ToolCompletionRecord:
+			completion := persistedToolCompletionForTest(t, event)
+			savedCompletion = completion.Presentation
+		}
+	}
+	if savedCall == nil || savedCall.NativeResponse == nil || len(savedCall.NativeResponse.Record().Items) != 1 ||
+		!bytes.Equal(savedCall.NativeResponse.Record().Items[0], originalProviderItem) {
+		t.Fatalf("saved Shell input call did not retain original provider arguments: %+v", savedCall)
+	}
+	savedCallMeta := transcript.DecodeAcceptedToolCallMeta(savedCall.ToolCalls[0].Presentation)
+	if savedCallMeta.Kind != transcript.ToolCallMetaDecodeCurrent ||
+		savedCallMeta.ShellArgumentFields == nil || savedCallMeta.ShellInputField == nil ||
+		*savedCallMeta.ShellInputField != selectedField {
+		t.Fatalf("saved Shell input call field reference = %+v, raw=%s, want %q",
+			savedCallMeta, savedCall.ToolCalls[0].Presentation, selectedField)
+	}
+	if savedCallMeta.Meta.ShellInput != nil {
+		t.Fatalf("saved Shell input call copied text into presentation: %+v", savedCallMeta.Meta)
+	}
+	if savedCompletion == nil || savedCompletion.ShellInput != nil {
+		t.Fatalf("saved Shell input completion retained call input metadata: %+v", savedCompletion)
+	}
+}
+
+func TestSavedShellPollUsesAcceptedTargetAndWait(t *testing.T) {
+	registry := newTestToolRegistry(t, tools.HandlerRegistration{
+		ID: toolspec.ToolWriteStdin, Handler: toolfixture.InputCaptureHandler{Inputs: make(chan json.RawMessage, 1)},
+	})
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, registry, Config{Model: "gpt-6-sol"})
+	original := llm.ToolCall{ID: "poll", Name: string(toolspec.ToolWriteStdin),
+		Input: json.RawMessage(`{"process_id":12,"shell_id":34,"yield_ms":1000,"wait_ms":3000}`)}
+	prepared, err := prepareExecutorToolCalls(engine, []llm.ToolCall{original}, &llm.NativeResponse{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var executed struct {
+		Session int64 `json:"session_id"`
+		Wait    int64 `json:"yield_time_ms"`
+	}
+	if err := json.Unmarshal(prepared[0].call.Input, &executed); err != nil {
+		t.Fatal(err)
+	}
+	original.Presentation = prepared[0].call.Presentation
+	saved := transcriptCallMeta(original, callArgumentsOriginal)
+	if saved.ShellSessionID == nil || *saved.ShellSessionID != executed.Session ||
+		saved.ShellPollMs == nil || *saved.ShellPollMs != executed.Wait {
+		t.Fatalf("saved poll = %+v, want executed %+v", saved, executed)
+	}
+}
+
+func TestHistoricalShellPollOmitsAmbiguousTargetOrWait(t *testing.T) {
+	meta := tools.BuildCallTranscriptMeta(string(toolspec.ToolWriteStdin), tools.ToolCallContext{},
+		json.RawMessage(`{"session_id":12,"yield_time_ms":1000}`))
+	for _, fixture := range []struct {
+		raw        string
+		wantTarget bool
+	}{
+		{`{"process_id":12,"shell_id":34,"yield_time_ms":1000}`, false},
+		{`{"session_id":12,"yield_ms":1000,"wait_ms":3000}`, true},
+	} {
+		saved := transcriptCallMeta(llm.ToolCall{ID: "poll", Name: meta.ToolName, Input: json.RawMessage(fixture.raw),
+			Presentation: transcript.EncodeToolCallMeta(meta)}, callArgumentsOriginal)
+		if (saved.ShellSessionID != nil) != fixture.wantTarget || saved.ShellPollMs != nil || saved.CompactText != meta.CompactText {
+			t.Errorf("projected uncertain saved arguments %s as %+v", fixture.raw, saved)
+		}
+	}
+}
+
+func TestAcceptedCustomShellInputProjectsTheSelectedOriginalField(t *testing.T) {
+	const inputFromStdin = "  selected stdin\nline  "
+	originalInput := json.RawMessage(`{"session_id":12,"input":"value from input","stdin":"  selected stdin\nline  "}`)
+	executableInput := json.RawMessage(`{"session_id":12,"chars":"  selected stdin\nline  "}`)
+	selectedField := "stdin"
+	presentation, err := transcript.TryEncodeAcceptedToolCallMeta(
+		transcript.ToolCallMeta{ToolName: string(toolspec.ToolWriteStdin)},
+		&transcript.ShellArgumentFields{ShellInputField: &selectedField},
+	)
+	if err != nil {
+		t.Fatalf("encode accepted custom Shell input presentation: %v", err)
+	}
+	call := llm.ToolCall{
+		ID:           "custom-shell-input",
+		Name:         string(toolspec.ToolWriteStdin),
+		Input:        executableInput,
+		Custom:       true,
+		CustomInput:  textutil.Value(string(originalInput)),
+		Presentation: presentation,
+	}
+
+	projection, err := projectToolCallTranscriptPresentation(call, "", callArgumentsOriginal)
+	if err != nil {
+		t.Fatalf("project accepted custom Shell input: %v", err)
+	}
+	if projection.meta == nil || projection.meta.ShellInput == nil ||
+		*projection.meta.ShellInput != inputFromStdin {
+		t.Fatalf("accepted custom Shell input projection = %+v, want exact selected input %q",
+			projection.meta, inputFromStdin)
+	}
+}
