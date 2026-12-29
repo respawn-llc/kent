@@ -18,6 +18,7 @@
   min-width: 0;
   min-height: 0;
   flex: 0 1 auto;
+  transition: transform var(--motion-reveal);
 }
 
 .chat-prompt-picker-layout {
@@ -30,24 +31,10 @@
   max-height: var(--chat-composer-form-max-height);
 }
 
-.chat-prompt-picker-controls,
-.chat-prompt-picker-commentary {
-  clip-path: inset(0);
-  transition: clip-path var(--motion-reveal);
-}
-
-.chat-prompt-picker[data-collapsed="true"] .chat-prompt-picker-controls,
-.chat-prompt-picker[data-collapsed="true"] .chat-prompt-picker-commentary {
-  clip-path: inset(0 0 100% 0);
-}
-
 .chat-prompt-picker[data-collapsed="true"] {
   height: calc(3.5lh + var(--space-2));
   flex: 0 0 calc(3.5lh + var(--space-2));
-}
-
-.chat-prompt-picker-scroll {
-  scroll-behavior: smooth;
+  transform: translateY(var(--space-2));
 }
 
 .chat-prompt-picker-fold-loading {
@@ -88,8 +75,7 @@
     transition: none;
   }
 
-  .chat-prompt-picker-controls,
-  .chat-prompt-picker-commentary {
+  .chat-prompt-picker {
     transition: none;
   }
 }

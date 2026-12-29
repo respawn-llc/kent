@@ -9,7 +9,6 @@ import {
   RadioGroup,
   ScrollRegion,
   Spinner,
-  useReducedMotion,
 } from "@/ui";
 import { StaticMarkdown, PromptOptionRow } from "@/ui/markdown";
 import { usePathFormatter } from "@/app-facade";
@@ -55,23 +54,20 @@ function PromptPickerContent({
   Readonly<{ batch: readonly PendingPrompt[]; prompt: PendingPrompt; draft: PickerDraft }>) {
   const { t } = useTranslation();
   const answerArea = useRef<HTMLDivElement | null>(null);
-  const scrollRegion = useRef<HTMLDivElement | null>(null);
   const questionRef = useRef<HTMLDivElement | null>(null);
   const form = useRef<HTMLDivElement | null>(null);
   const localField = useRef<HTMLTextAreaElement | null>(null);
   const focusedAnswerElement = useRef<HTMLElement | null>(null);
   const previousCurrent = useRef(state.current);
   const field = editorRef ?? localField;
-  const reducedMotion = useReducedMotion();
   useLayoutEffect(() => {
     answerArea.current?.focus();
   }, []);
   useLayoutEffect(() => {
     if (!collapsed) return;
-    scrollRegion.current?.scrollTo({ top: 0, behavior: reducedMotion ? "instant" : "smooth" });
     const active = document.activeElement;
     if (active instanceof HTMLElement && form.current?.contains(active)) active.blur();
-  }, [collapsed, reducedMotion]);
+  }, [collapsed]);
   useLayoutEffect(() => {
     if (previousCurrent.current !== state.current) {
       const focusWasLost =
@@ -107,7 +103,7 @@ function PromptPickerContent({
       onKeyDownCapture={keyDown}
     >
       <div className="chat-prompt-picker-layout" ref={form} inert={collapsed}>
-        <ScrollRegion className="chat-prompt-picker-scroll flex-1" ref={scrollRegion}>
+        <ScrollRegion className="flex-1">
           <div className="grid min-w-0 gap-[var(--space-3)]">
             <div
               className="prompt-picker-content"
@@ -117,7 +113,7 @@ function PromptPickerContent({
             >
               <PromptQuestion prompt={prompt} />
             </div>
-            <div className="chat-prompt-picker-controls grid min-w-0 gap-[var(--space-3)]">
+            <div className="grid min-w-0 gap-[var(--space-3)]">
               {state.batchToolCallIDs.length > 1 && (
                 <div className="flex items-center gap-[var(--space-1)]">
                   <IconTooltipButton
@@ -209,7 +205,7 @@ function PromptPickerContent({
           placeholder={t("task.answerPlaceholder")}
           ref={field}
           readOnly={disabled}
-          className={disabled ? "chat-prompt-picker-commentary opacity-60" : "chat-prompt-picker-commentary"}
+          className={disabled ? "opacity-60" : undefined}
           value={draft.commentary}
           onChange={(event) => {
             act({ kind: "commentary", text: event.target.value });
