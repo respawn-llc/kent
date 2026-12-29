@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"errors"
+	"fmt"
+	"maps"
 
 	"core/server/workflow"
 	"core/server/workflowfile"
@@ -29,7 +31,6 @@ func fileList[V, W any](in []V, convert func(V) W) []W {
 	return out
 }
 
-func fileString[T ~string](value T) string  { return string(value) }
 func fileKey(value string) workflowfile.Key { return workflowfile.Key(value) }
 
 func fileBranchKey(transition, branch string) *pb.FileBranchKey {
@@ -50,19 +51,23 @@ func fileDraft(def workflowfile.Definition) *pb.FileDraft {
 	if p := def.ExecutionTargetPolicy; p != nil {
 		out.ExecutionTarget = &pb.FileDraft_ExecutionTarget{Mode: string(p.Mode), CustomRef: p.CustomRef}
 	}
-	out.Groups = fileMap(def.Groups, fileString, func(v workflowfile.Group) *pb.FileDraft_Group { return &pb.FileDraft_Group{Name: v.Name} })
-	out.Nodes = fileMap(def.Nodes, fileString, func(v workflowfile.Node) *pb.FileDraft_Node {
-		return &pb.FileDraft_Node{Kind: string(v.Kind), Name: v.Name, Group: (*string)(v.Group),
+	out.Groups = make(map[string]*pb.FileDraft_Group, len(def.Groups))
+	for key, group := range def.Groups {
+		out.Groups[string(key)] = &pb.FileDraft_Group{Name: group.Name, OriginalKey: new(string(key))}
+	}
+	out.Nodes = make(map[string]*pb.FileDraft_Node, len(def.Nodes))
+	for key, v := range def.Nodes {
+		out.Nodes[string(key)] = &pb.FileDraft_Node{Kind: string(v.Kind), Name: v.Name, Group: (*string)(v.Group), OriginalKey: new(string(key)),
 			SubagentRole: v.Assignee, CompletionMode: v.CompletionMode, ScriptPath: v.ScriptPath,
 			JoinInputs: fileList(v.JoinInputProviders, func(p workflowfile.JoinProvider) *pb.FileDraft_JoinInput {
 				return &pb.FileDraft_JoinInput{InputName: p.InputName, Provider: fileBranchKey(string(p.Provider.Transition), string(p.Provider.Branch))}
 			})}
-	})
+	}
 	out.Transitions = make(map[string]*pb.FileDraft_Transition, len(def.Transitions))
 	for key, transition := range def.Transitions {
-		t := &pb.FileDraft_Transition{Source: string(transition.Source), Name: transition.Name, Description: transition.Description, Branches: make(map[string]*pb.FileDraft_Branch, len(transition.Branches))}
-		for key, v := range transition.Branches {
-			b := &pb.FileDraft_Branch{Target: string(v.Target), AssigneeSelection: string(v.AssigneeSelection), ThinkingSelection: string(v.ThinkingSelection),
+		t := &pb.FileDraft_Transition{Source: string(transition.Source), Name: transition.Name, Description: transition.Description, OriginalKey: new(string(key)), Branches: make(map[string]*pb.FileDraft_Branch, len(transition.Branches))}
+		for branch, v := range transition.Branches {
+			b := &pb.FileDraft_Branch{Target: string(v.Target), AssigneeSelection: string(v.AssigneeSelection), ThinkingSelection: string(v.ThinkingSelection), OriginalKey: fileBranchKey(string(key), string(branch)),
 				ContextMode: string(v.ContextMode), RequiresApproval: v.RequiresApproval,
 				Parameters: fileList(v.Parameters, func(p workflowfile.Parameter) *pb.FileDraft_Parameter {
 					return &pb.FileDraft_Parameter{Key: p.Key, Description: p.Description, Purpose: string(p.Purpose)}
@@ -73,7 +78,7 @@ func fileDraft(def workflowfile.Definition) *pb.FileDraft {
 			if v.Prompt != nil {
 				b.PromptText = new(v.Prompt.Text)
 			}
-			t.Branches[string(key)] = b
+			t.Branches[string(branch)] = b
 		}
 		out.Transitions[string(key)] = t
 	}
@@ -133,29 +138,85 @@ func prepareFileEdit(in *pb.FileDraftEdit) (draft fileEdit, err error) {
 	if draft.base.ID.String() != in.GetDraft().GetWorkflowId() {
 		return draft, errors.New("Workflow Draft UUID does not match its base")
 	}
+	draft.edits, err = fileDraftRenames(draft.base.Definition, in.Draft)
+	if err != nil {
+		return draft, err
+	}
 	draft.next = fileDefinition(in.Draft, draft.base.ID)
-	if in.Edits == nil {
-		return draft, nil
-	}
-	e := in.Edits
+	e := in.GetEdits()
 	asInt := func(n uint32) int { return int(n) }
-	draft.edits = workflowfile.Renames{Nodes: fileMap(e.Nodes, fileKey, fileKey),
-		Groups: fileMap(e.Groups, fileKey, fileKey), Transitions: fileMap(e.Transitions, fileKey, fileKey),
-		Branches: make(map[workflowfile.BranchRef]workflowfile.BranchRef, len(e.Branches)),
-		ParameterLists: fileList(e.ParameterLists, func(v *pb.FileDraftEdits_ParameterList) workflowfile.ParameterListEdit {
-			return workflowfile.ParameterListEdit{Original: workflow.BranchKey{Transition: workflow.ModelKey(v.Original.GetTransition()), Branch: workflow.ModelKey(v.Original.GetBranch())}, Positions: fileMap(v.Positions, asInt, asInt)}
-		}),
-		JoinLists: fileList(e.JoinLists, func(v *pb.FileDraftEdits_JoinList) workflowfile.JoinListEdit {
-			return workflowfile.JoinListEdit{Original: workflow.ModelKey(v.Original), Positions: fileMap(v.Positions, asInt, asInt)}
-		})}
-	for _, rename := range e.Branches {
-		from := fileBranchRef(rename.Original)
-		if _, exists := draft.edits.Branches[from]; exists {
-			return draft, errors.New("duplicate Workflow Branch rename")
-		}
-		draft.edits.Branches[from] = fileBranchRef(rename.Edited)
-	}
+	draft.edits.ParameterLists = fileList(e.GetParameterLists(), func(v *pb.FileDraftEdits_ParameterList) workflowfile.ParameterListEdit {
+		return workflowfile.ParameterListEdit{Original: workflow.BranchKey{Transition: workflow.ModelKey(v.Original.GetTransition()), Branch: workflow.ModelKey(v.Original.GetBranch())}, Positions: fileMap(v.Positions, asInt, asInt)}
+	})
+	draft.edits.JoinLists = fileList(e.GetJoinLists(), func(v *pb.FileDraftEdits_JoinList) workflowfile.JoinListEdit {
+		return workflowfile.JoinListEdit{Original: workflow.ModelKey(v.Original), Positions: fileMap(v.Positions, asInt, asInt)}
+	})
 	return draft, nil
+}
+
+func fileDraftRenames(base workflowfile.Definition, draft *pb.FileDraft) (r workflowfile.Renames, err error) {
+	r.Groups, err = draftKeyRenames("Group", base.Groups, draft.Groups, func(v *pb.FileDraft_Group) *string { return v.OriginalKey })
+	if err != nil {
+		return r, err
+	}
+	r.Nodes, err = draftKeyRenames("Node", base.Nodes, draft.Nodes, func(v *pb.FileDraft_Node) *string { return v.OriginalKey })
+	if err != nil {
+		return r, err
+	}
+	r.Transitions, err = draftKeyRenames("Transition", base.Transitions, draft.Transitions, func(v *pb.FileDraft_Transition) *string { return v.OriginalKey })
+	if err != nil {
+		return r, err
+	}
+	r.Branches = make(map[workflowfile.BranchRef]workflowfile.BranchRef)
+	for key, transition := range draft.Transitions {
+		for branch, value := range transition.Branches {
+			if value.OriginalKey == nil {
+				continue
+			}
+			from := fileBranchRef(value.OriginalKey)
+			if _, ok := base.Transitions[from.Transition].Branches[from.Branch]; !ok {
+				return r, fmt.Errorf("unknown original Workflow Branch key %q in Transition %q", from.Branch, from.Transition)
+			}
+			if transition.OriginalKey == nil || workflowfile.Key(*transition.OriginalKey) != from.Transition {
+				return r, fmt.Errorf("original Workflow Branch %q from Transition %q cannot belong to Transition %q", from.Branch, from.Transition, key)
+			}
+			to := workflowfile.BranchRef{Transition: fileKey(key), Branch: fileKey(branch)}
+			if err := claimDraftKey("Branch", r.Branches, from, to); err != nil {
+				return r, err
+			}
+		}
+	}
+	// Key matching already follows retained Branches to the renamed Transition.
+	maps.DeleteFunc(r.Branches, func(from, to workflowfile.BranchRef) bool { return from.Branch == to.Branch })
+	return r, nil
+}
+
+func draftKeyRenames[B, V any](kind string, base workflowfile.Keyed[B], draft map[string]V, original func(V) *string) (map[workflowfile.Key]workflowfile.Key, error) {
+	pairs := make(map[workflowfile.Key]workflowfile.Key)
+	for key, value := range draft {
+		origin := original(value)
+		if origin == nil {
+			continue
+		}
+		from := fileKey(*origin)
+		if _, ok := base[from]; !ok {
+			return nil, fmt.Errorf("unknown original Workflow %s key %q", kind, from)
+		}
+		if err := claimDraftKey(kind, pairs, from, fileKey(key)); err != nil {
+			return nil, err
+		}
+	}
+	maps.DeleteFunc(pairs, func(from, to workflowfile.Key) bool { return from == to })
+	return pairs, nil
+}
+
+// Even an unchanged key claims its original until all claims are validated.
+func claimDraftKey[K comparable](kind string, pairs map[K]K, from, to K) error {
+	if _, exists := pairs[from]; exists {
+		return fmt.Errorf("duplicate original Workflow %s key %v", kind, from)
+	}
+	pairs[from] = to
+	return nil
 }
 
 func workflowFileConfirmation(v *pb.GraphSaveConfirmation) *workflowstore.GraphImpactCounts {

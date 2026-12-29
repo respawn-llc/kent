@@ -212,6 +212,11 @@ func TestSaveWorkflowFileWritesChangedRevisionThenApplies(t *testing.T) {
 		t.Fatalf("Open: %+v %v", opened, err)
 	}
 	req := &pb.FileSaveRequest{Selection: selection, Edit: opened.Edit}
+	nodes := req.Edit.Draft.Nodes
+	nodes["intermediate"] = nodes["start"]
+	delete(nodes, "start")
+	nodes["start"] = nodes["intermediate"]
+	delete(nodes, "intermediate")
 	noop, err := s.SaveWorkflowFile(ctx, req, settings)
 	if err != nil || noop.Outcome != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SAVED || noop.Saved == nil || noop.Saved.Changed ||
 		noop.Saved.Revision != 3 || !bytes.Equal(noop.Saved.Base.AuthoredBytes, raw) ||

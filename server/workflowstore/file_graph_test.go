@@ -248,10 +248,15 @@ transitions:
 	if err != nil {
 		t.Fatal(err)
 	}
-	branches := req.Definition.Transitions["split"].Branches
+	req.Definition.Transitions["fan_out"] = req.Definition.Transitions["split"]
+	delete(req.Definition.Transitions, "split")
+	branches := req.Definition.Transitions["fan_out"].Branches
 	branches["verify"] = branches["review"]
 	delete(branches, "review")
-	raw, saved, edit := saveEditedDefinition(t, opened, req.Definition, workflowfile.Renames{Branches: map[workflowfile.BranchRef]workflowfile.BranchRef{{Transition: "split", Branch: "review"}: {Transition: "split", Branch: "verify"}}})
+	raw, saved, edit := saveEditedDefinition(t, opened, req.Definition, workflowfile.Renames{
+		Transitions: map[workflowfile.Key]workflowfile.Key{"split": "fan_out"},
+		Branches:    map[workflowfile.BranchRef]workflowfile.BranchRef{{Transition: "split", Branch: "review"}: {Transition: "fan_out", Branch: "verify"}},
+	})
 	req.Definition, req.Hash, req.SavedEdit = saved.Definition, sha256.Sum256(raw), edit
 	var node workflow.NodeID
 	for _, n := range def.Nodes {
@@ -267,7 +272,8 @@ transitions:
 	if err := s.db.QueryRowContext(ctx, `SELECT session_id FROM session_workflow_node_associations WHERE node_id=? AND transition_branch_key='review' LIMIT 1`, nodeID).Scan(&session); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"review", "verify"} {
+	for _, scope := range []workflow.BranchKey{{Transition: "split", Branch: "review"}, {Transition: "fan_out", Branch: "verify"}} {
+		key := string(scope.Branch)
 		row := sqlitegen.UpsertBranchSessionWorkflowNodeAssociationParams{SessionID: session, NodeID: nodeID, TransitionBranchKey: sql.NullString{Valid: true, String: key}, AssociatedAtUnixMs: 123}
 		if err := s.queries.UpsertBranchSessionWorkflowNodeAssociation(ctx, row); err != nil {
 			t.Fatal(err)
@@ -275,7 +281,7 @@ transitions:
 		result, err := s.ApplyWorkflowFile(ctx, req)
 		if err != nil || result.Outcome != FileBlocked || !slices.ContainsFunc(result.Graph.Blockers, func(b WorkflowGraphSaveBlocker) bool {
 			r := b.FileReference
-			return r != nil && r.Reason == FileSavedSession && r.TaskID == task.ID && r.SessionID != nil && *r.SessionID == session && r.Branch != nil && string(r.Branch.Branch) == key
+			return r != nil && r.Reason == FileSavedSession && r.TaskID == task.ID && r.SessionID != nil && *r.SessionID == session && r.Branch != nil && *r.Branch == scope
 		}) {
 			t.Fatal(result.Outcome, result.Graph.Blockers, err)
 		}

@@ -116,19 +116,21 @@ func TestSaveWorkflowFileKeepsExactNoOpRenameEvidence(t *testing.T) {
 	id := runtimeids.NewWorkflowID()
 	path := filepath.Join(ws.CanonicalRoot, "rename.kwf")
 	selection := &pb.FileSelection{Path: path, WorkspaceId: &ws.WorkspaceID}
-	authored := func(revision int, target string) []byte {
+	authored := func(revision int, target, transition, branch string) []byte {
 		return fmt.Appendf(nil, `schema_version: 1
 revision: %d
 id: %s
 name: Exact rename
 nodes:
   start: {kind: start}
+  work: {kind: agent, subagent_role: coder}
   %s: {kind: terminal}
 transitions:
-  begin: {from: start, name: Begin, branches: {next: {to: %s}}}
-`, revision, id, target, target)
+  begin: {from: start, name: Begin, branches: {next: {to: work, prompt: {text: Work}}}}
+  %s: {from: work, name: Finish, branches: {%s: {to: %s, x-note: keep}}}
+`, revision, id, target, transition, branch, target)
 	}
-	if err := os.WriteFile(path, authored(1, "end"), 0600); err != nil {
+	if err := os.WriteFile(path, authored(1, "end", "finish", "next"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	applied, err := s.ApplyWorkflowFile(ctx, &pb.FileApplyRequest{Selection: isolatedTarget(selection)}, settings)
@@ -144,11 +146,17 @@ transitions:
 		t.Fatal(err)
 	}
 	edit := opened.Edit
-	edit.Draft.Nodes["renamed"] = edit.Draft.Nodes["end"]
+	edit.Draft.Nodes["intermediate"] = edit.Draft.Nodes["end"]
 	delete(edit.Draft.Nodes, "end")
-	edit.Draft.Transitions["begin"].Branches["next"].Target = "renamed"
-	edit.Edits = &pb.FileDraftEdits{Nodes: map[string]string{"end": "renamed"}}
-	exact := append(authored(2, "renamed"), '\n')
+	edit.Draft.Nodes["renamed"] = edit.Draft.Nodes["intermediate"]
+	delete(edit.Draft.Nodes, "intermediate")
+	edit.Draft.Transitions["complete"] = edit.Draft.Transitions["finish"]
+	delete(edit.Draft.Transitions, "finish")
+	branches := edit.Draft.Transitions["complete"].Branches
+	branches["approved"] = branches["next"]
+	delete(branches, "next")
+	branches["approved"].Target = "renamed"
+	exact := append(authored(2, "renamed", "complete", "approved"), '\n')
 	if err := os.WriteFile(path, exact, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -160,6 +168,29 @@ transitions:
 	after, _, err := s.store.GetDefinition(ctx, id)
 	if err != nil || taskNodeID(t, before, "end") != taskNodeID(t, after, "renamed") {
 		t.Fatalf("rename lost the applied Node identity: %v", err)
+	}
+	edgeID := func(def workflow.Definition, transition workflow.TransitionID, branch workflow.ModelKey) workflow.EdgeID {
+		t.Helper()
+		for _, tr := range def.TransitionGroups {
+			if tr.TransitionID == transition {
+				for _, e := range def.Edges {
+					if e.TransitionGroupID == tr.ID && e.Key == branch {
+						return e.ID
+					}
+				}
+			}
+		}
+		t.Fatalf("missing Branch %s/%s", transition, branch)
+		return ""
+	}
+	if edgeID(before, "finish", "next") != edgeID(after, "complete", "approved") ||
+		edgeID(before, "begin", "next") != edgeID(after, "begin", "next") {
+		t.Fatal("rename changed the applied identities of scoped Branches")
+	}
+	saved := result.GetSaved().GetDraft()
+	if saved.Nodes["renamed"].GetOriginalKey() != "renamed" || saved.Transitions["complete"].GetOriginalKey() != "complete" ||
+		!proto.Equal(saved.Transitions["complete"].Branches["approved"].GetOriginalKey(), &pb.FileBranchKey{Transition: "complete", Branch: "approved"}) {
+		t.Fatalf("saved Draft has origins from a different base: %v", saved)
 	}
 }
 

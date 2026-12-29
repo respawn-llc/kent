@@ -155,15 +155,27 @@ transitions:
 
 func TestRenameJoinProviderTransition(t *testing.T) {
 	input := strings.Replace(sample, "input_name: summary", "input_name: summary, x-note: keep", 1)
+	input = strings.Replace(input, "join_inputs: [", "join_inputs: [{input_name: first, provider: {transition: begin, branch: check}}, ", 1)
 	d := openDraft(t, input)
 	d.Transitions["complete"] = d.Transitions["finish"]
 	delete(d.Transitions, "finish")
+	branches := d.Transitions["complete"].Branches
+	branches["approved"] = branches["next"]
+	delete(branches, "next")
+	params := branches["approved"].Parameters
+	params[0], params[1] = params[1], params[0]
 	d.Nodes["review"] = d.Nodes["joined"]
 	delete(d.Nodes, "joined")
-	d.Nodes["review"].JoinInputProviders[0].Provider.Transition = "complete"
+	rows := d.Nodes["review"].JoinInputProviders
+	rows[1].Provider = BranchRef{"complete", "approved"}
+	rows[0], rows[1] = rows[1], rows[0]
+	positions := map[int]int{0: 1, 1: 0}
 	raw, _, err := d.Render(Renames{
-		Nodes:       map[Key]Key{"joined": "review"},
-		Transitions: map[Key]Key{"finish": "complete"},
+		Nodes:          map[Key]Key{"joined": "review"},
+		Transitions:    map[Key]Key{"finish": "complete"},
+		Branches:       map[BranchRef]BranchRef{{"finish", "next"}: {"complete", "approved"}},
+		JoinLists:      []JoinListEdit{{"joined", positions}},
+		ParameterLists: []ParameterListEdit{{branchKey(BranchRef{"finish", "next"}), positions}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -177,7 +189,12 @@ func TestRenameJoinProviderTransition(t *testing.T) {
 		t.Fatal(err)
 	}
 	note, err := root.Pipe(yaml.Lookup("nodes", "review", "join_inputs", "0", "x-note"))
-	if err != nil || yaml.GetValue(note) != "keep" || got.Nodes["review"].JoinInputProviders[0].Provider != (BranchRef{"complete", "next"}) {
+	gotRows := got.Nodes["review"].JoinInputProviders
+	gotParams := got.Transitions["complete"].Branches["approved"].Parameters
+	if err != nil || yaml.GetValue(note) != "keep" ||
+		len(gotRows) != 2 || gotRows[0].InputName != "summary" || gotRows[0].Provider != (BranchRef{"complete", "approved"}) || gotRows[1].InputName != "first" ||
+		len(gotParams) != 2 || optional(gotParams[0].Key) != "one" || optional(gotParams[1].Key) != "two" ||
+		got.Transitions["begin"].Branches["next"].Target != "work" {
 		t.Fatal(string(raw), err)
 	}
 }

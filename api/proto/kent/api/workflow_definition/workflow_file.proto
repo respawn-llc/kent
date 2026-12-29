@@ -18,10 +18,15 @@ message FileDraftBase {
   bytes fingerprint = 2 [(buf.validate.field).bytes.len = 32];
 }
 
-// Scoped keys are file keys. Invalid authored Parameter keys are editable;
+// Map keys are the final file keys. Original keys refer to the opened base
+// and are absent for new entities. Branch origins are Transition-scoped.
+// Invalid authored Parameter keys are editable;
 // the opaque base retains the difference between missing and explicit null.
 message FileDraft {
-  message Group { optional string name = 1; }
+  message Group {
+    optional string name = 1;
+    optional string original_key = 2 [(buf.validate.field).string.min_len = 1];
+  }
   message Node {
     string kind = 1;
     optional string name = 2;
@@ -30,6 +35,7 @@ message FileDraft {
     optional string completion_mode = 5;
     optional string script_path = 6;
     repeated JoinInput join_inputs = 7;
+    optional string original_key = 8 [(buf.validate.field).string.min_len = 1];
   }
   message JoinInput {
     string input_name = 1;
@@ -40,6 +46,7 @@ message FileDraft {
     optional string name = 2;
     optional string description = 3;
     map<string, Branch> branches = 4;
+    optional string original_key = 5 [(buf.validate.field).string.min_len = 1];
   }
   message Branch {
     string target = 1;
@@ -50,6 +57,7 @@ message FileDraft {
     bool requires_approval = 6;
     optional string prompt_text = 7;
     repeated Parameter parameters = 8;
+    FileBranchKey original_key = 9;
   }
   message Context {
     string kind = 1;
@@ -79,10 +87,6 @@ message FileBranchKey {
 }
 
 message FileDraftEdits {
-  message BranchRename {
-    FileBranchKey original = 1;
-    FileBranchKey edited = 2;
-  }
   message ParameterList {
     FileBranchKey original = 1;
     map<uint32, uint32> positions = 3;
@@ -91,10 +95,6 @@ message FileDraftEdits {
     string original = 1;
     map<uint32, uint32> positions = 3;
   }
-  map<string, string> nodes = 1;
-  map<string, string> groups = 2;
-  map<string, string> transitions = 3;
-  repeated BranchRename branches = 4;
   repeated ParameterList parameter_lists = 5;
   repeated JoinList join_lists = 6;
 }

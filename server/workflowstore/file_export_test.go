@@ -16,6 +16,7 @@ import (
 	"core/server/workflowfile"
 	"core/shared/config"
 	"core/shared/runtimeids"
+	"core/shared/workflowcontract"
 )
 
 func TestExportLegacyWorkflowPreservesAppliedState(t *testing.T) {
@@ -24,7 +25,7 @@ func TestExportLegacyWorkflowPreservesAppliedState(t *testing.T) {
 	promptText := "  Do work.\n"
 	saveWorkflowGraphFixture(t, ctx, store, id, func(_ workflow.Definition, req *WorkflowGraphSaveRequest) {
 		req.Metadata = &WorkflowGraphSaveMetadata{Name: "Main Software Engineering", Description: "Synthetic workflow", ExecutionTargetPolicy: &workflow.ExecutionTargetPolicy{
-			Mode: workflow.ExecutionTargetModeCustomRef, CustomRef: new("refs/heads/chosen"),
+			Mode: workflowcontract.ExecutionTargetModeCustomRef, CustomRef: new("refs/heads/chosen"),
 		}}
 		for i := range req.Edges {
 			if req.Edges[i].Key == "start" {
