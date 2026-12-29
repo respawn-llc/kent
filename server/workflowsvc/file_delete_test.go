@@ -302,7 +302,7 @@ transitions:
 	link, other := attach(first.ProjectID), attach(second.ProjectID)
 	task := createDefaultWorkflowServiceTask(t, ctx, s, first.ProjectID)
 	otherTask := createDefaultWorkflowServiceTask(t, ctx, s, second.ProjectID)
-	return workflowFileDeleteFixture{s, link, other, workflow.TaskID(task.GetTask().GetId()), workflow.TaskID(otherTask.GetTask().GetId()), path, first}
+	return workflowFileDeleteFixture{s, link, other, workflow.TaskID(task.GetSummary().GetId()), workflow.TaskID(otherTask.GetSummary().GetId()), path, first}
 }
 
 func (f workflowFileDeleteFixture) previewFileDeletion(t *testing.T) *pb.FileDeletePreviewResponse {
