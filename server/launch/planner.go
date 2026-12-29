@@ -162,17 +162,11 @@ func (p PreparedRunPromptOverrides) NamedRole() *string {
 	return textutil.Value(p.agentRole.Role)
 }
 
-func retainedAgentRole(meta session.Meta, override serverapi.RunPromptAgentRoleOverride) *string {
-	if meta.Locked != nil {
+func retainedAgentRole(meta session.Meta, prepared *PreparedRunPromptOverrides) *string {
+	if meta.Locked != nil || prepared == nil || !prepared.agentRole.Present {
 		return session.ContinuationAgentRole(meta)
 	}
-	if override.Present {
-		if override.Default {
-			return nil
-		}
-		return textutil.Value(override.Role)
-	}
-	return session.ContinuationAgentRole(meta)
+	return prepared.NamedRole()
 }
 
 type PreparedBaseTarget struct {
@@ -928,7 +922,7 @@ func (p Planner) applyPreparedRunPromptTarget(plan SessionPlan, meta session.Met
 		plan.ConfiguredModelName = plan.ActiveSettings.Model
 		if prepared.agentRole.Present && !options.AgentSelectionPersisted {
 			continuation := session.ContinuationContext{
-				AgentRole: retainedAgentRole(meta, prepared.agentRole),
+				AgentRole: retainedAgentRole(meta, &prepared),
 			}
 			normalized, err := session.NormalizeContinuationContext(continuation)
 			if err != nil {
@@ -1066,12 +1060,8 @@ func (p Planner) creationNameAgentRole(
 	default:
 		return nil
 	}
-	var override serverapi.RunPromptAgentRoleOverride
-	if prepared != nil {
-		override = prepared.agentRole
-	}
 	role := config.DefaultSubagentRole
-	if selected := retainedAgentRole(meta, override); selected != nil {
+	if selected := retainedAgentRole(meta, prepared); selected != nil {
 		role = *selected
 	}
 	return &role
