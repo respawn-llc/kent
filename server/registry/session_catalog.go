@@ -31,24 +31,22 @@ func (r *RuntimeRegistry) WithSessionGroupPublisher(publish func(context.Context
 	return r
 }
 
-// Read the initial scope once during registration. Visibility changes update
+// Read the initial scope once during registration. Routing changes update
 // this immutable projection on commit. Draining and retirement never need a
 // database connection, including when a metadata writer is blocked.
-func (r *RuntimeRegistry) loadSessionCatalogRoute(ctx context.Context, entry *authorityRuntimeEntry) {
-	if r.metadata == nil || r.sessionGroupPublisher == nil {
-		return
+func (r *RuntimeRegistry) loadSessionCatalogRoute(ctx context.Context, entry *authorityRuntimeEntry) error {
+	if r.sessionGroupPublisher == nil {
+		return nil
 	}
-	id := entry.ref.SessionID()
-	route, err := r.metadata.SessionCatalogRouting(ctx, id)
-	if errors.Is(err, sessioncontract.ErrSessionNotFound) {
-		return
-	}
+	// The authority makes the Session durable before publishing ResourceReady.
+	// Even a hidden Session must have a route at this point.
+	route, err := r.metadata.SessionCatalogRouting(ctx, entry.ref.SessionID())
 	if err != nil {
-		log.Printf("read catalog routing for Session %q: %v", id, err)
-		return
+		return err
 	}
-	// A visibility commit can win the race with this read.
+	// A committed routing change can win the race with this read.
 	entry.catalogRoute.CompareAndSwap(nil, &route)
+	return nil
 }
 
 func (r *RuntimeRegistry) SessionCatalogVisibilityChanged(ctx context.Context, change metadata.SessionCatalogVisibility) error {

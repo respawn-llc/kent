@@ -2237,16 +2237,19 @@ func (s *Store) upsertSessionSnapshotWithQueries(
 	if err := persistSessionWithShortID(ctx, q, params); err != nil {
 		return sqlitegen.UpsertSessionParams{}, nil, fmt.Errorf("upsert session snapshot: %w", err)
 	}
+	category := sessioncontract.SessionCategoryMain
+	if snapshot.Meta.Category != nil {
+		category = *snapshot.Meta.Category
+	}
+	// UpsertSession keeps a Session visible after its first visible save.
+	// Promotion can change the route without changing that visibility.
+	visible := wasCatalogVisible || expected.LaunchVisible != 0
 	var visibility *SessionCatalogVisibility
-	if (expected.LaunchVisible != 0) != wasCatalogVisible {
-		category := sessioncontract.SessionCategoryMain
-		if snapshot.Meta.Category != nil {
-			category = *snapshot.Meta.Category
-		}
+	if visible && (!wasCatalogVisible || existingTarget.Category != string(category)) {
 		visibility = &SessionCatalogVisibility{
 			SessionID: runtimeids.SessionIDFromProto(sessionID),
 			SessionCatalogRouting: SessionCatalogRouting{
-				ProjectID: binding.ProjectID, Category: category, LaunchVisible: expected.LaunchVisible != 0,
+				ProjectID: binding.ProjectID, Category: category, LaunchVisible: visible,
 			},
 		}
 	}

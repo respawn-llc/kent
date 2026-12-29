@@ -116,7 +116,9 @@ func (r *RuntimeRegistry) ResourceReady(
 	}
 	r.authorityBySession.Store(sessionID, entry)
 	r.authorityMu.Unlock()
-	r.loadSessionCatalogRoute(ctx, entry)
+	if err := r.loadSessionCatalogRoute(ctx, entry); err != nil {
+		return errors.Join(fmt.Errorf("initialize catalog routing for session %s: %w", sessionID, err), r.retireEntry(ctx, entry))
+	}
 	if err := r.publishCurrentRuntimeActivity(entry); err != nil {
 		return errors.Join(fmt.Errorf("initialize authority runtime feed for session %s: %w", sessionID, err), r.retireEntry(ctx, entry))
 	}

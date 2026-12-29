@@ -748,6 +748,59 @@ func TestSessionCatalogGroupDrainPublishesEntriesWhileMetadataPoolBusy(t *testin
 	assertCatalogPage(t, f.page(t, f.binding.ProjectID, catalogMain, &group, nil, nil), &group, false, nil)
 }
 
+func TestSessionCatalogGroupPromotionRoutesResidentEntriesToMain(t *testing.T) {
+	f := newCatalogFixture(t, catalogNoModel(t))
+	pid := f.binding.ProjectID
+	id := f.registered(t, catalogSubagent, time.Now().UTC())
+	group := catalogAttention
+	version := func(category projectpb.SessionCategory, want ...string) uint64 {
+		t.Helper()
+		page := f.page(t, pid, category, &group, nil, nil)
+		assertCatalogPage(t, page, &group, len(want) > 0, nil, want...)
+		return catalogVersion(t, page).Entries
+	}
+	mainBefore := version(catalogMain)
+	f.publish(id, catalogWaiting)
+	subagentBefore := version(catalogSubagent, id)
+	snapshot, err := f.app.MetadataStore().ResolvePersistedSession(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot.Meta.Category = new(sessioncontract.SessionCategoryMain)
+	save := func() {
+		t.Helper()
+		if err := f.app.MetadataStore().ImportSessionSnapshot(t.Context(), session.PersistedStoreSnapshot{
+			Meta: *snapshot.Meta, SessionDir: snapshot.SessionDir,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sub := f.subscribe(t)
+	save()
+	if got := version(catalogMain, id); got != mainBefore+1 {
+		t.Fatalf("Main entry version after promotion = %d, want %d", got, mainBefore+1)
+	}
+	// A nil category still means Main. Clearing the name must not hide a
+	// previously visible Session or announce an additional entry.
+	snapshot.Meta.Category = nil
+	snapshot.Meta.Name = nil
+	save()
+	f.publish(id, catalogRunning)
+	f.publish(id, catalogWaiting)
+	if got := version(catalogMain, id); got != mainBefore+2 {
+		t.Errorf("Main entry version = %d, want %d", got, mainBefore+2)
+	}
+	if got := version(catalogSubagent); got != subagentBefore {
+		t.Errorf("Subagent entry version = %d, want %d", got, subagentBefore)
+	}
+	for _, want := range []projectpb.SessionGroup{catalogAttention, catalogActive, catalogAttention} {
+		event := nextCatalogEvent(t, sub, true)
+		if event.GetProjectId() != pid || event.SessionGroupEntry.Category != catalogMain || event.SessionGroupEntry.Group != want {
+			t.Errorf("entry after promotion = %v, want Main %s", event, want)
+		}
+	}
+}
+
 func TestSessionCatalogGroupHiddenRuntimeEntryDoesNotAdvanceVersion(t *testing.T) {
 	f := newCatalogFixture(t, catalogNoModel(t))
 	pid := f.binding.ProjectID

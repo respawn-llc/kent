@@ -67,14 +67,14 @@ type SessionCatalogRouting struct {
 }
 
 // SessionCatalogVisibility reports the committed routing of a Session
-// entering or leaving the operator-facing catalog.
+// becoming visible or changing category in the operator-facing catalog.
 type SessionCatalogVisibility struct {
 	SessionID runtimeids.SessionID
 	SessionCatalogRouting
 }
 
 // SessionCatalogVisibilityObserver publishes the ordinary catalog invalidation
-// when Session visibility changes.
+// when a Session becomes visible or moves between visible categories.
 type SessionCatalogVisibilityObserver func(context.Context, SessionCatalogVisibility) error
 
 func sessionPageFromRows(
