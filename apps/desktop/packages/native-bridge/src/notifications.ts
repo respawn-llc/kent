@@ -38,10 +38,11 @@ export type NativeNotificationTarget =
   | NativeNotificationTaskDetailTarget
   | Readonly<{ kind: "session_prompt"; projectID: string; sessionID: string }>;
 
-export type NativeNotification = NativeNotificationActivation & Readonly<{
-  title: string;
-  body?: string;
-}>;
+export type NativeNotification = NativeNotificationActivation &
+  Readonly<{
+    title: string;
+    body?: string;
+  }>;
 
 export type NativeNotificationActivation = Readonly<{
   id: string;

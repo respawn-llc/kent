@@ -235,7 +235,10 @@ describe("attention notification API", () => {
     pending(
       transport,
       create(pb.AttentionNotificationSchema, {
-        id: { kind: pb.AttentionNotificationKind.WORKFLOW_APPROVAL, value: { case: "uuid", value: "notification-1" } },
+        id: {
+          kind: pb.AttentionNotificationKind.WORKFLOW_APPROVAL,
+          value: { case: "uuid", value: "notification-1" },
+        },
         occurredAt,
         revision: 1n,
         state: {
@@ -252,7 +255,10 @@ describe("attention notification API", () => {
     pending(
       transport,
       create(pb.AttentionNotificationSchema, {
-        id: { kind: pb.AttentionNotificationKind.INTERRUPTED_CURRENT_NODE, value: { case: "uuid", value: "node-1" } },
+        id: {
+          kind: pb.AttentionNotificationKind.INTERRUPTED_CURRENT_NODE,
+          value: { case: "uuid", value: "node-1" },
+        },
         occurredAt,
         revision: 1n,
         state: { case: "interruptedCurrentNode", value: { reason: "workflow_runtime_failed" } },

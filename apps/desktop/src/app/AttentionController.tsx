@@ -106,7 +106,10 @@ function useAttentionChatOpening() {
   });
 }
 
-function displayedChat({ matches, location }: ReturnType<typeof useRouter>["state"]): SessionChatTarget | null {
+function displayedChat({
+  matches,
+  location,
+}: ReturnType<typeof useRouter>["state"]): SessionChatTarget | null {
   const chat = matches.find((match) => match.routeId === sessionChatRoutePath);
   const projectID = (chat ?? matches.find((match) => match.routeId === newChatRoutePath))?.params.projectId;
   const sessionID = displayedChatSessionID(location.state, projectID, chat?.params.sessionId);

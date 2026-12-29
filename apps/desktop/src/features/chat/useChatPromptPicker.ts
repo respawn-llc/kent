@@ -1,7 +1,6 @@
 import { useContext, useLayoutEffect, useMemo } from "react";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
-import * as Effect from "effect/Effect";
 import { useQueryClient } from "@tanstack/react-query";
 import { errorMessage, type ChatSettingsTarget } from "@/api";
 import {
@@ -12,9 +11,9 @@ import {
 } from "@/app-facade";
 import { showStatusToast } from "@/ui";
 import { appI18n } from "@/i18n";
-import { createPromptPickerViewModel, type PickerInput } from "./PromptPickerViewModel";
+import { createPromptPickerViewModel } from "./PromptPickerViewModel";
 
-const noPickerDispatch = Atom.fn<PickerInput>()(() => Effect.void);
+type BatchSelection = NonNullable<Atom.Type<typeof chatQuestionBatchSelection>>;
 
 export function useChatPromptPicker(
   target: ChatSettingsTarget | null,
@@ -65,18 +64,30 @@ export function useChatPromptPicker(
   const picker = useAtomValue(presentation);
   const location = useContext(ChatQuestionBatchLocation);
   const intent = useAtomValue(chatQuestionBatchSelection);
-  const setIntent = useAtomSet(chatQuestionBatchSelection);
-  const dispatch = useAtomSet(picker?.dispatch ?? noPickerDispatch);
+  const selectBatchQuestion = useMemo(
+    () =>
+      Atom.fnSync<BatchSelection>()((selection, get) => {
+        const current = get(presentation);
+        if (current === null || get(chatQuestionBatchSelection) !== selection) return;
+        get.set(chatQuestionBatchSelection, null);
+        get.set(current.dispatch, {
+          action: { kind: "select-notified-question", uuid: selection.uuid },
+        });
+      }),
+    [presentation],
+  );
+  const select = useAtomSet(selectBatchQuestion);
   useLayoutEffect(() => {
-    if (intent === null || picker === null || intent.location !== location ||
-        intent.target.projectID !== picker.target.projectID || intent.target.sessionID !== picker.target.sessionID ||
-        (picker.transcript === "loading" && picker.prompts.length === 0)) return;
-    let accepted = false;
-    setIntent((current) => {
-      accepted = current === intent;
-      return accepted ? null : current;
-    });
-    if (accepted) dispatch({ action: { kind: "select-notified-question", uuid: intent.uuid } });
-  }, [intent, location, picker, dispatch, setIntent]);
+    if (
+      intent === null ||
+      picker === null ||
+      intent.location !== location ||
+      intent.target.projectID !== picker.target.projectID ||
+      intent.target.sessionID !== picker.target.sessionID ||
+      (picker.transcript === "loading" && picker.prompts.length === 0)
+    )
+      return;
+    select(intent);
+  }, [intent, location, picker, select]);
   return picker === null ? null : { ...picker, editCommentary };
 }

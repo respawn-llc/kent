@@ -5,6 +5,8 @@ import type { ChatSessionTarget } from "@/api";
 
 export const ChatQuestionBatchLocation = createContext<ParsedLocation | null>(null);
 
-export const chatQuestionBatchSelection = Atom.make<
-  Readonly<{ target: ChatSessionTarget; uuid: string; location: ParsedLocation }> | null
->(null);
+export const chatQuestionBatchSelection = Atom.make<Readonly<{
+  target: ChatSessionTarget;
+  uuid: string;
+  location: ParsedLocation;
+}> | null>(null);

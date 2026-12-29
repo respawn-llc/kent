@@ -65,9 +65,11 @@ function openAttentionTarget(
     );
     if (target.kind === "session_prompt") {
       const chat = { projectID: target.projectID, sessionID: target.sessionID };
-      yield* Effect.tryPromise(async () => questionBatchNotificationID === undefined
-        ? openSessionChat(chat)
-        : openSessionChat(chat, questionBatchNotificationID));
+      yield* Effect.tryPromise(async () =>
+        questionBatchNotificationID === undefined
+          ? openSessionChat(chat)
+          : openSessionChat(chat, questionBatchNotificationID),
+      );
     } else {
       const handle = roots.open({
         kind: "taskDetail",
@@ -117,7 +119,8 @@ export function observeAttentionActivation(
 
 export function createNativeAttentionActivation(navigation: AttentionNavigation) {
   const activate = Atom.fn<NativeNotificationActivation>()(
-    (value) => openAttentionTarget(navigation, value.target, value.questionBatchNotificationID).pipe(Effect.as(null)),
+    (value) =>
+      openAttentionTarget(navigation, value.target, value.questionBatchNotificationID).pipe(Effect.as(null)),
     { concurrent: true, initialValue: null },
   );
   const observation = Atom.make(
@@ -198,9 +201,7 @@ export function createAttentionViewModel({
           const opened = yield* openAttentionTarget(
             { services, openSessionChat, roots },
             target,
-            notification?.id.kind === "session_question_batch"
-              ? notification.id.uuid
-              : questionBatchNotificationID,
+            questionBatchNotificationID,
           );
           if (id !== null) {
             const current = get.once(surfaces).get(id);
@@ -225,7 +226,12 @@ export function createAttentionViewModel({
         body: notificationBody(notification, t),
         durationMs: Infinity,
         onClick: () => {
-          get.set(activate, { target: notification.target, notification });
+          get.set(activate, {
+            target: notification.target,
+            notification,
+            questionBatchNotificationID:
+              notification.id.kind === "session_question_batch" ? notification.id.uuid : undefined,
+          });
         },
         onDismiss: () => {
           const current = get.once(surfaces).get(id);
