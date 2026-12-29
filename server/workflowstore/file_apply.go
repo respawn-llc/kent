@@ -180,7 +180,7 @@ func (s *Store) prepareFileApply(ctx context.Context, f FileApplyRequest) (req W
 	if err = tx.Commit(); err != nil {
 		return
 	}
-	def, moves, err := resolveFileGraph(d, before, f.SavedEdit.PairsFor(f.Hash))
+	def, moves, err := resolveFileGraph(d, before, f.SavedEdit.Pairs())
 	if err != nil {
 		plan.Version, plan.Record = record.Version, record
 		plan.Blockers = []WorkflowGraphSaveBlocker{{Code: "validation_failed", CandidateError: err, Message: err.Error(), Count: 1}}

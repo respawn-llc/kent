@@ -85,7 +85,7 @@ func (s *Service) installNewWorkflowFile(ctx context.Context, destination *pb.Fi
 	if err != nil {
 		return nil, err
 	}
-	f := WorkflowFileSelection{WorkspaceID: workspaceID, Document: doc, Base: fileBase(raw), Source: &pb.FileSourceStatus{Path: path}}
+	f := WorkflowFileSelection{WorkspaceID: workspaceID, Document: doc, Base: &pb.FileDraftBase{AuthoredBytes: raw}, Source: &pb.FileSourceStatus{Path: path}}
 	root, err := s.inspectWorkflowFile(ctx, f)
 	if err != nil {
 		return nil, err

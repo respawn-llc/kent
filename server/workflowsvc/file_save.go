@@ -43,7 +43,7 @@ func (s *Service) saveWorkflowFile(ctx context.Context, req *pb.FileSaveRequest,
 	if live.id == nil || live.Source.Outcome == pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT || live.Source.Outcome == pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_UNSUPPORTED {
 		return result, nil
 	}
-	if !req.Overwrite && !bytes.Equal(live.Base.Fingerprint, req.Edit.Base.Fingerprint) {
+	if !req.Overwrite && !bytes.Equal(live.Base.AuthoredBytes, req.Edit.Base.AuthoredBytes) {
 		result.Outcome = pb.FileSaveOutcome_FILE_SAVE_OUTCOME_CONFLICT
 		return result, nil
 	}
@@ -68,7 +68,7 @@ func (s *Service) saveWorkflowFile(ctx context.Context, req *pb.FileSaveRequest,
 		return result, nil
 	}
 	opts := workflowFileApplyOptions{confirmation: workflowFileConfirmation(req.Confirmation), saved: evidence}
-	candidate := WorkflowFileSelection{WorkspaceID: live.WorkspaceID, Document: doc, Base: fileBase(data), Source: live.Source}
+	candidate := WorkflowFileSelection{WorkspaceID: live.WorkspaceID, Document: doc, Base: &pb.FileDraftBase{AuthoredBytes: data}, Source: live.Source}
 	return result, s.saveFileCandidate(ctx, result, candidate, root, settings, &live, opts, apply)
 }
 
@@ -135,6 +135,10 @@ func (s *Service) saveFileCandidate(ctx context.Context, result *pb.FileSaveResp
 	}
 	if apply != nil || opts.project != nil {
 		selected := readWorkflowFileAt(path, candidate.WorkspaceID, doc)
+		// The reader reuses doc only when the reread matches its bytes.
+		if selected.Document != doc {
+			opts.saved = nil
+		}
 		selected.requireWorkflowID(doc.ID)
 		applied, err := s.applySelectedWorkflowFile(ctx, selected, settings, opts, apply)
 		result.Source, result.Apply = applied.Source, applied.Apply

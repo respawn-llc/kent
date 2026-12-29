@@ -3,7 +3,6 @@ package workflowsvc
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -161,9 +160,8 @@ nodes:
 		t.Fatalf("Attach duplicate identity: %v, %v", attached, err)
 	}
 	opened, err := s.OpenWorkflowFile(ctx, isolatedTarget(selection), settings)
-	hash := sha256.Sum256(replacementBytes)
 	if err != nil || opened.GetEdit().GetDraft().GetWorkflowId() != replacement.String() ||
-		!bytes.Equal(opened.Edit.Base.AuthoredBytes, replacementBytes) || !bytes.Equal(opened.Edit.Base.Fingerprint, hash[:]) ||
+		!bytes.Equal(opened.Edit.Base.AuthoredBytes, replacementBytes) ||
 		opened.Source.Outcome != pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT || opened.GetValidationRoot() != b.CanonicalRoot {
 		t.Fatalf("open conflicting file for repair: %+v, %v", opened, err)
 	}

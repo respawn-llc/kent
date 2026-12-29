@@ -15,7 +15,6 @@ message FileSelection {
 
 message FileDraftBase {
   bytes authored_bytes = 1;
-  bytes fingerprint = 2 [(buf.validate.field).bytes.len = 32];
 }
 
 // Map keys are the final file keys. Original keys refer to the opened base

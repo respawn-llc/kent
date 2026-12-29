@@ -1,8 +1,6 @@
 package workflowsvc
 
 import (
-	"bytes"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -39,11 +37,6 @@ func fileBranchKey(transition, branch string) *pb.FileBranchKey {
 
 func fileBranchRef(key *pb.FileBranchKey) workflowfile.BranchRef {
 	return workflowfile.BranchRef{Transition: workflowfile.Key(key.GetTransition()), Branch: workflowfile.Key(key.GetBranch())}
-}
-
-func fileBase(data []byte) *pb.FileDraftBase {
-	hash := sha256.Sum256(data)
-	return &pb.FileDraftBase{AuthoredBytes: data, Fingerprint: hash[:]}
 }
 
 func fileDraft(def workflowfile.Definition) *pb.FileDraft {
@@ -128,10 +121,7 @@ type fileEdit struct {
 
 func prepareFileEdit(in *pb.FileDraftEdit) (draft fileEdit, err error) {
 	base := in.GetBase()
-	if !bytes.Equal(fileBase(base.GetAuthoredBytes()).Fingerprint, base.GetFingerprint()) {
-		return draft, errors.New("Workflow Draft base fingerprint does not match its bytes")
-	}
-	draft.base, err = workflowfile.Decode(base.AuthoredBytes)
+	draft.base, err = workflowfile.Decode(base.GetAuthoredBytes())
 	if err != nil {
 		return draft, err
 	}

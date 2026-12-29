@@ -2,7 +2,6 @@ package workflowfile
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"fmt"
 	"maps"
 	"slices"
@@ -58,7 +57,6 @@ func (r Renames) domainPairs() workflow.KeyPairs {
 }
 
 type SavedEdit struct {
-	hash        [sha256.Size]byte
 	pairs       workflow.KeyPairs
 	invalidKeys map[parameterPosition]bool
 }
@@ -67,8 +65,8 @@ func (e *SavedEdit) PreservedInvalidKey(branch workflow.BranchKey, index int) bo
 	return e != nil && e.invalidKeys[parameterPosition{branch, index}]
 }
 
-func (e *SavedEdit) PairsFor(hash [sha256.Size]byte) workflow.KeyPairs {
-	if e == nil || e.hash != hash {
+func (e *SavedEdit) Pairs() workflow.KeyPairs {
+	if e == nil {
 		return workflow.KeyPairs{}
 	}
 	return e.pairs
@@ -133,7 +131,7 @@ func (d *Document) Render(next Definition, edit Renames, live *Document) ([]byte
 			return nil, nil, nil, fmt.Errorf("saved Transition %q has different branch keys", to)
 		}
 	}
-	return raw, check, &SavedEdit{hash: sha256.Sum256(raw), pairs: pairs, invalidKeys: values.preservedKeys(check.Definition)}, nil
+	return raw, check, &SavedEdit{pairs: pairs, invalidKeys: values.preservedKeys(check.Definition)}, nil
 }
 
 // finalize installs the requested header unless the prepared graph is

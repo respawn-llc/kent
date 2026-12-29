@@ -40,7 +40,7 @@ type WorkflowFileSelection struct {
 }
 
 func (f WorkflowFileSelection) applyRequest() workflowstore.FileApplyRequest {
-	req := workflowstore.FileApplyRequest{Path: f.Source.Path, WorkspaceID: f.WorkspaceID, Hash: [sha256.Size]byte(f.Base.Fingerprint)}
+	req := workflowstore.FileApplyRequest{Path: f.Source.Path, WorkspaceID: f.WorkspaceID, Hash: sha256.Sum256(f.Base.AuthoredBytes)}
 	if f.Document != nil {
 		req.Definition = f.Document.Definition
 	} else {
@@ -148,7 +148,7 @@ func readWorkflowBytes(path string, workspaceID *string) WorkflowFileSelection {
 	if err != nil {
 		return sourceError(err)
 	}
-	f.Base = fileBase(data)
+	f.Base = &pb.FileDraftBase{AuthoredBytes: data}
 	return f
 }
 
