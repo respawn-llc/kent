@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"core/internal/testharness/httpclient"
 	"core/shared/client"
 	sessionpb "core/shared/protoapi/gen/kent/api/session"
 	"core/shared/protocol"
@@ -245,13 +246,13 @@ func TestViewedImageHTTPRejectsTamperedSourceDescriptor(t *testing.T) {
 
 func newViewedImageSourceRemote(t *testing.T, server *httptest.Server, projectID string) *client.Remote {
 	t.Helper()
-	remote, err := client.DialRemoteURLForProject(
+	remote, err := client.DialRemoteForProject(
 		context.Background(),
-		"ws"+server.URL[len("http"):]+protocol.RPCPath,
+		client.WebSocketTarget(httpclient.WebSocketURL(t, server.URL+protocol.RPCPath)),
 		projectID,
 	)
 	if err != nil {
-		t.Fatalf("DialRemoteURLForProject: %v", err)
+		t.Fatalf("DialRemoteForProject: %v", err)
 	}
 	return remote
 }

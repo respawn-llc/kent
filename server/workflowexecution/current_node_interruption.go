@@ -282,18 +282,18 @@ func (c *CurrentNodeController) drainQueuedAdmissionsLocked(
 	drain := func(admission *currentNodeAdmission) {
 		delete(c.admissions, admission.key)
 		c.interrupts.addCurrentNode(fence, admission.key)
-		*references = append(*references, admission.start.reference)
-		admission.start.completion.resolve(nil, ErrTaskExecutionNotQuiescent)
+		*references = append(*references, admission.reference)
+		admission.completion.resolve(nil, ErrTaskExecutionNotQuiescent)
 		drained = append(drained, admission.key)
 	}
 	for _, admission := range c.admissions {
-		if admission.stage == currentNodeAdmissionAssigning && admission.start.reference.TaskID == taskID {
+		if admission.stage == currentNodeAdmissionAssigning && admission.reference.TaskID == taskID {
 			drain(admission)
 		}
 	}
 	queued := c.explicitQueue[:0]
 	for _, admission := range c.explicitQueue {
-		if admission.start.reference.TaskID == taskID {
+		if admission.reference.TaskID == taskID {
 			drain(admission)
 		} else {
 			queued = append(queued, admission)

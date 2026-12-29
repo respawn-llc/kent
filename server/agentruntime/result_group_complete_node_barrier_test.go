@@ -37,26 +37,15 @@ func (c *completeNodeBarrierController) CompleteAgentCurrentNode(
 	}
 	return applyWorkflowCompletionForTest(c.engine, req, workflowruntime.CompletionResult{
 		TransitionID: "done",
-		State:        workflowruntime.CompletionStateApplied,
 	})
 }
 
-func (c *completeNodeBarrierController) CompleteScriptCurrentNode(
-	context.Context,
-	workflowruntime.ScriptCompletionRequest,
-) (workflowruntime.CompletionResult, error) {
-	err := errors.New("unexpected Script completion")
-	return workflowruntime.CompletionResult{}, err
-}
-
-func completeNodeBarrierAcceptedCalls(input json.RawMessage) acceptedResponseCalls {
-	calls := questionBarrierAcceptedCalls()
-	calls.local[0] = llm.ToolCall{
+func completeNodeBarrierAcceptedCalls(t *testing.T, engine *Engine, input json.RawMessage) acceptedResponseCalls {
+	return barrierAcceptedCalls(t, engine, llm.ToolCall{
 		ID:    "complete-node",
 		Name:  string(toolspec.ToolCompleteNode),
 		Input: input,
-	}
-	return calls
+	})
 }
 
 func TestCompleteNodeBarrierCommitsReadySiblingBeforeWorkflowMutation(t *testing.T) {
@@ -88,7 +77,7 @@ func TestCompleteNodeBarrierCommitsReadySiblingBeforeWorkflowMutation(t *testing
 	results, err := engine.executeAcceptedToolCalls(
 		context.Background(),
 		stepID,
-		completeNodeBarrierAcceptedCalls(
+		completeNodeBarrierAcceptedCalls(t, engine,
 			json.RawMessage(`{"summary":"done"}`),
 		),
 	)
@@ -136,7 +125,7 @@ func TestCompleteNodeValidatesBeforeEffectBarrier(t *testing.T) {
 	results, err := engine.executeAcceptedToolCalls(
 		context.Background(),
 		stepID,
-		completeNodeBarrierAcceptedCalls(
+		completeNodeBarrierAcceptedCalls(t, engine,
 			json.RawMessage(`{"summary":""}`),
 		),
 	)

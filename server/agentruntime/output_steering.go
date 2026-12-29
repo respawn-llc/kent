@@ -21,41 +21,13 @@ import (
 )
 
 type steeringAssistantCommitResult struct {
-	provenance *TranscriptCommittedRowProvenance
-	resolution completedResponseResolutionOutcome
+	provenance              *TranscriptCommittedRowProvenance
+	assistantEventPublished bool
 }
 
 type steeringCommittedAssistantMessage struct {
 	message    llm.Message
 	provenance *TranscriptCommittedRowProvenance
-}
-
-type completedResponseResolutionInstructionKind uint8
-
-const (
-	completedResponseResolutionInstructionInvalid completedResponseResolutionInstructionKind = iota
-	completedResponseResolutionInstructionFinalize
-	completedResponseResolutionInstructionAbort
-)
-
-type completedResponseResolutionInstruction struct {
-	kind               completedResponseResolutionInstructionKind
-	committedAssistant *steeringCommittedAssistantMessage
-	abortReason        *AssistantStreamAbortReason
-}
-
-type completedResponseResolutionKind uint8
-
-const (
-	completedResponseResolutionInvalid completedResponseResolutionKind = iota
-	completedResponseResolutionFinalized
-	completedResponseResolutionDiscarded
-	completedResponseResolutionAbsent
-)
-
-type completedResponseResolutionOutcome struct {
-	kind                             completedResponseResolutionKind
-	committedAssistantEventPublished bool
 }
 
 type steeringPreparedModelInput struct {
@@ -214,17 +186,6 @@ func (e *Engine) steerDormantWithCommitReceipt(intent steeringIntent) (session.C
 	return e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), intent)
 }
 
-func (e *Engine) resolveCompletedResponseStream(stepID string, instruction completedResponseResolutionInstruction) (completedResponseResolutionOutcome, error) {
-	outcome := completedResponseResolutionOutcome{}
-	if err := e.steer(stepID, steering.CompletedResponseResolution[*outputReducer](instruction, &outcome)); err != nil {
-		return completedResponseResolutionOutcome{}, err
-	}
-	if outcome.kind == completedResponseResolutionInvalid {
-		return completedResponseResolutionOutcome{}, errors.New("completed response stream resolution produced no outcome")
-	}
-	return outcome, nil
-}
-
 func steerPreparedModelInputIntent(ctx context.Context, prepared *preparedUserInjections, thinking nativeThinkingProjection) steeringIntent {
 	input := steeringPreparedModelInput{ctx: ctx, prepared: prepared, thinking: thinking}
 	return steering.PreparedModelInput[*outputReducer](input)
@@ -331,32 +292,27 @@ func (out *outputReducer) HistoryReplacement(payload historyReplacementPayload) 
 	return out.record(out.replaceHistoryRaw(stepID, payload))
 }
 
-func steerResultGroupReportIntent(collector *resultGroupCollector, callID runtimeids.ToolCallID, unit resultGroupUnit, outcome **resultGroupReportOutcome) steeringIntent {
-	unit = cloneResultGroupUnit(unit)
-	return steering.ResultGroupReport[*outputReducer](collector, callID, unit, outcome, nil)
+func steerResultGroupReportIntent(collector *resultGroupCollector, unit tools.Result) steeringIntent {
+	return steering.ResultGroupReport[*outputReducer](collector, unit, nil)
 }
 
-func (out *outputReducer) ResultGroupReport(collector *resultGroupCollector, callID runtimeids.ToolCallID, unit resultGroupUnit, outcome **resultGroupReportOutcome, batch *tools.AskQuestionBatchMetadata) error {
+func (out *outputReducer) ResultGroupReport(collector *resultGroupCollector, unit tools.Result, batch *tools.AskQuestionBatchMetadata) error {
+	// Candidate readiness advances even when the Result Group rejects this report.
 	if batch != nil {
-		if err := out.emitStepEvent(Event{Kind: EventQuestionCandidateFinished, FinishedQuestionCandidate: &callID}); err != nil {
+		if err := out.emitStepEvent(Event{Kind: EventQuestionCandidateFinished, FinishedQuestionCandidate: &unit.CallID}); err != nil {
 			return err
 		}
 	}
-	if collector == nil || outcome == nil {
-		return errors.New("result group report requires collector and outcome destination")
+	if collector == nil {
+		return errors.New("result group report requires collector")
 	}
-	reported, err := collector.report(callID, unit)
+	err := collector.report(unit)
 	if err != nil {
 		if collector.state != resultGroupCollectorActive {
 			return err
 		}
-		fatal, abortErr := collector.abortOperational(fmt.Errorf("report result group call %q: %w", callID, err))
-		if abortErr != nil {
-			return errors.Join(err, abortErr)
-		}
-		return fatal
+		return collector.abortOperational(fmt.Errorf("report result group call %q: %w", unit.CallID, err))
 	}
-	*outcome = reported
 	return nil
 }
 
@@ -364,11 +320,7 @@ func (out *outputReducer) ResultGroupOperationalFailure(collector *resultGroupCo
 	if collector == nil || cause == nil {
 		return errors.New("result group failure requires collector and cause")
 	}
-	fatal, err := collector.abortOperational(cause)
-	if err != nil {
-		return err
-	}
-	return fatal
+	return collector.abortOperational(cause)
 }
 
 func (out *outputReducer) ResultGroupFlush(collector *resultGroupCollector) error {
@@ -446,20 +398,9 @@ func (out *outputReducer) CommittedAssistantMessage(committed steeringCommittedA
 	return out.emitCommittedAssistantMessageRaw(stepID, committed)
 }
 
-func (out *outputReducer) CompletedResponseResolution(instruction completedResponseResolutionInstruction, outcome *completedResponseResolutionOutcome) error {
-	stepID, provenanceErr := out.requireExactStepID()
-	if provenanceErr != nil {
-		return provenanceErr
-	}
-	if outcome == nil {
-		return errors.New("completed response stream resolution requires an outcome destination")
-	}
+func (out *outputReducer) DiscardCompletedResponse() error {
 	out.activity = workflowPostCompletionDurableActivity
-	resolved, err := out.resolveCompletedResponseStreamRaw(stepID, instruction)
-	if err == nil {
-		*outcome = resolved
-	}
-	return err
+	return out.ClearStreamingState()
 }
 
 func (out *outputReducer) ClearStreamingState() error {
@@ -467,12 +408,7 @@ func (out *outputReducer) ClearStreamingState() error {
 	if provenanceErr != nil {
 		return provenanceErr
 	}
-	reason := AssistantStreamAbortSuperseded
-	var errs []error
-	for _, stream := range out.clearStreamingAssistantStateRaw() {
-		errs = append(errs, out.emitStreamingAssistantCleanupEventsRaw(stepID, &stream.Metadata, &stream.StreamID, &reason, stream.SourceState))
-	}
-	return errors.Join(errs...)
+	return out.resolveCompletedResponseStreamRaw(stepID, nil)
 }
 
 func (out *outputReducer) ClearReasoningState() error {
@@ -491,24 +427,6 @@ func (out *outputReducer) ResetReasoningState() error {
 	}
 	out.transcriptRuntimeState().ResetReasoningTraces(stepID)
 	return out.emitRaw(Event{Kind: EventReasoningDeltaReset, StepID: &stepID})
-}
-
-func completedResponseFinalizeInstruction(msg llm.Message, provenance *TranscriptCommittedRowProvenance) completedResponseResolutionInstruction {
-	return completedResponseResolutionInstruction{
-		kind: completedResponseResolutionInstructionFinalize,
-		committedAssistant: &steeringCommittedAssistantMessage{
-			message:    msg,
-			provenance: cloneTranscriptCommittedRowProvenance(provenance),
-		},
-	}
-}
-
-func completedResponseAbortInstruction() completedResponseResolutionInstruction {
-	reason := AssistantStreamAbortSuperseded
-	return completedResponseResolutionInstruction{
-		kind:        completedResponseResolutionInstructionAbort,
-		abortReason: &reason,
-	}
 }
 
 func (e *Engine) resetReasoningAndClearStreamingState(stepID string) error {
@@ -543,9 +461,7 @@ func (e *outputReducer) AssistantCommit(response steering.AssistantResponse, res
 			finalText = *message.Content
 		}
 		if message.NativeResponse == nil && len(streams) > 0 && !llm.AssistantResponseTextExtendsStream(streams[0].Text, finalText) {
-			outcome, resolveErr := e.resolveCompletedResponseStreamRaw(stepID, completedResponseAbortInstruction())
-			result.resolution = outcome
-			if resolveErr != nil {
+			if resolveErr := e.resolveCompletedResponseStreamRaw(stepID, nil); resolveErr != nil {
 				return resolveErr
 			}
 		}
@@ -554,23 +470,22 @@ func (e *outputReducer) AssistantCommit(response steering.AssistantResponse, res
 	if err != nil || !e.receipt.Committed {
 		return err
 	}
-	instruction := completedResponseAbortInstruction()
-	if finalizes && len(visible) > 0 {
-		instruction = completedResponseFinalizeInstruction(message, result.provenance)
-	} else if len(visible) > 0 {
-		result.resolution = completedResponseResolutionOutcome{kind: completedResponseResolutionAbsent}
-		if err := e.emitCommittedAssistantMessageEventRaw(stepID, steeringCommittedAssistantMessage{
-			message: message, provenance: cloneTranscriptCommittedRowProvenance(result.provenance),
-		}, nil); err != nil {
+	if len(visible) > 0 {
+		committed := steeringCommittedAssistantMessage{message: message, provenance: result.provenance}
+		if finalizes {
+			err = e.resolveCompletedResponseStreamRaw(stepID, &committed)
+		} else {
+			err = e.emitCommittedAssistantMessageRaw(stepID, committed)
+		}
+		if err != nil {
 			return err
 		}
+		result.assistantEventPublished = true
 	}
-	outcome, resolveErr := e.resolveCompletedResponseStreamRaw(stepID, instruction)
-	if len(visible) > 0 && !finalizes {
-		outcome.committedAssistantEventPublished = true
+	if finalizes {
+		return nil
 	}
-	result.resolution = outcome
-	return resolveErr
+	return e.resolveCompletedResponseStreamRaw(stepID, nil)
 }
 
 func (e *outputReducer) AssistantDelta(delta llm.AssistantDelta) error {
@@ -588,13 +503,7 @@ func (e *outputReducer) AssistantDelta(delta llm.AssistantDelta) error {
 	appended := e.transcriptRuntimeState().AppendStreamingDelta(stepID, revision, e.CommittedTranscriptEntryCount(), delta)
 	for _, superseded := range appended.superseded {
 		reason := AssistantStreamAbortSuperseded
-		if err := e.emitStreamingAssistantCleanupEventsRaw(
-			stepID,
-			&superseded.Metadata,
-			&superseded.StreamID,
-			&reason,
-			superseded.SourceState,
-		); err != nil {
+		if err := e.emitStreamingAssistantCleanupEventsRaw(stepID, superseded, &reason); err != nil {
 			return err
 		}
 	}
@@ -751,8 +660,4 @@ func cloneToolResult(result tools.Result) tools.Result {
 	copyResult.QuestionAnswer = cloneAskQuestionAnswer(result.QuestionAnswer)
 	copyResult.AnsweredBySessionID = cloneOptionalRuntimeSessionID(result.AnsweredBySessionID)
 	return copyResult
-}
-
-func (e *Engine) emitResultGroupProjectionEvent(event Event) error {
-	return e.emitRaw(event)
 }

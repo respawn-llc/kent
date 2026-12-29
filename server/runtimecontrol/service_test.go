@@ -4,6 +4,7 @@ import (
 	"context"
 	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/scriptedllm"
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 
 	"core/server/agentruntime"
 	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/promptcommands"
@@ -757,10 +759,12 @@ func runtimeControlExactExecution(t *testing.T) *workflowruntime.CurrentNodeExec
 		t.Fatalf("create runtime-control Current Node reference: %v", err)
 	}
 	return &workflowruntime.CurrentNodeExecutionConfig{
-		ScopeID: runtimeids.NewExecutionScopeID(),
-		Instructions: workflowruntime.TaskInstructions{
-			CurrentNode: reference,
+		PromptContract: workflowruntime.PromptContract{
+			Instructions: workflowruntime.TaskInstructions{
+				CurrentNode: reference,
+			},
 		},
+		ScopeID: runtimeids.NewExecutionScopeID(),
 	}
 }
 
@@ -825,35 +829,20 @@ func newRuntimeControlTestServiceWithPersistence(t *testing.T, persistence *sess
 	}
 	var reviewerClientFactory runtimewire.RuntimeClientFactory
 	if cfg.Reviewer.ClientFactory != nil {
-		reviewerClientFactory = runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		reviewerClientFactory = func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return cfg.Reviewer.ClientFactory()
-		})
+		}
 	}
-	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot:     store.Meta().WorkspaceRoot,
-			Settings:              settings,
-			EnabledTools:          enabledTools,
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
-			FilesystemContext: func() tools.FilesystemContext {
-				context, err := runtimewire.NewFilesystemContext(store.Meta().WorkspaceRoot, store.Meta().WorkspaceRoot, "test")
-				if err != nil {
-					t.Fatalf("NewFilesystemContext: %v", err)
-				}
-				return context
-			}(),
-			Client:                       client,
-			ReviewerClientFactory:        reviewerClientFactory,
-			ProviderCapabilitiesOverride: cfg.ProviderCapabilitiesOverride,
-		},
-		OnEvent: cfg.OnEvent,
+	options := sessionfixture.WorkspaceOptions(t, store.Meta().WorkspaceRoot, "test", client, launch.RuntimeSettings{
+		ActiveSettings: settings, EnabledTools: enabledTools,
+		QuestionsEnabled: true, AutoCompactionEnabled: true,
 	})
-	if err != nil {
-		t.Fatalf("new authority runtime plan: %v", err)
-	}
+	options.ReviewerClientFactory = reviewerClientFactory
+	options.ProviderCapabilitiesOverride = cfg.ProviderCapabilitiesOverride
+	options.OnEvent = cfg.OnEvent
+	plan := sessionfixture.Plan(t, options)
 	loaders := testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(root, store.Meta().WorkspaceRoot, settings, testsetup.OmitReviewerContextWindow))
-	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+	authority := sessionfixture.Authority(t, sessionruntime.AuthorityOptions{
 		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil, loaders),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		ProjectWorkspaceContextReader: cfg.ProjectWorkspaceContextReader,
@@ -872,11 +861,6 @@ func newRuntimeControlTestServiceWithPersistence(t *testing.T, persistence *sess
 	}); err != nil {
 		t.Fatalf("open authority runtime: %v", err)
 	}
-	t.Cleanup(func() {
-		if err := authority.Close(context.Background()); err != nil {
-			t.Errorf("close authority: %v", err)
-		}
-	})
 	var engine *runtime.Engine
 	if err := authority.WithCurrentRuntime(context.Background(), sessionID, func(_ context.Context, current *runtime.Engine) error {
 		engine = current
@@ -1014,7 +998,7 @@ func TestServicePendingQuestionInterruptsAndAllowsNextTurn(t *testing.T) {
 	store, engine, service := newRuntimeControlTestServiceWithFeeds(t, client, nil, runtime.Config{
 		EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
 		OnEvent: func(event runtime.Event) {
-			if event.Kind != runtime.EventToolCallStarted || event.ToolCall == nil || event.ToolCall.ID != "ask-cancel" {
+			if event.Kind != runtime.EventToolCallStarted || event.ToolCall == nil || event.ToolCall.ToolCallID != "ask-cancel" {
 				return
 			}
 			if event.StepID == nil {

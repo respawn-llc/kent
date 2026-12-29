@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"core/server/agentruntime"
-	"core/server/launch"
 	"core/server/runlog"
 	"core/server/runtimewire"
 	"core/server/sessionstore"
@@ -27,7 +26,6 @@ type AgentRuntimePlanOptions struct {
 	StartLogLines            []string
 	RecoveredWarningProvider func() (string, bool, error)
 	AgentSelection           *session.ChatSettingsState
-	ExplicitToolSelection    *config.ToolSelection
 }
 
 type AgentRuntimePlan struct {
@@ -38,24 +36,19 @@ func NewAgentRuntimePlan(options AgentRuntimePlanOptions) (AgentRuntimePlan, err
 	if strings.TrimSpace(options.MainWorkspaceRoot) == "" {
 		return AgentRuntimePlan{}, errors.New("Main Workspace root is required")
 	}
-	if err := options.ValidateSessionSettings(); err != nil {
-		return AgentRuntimePlan{}, err
-	}
 	if strings.TrimSpace(options.FilesystemContext.Access.WorkingDirectory.LexicalPath) == "" ||
 		strings.TrimSpace(options.FilesystemContext.Access.WorkingDirectory.RealPath) == "" ||
 		strings.TrimSpace(options.FilesystemContext.Access.ExecutionTargetRoot.LexicalPath) == "" ||
 		strings.TrimSpace(options.FilesystemContext.Access.ExecutionTargetRoot.RealPath) == "" {
 		return AgentRuntimePlan{}, errors.New("agent runtime filesystem context is required")
 	}
-	options.Settings = options.Settings.CloneForAgent()
+	options.ActiveSettings = options.ActiveSettings.CloneForAgent()
 	options.ExplicitToolSelection = config.CloneToolSelection(options.ExplicitToolSelection)
 	options.EnabledTools = append([]toolspec.ID(nil), options.EnabledTools...)
 	options.RequiredTools = append([]toolspec.ID(nil), options.RequiredTools...)
-	options.Sources = maps.Clone(options.Sources)
+	options.Source.Sources = maps.Clone(options.Source.Sources)
 	options.StartLogLines = append([]string(nil), options.StartLogLines...)
 	options.FilesystemContext = options.FilesystemContext.Clone()
-	options.QuestionsEnabled = textutil.Pointer(options.QuestionsEnabled)
-	options.AutoCompactionEnabled = textutil.Pointer(options.AutoCompactionEnabled)
 	if options.AgentSelection != nil {
 		selection := *options.AgentSelection
 		selection.AgentRole = textutil.Pointer(selection.AgentRole)
@@ -96,41 +89,25 @@ func (a *Authority) buildAgentResource(
 	if plan == nil {
 		return nil, ErrAgentRuntimePlanRequired
 	}
-	adopted, err := store.AdoptToolSelection(plan.options.ExplicitToolSelection)
+	options := plan.options
+	adopted, err := store.AdoptToolSelection(options.ExplicitToolSelection)
 	if err != nil {
 		return nil, err
 	}
 	// An Agent change clears the previous locked tool contract.
-	if selection := plan.options.AgentSelection; selection != nil {
+	if selection := options.AgentSelection; selection != nil {
 		if _, err := store.CommitChatSettingsState(*selection); err != nil {
 			return nil, err
 		}
 	}
-	if meta := store.Meta(); meta.RetainedToolSelection != nil {
-		effective := config.App{Settings: plan.options.Settings, Source: config.SourceReport{Sources: plan.options.Sources}}
-		if adopted {
-			selection := plan.options.ExplicitToolSelection
-			effective.Settings, effective.Source.Sources = config.OverlayToolSelection(effective.Settings, effective.Source.Sources, selection.Tools, selection.Origin)
-		} else {
-			effective, err = launch.ApplyRetainedToolSelection(effective, meta)
-			if err != nil {
-				return nil, err
-			}
-		}
-		copiedPlan := *plan
-		copiedPlan.options.Settings, copiedPlan.options.Sources = effective.Settings, effective.Source.Sources
-		copiedPlan.options.EnabledTools, err = launch.ActiveToolIDsForPlan(effective.Settings, effective.Source, meta.Locked)
-		if err != nil {
-			return nil, err
-		}
-		required := launch.WithRequiredRunPromptTools(launch.SessionPlan{ActiveSettings: copiedPlan.options.Settings, EnabledTools: copiedPlan.options.EnabledTools}, copiedPlan.options.RequiredTools)
-		copiedPlan.options.Settings, copiedPlan.options.EnabledTools = required.ActiveSettings, required.EnabledTools
-		if required.QuestionsEnabled {
-			copiedPlan.options.QuestionsEnabled = textutil.Value(true)
-		}
-		plan = &copiedPlan
+	var adoptedSelection *config.ToolSelection
+	if adopted {
+		adoptedSelection = options.ExplicitToolSelection
 	}
-	if err := appendRecoveredWarning(store, plan.options.RecoveredWarningProvider); err != nil {
+	if err := options.BindRetainedTools(store.Meta(), adoptedSelection); err != nil {
+		return nil, err
+	}
+	if err := appendRecoveredWarning(store, options.RecoveredWarningProvider); err != nil {
 		return nil, err
 	}
 	a.mu.Lock()
@@ -153,36 +130,27 @@ func (a *Authority) buildAgentResource(
 		state:              AgentResourceBuilding,
 		store:              store,
 	}
-	logger, err := runlog.NewRunLogger(store.Dir(), func(message string) {
-		if plan.options.OnLoggingFailure != nil {
-			plan.options.OnLoggingFailure(message)
-		}
-	}, a.options.OpenRunLog)
+	logger, err := runlog.NewRunLogger(store.Dir(), options.OnLoggingFailure, a.options.OpenRunLog)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	for _, line := range plan.options.StartLogLines {
+	for _, line := range options.StartLogLines {
 		logger.Logf("%s", line)
 	}
-	wiring, err := a.newRuntimeWiringFromPlan(ctx, resource, store, logger, *plan)
+	wiring, err := a.newRuntimeWiringFromPlan(ctx, resource, logger, options)
 	if err != nil {
 		cancel()
 		err = errors.Join(err, logger.Close())
 		return nil, err
-	}
-	if wiring == nil || wiring.Engine == nil {
-		cancel()
-		_ = logger.Close()
-		return nil, errors.New("agent runtime factory returned no engine")
 	}
 	resource.mu.Lock()
 	resource.engine = wiring.Engine
 	resource.logger = logger
 	resource.localTools = wiring.LocalTools
 	resource.askBroker = wiring.AskBroker
-	resource.backgroundLimit = plan.options.Settings.ShellOutputMaxChars
-	resource.backgroundMode = shelltool.NormalizeBackgroundOutputMode(string(plan.options.Settings.BGShellsOutput))
+	resource.backgroundLimit = options.ActiveSettings.ShellOutputMaxChars
+	resource.backgroundMode = shelltool.NormalizeBackgroundOutputMode(string(options.ActiveSettings.BGShellsOutput))
 	resource.close = func() error {
 		return errors.Join(wiring.Close(), logger.Close())
 	}
@@ -192,18 +160,16 @@ func (a *Authority) buildAgentResource(
 	return resource, nil
 }
 
-func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agentResource, store *session.Store, logger *runlog.RunLogger, plan AgentRuntimePlan) (*runtimewire.RuntimeWiring, error) {
+func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agentResource, logger *runlog.RunLogger, options AgentRuntimePlanOptions) (*runtimewire.RuntimeWiring, error) {
+	store := resource.store
 	eventLog, err := store.MaterializeEventLog()
 	if err != nil {
 		return nil, err
 	}
-	options := plan.options
-	inputs := options.RuntimeInputs
-	inputs.Sources = maps.Clone(inputs.Sources)
-	if err := a.options.ConnectionResolver.RefreshCatalog(&inputs.Settings); err != nil {
+	if err := a.options.ConnectionResolver.RefreshCatalog(&options.ActiveSettings); err != nil {
 		return nil, err
 	}
-	replacement, err := a.options.ConnectionRotation.BindPreparedSessionConnection(ctx, store, &inputs.Settings, inputs.Sources, inputs.ConnectionScope)
+	replacement, err := a.options.ConnectionRotation.BindPreparedSessionConnection(ctx, store, &options.ActiveSettings, options.Source.Sources, options.ConnectionScope)
 	if err != nil {
 		return nil, err
 	}
@@ -212,6 +178,7 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 		EventLog:           eventLog,
 		ConnectionResolver: a.options.ConnectionResolver,
 		ConnectionRotation: a.options.ConnectionRotation,
+		AdmitNano:          a.options.AdmitNano,
 		Logger:             logger,
 		Background:         a.options.Background,
 		SubmitSessionNaming: func(input runtime.SessionNamingInput) {
@@ -253,7 +220,7 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 				}
 			}
 			logger.Logf("%s", runlog.FormatRuntimeEvent(event))
-			if transcriptdiag.Enabled(inputs.Settings.Debug, os.Getenv) {
+			if transcriptdiag.Enabled(options.ActiveSettings.Debug, os.Getenv) {
 				logger.Logf("%s", runlog.FormatTranscriptRuntimeEventDiagnostic(resource.ref.SessionID().String(), event))
 			}
 			if a.options.EventFeed != nil {
@@ -268,7 +235,7 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 	if a.options.SubmitSessionNaming == nil {
 		deps.SubmitSessionNaming = nil
 	}
-	wiring, err := runtimewire.NewRuntimeWiring(inputs, deps)
+	wiring, err := runtimewire.NewRuntimeWiring(options.RuntimeInputs, deps)
 	if err != nil {
 		return nil, err
 	}

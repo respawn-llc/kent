@@ -45,10 +45,12 @@ func TestFreshWorkflowRequestMatchesPostCompactionMetaOrder(t *testing.T) {
 		store,
 		&fakeClient{},
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID:        runtimeids.NewExecutionScopeID(),
-			CompletionMode: workflowruntime.CompletionModeTool,
-			Controller:     &externallyCompletedWorkflowController{},
-			Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+				Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
+			},
+			ScopeID:    runtimeids.NewExecutionScopeID(),
+			Controller: &externallyCompletedWorkflowController{},
 		},
 		Config{Model: "gpt-6-sol", GlobalConfigDir: globalConfigDir},
 	)
@@ -68,10 +70,12 @@ func TestFreshHeadlessWorkflowRequestMatchesPostCompactionMetaOrder(t *testing.T
 		store,
 		&fakeClient{},
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID:        runtimeids.NewExecutionScopeID(),
-			CompletionMode: workflowruntime.CompletionModeTool,
-			Controller:     &externallyCompletedWorkflowController{},
-			Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+				Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
+			},
+			ScopeID:    runtimeids.NewExecutionScopeID(),
+			Controller: &externallyCompletedWorkflowController{},
 		},
 		Config{Model: "gpt-6-sol", HeadlessMode: true, GlobalConfigDir: globalConfigDir},
 	)
@@ -118,10 +122,12 @@ func TestFreshWorkflowMetaContextRetriesCommittedObserverFailureWithoutDuplicate
 		store,
 		&fakeClient{},
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID:        runtimeids.NewExecutionScopeID(),
-			CompletionMode: workflowruntime.CompletionModeTool,
-			Controller:     &externallyCompletedWorkflowController{},
-			Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+				Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
+			},
+			ScopeID:    runtimeids.NewExecutionScopeID(),
+			Controller: &externallyCompletedWorkflowController{},
 		},
 		Config{Model: "gpt-6-sol"},
 	)
@@ -155,7 +161,7 @@ func assertFreshRequestMatchesCompactionProjection(t *testing.T, engine *Engine,
 	if err := engine.ensureMetaContextForRequest(context.Background(), stepID); err != nil {
 		t.Fatalf("ensure fresh meta context: %v", err)
 	}
-	freshRequest, err := engine.buildRequest(context.Background(), stepID, true)
+	freshRequest, err := engine.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("build fresh request: %v", err)
 	}

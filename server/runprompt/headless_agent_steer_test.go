@@ -10,6 +10,7 @@ import (
 
 	modelstub "core/internal/testharness/pty/blackbox"
 	"core/internal/testharness/requestfixture"
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
 	"core/server/authmanager"
@@ -122,7 +123,8 @@ func runPromptSenderProvenanceCase(t *testing.T, agent bool, create bool) {
 	history := &recordingPromptHistoryStore{}
 	authority, liveRunObserver := newObservedTestHeadlessRuntimeAuthority(t, root, nil, meta, authManager, nil, storeOptions...)
 	client := NewInProcessRunPromptClient(HeadlessBootstrap{
-		Metadata: meta,
+		Operations: sessionfixture.Operations(t),
+		Metadata:   meta,
 		SessionLaunch: sessionlaunch.NewService(launch.Planner{
 			Config:            cfg,
 			ContainerDir:      containerDir,

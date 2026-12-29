@@ -367,6 +367,18 @@ func TestEventLogVersionMatrixDiscardsUninstalledStagedV2(t *testing.T) {
 	assertMigrationWorkspaceDiscard(t, expectedEventLogVersionV2)
 }
 
+func TestV1QuestionReadsFlattenedOutputWithUnknownAnswerExtension(t *testing.T) {
+	line := []byte(`{"seq":1,"kind":"tool_completed","payload":{"call_id":"call","name":"ask_question","output_kind":"function","is_error":false,"output":"original","presentation":{"ToolName":"ask_question","Question":"Choose"},"question_answer":["extension"]}}`)
+	record, err := decodeEventRecordForVersion(EventLogVersionV1, line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	completion := mustEventRecordPayload(record).(ToolCompletionRecord)
+	if completion.QuestionAnswer != nil || string(completion.Output) != `"original"` {
+		t.Fatalf("unexpected V1 answer: %+v", completion)
+	}
+}
+
 func TestEventLogV2QuestionCompletionRoundTrip(t *testing.T) {
 	const output = `"User selected option 2. User also said: preserve multiline"`
 	const presentation = `{"ToolName":"ask_question","Question":"Choose","Suggestions":["first","second"],"RecommendedOptionIndex":2}`
@@ -447,7 +459,7 @@ func TestEventLogV1QuestionCompletionProjectionDropsTypedAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create canonical Question completion event: %v", err)
 	}
-	v1Line, err := encodeEventRecordV1(v1Record)
+	v1Line, err := encodeEventRecordForVersion(EventLogVersionV1, v1Record)
 	if err != nil {
 		t.Fatalf("re-encode v1 Question completion: %v", err)
 	}
@@ -495,11 +507,11 @@ func TestEventLogV2QuestionCompletionPreservesAuthoredFreeformWhitespace(t *test
 	if err != nil {
 		t.Fatalf("create v2 Question completion: %v", err)
 	}
-	line, err := encodeEventRecordV2(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV2, record)
 	if err != nil {
 		t.Fatalf("encode v2 Question completion: %v", err)
 	}
-	decoded, err := decodeEventRecordV2(line)
+	decoded, err := decodeEventRecordForVersion(EventLogVersionV2, line)
 	if err != nil {
 		t.Fatalf("decode v2 Question completion: %v", err)
 	}

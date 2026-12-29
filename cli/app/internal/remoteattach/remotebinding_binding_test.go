@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/httpclient"
 	"core/shared/client"
 	"core/shared/protoapi"
 	connectionpb "core/shared/protoapi/gen/kent/api/connection"
@@ -92,9 +93,9 @@ func TestBindSessionPromotesPreparedHandoffWithoutDialing(t *testing.T) {
 		workspaceID:   "workspace-1",
 		workspaceRoot: "/workspace",
 	})
-	current, err := client.DialRemoteURLForProject(
+	current, err := client.DialRemoteForProject(
 		context.Background(),
-		"ws"+server.URL[len("http"):],
+		client.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)),
 		"project-1",
 	)
 	if err != nil {
@@ -327,7 +328,7 @@ func sendRemoteBindingBinaryResult(ctx context.Context, conn rpcwire.Conn, call 
 
 func (s *remoteBindingServer) dial(t *testing.T) *client.Remote {
 	t.Helper()
-	remote, err := client.DialRemoteURL(context.Background(), "ws"+s.URL[len("http"):])
+	remote, err := client.DialRemote(context.Background(), client.WebSocketTarget(httpclient.WebSocketURL(t, s.URL)))
 	if err != nil {
 		t.Fatalf("dial remote: %v", err)
 	}

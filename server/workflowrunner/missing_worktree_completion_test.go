@@ -14,6 +14,7 @@ import (
 	"core/server/workflow"
 	"core/server/workflowstore"
 	"core/server/worktreeservice"
+	"core/shared/workflowcontract"
 )
 
 func prepareMissingWorktreeCompletion(t *testing.T, f *currentNodeRunnerFixture, task workflowstore.TaskRecord, emulator *testsetup.GitEmulator) (workflowstore.ExecutionTargetCandidate, *worktree.Service) {
@@ -33,7 +34,7 @@ func prepareMissingWorktreeCompletion(t *testing.T, f *currentNodeRunnerFixture,
 		RuntimeActivitySnapshotReader: f.runtimes,
 	})
 	f.executionTargets = service
-	snapshot, err := service.ResolveExecutionTarget(context.Background(), f.workspace, workflow.ExecutionTargetSelection{Mode: workflow.ExecutionTargetModeHead})
+	snapshot, err := service.ResolveExecutionTarget(context.Background(), f.workspace, workflow.ExecutionTargetSelection{Mode: workflowcontract.ExecutionTargetModeHead})
 	if err != nil {
 		t.Fatal(err)
 	}

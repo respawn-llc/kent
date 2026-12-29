@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/httpclient"
 	"core/internal/testharness/requestfixture"
 	"core/shared/apicontract"
 	remoteclient "core/shared/client"
@@ -43,7 +44,7 @@ func testSessionSettingsBroadcast(t *testing.T, activate bool, activity runtimep
 	var clients []*remoteclient.Remote
 	var subscriptions []apicontract.ChatSettingsSubscription
 	for range 2 {
-		client, err := remoteclient.DialRemoteURLForSession(t.Context(), "ws"+server.URL[len("http"):], fixture.ownSessionID)
+		client, err := remoteclient.DialRemoteForSession(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)), fixture.ownSessionID)
 		if err != nil {
 			t.Fatal(err)
 		}

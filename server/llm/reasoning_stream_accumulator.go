@@ -104,12 +104,7 @@ func mergeReasoningEntries(primary, secondary []ReasoningEntry) ([]ReasoningEntr
 				}
 				seenCoordinates[coordinate] = len(out)
 			}
-			out = append(out, ReasoningEntry{
-				Role:             entry.Role,
-				Text:             entry.Text,
-				SourceCoordinate: CloneReasoningSourceCoordinate(entry.SourceCoordinate),
-				ItemIdentity:     CloneReasoningItemIdentity(entry.ItemIdentity),
-			})
+			out = append(out, entry.clone())
 		}
 		return nil
 	}
@@ -245,12 +240,7 @@ func (a *reasoningAccumulator) Entries() []ReasoningEntry {
 		if strings.TrimSpace(entry.Text) == "" {
 			continue
 		}
-		out = append(out, ReasoningEntry{
-			Role:             entry.Role,
-			Text:             entry.Text,
-			SourceCoordinate: CloneReasoningSourceCoordinate(entry.SourceCoordinate),
-			ItemIdentity:     CloneReasoningItemIdentity(entry.ItemIdentity),
-		})
+		out = append(out, entry.clone())
 	}
 	return out
 }

@@ -89,16 +89,13 @@ func (e *Engine) buildReviewerDispatchRequest(
 			llm.ErrInvalidRequest,
 		)
 	}
-	factory, err := newDispatchRequestFactory(dispatchRequestIdentity{
+	factory := dispatchRequestFactory{
 		SessionID:               reviewerSessionID(e.store.Meta().SessionID),
 		StepID:                  active.StepID,
 		CompactionGeneration:    e.compaction.Count(),
 		RequestKind:             llm.CodexRequestKindTurn.Optional(),
 		TurnStateLifetime:       llm.NewCodexTurnStateLifetime(),
 		SharedTurnStateLifetime: lifetime,
-	})
-	if err != nil {
-		return llm.Request{}, err
 	}
 	return factory.generation(req)
 }

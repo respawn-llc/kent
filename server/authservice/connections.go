@@ -72,7 +72,10 @@ func (r *ConnectionResolver) resolveTarget(raw *string) (ResolvedConnection, con
 		return ResolvedConnection{}, config.Settings{}, err
 	}
 	if raw != nil {
-		app.Settings.Connection = config.SingleConnection(config.ConnectionID(*raw))
+		id := config.ConnectionID(*raw)
+		app.Settings.Connection = config.SingleConnection(id)
+		definition, err := app.Settings.ConnectionDefinition(id)
+		return ResolvedConnection{ID: id, Definition: definition, Auth: connectionAuth{owner: r, id: id}}, app.Settings, err
 	}
 	connection, err := r.Resolve(app.Settings)
 	return connection, app.Settings, err
@@ -84,6 +87,22 @@ func (r *ConnectionResolver) apiKey(id config.ConnectionID, name string) (string
 		return "", fmt.Errorf("connection %s requires server environment variable %s; set it in %s or the server launch environment, then restart the server", id, name, filepath.Join(r.root, ".env"))
 	}
 	return value, nil
+}
+
+func (r *ConnectionResolver) ResolveDecision(ctx context.Context, id config.ConnectionID) (config.ProviderConnection, *llm.DispatchAuth, error) {
+	app, err := r.globalConfig()
+	if err != nil {
+		return config.ProviderConnection{}, nil, err
+	}
+	def, err := app.Settings.ConnectionDefinition(id)
+	if err != nil {
+		return def, nil, &llm.AuthError{ConnectionID: &id, Err: err}
+	}
+	if def.Protocol != config.ConnectionSystemOne {
+		return def, nil, &llm.AuthError{ConnectionID: &id, Err: &config.ConnectionReferenceError{Connection: &id}}
+	}
+	auth, err := r.ResolveDefinitionAuth(ctx, id, def)
+	return def, auth, err
 }
 
 type connectionSnapshot struct {
@@ -136,6 +155,9 @@ func (a connectionAuth) ResolveDispatchAuth(ctx context.Context) (*llm.DispatchA
 	if !present {
 		return nil, &llm.AuthError{ConnectionID: &a.id, Err: &llmerrors.ConnectionRemovedError{ID: a.id}}
 	}
+	if !definition.Protocol.SupportsGeneration() {
+		return nil, &llm.AuthError{ConnectionID: &a.id, Err: &config.ConnectionReferenceError{Connection: &a.id}}
+	}
 	return a.owner.ResolveDefinitionAuth(ctx, a.id, definition)
 }
 
@@ -151,7 +173,7 @@ func (r *ConnectionResolver) ResolveDefinitionAuth(ctx context.Context, id confi
 		return nil, err
 	}
 	switch definition.Protocol {
-	case config.ConnectionResponses, config.ConnectionGrokAPIKey, config.ConnectionDeepSeekAPIKey:
+	case config.ConnectionSystemOne, config.ConnectionResponses, config.ConnectionGrokAPIKey, config.ConnectionDeepSeekAPIKey:
 		if definition.EnvironmentVariable == nil {
 			return nil, nil
 		}

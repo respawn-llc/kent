@@ -93,7 +93,7 @@ func TestRequestToolsExposePatchAsCustomToolOnlyForFirstPartyResponsesProvider(t
 				t.Fatalf("ensureLocked: %v", err)
 			}
 
-			requestTools, err := eng.requestTools(context.Background(), "")
+			requestTools, err := eng.requestTools(nil)
 			if err != nil {
 				t.Fatalf("requestTools: %v", err)
 			}
@@ -185,7 +185,7 @@ func TestRequestToolsUseActiveProviderCapsForCustomPatchTool(t *testing.T) {
 		ProviderCapabilitiesOverride: &activeCaps,
 	})
 
-	requestTools, err := eng.requestTools(context.Background(), "")
+	requestTools, err := eng.requestTools(nil)
 	if err != nil {
 		t.Fatalf("requestTools: %v", err)
 	}

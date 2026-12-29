@@ -225,6 +225,10 @@ func (s *Store) workflowAttentionResolution(ctx context.Context, q *sqlitegen.Qu
 	if err != nil {
 		return TaskAttentionResolution{}, err
 	}
+	return s.workflowTasksAttentionResolution(ctx, q, taskIDs)
+}
+
+func (s *Store) workflowTasksAttentionResolution(ctx context.Context, q *sqlitegen.Queries, taskIDs []string) (TaskAttentionResolution, error) {
 	approvals, err := taskApprovalAttentionResolutions(ctx, q, taskIDs)
 	if err != nil {
 		return TaskAttentionResolution{}, err

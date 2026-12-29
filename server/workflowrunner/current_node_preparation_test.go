@@ -21,6 +21,7 @@ import (
 	"core/shared/config"
 	"core/shared/runtimeids"
 	"core/shared/toolspec"
+	"core/shared/workflowcontract"
 )
 
 func TestCompactAndContinuePreparesAnUnboundSessionWithOneAssignment(t *testing.T) {
@@ -128,8 +129,8 @@ func TestRuntimeUsesBoundConnectionWhenPreparedMemberDisappears(t *testing.T) {
 	f.changeConfig(t, cfg)
 	factory := f.starter.runtimeClientFactory
 	superseded := NewScriptedClient(llm.ProviderCapabilities{ProviderID: "test", SupportsResponsesAPI: true})
-	f.starter.runtimeClientFactory = runtimewire.RuntimeClientFactoryFunc(func(ctx context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
-		client, err := factory.NewRuntimeClient(ctx, request)
+	f.starter.runtimeClientFactory = func(ctx context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		client, err := factory(ctx, request)
 		if err != nil {
 			return nil, err
 		}
@@ -140,7 +141,7 @@ func TestRuntimeUsesBoundConnectionWhenPreparedMemberDisappears(t *testing.T) {
 			return superseded, nil
 		}
 		return client, nil
-	})
+	}
 	task := f.createTask(t, createCurrentNodeAgentWorkflowWithCompletionMode(t, f.store, string(config.WorkflowCompletionModeAuto)))
 	f.startTask(t, task)
 	f.waitForTaskQuiescence(t, task.ID)
@@ -384,7 +385,7 @@ func TestPreparationDoesNotPublishSessionBeforeCutover(t *testing.T) {
 	ctx := context.Background()
 	task := f.createTask(t, createCurrentNodeAgentWorkflow(t, f.store))
 	plan, err := f.store.PlanTaskStart(ctx, task.ID, &workflowstore.ExecutionTargetCandidate{
-		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: f.workspaceID, SourceWorkspaceRoot: f.workspace},
 	})
 	if err != nil {

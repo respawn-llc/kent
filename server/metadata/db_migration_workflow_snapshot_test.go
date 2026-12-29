@@ -79,7 +79,7 @@ id, project_id, artifact_relpath, locked_json, metadata_json, created_at_unix_ms
 }
 
 func TestSessionFactsCutoverOpensSessionsWithInvalidWorkflowSnapshots(t *testing.T) {
-	db, err := openDatabaseAtVersionForTest(t, 111)
+	db, err := openDatabaseAtVersionForTest(t, 114)
 	if err != nil {
 		t.Fatal(err)
 	}

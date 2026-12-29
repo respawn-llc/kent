@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -122,7 +123,9 @@ type WorkflowRecord struct {
 }
 
 type WorkflowListProjectLink struct {
-	Default bool
+	ID         string
+	Default    bool
+	SourcePath *string
 }
 
 type NodeRecord struct {
@@ -136,10 +139,26 @@ type NodeRecord struct {
 	CompletionMode     string
 	ScriptPath         string
 	JoinInputProviders []workflow.JoinInputProvider
-	SortOrder          int64
+}
+
+func nodeRecord(node workflow.Node) NodeRecord {
+	identity := node.Identity()
+	var groupID *string
+	if id, ok := workflow.NodeGroupID(node); ok {
+		groupID = &id
+	}
+	return NodeRecord{
+		ID: identity.ID, WorkflowID: identity.WorkflowID, Key: identity.Key,
+		Kind: node.Kind(), DisplayName: identity.DisplayName, GroupID: groupID,
+		SubagentRole:       workflow.NodeSubagentRole(node),
+		CompletionMode:     workflow.NodeCompletionMode(node),
+		ScriptPath:         workflow.NodeScriptPath(node).String(),
+		JoinInputProviders: workflow.NodeJoinInputProviders(node),
+	}
 }
 
 func workflowNodeFromRecord(node NodeRecord) (workflow.Node, error) {
+	scriptPath, _ := workflow.PresentScriptPath(node.ScriptPath)
 	return workflow.NewNode(
 		workflow.NodeIdentity{
 			WorkflowID:  node.WorkflowID,
@@ -153,22 +172,9 @@ func workflowNodeFromRecord(node NodeRecord) (workflow.Node, error) {
 			SubagentRole:       node.SubagentRole,
 			CompletionMode:     node.CompletionMode,
 			JoinInputProviders: node.JoinInputProviders,
-			ScriptPath: func() workflow.OptionalScriptPath {
-				if scriptPath, ok := workflow.PresentScriptPath(node.ScriptPath); ok {
-					return scriptPath
-				}
-				return workflow.AbsentScriptPath()
-			}(),
+			ScriptPath:         scriptPath,
 		},
 	)
-}
-
-type NodeGroupRecord struct {
-	ID          string
-	WorkflowID  runtimeids.WorkflowID
-	Key         workflow.ModelKey
-	DisplayName *string
-	SortOrder   int64
 }
 
 type WorkflowEventPublisher interface {
@@ -179,34 +185,6 @@ type noopWorkflowEventPublisher struct{}
 
 func (noopWorkflowEventPublisher) PublishWorkflowEvent(context.Context, workflowcontract.Event) error {
 	return nil
-}
-
-type TransitionGroupRecord struct {
-	ID           workflow.TransitionGroupID
-	WorkflowID   runtimeids.WorkflowID
-	SourceNodeID workflow.NodeID
-	TransitionID workflow.TransitionID
-	DisplayName  string
-	Description  string
-	SortOrder    int64
-}
-
-type EdgeRecord struct {
-	ID                 workflow.EdgeID
-	WorkflowID         runtimeids.WorkflowID
-	TransitionGroupID  workflow.TransitionGroupID
-	Key                workflow.ModelKey
-	TargetNodeID       workflow.NodeID
-	AssigneeSelection  workflow.AssigneeSelection
-	ThinkingSelection  workflow.ThinkingSelection
-	RequiresApproval   bool
-	ContextMode        workflow.ContextMode
-	ContextSource      workflow.ContextSource
-	InputBindings      []workflow.InputBinding
-	PromptTemplate     string
-	Parameters         []workflow.Parameter
-	OutputRequirements []workflow.OutputRequirement
-	SortOrder          int64
 }
 
 type ProjectWorkflowLinkRecord struct {
@@ -258,36 +236,28 @@ type TaskRecord struct {
 // Current Node and the latest Workflow definition. It deliberately has no
 // historical execution identity or frozen execution snapshot.
 type CurrentNodeStartContext struct {
-	Task                           TaskRecord
-	Workflow                       WorkflowRecord
-	Node                           NodeRecord
-	CurrentNode                    workflow.CurrentNode
-	EnteringEdge                   workflow.Edge
-	SourceNodeKind                 workflow.NodeKind
-	ContextMode                    workflow.ContextMode
-	SourceSessionID                *runtimeids.SessionID
-	PromptSessionID                *runtimeids.SessionID
-	PriorSessionIDs                map[workflow.ModelKey]*runtimeids.SessionID
-	IsFanoutBranch                 bool
-	AcceptedTransitionPath         AcceptedTransitionPath
-	TransitionIDs                  []string
-	TransitionOptions              []TransitionOption
-	HasContinueSessionOutgoingEdge bool
-	TransitionPrompt               string
-	ParameterValues                map[string]string
-	ExecutionRoot                  *ExecutionRoot
+	Task                      TaskRecord
+	Workflow                  WorkflowRecord
+	Node                      NodeRecord
+	CurrentNode               workflow.CurrentNode
+	EnteringEdge              workflow.Edge
+	SourceNodeKind            workflow.NodeKind
+	ContextMode               workflow.ContextMode
+	SourceSessionID           *runtimeids.SessionID
+	PromptSessionID           *runtimeids.SessionID
+	PriorSessionIDs           map[workflow.ModelKey]*runtimeids.SessionID
+	IsFanoutBranch            bool
+	AcceptedTransitionPath    AcceptedTransitionPath
+	TransitionOptions         []workflow.CompletionTransition
+	CompletionSchemaMayChange func(context.Context) (bool, error)
+	TransitionPrompt          string
+	ParameterValues           map[string]string
+	ExecutionRoot             *ExecutionRoot
 }
 
 type AcceptedTransitionPath struct {
 	SourceNodeDisplayName string
 	TargetNodeDisplayName string
-}
-
-type TransitionOption struct {
-	ID          string
-	DisplayName string
-	Description string
-	Parameters  []workflow.Parameter
 }
 
 type CommentRecord struct {
@@ -379,14 +349,6 @@ func insertWorkflow(ctx context.Context, q *sqlitegen.Queries, now int64, req Cr
 	name := strings.TrimSpace(req.Name)
 	description := strings.TrimSpace(req.Description)
 	workflowID := runtimeids.NewWorkflowID()
-	startID, err := runtimeids.GraphEntityIDBlob(runtimeids.NewGraphEntityID())
-	if err != nil {
-		return WorkflowRecord{}, err
-	}
-	doneID, err := runtimeids.GraphEntityIDBlob(runtimeids.NewGraphEntityID())
-	if err != nil {
-		return WorkflowRecord{}, err
-	}
 	policy := workflow.DefaultExecutionTargetPolicy()
 	if inserted, err := q.InsertWorkflow(ctx, sqlitegen.InsertWorkflowParams{
 		ID:                    workflowID,
@@ -401,11 +363,14 @@ func insertWorkflow(ctx context.Context, q *sqlitegen.Queries, now int64, req Cr
 	} else if inserted != 1 {
 		return WorkflowRecord{}, fmt.Errorf("workflow ID %s already exists", workflowID)
 	}
-	if err := q.InsertWorkflowNode(ctx, sqlitegen.InsertWorkflowNodeParams{ID: startID, WorkflowID: workflowID, NodeKey: "backlog", Kind: string(workflow.NodeKindStart), DisplayName: "Backlog", SortOrder: 0}); err != nil {
-		return WorkflowRecord{}, fmt.Errorf("insert backlog node: %w", err)
-	}
-	if err := q.InsertWorkflowNode(ctx, sqlitegen.InsertWorkflowNodeParams{ID: doneID, WorkflowID: workflowID, NodeKey: "done", Kind: string(workflow.NodeKindTerminal), DisplayName: "Done", SortOrder: 1000}); err != nil {
-		return WorkflowRecord{}, fmt.Errorf("insert done node: %w", err)
+	for order, node := range workflow.StarterNodes() {
+		id, err := runtimeids.GraphEntityIDBlob(runtimeids.NewGraphEntityID())
+		if err != nil {
+			return WorkflowRecord{}, err
+		}
+		if err := q.InsertWorkflowNode(ctx, sqlitegen.InsertWorkflowNodeParams{ID: id, WorkflowID: workflowID, NodeKey: string(node.Key), Kind: string(node.Kind), DisplayName: node.Name, SortOrder: int64(order) * 1000}); err != nil {
+			return WorkflowRecord{}, fmt.Errorf("insert %s node: %w", node.Key, err)
+		}
 	}
 	return WorkflowRecord{ID: workflowID, Name: name, Description: description, Version: 1, ExecutionTargetPolicy: policy}, nil
 }
@@ -436,31 +401,29 @@ func (s *Store) ListWorkflows(ctx context.Context, req ListWorkflowsRequest) (Li
 	if err != nil {
 		return ListWorkflowsResult{}, err
 	}
-	rowsOut := make([]workflowRecordRow, 0, req.Limit+1)
+	var nextOffset *int
+	if len(rows) > req.Limit {
+		rows = rows[:req.Limit]
+		nextOffset = new(req.Offset + len(rows))
+	}
+	out := make([]WorkflowRecord, 0, len(rows))
 	for _, row := range rows {
-		rowsOut = append(rowsOut, workflowRecordRow{
+		record := workflowRecordFromGetWorkflow(sqlitegen.Workflow{
 			ID:                       row.ID,
 			Name:                     row.Name,
 			Description:              row.Description,
 			Version:                  row.Version,
 			ExecutionTargetPolicy:    row.ExecutionTargetPolicy,
 			ExecutionTargetCustomRef: row.ExecutionTargetCustomRef,
-			CreatedAtUnixMs:          row.CreatedAtUnixMs,
-			UpdatedAtUnixMs:          row.UpdatedAtUnixMs,
-			ActivityAtUnixMs:         workflowListActivityAtUnixMs(projectID, row.GlobalActivityAtUnixMs, row.ProjectActivityAtUnixMs),
-			ProjectLinkDefault:       row.ProjectLinkDefault,
-			ProjectNameOrderKey:      row.ProjectNameOrderKey,
 		})
-	}
-	var nextOffset *int
-	if len(rowsOut) > req.Limit {
-		rowsOut = rowsOut[:req.Limit]
-		value := req.Offset + len(rowsOut)
-		nextOffset = &value
-	}
-	out := make([]WorkflowRecord, 0, len(rowsOut))
-	for _, row := range rowsOut {
-		out = append(out, workflowRecordFromRow(row))
+		if row.ProjectLinkDefault.Valid {
+			path := metadata.OptionalString(row.SourcePath)
+			if path != nil && row.SourceRoot.Valid {
+				path = new(filepath.Join(row.SourceRoot.String, *path))
+			}
+			record.ProjectLink = &WorkflowListProjectLink{ID: row.ProjectLinkID.String, Default: row.ProjectLinkDefault.Int64 != 0, SourcePath: path}
+		}
+		out = append(out, record)
 	}
 	var responseProjectID *string
 	if projectID != nil {
@@ -500,39 +463,20 @@ func (s *Store) SetWorkflowEventPublisher(publisher WorkflowEventPublisher) {
 }
 
 func (s *Store) PublishWorkflowEvent(ctx context.Context, event workflowcontract.Event) error {
-	occurredAt := event.OccurredAtUnixMs
-	if occurredAt == 0 {
-		occurredAt = s.now().UnixMilli()
+	if event.OccurredAtUnixMs == 0 {
+		event.OccurredAtUnixMs = s.now().UnixMilli()
 	}
-	normalized := workflowcontract.Event{
-		ProjectID:        cloneWorkflowEventID(event.ProjectID),
-		WorkflowID:       cloneWorkflowEventWorkflowID(event.WorkflowID),
-		Resource:         event.Resource,
-		Action:           event.Action,
-		PrimaryEntityID:  event.PrimaryEntityID,
-		RelatedIDs:       append([]string(nil), event.RelatedIDs...),
-		OccurredAtUnixMs: occurredAt,
+	if event.ProjectID != nil {
+		event.ProjectID = new(*event.ProjectID)
 	}
+	if event.WorkflowID != nil {
+		event.WorkflowID = new(*event.WorkflowID)
+	}
+	event.RelatedIDs = append([]string(nil), event.RelatedIDs...)
 	s.eventMu.RLock()
 	sink := s.eventSink
 	s.eventMu.RUnlock()
-	return sink.PublishWorkflowEvent(ctx, normalized)
-}
-
-func cloneWorkflowEventID(id *string) *string {
-	if id == nil {
-		return nil
-	}
-	value := *id
-	return &value
-}
-
-func cloneWorkflowEventWorkflowID(id *runtimeids.WorkflowID) *runtimeids.WorkflowID {
-	if id == nil {
-		return nil
-	}
-	value := *id
-	return &value
+	return sink.PublishWorkflowEvent(ctx, event)
 }
 
 func (s *Store) GetDefinition(ctx context.Context, workflowID runtimeids.WorkflowID) (workflow.Definition, WorkflowRecord, error) {
@@ -575,55 +519,16 @@ func workflowDefinitionFromQueries(ctx context.Context, q *sqlitegen.Queries, wo
 }
 
 func workflowRecordFromGetWorkflow(row sqlitegen.Workflow) WorkflowRecord {
-	return workflowRecordFromRow(workflowRecordRow{
-		ID:                       row.ID,
-		Name:                     row.Name,
-		Description:              row.Description,
-		Version:                  row.Version,
-		ExecutionTargetPolicy:    row.ExecutionTargetPolicy,
-		ExecutionTargetCustomRef: row.ExecutionTargetCustomRef,
-		CreatedAtUnixMs:          row.CreatedAtUnixMs,
-		UpdatedAtUnixMs:          row.UpdatedAtUnixMs,
-	})
-}
-
-type workflowRecordRow struct {
-	ID                       runtimeids.WorkflowID
-	Name                     string
-	Description              string
-	Version                  int64
-	ExecutionTargetPolicy    string
-	ExecutionTargetCustomRef sql.NullString
-	CreatedAtUnixMs          int64
-	UpdatedAtUnixMs          int64
-	ActivityAtUnixMs         *int64
-	ProjectLinkDefault       sql.NullInt64
-	ProjectNameOrderKey      string
-}
-
-func workflowListActivityAtUnixMs(projectID *string, globalActivity int64, projectActivity sql.NullInt64) *int64 {
-	if projectID != nil {
-		return metadata.OptionalInt64(projectActivity)
-	}
-	value := globalActivity
-	return &value
-}
-
-func workflowRecordFromRow(row workflowRecordRow) WorkflowRecord {
-	record := WorkflowRecord{
+	return WorkflowRecord{
 		ID:          row.ID,
 		Name:        row.Name,
 		Description: row.Description,
 		Version:     row.Version,
 		ExecutionTargetPolicy: workflow.ExecutionTargetPolicy{
-			Mode:      workflow.ExecutionTargetMode(row.ExecutionTargetPolicy),
+			Mode:      workflowcontract.ExecutionTargetMode(row.ExecutionTargetPolicy),
 			CustomRef: metadata.OptionalString(row.ExecutionTargetCustomRef),
 		}.Canonical(),
 	}
-	if row.ProjectLinkDefault.Valid {
-		record.ProjectLink = &WorkflowListProjectLink{Default: row.ProjectLinkDefault.Int64 != 0}
-	}
-	return record
 }
 
 func sqliteLowerASCII(value string) string {

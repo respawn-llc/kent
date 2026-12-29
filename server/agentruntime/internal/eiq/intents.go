@@ -55,10 +55,10 @@ func ResumeAssignment[R interface {
 	return Intent[R, T]{binding[R, P, T]{value, R.ResumeAssignment}}
 }
 
-func RestoreAssignment[R interface {
-	RestoreAssignment(context.Context, P) (T, error)
+func DeliverAssignment[R interface {
+	DeliverAssignment(context.Context, P) (T, error)
 }, P, T any](value P) Intent[R, T] {
-	return Intent[R, T]{binding[R, P, T]{value, R.RestoreAssignment}}
+	return Intent[R, T]{binding[R, P, T]{value, R.DeliverAssignment}}
 }
 
 func AssignmentIdentity[R interface {

@@ -359,7 +359,7 @@ type executionPromptStore struct {
 	feed            ExecutionPromptFeed
 	closed          bool
 	pending         map[string]*executionPromptEntry
-	promptFollowUps map[promptFollowUpKey]*promptFollowUpState
+	promptFollowUps map[promptFollowUpKey]*promptFollowUpSubscription
 }
 
 func newExecutionPromptStore(authority *Authority, scope ExecutionScope, feed ExecutionPromptFeed) executionPromptStore {

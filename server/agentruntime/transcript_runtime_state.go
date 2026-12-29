@@ -19,7 +19,7 @@ type transcriptRuntimeState struct {
 	mu  sync.Mutex
 	cwd string
 	*chatStore
-	liveTools               *transcriptLiveToolLedger
+	liveTools               transcriptLiveToolLedger
 	reasoning               *transcriptReasoningAggregate
 	latestRollbackCandidate *rollbacktarget.CandidateLocator
 	connectionReplacement   *config.ConnectionReplacement
@@ -55,7 +55,6 @@ func newTranscriptRuntimeState(cwd string) *transcriptRuntimeState {
 	return &transcriptRuntimeState{
 		cwd:       strings.TrimSpace(cwd),
 		chatStore: newChatStore(),
-		liveTools: newTranscriptLiveToolLedger(),
 		now:       time.Now,
 	}
 }
@@ -116,39 +115,31 @@ func (s *transcriptRuntimeState) LatestRollbackCandidate() *rollbacktarget.Candi
 	return textutil.Pointer(s.latestRollbackCandidate)
 }
 
-func (s *transcriptRuntimeState) RecordLiveToolStart(stepID string, call llm.ToolCall) (liveToolStartChange, error) {
-	start, err := transcriptLiveToolStartFromCallChecked(stepID, call)
+func (s *transcriptRuntimeState) RecordLiveToolStart(stepID string, call llm.ToolCall) (TranscriptLiveToolStart, liveToolStartChange, error) {
+	start, err := transcriptLiveToolStartFromCall(stepID, call)
 	if err != nil {
-		return liveToolStartUnchanged, err
+		return TranscriptLiveToolStart{}, liveToolStartUnchanged, err
 	}
-	return s.liveTools.RecordStart(start)
+	return start, s.liveTools.RecordStart(start), nil
 }
 
 func (s *transcriptRuntimeState) CompleteLiveTool(callID runtimeids.ToolCallID) {
 	s.liveTools.Complete(callID)
 }
 
-func (s *transcriptRuntimeState) SeedLiveTools(starts []TranscriptLiveToolStart) {
-	s.liveTools.Seed(starts)
-}
-
-func (s *transcriptRuntimeState) ToolCallSnapshot(callID runtimeids.ToolCallID) (llm.ToolCall, bool, error) {
+func (s *transcriptRuntimeState) ToolPresentation(callID runtimeids.ToolCallID) (*transcript.ToolCallMeta, error) {
 	if start, ok := s.liveTools.Lookup(callID); ok && start.Presentation != nil {
-		presentation, err := transcript.TryEncodeToolCallMeta(*start.Presentation)
-		if err != nil {
-			return llm.ToolCall{}, false, fmt.Errorf(
-				"encode live tool call presentation snapshot: %w",
-				err,
-			)
+		if !start.Presentation.Valid() {
+			return nil, fmt.Errorf("invalid live tool presentation for %q", callID)
 		}
-		return llm.ToolCall{
-			ID:           start.ToolCallID,
-			Name:         start.ToolName,
-			Presentation: presentation,
-		}, true, nil
+		return start.Presentation, nil
 	}
 	call, ok := s.toolCallSnapshot(callID)
-	return call, ok, nil
+	if !ok {
+		return nil, nil
+	}
+	projection, err := projectToolCallTranscriptPresentation(call, s.WorkingDir(), callArgumentsOriginal)
+	return projection.meta, err
 }
 
 func (s *transcriptRuntimeState) LiveToolSnapshot() []TranscriptLiveToolStart {
@@ -214,13 +205,7 @@ func (s *transcriptRuntimeState) SetReasoningState(stepID string, delta llm.Reas
 			// A completed status heading can replace an incomplete provisional
 			// trace. Thinking STATUS must never remain transcript content in
 			// either the Go TUI or Desktop; other real traces stay untouched.
-			s.reasoning.traces = slices.Delete(s.reasoning.traces, index, index+1)
-			delete(s.reasoning.bySource, coordinate)
-			for key, ordinal := range s.reasoning.bySource {
-				if ordinal > index {
-					s.reasoning.bySource[key] = ordinal - 1
-				}
-			}
+			s.reasoning.removeTrace(coordinate, index)
 			return nil, true, nil
 		}
 		return nil, false, nil
@@ -251,68 +236,13 @@ func (s *transcriptRuntimeState) SetReasoningState(stepID string, delta llm.Reas
 	return &trace.Identity, false, nil
 }
 
-func (s *transcriptRuntimeState) ReasoningDurationMs(
-	stepID string,
-	coordinate *llm.ReasoningSourceCoordinate,
-) (*int64, error) {
-	if s == nil || coordinate == nil {
-		return nil, nil
+func (r *transcriptReasoningAggregate) removeTrace(key transcriptReasoningCoordinate, index int) {
+	r.traces = slices.Delete(r.traces, index, index+1)
+	delete(r.bySource, key)
+	for i := index; i < len(r.traces); i++ {
+		source := r.traces[i].Source
+		r.bySource[transcriptReasoningCoordinate{output: *source.OutputIndex, part: *source.PartIndex}] = i
 	}
-	if err := coordinate.Validate(); err != nil {
-		return nil, err
-	}
-	key := transcriptReasoningCoordinate{
-		output: *coordinate.OutputIndex,
-		part:   *coordinate.PartIndex,
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.reasoning == nil || s.reasoning.stepID != strings.TrimSpace(stepID) {
-		return nil, fmt.Errorf("reasoning trace owner step is not active")
-	}
-	index, ok := s.reasoning.bySource[key]
-	if !ok {
-		return nil, fmt.Errorf("reasoning trace source coordinate was not provisionally emitted")
-	}
-	trace := s.reasoning.traces[index]
-	if trace.startedAt.IsZero() {
-		return nil, fmt.Errorf("reasoning trace start time is missing")
-	}
-	elapsed := s.now().Sub(trace.startedAt)
-	if elapsed < 0 {
-		return nil, fmt.Errorf("reasoning trace clock moved backwards")
-	}
-	duration := elapsed.Milliseconds()
-	return &duration, nil
-}
-
-func (s *transcriptRuntimeState) ObserveReasoningItemIdentity(
-	stepID string,
-	coordinate *llm.ReasoningSourceCoordinate,
-	identity *llm.ReasoningItemIdentity,
-) error {
-	if s == nil || identity == nil {
-		return nil
-	}
-	if coordinate == nil {
-		return fmt.Errorf("reasoning item identity requires a source coordinate")
-	}
-	if err := coordinate.Validate(); err != nil {
-		return err
-	}
-	if err := identity.Validate(); err != nil {
-		return err
-	}
-	key := transcriptReasoningCoordinate{output: *coordinate.OutputIndex, part: *coordinate.PartIndex}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.reasoning == nil || s.reasoning.stepID != strings.TrimSpace(stepID) {
-		return fmt.Errorf("reasoning trace owner step is not active")
-	}
-	if _, ok := s.reasoning.bySource[key]; !ok {
-		return fmt.Errorf("reasoning trace source coordinate was not provisionally emitted")
-	}
-	return s.observeReasoningItemIdentityLocked(key, identity)
 }
 
 func (s *transcriptRuntimeState) observeReasoningItemIdentityLocked(
@@ -402,15 +332,7 @@ func (s *transcriptRuntimeState) ConsumeReasoningTrace(stepID string, coordinate
 	if !ok {
 		return fmt.Errorf("reasoning trace source coordinate was not provisionally emitted")
 	}
-	s.reasoning.traces = append(s.reasoning.traces[:index], s.reasoning.traces[index+1:]...)
-	s.reasoning.bySource = make(map[transcriptReasoningCoordinate]int, len(s.reasoning.traces))
-	for idx, trace := range s.reasoning.traces {
-		source := trace.Source
-		s.reasoning.bySource[transcriptReasoningCoordinate{
-			output: *source.OutputIndex,
-			part:   *source.PartIndex,
-		}] = idx
-	}
+	s.reasoning.removeTrace(key, index)
 	return nil
 }
 

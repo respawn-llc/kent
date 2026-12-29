@@ -420,14 +420,20 @@ func validateTaskLabelReferences(
 	taskProjectID string,
 	ids []label.ID,
 ) error {
-	if len(ids) == 0 {
-		return nil
-	}
 	rawIDs := make([]string, 0, len(ids))
 	for _, id := range ids {
 		rawIDs = append(rawIDs, id.String())
 	}
-	rows, err := q.ListProjectLabelsByIDs(ctx, rawIDs)
+	return ValidateLabelReferences(ctx, q, taskProjectID, &taskID, rawIDs)
+}
+
+// ValidateLabelReferences checks the selected Project in caller order. Filters
+// are Project-scoped; assignment failures also identify the target Task.
+func ValidateLabelReferences(ctx context.Context, q *sqlitegen.Queries, projectID string, taskID *workflow.TaskID, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := q.ListProjectLabelsByIDs(ctx, ids)
 	if err != nil {
 		return err
 	}
@@ -436,16 +442,13 @@ func validateTaskLabelReferences(
 		projectsByID[row.ID] = row.ProjectID
 	}
 	for _, id := range ids {
-		projectID, exists := projectsByID[id.String()]
+		owner, exists := projectsByID[id]
 		if !exists {
-			return TaskLabelNotFoundError{LabelID: id.String()}
+			return TaskLabelNotFoundError{ProjectID: projectID, LabelID: id}
 		}
-		if projectID != taskProjectID {
+		if owner != projectID {
 			return TaskLabelWrongProjectError{
-				TaskID:         string(taskID),
-				TaskProjectID:  taskProjectID,
-				LabelID:        id.String(),
-				LabelProjectID: projectID,
+				TaskID: taskID, ProjectID: projectID, LabelID: id, LabelProjectID: owner,
 			}
 		}
 	}

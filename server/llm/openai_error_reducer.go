@@ -280,6 +280,9 @@ func classifyOpenAIUnifiedErrorCode(statusCode *int, providerCode, providerType 
 	if category := classifyResponsesErrorCode(statusCode, providerCode); category != UnifiedErrorCodeUnknown {
 		return category
 	}
+	if providerCode == "server_is_overloaded" {
+		return UnifiedErrorCodeProviderOverload
+	}
 	for _, value := range []string{providerCode, providerType} {
 		switch value {
 		case "insufficient_quota", "credit_balance_exhausted", "organization_spend_limit_exceeded",
@@ -305,11 +308,6 @@ func classifyResponsesErrorCode(statusCode *int, providerCode string) UnifiedErr
 		"prompt_too_long",
 		"input_too_long":
 		return UnifiedErrorCodeContextLengthOverflow
-	case "server_is_overloaded":
-		if providerCode == "server_is_overloaded" {
-			return UnifiedErrorCodeProviderOverload
-		}
-		return UnifiedErrorCodeUnknown
 	default:
 		return UnifiedErrorCodeUnknown
 	}

@@ -504,6 +504,12 @@ type WorkflowParameter struct {
 	Purpose      string
 }
 
+type WorkflowRecent struct {
+	Path        string
+	Name        sql.NullString
+	OpenedOrder int64
+}
+
 type WorkflowSource struct {
 	WorkflowID  runtimeids.WorkflowID
 	WorkspaceID sql.NullString
@@ -515,7 +521,6 @@ type WorkflowTaskStatusRecord struct {
 	TaskID             string
 	IsDone             int64
 	Kind               string
-	PrimaryStatusRank  int64
 	NodeIdsJson        any
 	AttentionTypesJson any
 }

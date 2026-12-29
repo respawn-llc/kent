@@ -315,20 +315,14 @@ func binaryTaskListFailure(request *taskpb.ListRequest, err error) proto.Message
 }
 
 func binaryTaskReadFailure[Request interface{ GetProjectId() string }](request Request, err error) proto.Message {
-	var label *serverapi.WorkflowLabelError
+	var missing workflowstore.TaskLabelNotFoundError
+	var foreign workflowstore.TaskLabelWrongProjectError
 	var validation serverapi.WorkflowRequestValidationError
 	switch {
-	case errors.As(err, &label):
-		switch label.Reason {
-		case serverapi.WorkflowLabelErrorReasonLabelNotFound:
-			return &taskpb.LabelNotFoundDetails{ProjectId: *label.ProjectID, LabelId: *label.LabelID}
-		case serverapi.WorkflowLabelErrorReasonWrongProject:
-			return &taskpb.WrongProjectDetails{ProjectId: *label.ProjectID, LabelId: *label.LabelID}
-		case serverapi.WorkflowLabelErrorReasonInvalidFilter:
-			return &taskpb.InvalidFilterDetails{Field: *label.Field}
-		default:
-			return binaryInternalFailure(err)
-		}
+	case errors.As(err, &missing):
+		return &taskpb.LabelNotFoundDetails{ProjectId: missing.ProjectID, LabelId: missing.LabelID}
+	case errors.As(err, &foreign):
+		return &taskpb.WrongProjectDetails{ProjectId: foreign.ProjectID, LabelId: foreign.LabelID}
 	case errors.As(err, &validation):
 		return &taskpb.InvalidFilterDetails{Field: validation.Field}
 	default:

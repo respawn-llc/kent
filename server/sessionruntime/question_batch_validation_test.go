@@ -20,7 +20,6 @@ func TestQuestionBatchMetadataValidationIsIdenticalForDirectAndObservedResolutio
 		{name: "non-normalized step identity", mutate: func(request *tools.AskQuestionRequest) { request.QuestionBatch.StepID = " " + request.StepID + " " }},
 		{name: "request step mismatch", mutate: func(request *tools.AskQuestionRequest) { request.QuestionBatch.StepID = "step-other" }},
 		{name: "metadata tool call identity", mutate: func(request *tools.AskQuestionRequest) { request.QuestionBatch.ToolCallID = "other" }},
-		{name: "prepared count", mutate: func(request *tools.AskQuestionRequest) { request.QuestionBatch.PreparedPromptCount = 3 }},
 		{name: "candidate ordinal", mutate: func(request *tools.AskQuestionRequest) { request.QuestionBatch.CandidateOrdinal = 2 }},
 		{name: "candidate identity", mutate: func(request *tools.AskQuestionRequest) {
 			request.QuestionBatch.BatchToolCallIDs = []string{"other", "ask-2"}
@@ -50,14 +49,14 @@ func TestQuestionBatchMetadataValidationIsIdenticalForDirectAndObservedResolutio
 		})
 	}
 }
-func TestValidatedQuestionBatchDescriptorOwnsSuccessorIdentityWithoutDirectObservation(t *testing.T) {
+func TestQuestionBatchOwnsSuccessorIdentity(t *testing.T) {
 	request := questionBatchValidationRequest(t)
-	descriptor, err := validateQuestionBatchMetadata(request)
+	got, err := validatedQuestionSuccessors(request)
 	if err != nil {
 		t.Fatalf("validate QuestionBatch: %v", err)
 	}
 	request.QuestionBatch.BatchToolCallIDs[1] = "mutated"
-	if got, want := descriptor.successorToolCallIDs(), []string{"ask-2"}; !equalPromptBatchStrings(got, want) {
+	if want := []string{"ask-2"}; !equalPromptBatchStrings(got, want) {
 		t.Fatalf("successor IDs = %v, want immutable %v", got, want)
 	}
 	store, _ := newPromptBatchStore(t)

@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"time"
 
 	"core/prompts"
 	"core/server/agentruntime/internal/steering"
@@ -41,6 +42,7 @@ func (e *Engine) setGenerationContext(generation generationContext) {
 }
 
 type compactionOutput struct {
+	preservedInstructions *session.CompactionPreservedInstructions
 	summary               []llm.ResponseItem
 	continuingCurrentNode *workflow.CurrentNodeReference
 	preservedUserMessage  *llm.Message
@@ -48,22 +50,25 @@ type compactionOutput struct {
 }
 
 func (output compactionOutput) estimateTokens(estimator llm.TokenEstimator) int {
-	return llm.EstimateItemsTokens(estimator, output.items(nil, nil))
+	return llm.EstimateItemsTokens(estimator, output.items(nil, nil, time.Now()))
 }
 
 func (e *Engine) estimatedProviderHistoryTokens() int {
 	estimated := e.transcriptRuntimeState().EstimatedProviderTokens()
 	if pending, ok := e.generationContextSnapshot().(pendingGenerationContext); ok {
-		estimated += pending.replacement.Output.estimateTokens(e.connectionSnapshot().estimator)
+		estimated += pending.replacement.Output.estimateTokens(e.connectionSnapshot().TokenEstimator)
 	}
 	return estimated
 }
 
-func (output compactionOutput) items(before, after []llm.Message) []llm.ResponseItem {
+func (output compactionOutput) items(before, after []llm.Message, now time.Time) []llm.ResponseItem {
 	items := llm.ItemsFromMessages(before)
 	items = append(items, output.summary...)
 	items = append(items, llm.ItemsFromMessages(after)...)
 	var continuation []llm.Message
+	if output.preservedInstructions != nil {
+		continuation = append(continuation, selectedUserReminder(*output.preservedInstructions, now))
+	}
 	for _, message := range []*llm.Message{output.preservedUserMessage, output.futureAgentMessage} {
 		if message != nil {
 			continuation = append(continuation, *message)
@@ -72,14 +77,29 @@ func (output compactionOutput) items(before, after []llm.Message) []llm.Response
 	return append(items, llm.ItemsFromMessages(continuation)...)
 }
 
-func prepareGenerationContext(engine session.CompactionEngine, meta metaContextProjection, runningShells []llm.Message) (session.GenerationContextRecord, error) {
+func (output compactionOutput) preservedMessages() []string {
+	if output.preservedInstructions == nil {
+		return nil
+	}
+	texts := make([]string, len(output.preservedInstructions.Messages))
+	for i, message := range output.preservedInstructions.Messages {
+		texts[i] = message.Text
+	}
+	return texts
+}
+
+func continuationPrefix(engine session.CompactionEngine, meta metaContextProjection) []llm.Message {
 	var before []llm.Message
 	if engine == session.CompactionEngineRemote {
 		before = append(before, llm.Message{
 			Role: llm.RoleDeveloper, Content: textutil.Value(prompts.CompactionContinuationReminder),
 		})
 	}
-	before = append(before, meta.StablePrefix...)
+	return append(before, meta.StablePrefix...)
+}
+
+func prepareGenerationContext(engine session.CompactionEngine, meta metaContextProjection, runningShells []llm.Message) (session.GenerationContextRecord, error) {
+	before := continuationPrefix(engine, meta)
 	after := append(runningShells, meta.Environment...)
 	record := session.GenerationContextRecord{}
 	for _, segment := range []struct {
@@ -148,6 +168,9 @@ func (e *Engine) commitGenerationContext(ctx context.Context, stepID string, pen
 	if err != nil {
 		return session.CommitReceipt{}, err
 	}
+	if pending.replacement.Output.preservedInstructions != nil {
+		record.ReminderDate = textutil.Value(time.Now())
+	}
 	receipt, err := e.steerWithCommitReceipt(stepID, steering.GenerationContext[*outputReducer](record))
 	if err != nil {
 		return receipt, err
@@ -174,68 +197,67 @@ func (e *outputReducer) commitGenerationContextRaw(stepID string, record session
 	if !receipt.Committed {
 		return receipt, err
 	}
-	entries, installErr := e.installGenerationContext(appended, record)
+	entries, installErr := e.installGenerationContext(appended)
 	if installErr != nil {
 		return receipt, errors.Join(err, installErr)
 	}
 	return receipt, errors.Join(err, e.emitProjectedHistoryReplacementEntriesRaw(stepID, entries))
 }
 
-func generationContextMessages(record session.GenerationContextRecord) (before, after []llm.Message, err error) {
+type projectedGenerationContext struct {
+	before, after []llm.Message
+	entries       []ChatEntry
+}
+
+func projectGenerationContext(record session.EventRecord, context session.GenerationContextRecord) (projectedGenerationContext, error) {
+	var projection projectedGenerationContext
 	for _, segment := range []struct {
 		records []session.MessageRecord
 		target  *[]llm.Message
-	}{{record.BeforeSummary, &before}, {record.AfterSummary, &after}} {
+	}{{context.BeforeSummary, &projection.before}, {context.AfterSummary, &projection.after}} {
 		for _, stored := range segment.records {
-			message, messageErr := llmMessageFromSessionRecord(stored)
-			if messageErr != nil {
-				return nil, nil, messageErr
+			message, err := llmMessageFromSessionRecord(stored)
+			if err != nil {
+				return projectedGenerationContext{}, err
 			}
 			*segment.target = append(*segment.target, message)
+			projection.entries = append(projection.entries, VisibleChatEntriesFromMessage(message)...)
 		}
 	}
-	return before, after, nil
+	var err error
+	projection.entries, err = committedCompactionEntries(record, projection.entries)
+	return projection, err
 }
 
-func generationContextEntries(record session.EventRecord, context session.GenerationContextRecord) ([]ChatEntry, error) {
-	before, after, err := generationContextMessages(context)
-	if err != nil {
-		return nil, err
-	}
-	var entries []ChatEntry
-	for _, message := range append(before, after...) {
-		entries = append(entries, VisibleChatEntriesFromMessage(message)...)
-	}
-	provenance, err := transcriptProvenanceFromRecord(record)
-	if err != nil {
-		return nil, err
-	}
-	for i := range entries {
-		entries[i].StepID = record.StepID()
-	}
-	return assignHistoryReplacementEntryProvenance(entries, &provenance), nil
-}
-
-func (e *Engine) installGenerationContext(record session.EventRecord, context session.GenerationContextRecord) ([]ChatEntry, error) {
+func (e *Engine) installGenerationContext(record session.EventRecord) ([]ChatEntry, error) {
 	pending, ok := e.generationContextSnapshot().(pendingGenerationContext)
 	if !ok {
 		return nil, errors.New("generation context has no pending compaction output")
 	}
-	before, after, err := generationContextMessages(context)
+	payload, err := record.Payload()
 	if err != nil {
 		return nil, err
 	}
-	entries, err := generationContextEntries(record, context)
+	context := payload.(session.GenerationContextRecord)
+	projection, err := projectGenerationContext(record, context)
 	if err != nil {
 		return nil, err
 	}
-	e.transcriptRuntimeState().prepareGeneration(pending.replacement.Output.items(before, after), entries)
+	output := pending.replacement.Output
+	var now time.Time
+	if output.preservedInstructions != nil {
+		if context.ReminderDate == nil {
+			return nil, errors.New("preserved instructions require a generation date")
+		}
+		now = *context.ReminderDate
+	}
+	e.transcriptRuntimeState().prepareGeneration(output.items(projection.before, projection.after, now), projection.entries, output.preservedInstructions)
 	e.setGenerationContext(preparedGenerationContext{})
-	return entries, nil
+	return projection.entries, nil
 }
 
 func compactionOutputFromRecord(record session.CompactedOutput) (compactionOutput, error) {
-	output := compactionOutput{}
+	output := compactionOutput{preservedInstructions: record.PreservedInstructions}
 	if record.ContinuingCurrentNode != nil {
 		reference, err := record.ContinuingCurrentNode.Reference()
 		if err != nil {
@@ -243,13 +265,11 @@ func compactionOutputFromRecord(record session.CompactedOutput) (compactionOutpu
 		}
 		output.continuingCurrentNode = &reference
 	}
-	for _, item := range record.Summary {
-		restored := llmResponseItemFromSessionHistory(item)
-		if err := llm.RestoreRetainedItemFacts(&restored); err != nil {
-			return compactionOutput{}, err
-		}
-		output.summary = append(output.summary, restored)
+	summary, err := restoredProviderHistory(record.Summary)
+	if err != nil {
+		return compactionOutput{}, err
 	}
+	output.summary = summary
 	if record.PreservedUserMessage != nil {
 		message, err := llmMessageFromSessionRecord(*record.PreservedUserMessage)
 		if err != nil {
@@ -268,27 +288,14 @@ func compactionOutputFromRecord(record session.CompactedOutput) (compactionOutpu
 }
 
 func compactedOutputRecord(output compactionOutput) (session.CompactedOutput, error) {
-	record := session.CompactedOutput{}
+	record := session.CompactedOutput{PreservedInstructions: output.preservedInstructions}
 	if node := output.continuingCurrentNode; node != nil {
 		record.ContinuingCurrentNode = &session.CompactionCurrentNode{TaskID: node.TaskID, NodeID: node.NodeID}
 		if branch, present := node.TransitionBranchKey(); present {
 			record.ContinuingCurrentNode.TransitionBranchKey = &branch
 		}
 	}
-	for index, item := range llm.PrepareResponsesInputItems(output.summary) {
-		stored, err := sessionProviderHistoryItemFromLLM(index, item)
-		if err != nil {
-			return session.CompactedOutput{}, err
-		}
-		record.Summary = append(record.Summary, stored)
-	}
-	if output.preservedUserMessage != nil {
-		stored, err := sessionMessageRecordFromLLM(*output.preservedUserMessage)
-		if err != nil {
-			return session.CompactedOutput{}, err
-		}
-		record.PreservedUserMessage = &stored
-	}
+	record.Summary = sessionProviderHistory(llm.PrepareResponsesInputItems(output.summary))
 	if output.futureAgentMessage != nil {
 		stored, err := sessionMessageRecordFromLLM(*output.futureAgentMessage)
 		if err != nil {
@@ -309,6 +316,6 @@ func (e *Engine) invalidateCompactedRuntime() {
 func (e *Engine) finishCompactionCommit(stepID string) error {
 	return errors.Join(
 		e.emitRaw(Event{Kind: EventConversationUpdated, StepID: exactStepIDPointer(stepID)}),
-		e.resetWorkflowProtocolViolationBudget(context.Background()),
+		e.resetWorkflowProtocolViolationBudget(),
 	)
 }

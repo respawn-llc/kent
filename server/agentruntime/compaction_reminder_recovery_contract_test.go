@@ -103,6 +103,9 @@ func TestForkBeforeReminderDoesNotInheritReminderAdmission(t *testing.T) {
 	if reminders := boundedReminderRecords(t, forkedStore); reminders != 1 {
 		t.Fatalf("forked reminder records = %d, want one fresh reminder", reminders)
 	}
+	if reminders := countCompactionSoonReminderWarnings(forked, forked.ChatSnapshot()); reminders != 1 {
+		t.Fatalf("fresh reminders in fork = %d, want one", reminders)
+	}
 }
 
 func TestForkAfterReminderPreservesReminderAdmission(t *testing.T) {

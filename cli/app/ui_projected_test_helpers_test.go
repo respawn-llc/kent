@@ -2,18 +2,18 @@ package app
 
 import (
 	"context"
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
 	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/registry"
 	"core/server/runtimeview"
-	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
 	"core/server/sessionview"
-	"core/server/tools"
 	"core/shared/apicontract"
 	"core/shared/clientui"
 	"core/shared/config"
@@ -22,7 +22,6 @@ import (
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeids"
-	"core/shared/textutil"
 	"path/filepath"
 	"testing"
 	"time"
@@ -289,25 +288,9 @@ func newProjectedAuthorityRuntime(
 	if cfg.ContextWindowTokens > 0 {
 		settings.ModelContextWindow = cfg.ContextWindowTokens
 	}
-	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot:     store.Meta().WorkspaceRoot,
-			Settings:              settings,
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
-			FilesystemContext: func() tools.FilesystemContext {
-				context, err := runtimewire.NewFilesystemContext(store.Meta().WorkspaceRoot, store.Meta().WorkspaceRoot, "test")
-				if err != nil {
-					t.Fatalf("NewFilesystemContext: %v", err)
-				}
-				return context
-			}(),
-			Client: client,
-		},
+	plan := sessionfixture.WorkspacePlan(t, store.Meta().WorkspaceRoot, "test", client, launch.RuntimeSettings{
+		ActiveSettings: settings, QuestionsEnabled: true, AutoCompactionEnabled: true,
 	})
-	if err != nil {
-		t.Fatalf("new projected runtime plan: %v", err)
-	}
 	activity := registry.NewRuntimeRegistry(nil)
 	loaders := testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(root, store.Meta().WorkspaceRoot, settings, testsetup.OmitReviewerContextWindow))
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{

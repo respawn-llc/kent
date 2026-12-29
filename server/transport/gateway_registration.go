@@ -7,56 +7,49 @@ import (
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 )
 
-type gatewayRegistration struct {
-	operations map[string]protoapi.Operation
-	binary     map[string]gatewayBinaryBinding
+type gatewayRegistration map[string]gatewayBinaryBinding
+
+func (r gatewayRegistration) register(binding gatewayBinaryBinding) error {
+	name := binding.operation.Name
+	if _, exists := r[name]; exists {
+		return fmt.Errorf("duplicate Gateway binding for %q", name)
+	}
+	r[name] = binding
+	return nil
 }
 
 func productionGatewayRegistration() (gatewayRegistration, error) {
 	operations, err := protoapi.Operations()
 	if err != nil {
-		return gatewayRegistration{}, err
+		return nil, err
 	}
-	registration := gatewayRegistration{
-		operations: make(map[string]protoapi.Operation, len(operations)),
+	bindings, err := productionGatewayBinaryBindings()
+	if err != nil {
+		return nil, err
 	}
 	for _, operation := range operations {
-		if _, duplicate := registration.operations[operation.Name]; duplicate {
-			return gatewayRegistration{}, fmt.Errorf("duplicate descriptor operation %q", operation.Name)
-		}
-		registration.operations[operation.Name] = operation
-	}
-	registration.binary, err = productionGatewayBinaryBindings()
-	return registration, err
-}
-
-func (r gatewayRegistration) Validate() error {
-	for name, operation := range r.operations {
-		binding, exists := r.binary[name]
+		name := operation.Name
 		if operation.Options.Kind == sharedpb.OperationKind_OPERATION_KIND_NOTIFICATION {
-			if exists || operation.Options.Direction != sharedpb.Direction_DIRECTION_SERVER_TO_CLIENT {
-				return fmt.Errorf("notification %q has invalid direction or request binding", name)
+			if operation.Options.Direction != sharedpb.Direction_DIRECTION_SERVER_TO_CLIENT {
+				return nil, fmt.Errorf("notification %q has invalid direction", name)
+			}
+			if err := gatewayRegistration(bindings).register(gatewayBinaryBinding{operation: operation}); err != nil {
+				return nil, err
 			}
 			continue
 		}
+		binding, exists := bindings[name]
 		if !exists {
-			return fmt.Errorf("operation %q has no binding", name)
+			return nil, fmt.Errorf("operation %q has no binding", name)
 		}
 		if err := validateBinaryBinding(operation, binding); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	for name := range r.binary {
-		if _, exists := r.operations[name]; !exists {
-			return fmt.Errorf("binding %q has no descriptor operation", name)
-		}
+	if len(bindings) != len(operations) {
+		return nil, fmt.Errorf("Gateway has %d bindings without descriptor operations", len(bindings)-len(operations))
 	}
-	return nil
-}
-
-func (r gatewayRegistration) BinaryBinding(operation string) (gatewayBinaryBinding, bool) {
-	binding, exists := r.binary[operation]
-	return binding, exists
+	return bindings, nil
 }
 
 func validateBinaryBinding(operation protoapi.Operation, binding gatewayBinaryBinding) error {
