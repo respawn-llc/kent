@@ -118,7 +118,7 @@ func TestSessionQuestionBatchAttentionSurvivesGapBetweenAdmissions(t *testing.T)
 	ref := registryTestResourceRef(sessionID)
 	stepID := registryTestStepID
 	ids := []string{"ask-a", "ask-b"}
-	batch := askquestion.AskQuestionBatchMetadata{StepID: stepID, BatchToolCallIDs: ids, PreparedPromptCount: len(ids)}
+	batch := askquestion.AskQuestionBatchMetadata{StepID: stepID, BatchToolCallIDs: ids}
 	if err := registry.PublishAuthorityRuntimeEvent(ref, runtime.Event{
 		Kind: runtime.EventToolCallStarted, StepID: &stepID, PreparedQuestionBatch: &batch,
 	}); err != nil {
