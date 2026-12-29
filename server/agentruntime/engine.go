@@ -526,7 +526,7 @@ func (e *Engine) finishLifecycleTask(runtimeAbort *resultGroupFatal, completed f
 		e.cfg.LifecycleTaskFinished()
 	}
 	if runtimeAbort != nil && e.cfg.LifecycleRuntimeAbort != nil {
-		e.surfaceRunError(e.cfg.LifecycleRuntimeAbort(runtimeAbort))
+		e.surfaceRunErrorRaw(e.cfg.LifecycleRuntimeAbort(runtimeAbort))
 	}
 	if completed != nil {
 		completed()

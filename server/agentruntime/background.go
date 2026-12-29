@@ -116,7 +116,6 @@ func (r runtimeReducer) BackgroundUpdate(_ context.Context, u backgroundUpdate) 
 		switch notice.policy {
 		case sessionNoticePolicyCommitOnly:
 			if err := b.commitStagedDeveloperNotice(notice); err != nil {
-				b.engine.handleRuntimeAbort(err)
 				return struct{}{}, err
 			}
 		case sessionNoticePolicyScheduleTurn:
@@ -131,9 +130,9 @@ func (r runtimeReducer) BackgroundUpdate(_ context.Context, u backgroundUpdate) 
 
 func (b *defaultBackgroundNoticeScheduler) commitStagedDeveloperNotice(notice *queuedSessionNotice) error {
 	b.engine.outputMutationMu.Lock()
-	defer b.engine.outputMutationMu.Unlock()
 	// The write_stdin result may already have claimed this completion.
 	if !b.takeNotice(notice) {
+		b.engine.outputMutationMu.Unlock()
 		return nil
 	}
 	receipt, err := b.engine.applySteeringWithAdmissionCheck(
@@ -141,11 +140,21 @@ func (b *defaultBackgroundNoticeScheduler) commitStagedDeveloperNotice(notice *q
 		steering.BackgroundNotice[*outputReducer](notice.event),
 	)
 	if err = backgroundNoticeWriteError(receipt.Committed, err); err != nil {
+		fatal := &resultGroupFatal{Committed: receipt.Committed, Cause: err}
+		var afterUnlock func()
 		if !receipt.Committed {
-			b.engine.stepLifecycle.closeAdmissionAfterRuntimeAbort()
+			afterUnlock = b.engine.stepLifecycle.requestRuntimeAbortUnderOutputMutationLock(fatal)
 		}
-		return &resultGroupFatal{Committed: receipt.Committed, Cause: err}
+		b.engine.outputMutationMu.Unlock()
+		if afterUnlock != nil {
+			afterUnlock()
+		}
+		if receipt.Committed {
+			b.engine.handleRuntimeAbort(fatal)
+		}
+		return fatal
 	}
+	b.engine.outputMutationMu.Unlock()
 	return nil
 }
 

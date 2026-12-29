@@ -4777,6 +4777,9 @@ func createCurrentNodeChainedWorkflow(t *testing.T, store *workflowstore.Store, 
 }
 
 func TestWorkflowHandoffDeliversBackgroundNoticeToSuccessorQuestion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX shell command")
+	}
 	releaseShell := filepath.Join(t.TempDir(), "release-background-shell")
 	shellCommand := fmt.Sprintf(
 		"while [ ! -e %s ]; do sleep 0.01; done; printf 'background completion payload'",

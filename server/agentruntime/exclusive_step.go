@@ -190,27 +190,34 @@ func (s *defaultExclusiveStepLifecycle) requestRuntimeAbort(fatal *resultGroupFa
 		return
 	}
 	s.engine.outputMutationMu.Lock()
+	afterUnlock := s.requestRuntimeAbortUnderOutputMutationLock(fatal)
+	s.engine.outputMutationMu.Unlock()
+	if afterUnlock != nil {
+		afterUnlock()
+	}
+}
+
+// The caller holds outputMutationMu so Step failure and admission closure become visible together.
+func (s *defaultExclusiveStepLifecycle) requestRuntimeAbortUnderOutputMutationLock(fatal *resultGroupFatal) func() {
 	s.mu.Lock()
-	s.closeAdmissionAfterRuntimeAbortLocked()
 	run := s.active
 	if run == nil {
 		run = s.suspended
 	}
 	if run == nil || run.closing {
+		s.closeAdmissionAfterRuntimeAbortLocked()
 		s.mu.Unlock()
-		s.engine.outputMutationMu.Unlock()
-		s.engine.finishRuntimeAbortWithoutStep(fatal)
-		return
+		return func() {
+			s.engine.finishRuntimeAbortWithoutStep(fatal)
+		}
 	}
 	if run.runtimeAbort == nil {
 		run.runtimeAbort = fatal
 	}
+	s.closeAdmissionAfterRuntimeAbortLocked()
 	cancel := run.cancel
 	s.mu.Unlock()
-	s.engine.outputMutationMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	return cancel
 }
 
 func (s *defaultExclusiveStepLifecycle) closeAdmissionAfterRuntimeAbort() {
