@@ -40,14 +40,6 @@ func (m *uiModel) reduceAskMessage(msg tea.Msg) uiFeatureUpdateResult {
 
 func (m *uiModel) reducePathReferenceMessage(msg tea.Msg) uiFeatureUpdateResult {
 	switch msg := msg.(type) {
-	case uiPathReferenceCorpusReadyMsg:
-		m.handlePathReferenceCorpusReady(msg)
-		m.layout().syncViewport()
-		return handledUIFeatureUpdate(m, waitPathReferenceSearchEvent(m.pathReferenceEvents))
-	case uiPathReferenceCorpusFailedMsg:
-		m.handlePathReferenceCorpusFailed(msg)
-		m.layout().syncViewport()
-		return handledUIFeatureUpdate(m, waitPathReferenceSearchEvent(m.pathReferenceEvents))
 	case uiPathReferenceMatchResultMsg:
 		m.handlePathReferenceMatchResult(msg)
 		m.layout().syncViewport()

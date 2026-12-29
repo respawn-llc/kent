@@ -1,6 +1,9 @@
 package app
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 const (
 	uiPathReferenceLoadingDelay = 500 * time.Millisecond
@@ -46,16 +49,13 @@ type uiPathReferenceQuery struct {
 }
 
 type uiPathReferenceState struct {
-	tracked          uiPathReferenceQuery
-	matches          []uiPathReferenceCandidate
-	selection        int
-	queryToken       uint64
-	draftToken       uint64
-	workspaceRoot    string
-	normalizedQuery  string
-	pending          bool
-	loading          bool
-	corpusGeneration uint64
+	tracked       uiPathReferenceQuery
+	matches       []uiPathReferenceCandidate
+	selection     int
+	draftRevision uint64
+	workspaceRoot string
+	cancelSearch  context.CancelFunc
+	loading       bool
 }
 
 type uiPathReferenceSearchEvent = any
@@ -63,38 +63,19 @@ type uiPathReferenceSearchEvent = any
 type uiPathReferenceSearchRequestMessage = any
 
 type uiPathReferenceSearchRequest struct {
+	Context         context.Context
 	WorkspaceRoot   string
-	DraftToken      uint64
-	QueryToken      uint64
 	NormalizedQuery string
 }
 
-type uiPathReferenceCorpusReadyMsg struct {
-	WorkspaceRoot    string
-	CorpusGeneration uint64
-}
-
-type uiPathReferenceCorpusFailedMsg struct {
-	WorkspaceRoot    string
-	CorpusGeneration uint64
-	Err              error
-}
-
 type uiPathReferenceMatchResultMsg struct {
-	WorkspaceRoot    string
-	CorpusGeneration uint64
-	DraftToken       uint64
-	QueryToken       uint64
-	NormalizedQuery  string
-	Matches          []uiPathReferenceCandidate
+	Request uiPathReferenceSearchRequest
+	Matches []uiPathReferenceCandidate
+	Err     error
 }
 
 type uiPathReferenceLoadingDelayMsg struct {
-	WorkspaceRoot    string
-	CorpusGeneration uint64
-	DraftToken       uint64
-	QueryToken       uint64
-	NormalizedQuery  string
+	Request uiPathReferenceSearchRequest
 }
 
 type uiPathReferencePrewarmRequest struct {
