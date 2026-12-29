@@ -3,7 +3,6 @@ package app
 import (
 	"core/cli/tui/ongoing"
 	"runtime/debug"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -178,13 +177,13 @@ func (m *uiModel) reduceInputAsyncMessage(msg tea.Msg) uiFeatureUpdateResult {
 func (m *uiModel) reduceProcessMessage(msg tea.Msg) uiFeatureUpdateResult {
 	switch msg := msg.(type) {
 	case processListRefreshTickMsg:
-		if !m.processList.open {
+		if msg.overlay != m.processList.overlay {
 			m.layout().syncViewport()
 			return handledUIFeatureUpdate(m, nil)
 		}
 		refreshCmd := m.requestProcessListRefresh()
 		m.layout().syncViewport()
-		return handledUIFeatureUpdate(m, tea.Batch(refreshCmd, tea.Tick(processListRefreshInterval, func(time.Time) tea.Msg { return processListRefreshTickMsg{} }), m.reconcileSpinnerTicking(false)))
+		return handledUIFeatureUpdate(m, tea.Batch(refreshCmd, msg.overlay.tick(), m.reconcileSpinnerTicking(false)))
 	case processListRefreshDoneMsg:
 		m.processList.refreshInFlight = false
 		m.processList.loading = false
@@ -194,8 +193,7 @@ func (m *uiModel) reduceProcessMessage(msg tea.Msg) uiFeatureUpdateResult {
 			m.applyProcessEntries(msg.entries)
 		}
 		var refreshCmd tea.Cmd
-		if m.processList.refreshDirty && m.processList.open {
-			m.processList.refreshDirty = false
+		if overlay := m.processList.overlay; overlay != nil && overlay.refreshDirty {
 			refreshCmd = m.requestProcessListRefresh()
 		}
 		m.layout().syncViewport()

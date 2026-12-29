@@ -43,15 +43,11 @@ const (
 )
 
 type goalRuntimeDoneMsg struct {
-	token          uint64
-	sessionID      string
-	mutationSerial uint64
-	operation      goalRuntimeOperation
-	objective      string
+	*goalRuntimeRequest
+	observedChange *goalRuntimeRequest
 	goal           *runtimepb.GoalView
 	setResult      *runtimepb.GoalSetSuccess
 	mutation       *runtimepb.GoalMutationSuccess
-	diagnostic     error
 	err            error
 }
 
@@ -92,7 +88,7 @@ type spinnerTickMsg struct {
 	at    time.Time
 }
 
-type processListRefreshTickMsg struct{}
+type processListRefreshTickMsg struct{ overlay *uiProcessOverlay }
 
 type processListRefreshDoneMsg struct {
 	entries []*processpb.BackgroundProcess
@@ -100,14 +96,13 @@ type processListRefreshDoneMsg struct {
 }
 
 type processActionDoneMsg struct {
-	surfaceGeneration uint64
-	inputDraftToken   uint64
-	action            string
-	id                string
-	output            string
-	logPath           string
-	editorCmd         *exec.Cmd
-	err               error
+	overlay         *uiProcessOverlay
+	inputDraftToken uint64
+	action          string
+	id              string
+	output          string
+	editorCmd       *exec.Cmd
+	err             error
 }
 
 type openProcessLogsDoneMsg struct {
@@ -128,15 +123,13 @@ type runtimeConnectionStateChangedMsg struct {
 }
 
 type runtimeMainViewRefreshedMsg struct {
-	token   uint64
-	request runtimeMainViewRequest
+	request *runtimeMainViewRequest
 	view    *runtimepb.MainView
 	err     error
 }
 
 type runtimeMainViewRetryMsg struct {
-	token   uint64
-	request runtimeMainViewRequest
+	request *runtimeMainViewRequest
 }
 
 type detailTranscriptLoadMsg struct {
@@ -152,7 +145,7 @@ type terminalSequenceWriteErrMsg struct {
 type clipboardPasteDoneMsg struct {
 	Target         uiClipboardPasteTarget
 	MainDraftToken uint64
-	AskToken       uint64
+	Ask            *askEvent
 	Content        uiClipboardContent
 	Err            error
 }

@@ -27,14 +27,48 @@ func TestZeroValueUIModelUsesPromotedFeatureDefaultsSafely(t *testing.T) {
 func TestUIUpdateRoutesWorktreeMessagesThroughReducer(t *testing.T) {
 	m := newProjectedStaticUIModel()
 	m.worktrees.open = true
-	m.worktrees.listPending = true
-	m.worktreeListGeneration = 7
+	m.worktrees.list = &worktreeListDestination{inFlight: 1}
 
-	next, _ := m.Update(worktreeListDoneMsg{token: 7, workspace: &worktreepb.WorkspaceListSuccess{}})
+	next, _ := m.Update(worktreeListDoneMsg{destination: m.worktrees.list, workspace: &worktreepb.WorkspaceListSuccess{}})
 	updated := next.(*uiModel)
 
 	if updated.worktrees.isLoading() {
 		t.Fatal("expected worktree list completion to be handled by worktree reducer")
+	}
+}
+
+func TestReopeningProcessListRetiresPreviousRefreshTimer(t *testing.T) {
+	previous := processListRefreshInterval
+	processListRefreshInterval = time.Millisecond
+	t.Cleanup(func() { processListRefreshInterval = previous })
+	m := newProjectedStaticUIModel(WithUIProcessClient(fixedUIProcessClient{}))
+	first := m.inputController().startProcessListFlowCmd()
+	tick := (<-runUntilMessage[processListRefreshTickMsg](first)).(processListRefreshTickMsg)
+	m.closeProcessList()
+	m.openProcessList()
+	_, cmd := m.Update(tick)
+	for _, message := range collectCmdMessages(t, cmd) {
+		if _, ok := message.(processListRefreshTickMsg); ok {
+			t.Fatal("reopening the process list started a second periodic refresh")
+		}
+	}
+}
+
+func TestProcessPasteAfterReopeningTargetsOriginalDraft(t *testing.T) {
+	for _, changed := range []bool{true, false} {
+		m := newProjectedStaticUIModel(WithUIProcessClient(fixedUIProcessClient{}))
+		m.replaceMainInputAtEnd("draft")
+		m.openProcessList()
+		_, paste := m.inputController().runProcessAction("inline", "proc-1")
+		m.closeProcessList()
+		if changed {
+			m.replaceMainInputAtEnd("edited")
+		}
+		m.openProcessList()
+		m.Update(paste())
+		if m.processList.overlay == nil || (changed && m.mainEditor.Text() != "edited") || (!changed && m.mainEditor.Text() == "draft") {
+			t.Fatalf("late paste after edit=%t: draft=%q", changed, m.mainEditor.Text())
+		}
 	}
 }
 
@@ -45,9 +79,9 @@ func TestUIUpdateRoutesProcessRefreshThroughReducer(t *testing.T) {
 
 	m := newProjectedStaticUIModel(WithUIProcessClient(fixedUIProcessClient{
 		entries: []*processpb.BackgroundProcess{{Id: "proc-1", Command: "sleep 1"}}}))
-	m.processList.open = true
+	m.openProcessList()
 
-	next, cmd := m.Update(processListRefreshTickMsg{})
+	next, cmd := m.Update(processListRefreshTickMsg{m.processList.overlay})
 	updated := next.(*uiModel)
 
 	if len(updated.processList.entries) != 0 {
@@ -77,7 +111,7 @@ func TestUIUpdateRoutesProcessRefreshThroughReducer(t *testing.T) {
 func TestProcessRefreshSingleFlightSchedulesOneDirtyFollowUp(t *testing.T) {
 	m := newProjectedStaticUIModel(WithUIProcessClient(fixedUIProcessClient{
 		entries: []*processpb.BackgroundProcess{{Id: "proc-1", Command: "sleep 1"}}}))
-	m.processList.open = true
+	m.openProcessList()
 
 	first := m.requestProcessListRefresh()
 	if first == nil {
@@ -87,7 +121,7 @@ func TestProcessRefreshSingleFlightSchedulesOneDirtyFollowUp(t *testing.T) {
 	if second != nil {
 		t.Fatal("expected in-flight refresh to coalesce instead of starting another command")
 	}
-	if !m.processList.refreshDirty {
+	if !m.processList.overlay.refreshDirty {
 		t.Fatal("expected in-flight refresh to mark dirty follow-up")
 	}
 
@@ -97,7 +131,7 @@ func TestProcessRefreshSingleFlightSchedulesOneDirtyFollowUp(t *testing.T) {
 	if !updated.processList.refreshInFlight {
 		t.Fatal("expected dirty follow-up refresh to start after first completion")
 	}
-	if updated.processList.refreshDirty {
+	if updated.processList.overlay.refreshDirty {
 		t.Fatal("expected dirty flag cleared after scheduling follow-up")
 	}
 	if followUp == nil {

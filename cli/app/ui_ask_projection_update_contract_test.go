@@ -6,34 +6,35 @@ import (
 	"errors"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/google/uuid"
 	"slices"
 	"testing"
 )
 
-func TestAskProjectionUpdateIgnoresLateOrMismatchedCompletion(t *testing.T) {
-	t.Run("mismatched completion", func(t *testing.T) {
+func TestAskProjectionUpdateIgnoresLateCompletion(t *testing.T) {
+	t.Run("reopened prompt with the same render inputs", func(t *testing.T) {
 		model := sizedTestUIModel(newProjectedStaticUIModel(), 64, 20)
-		model.questionProjector = func(request questionRenderRequest) questionRenderResultMsg {
-			return questionRenderResultMsg{request: request, rows: []string{"ready"}}
+		model.questionProjector = func(questionRenderIdentity) questionRenderResultMsg {
+			return questionRenderResultMsg{err: errors.New("obsolete render failure")}
 		}
 		model, command := updateQuestionProjection(model, askEventMsg{event: testQuestionAskEvent("ask-1", "Question?")})
-		result := requireQuestionRenderResult(t, command)
-
-		wrongCurrent := result
-		wrongCurrent.request.currentToken = nextNonZeroToken(result.request.currentToken)
-		wrongOperation := result
-		wrongOperation.request.operationToken = uuid.New()
-		for _, mismatch := range []questionRenderResultMsg{wrongCurrent, wrongOperation} {
-			model, command = updateQuestionProjection(model, mismatch)
-			if command != nil || model.ask.activeProjection != nil {
-				t.Fatal("mismatched completion changed visible projection state")
-			}
+		obsolete := requireQuestionRenderResult(t, command)
+		model, _ = updateQuestionProjection(model, askEventMsg{event: askEvent{resolvedToolCallID: "ask-1"}})
+		model.questionProjector = func(questionRenderIdentity) questionRenderResultMsg {
+			return questionRenderResultMsg{rows: []string{"ready"}}
 		}
-		model, _ = updateQuestionProjection(model, result)
+		model, _ = updateQuestionProjection(model, askEventMsg{event: testQuestionAskEvent("ask-1", "Question?")})
+		model, command = updateQuestionProjection(model, obsolete)
+		if command == nil || model.forcedLocalExit || model.ask.activeProjection != nil {
+			t.Fatal("closed prompt's render failure affected the reopened prompt")
+		}
+		model, replayCommand := updateQuestionProjection(model, obsolete)
+		if replayCommand != nil || model.forcedLocalExit {
+			t.Fatal("stale completion affected a newer render")
+		}
+		model, _ = updateQuestionProjection(model, requireQuestionRenderResult(t, command))
 		if model.ask.activeProjection == nil ||
 			!slices.Equal(model.ask.activeProjection.rows, []string{"ready"}) {
-			t.Fatal("mismatched completion prevented the legitimate result from installing")
+			t.Fatal("reopened prompt did not display its own projection")
 		}
 	})
 
@@ -41,7 +42,7 @@ func TestAskProjectionUpdateIgnoresLateOrMismatchedCompletion(t *testing.T) {
 		ringer := &countRinger{}
 		model := sizedTestUIModel(newProjectedStaticUIModel(WithUIDebug(true)), 64, 20)
 		model.promptAttention = newUnfocusedBellHooks(ringer)
-		model.questionProjector = func(questionRenderRequest) questionRenderResultMsg {
+		model.questionProjector = func(questionRenderIdentity) questionRenderResultMsg {
 			panic("stale renderer panic")
 		}
 		model, command := updateQuestionProjection(model, askEventMsg{event: testQuestionAskEvent("ask-1", "Question?")})
@@ -60,7 +61,7 @@ func TestAskProjectionUpdateIgnoresLateOrMismatchedCompletion(t *testing.T) {
 
 func TestAskProjectionUpdateLatestQuestionWinsAfterLateCompletion(t *testing.T) {
 	model := sizedTestUIModel(newProjectedStaticUIModel(), 64, 20)
-	gate := &questionProjectionGate{started: make(chan questionRenderRequest, 4), release: make(chan struct{})}
+	gate := &questionProjectionGate{started: make(chan questionRenderIdentity, 4), release: make(chan struct{})}
 	model.questionProjector = gate.project
 	model, firstCommand := updateQuestionProjection(model, askEventMsg{event: testQuestionAskEvent("ask-1", "Question A")})
 	firstResult := make(chan tea.Msg, 1)
@@ -87,7 +88,7 @@ func TestAskProjectionUpdateLatestQuestionWinsAfterLateCompletion(t *testing.T) 
 
 func TestAskProjectionUpdateQueuedPromotionRejectsOldCompletion(t *testing.T) {
 	model := sizedTestUIModel(newProjectedStaticUIModel(), 64, 20)
-	gate := &questionProjectionGate{started: make(chan questionRenderRequest, 4), release: make(chan struct{})}
+	gate := &questionProjectionGate{started: make(chan questionRenderIdentity, 4), release: make(chan struct{})}
 	model.questionProjector = gate.project
 	model, firstCommand := updateQuestionProjection(model, askEventMsg{event: testQuestionAskEvent("ask-a", "Question A")})
 	firstResult := make(chan tea.Msg, 1)
@@ -129,7 +130,7 @@ func TestAskProjectionUpdateHydrationReplacementRejectsOldCompletion(t *testing.
 		noopOngoingTranscriptRuntimeAdmission,
 		model.applyPreparedTranscriptState,
 	)
-	gate := &questionProjectionGate{started: make(chan questionRenderRequest, 4), release: make(chan struct{})}
+	gate := &questionProjectionGate{started: make(chan questionRenderIdentity, 4), release: make(chan struct{})}
 	model.questionProjector = gate.project
 	model, firstCommand := updateQuestionProjection(model, askEventMsg{event: testQuestionAskEvent("ask-a", "Question A")})
 	firstResult := make(chan tea.Msg, 1)
@@ -184,7 +185,7 @@ func TestAskProjectionUpdateHydrationReplacementRejectsOldCompletion(t *testing.
 
 func TestAskProjectionUpdateSameIdentityRefreshUsesLatestControls(t *testing.T) {
 	model := sizedTestUIModel(newProjectedStaticUIModel(), 64, 20)
-	gate := &questionProjectionGate{started: make(chan questionRenderRequest, 4), release: make(chan struct{})}
+	gate := &questionProjectionGate{started: make(chan questionRenderIdentity, 4), release: make(chan struct{})}
 	model.questionProjector = gate.project
 	model, firstCommand := updateQuestionProjection(model, askEventMsg{event: testQuestionAskEvent("ask-1", "Same question", "one")})
 	firstResult := make(chan tea.Msg, 1)
@@ -217,8 +218,6 @@ func TestAskProjectionUpdateSameIDActiveReplacementPreservesPromptLocalState(t *
 	model.ask.selectedOption = &selectedOption
 	model.ask.freeform = true
 	testSetAskInputAtRuneCursor(model, "draft text", 5)
-	currentToken := model.ask.currentToken
-	activeProjection := model.ask.activeProjection
 
 	replacement := testQuestionAskEvent("ask-1", "Same question", "new one", "new two", "new three")
 	recommended := int32(3)
@@ -227,9 +226,6 @@ func TestAskProjectionUpdateSameIDActiveReplacementPreservesPromptLocalState(t *
 
 	if command != nil {
 		t.Fatal("same-identity active replacement scheduled redundant projection")
-	}
-	if model.ask.currentToken != currentToken || model.ask.activeProjection != activeProjection {
-		t.Fatal("same-ID replacement changed current or projection ownership")
 	}
 	if !slices.Equal(model.ask.current.prompt.GetQuestion().Suggestions, replacement.prompt.GetQuestion().Suggestions) ||
 		model.ask.current.prompt.GetQuestion().RecommendedOptionIndex == nil ||
@@ -251,9 +247,9 @@ func TestAskProjectionUpdateSameIDActiveReplacementPreservesPromptLocalState(t *
 func TestAskProjectionUpdateUnrelatedMessagesDoNotScheduleRendering(t *testing.T) {
 	model := sizedTestUIModel(newProjectedStaticUIModel(), 64, 20)
 	renderCount := 0
-	model.questionProjector = func(request questionRenderRequest) questionRenderResultMsg {
+	model.questionProjector = func(identity questionRenderIdentity) questionRenderResultMsg {
 		renderCount++
-		return questionRenderResultMsg{request: request, rows: []string{"rendered"}}
+		return questionRenderResultMsg{rows: []string{"rendered"}}
 	}
 	model, command := updateQuestionProjection(
 		model,
@@ -284,9 +280,9 @@ func TestAskProjectionUpdateUnrelatedMessagesDoNotScheduleRendering(t *testing.T
 func TestAskProjectionUpdateLiveTranscriptAdmissionReturnsProjectionCommand(t *testing.T) {
 	model := sizedTestUIModel(newProjectedStaticUIModel(), 64, 20)
 	renderCount := 0
-	model.questionProjector = func(request questionRenderRequest) questionRenderResultMsg {
+	model.questionProjector = func(identity questionRenderIdentity) questionRenderResultMsg {
 		renderCount++
-		return questionRenderResultMsg{request: request, rows: []string{"rendered"}}
+		return questionRenderResultMsg{rows: []string{"rendered"}}
 	}
 	prompt := testQuestionPrompt("ask-1", "Live question", "yes")
 	message := transcriptTestMessage(0, prompt)
@@ -305,8 +301,8 @@ func TestAskProjectionUpdateLiveTranscriptAdmissionReturnsProjectionCommand(t *t
 }
 
 func TestAskProjectionUpdateFailureExitsInReleaseAndPanicsInDebug(t *testing.T) {
-	fail := func(request questionRenderRequest) questionRenderResultMsg {
-		return questionRenderResultMsg{request: request, err: errors.New("render failed")}
+	fail := func(identity questionRenderIdentity) questionRenderResultMsg {
+		return questionRenderResultMsg{err: errors.New("render failed")}
 	}
 	t.Run("release", func(t *testing.T) {
 		logger := &testUILogger{}
@@ -355,8 +351,8 @@ func TestAskProjectionFailureDiagnosticDistinguishesInactiveAndInvalidDeliveryGe
 		t.Run(test.name, func(t *testing.T) {
 			logger := &projectionDiagnosticLogger{}
 			model := sizedTestUIModel(newProjectedStaticUIModel(WithUILogger(logger)), 64, 20)
-			model.questionProjector = func(request questionRenderRequest) questionRenderResultMsg {
-				return questionRenderResultMsg{request: request, err: errors.New("render failed")}
+			model.questionProjector = func(identity questionRenderIdentity) questionRenderResultMsg {
+				return questionRenderResultMsg{err: errors.New("render failed")}
 			}
 			model, command := updateQuestionProjection(model, askEventMsg{event: testQuestionAskEvent("ask-1", "Question?")})
 			if test.invalidDelivery {
@@ -370,12 +366,12 @@ func TestAskProjectionFailureDiagnosticDistinguishesInactiveAndInvalidDeliveryGe
 			}
 			_, _ = updateQuestionProjection(model, requireQuestionRenderResult(t, command))
 
-			if len(logger.arguments) != 1 || len(logger.arguments[0]) < 6 {
+			if len(logger.arguments) != 1 || len(logger.arguments[0]) < 4 {
 				t.Fatalf("projection diagnostics = %#v, want one complete diagnostic", logger.arguments)
 			}
-			generation, ok := logger.arguments[0][5].(*promptDeliveryGenerationDiagnostic)
+			generation, ok := logger.arguments[0][3].(*promptDeliveryGenerationDiagnostic)
 			if !ok || (generation != nil) != test.wantPresent {
-				t.Fatalf("delivery generation diagnostic = %#v, want present %t", logger.arguments[0][5], test.wantPresent)
+				t.Fatalf("delivery generation diagnostic = %#v, want present %t", logger.arguments[0][3], test.wantPresent)
 			}
 			if test.wantPresent && *generation != 0 {
 				t.Fatalf("invalid delivery generation diagnostic = %d, want 0", *generation)
@@ -388,9 +384,9 @@ func TestAskProjectionUpdateResizeKeepsVisibleQuestionWidthSafe(t *testing.T) {
 	const initialWidth, targetWidth, height = 64, 18, 12
 	model := sizedTestUIModel(newProjectedStaticUIModel(), initialWidth, height)
 	renderCount := 0
-	model.questionProjector = func(request questionRenderRequest) questionRenderResultMsg {
+	model.questionProjector = func(identity questionRenderIdentity) questionRenderResultMsg {
 		renderCount++
-		return projectAskQuestionMarkdown(request)
+		return projectAskQuestionMarkdown(identity)
 	}
 	model, command := updateQuestionProjection(model, askEventMsg{event: testQuestionAskEvent(
 		"ask-1", "[a long linked label](https://example.com/destination)", "yes",
@@ -423,8 +419,8 @@ func TestAskProjectionUpdateResizeKeepsVisibleQuestionWidthSafe(t *testing.T) {
 		t.Fatal("resize command did not install the target-width projection")
 	}
 
-	model.questionProjector = func(request questionRenderRequest) questionRenderResultMsg {
-		return questionRenderResultMsg{request: request, err: errors.New("width render failed")}
+	model.questionProjector = func(identity questionRenderIdentity) questionRenderResultMsg {
+		return questionRenderResultMsg{err: errors.New("width render failed")}
 	}
 	model, command = updateQuestionProjection(model, tea.WindowSizeMsg{Width: targetWidth - 2, Height: height})
 	model, quit := updateQuestionProjection(model, requireQuestionRenderResult(t, command))
@@ -435,7 +431,7 @@ func TestAskProjectionUpdateResizeKeepsVisibleQuestionWidthSafe(t *testing.T) {
 }
 
 type questionProjectionGate struct {
-	started chan questionRenderRequest
+	started chan questionRenderIdentity
 	release chan struct{}
 }
 
@@ -447,10 +443,10 @@ func (l *projectionDiagnosticLogger) Logf(_ string, arguments ...any) {
 	l.arguments = append(l.arguments, append([]any(nil), arguments...))
 }
 
-func (g *questionProjectionGate) project(request questionRenderRequest) questionRenderResultMsg {
-	g.started <- request
+func (g *questionProjectionGate) project(identity questionRenderIdentity) questionRenderResultMsg {
+	g.started <- identity
 	<-g.release
-	return questionRenderResultMsg{request: request, rows: []string{request.questionSource}}
+	return questionRenderResultMsg{rows: []string{identity.questionSource}}
 }
 
 func updateQuestionProjection(model *uiModel, message tea.Msg) (*uiModel, tea.Cmd) {

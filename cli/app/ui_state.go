@@ -6,7 +6,6 @@ import runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 
 import (
 	"context"
-	"sync/atomic"
 	"time"
 
 	"core/cli/app/commands"
@@ -173,19 +172,19 @@ type uiSessionTransitionFeatureState struct {
 }
 
 type uiStatusFeatureState struct {
-	processList               uiProcessListState
-	reasoningStatusHeader     string
-	turnQueueHook             turnQueueHook
-	statusConfig              uiStatusConfig
-	statusCollector           uiStatusCollector
-	statusRepository          uiStatusRepository
-	status                    uiStatusOverlayState
-	goal                      uiGoalOverlayState
-	goalRuntimeToken          uint64
-	goalRuntimeMutationSerial uint64
-	goalRuntimePending        goalRuntimePendingState
-	clipboardPaster           uiClipboardPaster
-	clipboardTextCopier       uiClipboardTextCopier
+	processList           uiProcessListState
+	reasoningStatusHeader string
+	turnQueueHook         turnQueueHook
+	statusConfig          uiStatusConfig
+	statusCollector       uiStatusCollector
+	statusRepository      uiStatusRepository
+	status                uiStatusOverlayState
+	goal                  uiGoalOverlayState
+	goalCheck             *goalRuntimeRequest
+	goalWrite             *goalRuntimeRequest
+	latestGoalChange      *goalRuntimeRequest
+	clipboardPaster       uiClipboardPaster
+	clipboardTextCopier   uiClipboardTextCopier
 
 	transientStatus              string
 	transientStatusKind          uiStatusNoticeKind
@@ -201,8 +200,8 @@ type uiStatusFeatureState struct {
 type uiTranscriptFeatureState struct {
 	runtimeConnection       clientui.RuntimeConnectionLifecycle
 	pendingWorkRefresh      pendingWorkRefreshOwner
-	runtimeMainViewToken    uint64
-	runtimeMainViewInFlight *atomic.Pointer[error]
+	runtimeMainViewRetry    *runtimeMainViewRequest
+	runtimeMainViewInFlight *runtimeMainViewRequest
 	runtimeMainViewPending  *runtimeMainViewRequest
 	detailTranscript        uiDetailTranscriptWindow
 	pendingDetailTranscript *uiPendingDetailTranscriptRequest
@@ -220,7 +219,7 @@ type uiRollbackFeatureState struct {
 }
 
 type uiWorktreeFeatureState struct {
-	worktrees                        uiWorktreeOverlayState
-	worktreeListGeneration           uint64
-	deleteTargetResolutionGeneration uint64
+	worktrees              uiWorktreeOverlayState
+	worktreeSwitch         *worktreeTransitionRequest
+	queuedWorktreeSwitches []worktreeTransitionRequest
 }

@@ -46,7 +46,7 @@ func TestHydrationWithOlderActivityAdmitsRowsAndPrompts(t *testing.T) {
 	if m.ask.hasCurrent() || output.Len() != 0 {
 		t.Fatal("undersized Ongoing applied hydration before enlargement")
 	}
-	_, _ = m.Update(runtimeMainViewRefreshedMsg{token: m.runtimeMainViewToken, view: current})
+	_, _ = m.Update(mainViewReply(m, current))
 	_, resume := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	found := false
 	for _, msg := range collectCmdMessages(t, resume) {

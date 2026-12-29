@@ -51,6 +51,9 @@ func (m *uiModel) setKnownSessionTarget(id string) {
 	}
 	m.pendingInterrupt = nil
 	m.pendingRename = nil
+	m.goalCheck = nil
+	m.goalWrite = nil
+	m.latestGoalChange = nil
 	m.finalAnswerOperation = nil
 	m.presentationTarget = uiKnownSessionTarget{id: parsed}
 	m.status.uiStatusCollection = &uiStatusCollection{}

@@ -74,11 +74,13 @@ func TestPendingWorkRefreshTriggersUseCapturedSession(t *testing.T) {
 			m.inputController().handleCompactDone(compactDoneMsg{sessionID: id})
 		}},
 		{"active Worktree", true, func(m *uiModel, id runtimeids.SessionID) {
-			m.worktrees.switchToken = 1
-			m.reduceWorktreeMessage(worktreeSwitchDoneMsg{
-				token: 1, sessionID: id,
+			m.setKnownSessionTarget(m.pendingWorkRefresh.sessionID.String())
+			m.worktreeSwitch = &worktreeTransitionRequest{
+				sessionID:  id,
 				transition: runtimeinput.PendingWorkWorktreeTransition{Transition: runtimeinput.PendingWorkWorktreeTransitionLeave},
-				ack:        &worktreepb.ScheduledAcknowledgement{OperationId: runtimeids.NewQueueItemID().String()},
+			}
+			m.reduceWorktreeMessage(worktreeSwitchDoneMsg{
+				ack: &worktreepb.ScheduledAcknowledgement{OperationId: runtimeids.NewQueueItemID().String()},
 			})
 		}},
 	}

@@ -9,8 +9,8 @@ import (
 func TestAskProjectionInvalidationPreservesVisibleDeliveryStateAndKeys(t *testing.T) {
 	model, _ := newProjectedPromptTestUIModel(t)
 	model = sizedTestUIModel(model, 64, 20)
-	model.questionProjector = func(request questionRenderRequest) questionRenderResultMsg {
-		return questionRenderResultMsg{request: request, rows: []string{request.questionSource}}
+	model.questionProjector = func(identity questionRenderIdentity) questionRenderResultMsg {
+		return questionRenderResultMsg{rows: []string{identity.questionSource}}
 	}
 	next, initialProjection := model.Update(askEventMsg{event: testQuestionAskEvent(
 		"ask-1",
@@ -31,7 +31,6 @@ func TestAskProjectionInvalidationPreservesVisibleDeliveryStateAndKeys(t *testin
 	}
 	activeDelivery := delivering.ask.activeDelivery
 	generation := activeDelivery.generation
-	currentToken := delivering.ask.currentToken
 
 	replacement := testQuestionAskEvent("ask-1", "Updated question", "new one", "new two")
 	next, projectionCommand := delivering.Update(askEventMsg{event: replacement})
@@ -40,9 +39,8 @@ func TestAskProjectionInvalidationPreservesVisibleDeliveryStateAndKeys(t *testin
 		t.Fatal("same-ID question invalidation did not schedule projection")
 	}
 	if reprojecting.ask.activeDelivery != activeDelivery ||
-		reprojecting.ask.activeDelivery.generation != generation ||
-		reprojecting.ask.currentToken != currentToken {
-		t.Fatal("projection invalidation changed delivery or current ownership")
+		reprojecting.ask.activeDelivery.generation != generation {
+		t.Fatal("projection invalidation changed answer delivery")
 	}
 	if !reprojecting.askReadyForInteraction() {
 		t.Fatal("visible reprojection incorrectly entered initial readiness")

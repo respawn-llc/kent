@@ -6,6 +6,7 @@ import (
 
 	"core/cli/app/internal/runtimeattach"
 	"core/cli/app/internal/worktreeui"
+	"core/shared/protoapi"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeinput"
 	"core/shared/worktreecontract"
@@ -64,11 +65,11 @@ func transcriptWorktreeTransitionLabel(kind transcriptpb.WorktreeTransitionKind)
 func (m *uiModel) reduceWorktreeMessage(msg tea.Msg) uiFeatureUpdateResult {
 	switch msg := msg.(type) {
 	case worktreeListDoneMsg:
-		if !m.worktrees.open || msg.token != m.worktreeListGeneration {
+		msg.destination.inFlight--
+		if !m.worktrees.open || msg.destination != m.worktrees.list || msg.destination.workspace != m.workspaceContext {
 			m.layout().syncViewport()
 			return handledUIFeatureUpdate(m, nil)
 		}
-		m.worktrees.listPending = false
 		if msg.err != nil {
 			m.worktrees.errorText = runtimeattach.FormatSubmissionError(msg.err)
 			m.layout().syncViewport()
@@ -88,11 +89,14 @@ func (m *uiModel) reduceWorktreeMessage(msg tea.Msg) uiFeatureUpdateResult {
 	case worktreeDeleteTargetResolvedMsg:
 		if !m.worktrees.open ||
 			m.worktrees.phase != uiWorktreeOverlayPhaseList ||
-			msg.generation != m.deleteTargetResolutionGeneration {
+			msg.request != m.worktrees.deletePreview {
 			m.layout().syncViewport()
 			return handledUIFeatureUpdate(m, nil)
 		}
-		m.worktrees.deleteTargetResolutionPending = false
+		m.worktrees.deletePreview = nil
+		if msg.request.workspace != m.workspaceContext {
+			return handledUIFeatureUpdate(m, m.reconcileSpinnerTicking(false))
+		}
 		if msg.err != nil {
 			m.worktrees.errorText = runtimeattach.FormatSubmissionError(msg.err)
 			m.layout().syncViewport()
@@ -124,7 +128,7 @@ func (m *uiModel) reduceWorktreeMessage(msg tea.Msg) uiFeatureUpdateResult {
 		}
 		m.openDeleteWorktreeDialog(
 			target,
-			msg.preferDeleteBranch,
+			msg.request.preferDeleteBranch,
 			uiWorktreeDeleteTargetAuthorityResolvedSelector,
 		)
 		m.layout().syncViewport()
@@ -134,17 +138,13 @@ func (m *uiModel) reduceWorktreeMessage(msg tea.Msg) uiFeatureUpdateResult {
 		if msg.createdSession {
 			adoption = m.applyNewSessionActionDone(newSessionActionDoneMsg{origin: m, chatActionResult: chatActionResult{session: msg.session}})
 		}
-		if msg.token != m.worktrees.mutationToken {
-			m.layout().syncViewport()
-			return handledUIFeatureUpdate(m, adoption)
+		msg.setup.cancel()
+		ownsDialog := m.worktrees.create.setupProgress == msg.setup
+		if ownsDialog {
+			m.worktrees.create.setupProgress = nil
 		}
-		if m.worktrees.create.setupProgress != nil && m.worktrees.create.setupProgress.cancel != nil {
-			m.worktrees.create.setupProgress.cancel()
-		}
-		m.worktrees.create.setupProgress = nil
-		m.worktrees.create.submitting = false
 		if msg.err != nil {
-			if !m.worktrees.open {
+			if !ownsDialog {
 				status := runtimeattach.FormatSubmissionError(msg.err)
 				m.layout().syncViewport()
 				return handledUIFeatureUpdate(m, tea.Batch(adoption, m.sendTransientStatusWithNoticeID(status, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, "")))
@@ -154,9 +154,9 @@ func (m *uiModel) reduceWorktreeMessage(msg tea.Msg) uiFeatureUpdateResult {
 			return handledUIFeatureUpdate(m, tea.Batch(adoption, m.reconcileSpinnerTicking(false)))
 		}
 		var overlayCmd tea.Cmd
-		if m.worktrees.open {
+		if ownsDialog {
 			overlayCmd = m.restoreTranscriptSurface()
-			m.closeWorktreeOverlay()
+			m.dismissWorktreeOverlay()
 		}
 		created, err := worktreeui.ProjectItem(msg.resp.Worktree)
 		if err != nil {
@@ -168,21 +168,20 @@ func (m *uiModel) reduceWorktreeMessage(msg tea.Msg) uiFeatureUpdateResult {
 		status := "Created worktree " + worktreeui.DisplayName(created)
 		feedbackCmd := m.sendTransientStatusWithNoticeID(status, uiStatusNoticeSuccess, transientStatusDuration, uiStatusNoticeReplace, "")
 		targetToken := worktreeui.StableMutationSelector(created)
-		var enterCmd tea.Cmd
+		service := msg.setup.service
 		if msg.createdSession {
-			service := m.worktreeMutationService()
-			service.WorkspaceID = msg.workspace.WorkspaceId
-			service.WorkspaceRoot = msg.workspace.WorkspaceRoot
-			enterCmd = m.worktreeTransitionCommandWithService(runtimeinput.PendingWorkWorktreeTransition{
-				Transition: runtimeinput.PendingWorkWorktreeTransitionEnter, Selector: &targetToken,
-			}, service)
-		} else {
-			enterCmd = m.worktreeSwitchCommandForTarget(targetToken)
+			service.SessionTarget = protoapi.SessionSelectorToProto(msg.sessionID)
 		}
+		enterCmd := m.enqueueWorktreeSwitch(worktreeTransitionRequest{
+			transition: runtimeinput.PendingWorkWorktreeTransition{
+				Transition: runtimeinput.PendingWorkWorktreeTransitionEnter, Selector: &targetToken,
+			},
+			service: service, sessionID: msg.sessionID,
+		})
 		m.layout().syncViewport()
 		return handledUIFeatureUpdate(m, tea.Batch(adoption, overlayCmd, feedbackCmd, enterCmd, m.startRuntimeMainViewRefresh(), m.reconcileSpinnerTicking(false)))
 	case worktreeSetupEventMsg:
-		if msg.token != m.worktrees.mutationToken {
+		if msg.setup != m.worktrees.create.setupProgress {
 			m.layout().syncViewport()
 			return handledUIFeatureUpdate(m, nil)
 		}
@@ -197,18 +196,20 @@ func (m *uiModel) reduceWorktreeMessage(msg tea.Msg) uiFeatureUpdateResult {
 		if event.GetCompleted() != nil || event.GetFailed() != nil {
 			return handledUIFeatureUpdate(m, nil)
 		}
-		return handledUIFeatureUpdate(m, worktreeSetupEventCmd(msg.events))
+		return handledUIFeatureUpdate(m, msg.setup.nextEventCmd())
 	case worktreeSwitchDoneMsg:
-		pendingWorkRefreshCmd := m.requestPendingWorkRefreshIfSuccessful(msg.sessionID, msg.err == nil && msg.ack != nil)
-		if msg.token != m.worktrees.switchToken {
+		request := m.worktreeSwitch
+		m.worktreeSwitch = nil
+		session, ok := m.presentationTarget.(uiKnownSessionTarget)
+		if !ok || request.sessionID != session.id {
 			m.layout().syncViewport()
-			return handledUIFeatureUpdate(m, pendingWorkRefreshCmd)
+			return handledUIFeatureUpdate(m, m.startNextWorktreeSwitch())
 		}
-		m.worktrees.switchPending = false
-		followUp := tea.Cmd(nil)
+		pendingWorkRefreshCmd := m.requestPendingWorkRefreshIfSuccessful(request.sessionID, msg.err == nil && msg.ack != nil)
+		ownsPicker := request.picker != nil && request.picker == m.worktrees.list && m.worktrees.phase == uiWorktreeOverlayPhaseList
 		if msg.err != nil {
-			followUp = m.takeQueuedWorktreeTransitionCmd()
-			if !m.worktrees.open {
+			followUp := m.startNextWorktreeSwitch()
+			if !ownsPicker {
 				status := runtimeattach.FormatSubmissionError(msg.err)
 				m.layout().syncViewport()
 				return handledUIFeatureUpdate(m, tea.Batch(m.sendTransientStatusWithNoticeID(status, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""), followUp))
@@ -218,25 +219,33 @@ func (m *uiModel) reduceWorktreeMessage(msg tea.Msg) uiFeatureUpdateResult {
 			return handledUIFeatureUpdate(m, tea.Batch(followUp, m.reconcileSpinnerTicking(false)))
 		}
 		var overlayCmd tea.Cmd
-		if m.worktrees.open {
+		if ownsPicker {
 			overlayCmd = m.restoreTranscriptSurface()
 			m.closeWorktreeOverlay()
 		}
 		status := "Scheduled worktree leave"
-		if msg.transition.Transition == runtimeinput.PendingWorkWorktreeTransitionEnter {
-			status = "Scheduled worktree switch to " + *msg.transition.Selector
+		if request.transition.Transition == runtimeinput.PendingWorkWorktreeTransitionEnter {
+			status = "Scheduled worktree switch to " + *request.transition.Selector
 		}
 		feedbackCmd := m.sendTransientStatusWithNoticeID(status, uiStatusNoticeSuccess, transientStatusDuration, uiStatusNoticeReplace, "")
-		followUp = m.takeQueuedWorktreeTransitionCmd()
+		followUp := m.startNextWorktreeSwitch()
 		m.layout().syncViewport()
 		return handledUIFeatureUpdate(m, tea.Batch(overlayCmd, feedbackCmd, pendingWorkRefreshCmd, m.startRuntimeMainViewRefresh(), followUp, m.reconcileSpinnerTicking(false)))
 	case worktreeDeleteDoneMsg:
-		if msg.token != m.worktrees.mutationToken {
+		if msg.deletion.workspace != m.workspaceContext {
 			m.layout().syncViewport()
 			return handledUIFeatureUpdate(m, nil)
 		}
-		m.worktrees.deleteConfirm.submitting = false
+		ownsDialog := msg.deletion == m.worktrees.deleteConfirm.deletion
+		if ownsDialog {
+			m.worktrees.deleteConfirm.deletion = nil
+		}
 		if msg.err != nil {
+			if !ownsDialog {
+				status := runtimeattach.FormatSubmissionError(msg.err)
+				m.layout().syncViewport()
+				return handledUIFeatureUpdate(m, m.sendTransientStatusWithNoticeID(status, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
+			}
 			var precondition *worktreecontract.DeletePreconditionError
 			if errors.As(msg.err, &precondition) {
 				m.worktrees.deleteConfirm.forceFolderRemoval = true
@@ -244,24 +253,21 @@ func (m *uiModel) reduceWorktreeMessage(msg tea.Msg) uiFeatureUpdateResult {
 				m.layout().syncViewport()
 				return handledUIFeatureUpdate(m, m.reconcileSpinnerTicking(false))
 			}
-			if !m.worktrees.open {
-				status := runtimeattach.FormatSubmissionError(msg.err)
-				m.layout().syncViewport()
-				return handledUIFeatureUpdate(m, m.sendTransientStatusWithNoticeID(status, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
-			}
 			m.worktrees.deleteConfirm.errorText = runtimeattach.FormatSubmissionError(msg.err)
 			m.layout().syncViewport()
 			return handledUIFeatureUpdate(m, m.reconcileSpinnerTicking(false))
 		}
 		var listCmd tea.Cmd
-		if m.worktrees.open {
+		if ownsDialog {
 			m.closeWorktreeDialog()
 			m.worktrees.selectedIdentity = worktreeui.SelectionIdentity{
 				Kind: worktreeui.SelectionIdentityKindCreateRow,
 			}
+		}
+		if m.worktrees.open {
 			listCmd = m.requestWorktreeListCmd()
 		}
-		feedbackCmd := m.sendTransientStatusWithNoticeID(worktreeDeleteSuccessStatus(msg.target, msg.resp), uiStatusNoticeSuccess, transientStatusDuration, uiStatusNoticeReplace, "")
+		feedbackCmd := m.sendTransientStatusWithNoticeID(worktreeDeleteSuccessStatus(worktreeui.DisplayName(msg.deletion.target), msg.resp), uiStatusNoticeSuccess, transientStatusDuration, uiStatusNoticeReplace, "")
 		m.layout().syncViewport()
 		return handledUIFeatureUpdate(m, tea.Batch(feedbackCmd, listCmd, m.startRuntimeMainViewRefresh(), m.reconcileSpinnerTicking(false)))
 	case worktreeCreateTargetResolveDebounceMsg:

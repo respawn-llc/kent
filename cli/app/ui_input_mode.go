@@ -35,7 +35,6 @@ type uiInteractionState struct {
 type uiAskState struct {
 	dedicated               *askDedicatedPresentation
 	current                 *askEvent
-	currentToken            uint64
 	queue                   []askEvent
 	selectedOption          *int
 	freeform                bool
@@ -46,19 +45,21 @@ type uiAskState struct {
 	editor                  tuiinput.Editor
 	activeProjection        *activeQuestionProjection
 	inFlightProjection      *questionRenderRequest
-	latestDesiredProjection *desiredQuestionProjection
+	latestDesiredProjection *questionRenderIdentity
 }
 
 type uiProcessListState struct {
-	open              bool
-	selection         int
-	entries           []*processpb.BackgroundProcess
-	loading           bool
-	errorText         string
-	refreshInFlight   bool
-	refreshDirty      bool
-	actionInFlight    bool
-	surfaceGeneration uint64
+	overlay         *uiProcessOverlay
+	selection       int
+	entries         []*processpb.BackgroundProcess
+	loading         bool
+	errorText       string
+	refreshInFlight bool
+	actionInFlight  bool
+}
+
+type uiProcessOverlay struct {
+	refreshDirty bool
 }
 
 type uiRollbackPhase string

@@ -46,13 +46,13 @@ func TestNativeProgressEligibilityUsesOnlyApprovedSources(t *testing.T) {
 		{
 			name: "worktree create",
 			setup: func(m *uiModel) {
-				m.worktrees.create.submitting = true
+				m.worktrees.create.setupProgress = &uiWorktreeSetupProgressState{}
 			},
 			want: true},
 		{
 			name: "worktree delete",
 			setup: func(m *uiModel) {
-				m.worktrees.deleteConfirm.submitting = true
+				m.worktrees.deleteConfirm.deletion = &worktreeDeletion{}
 			},
 			want: true},
 		{
@@ -72,12 +72,12 @@ func TestNativeProgressEligibilityUsesOnlyApprovedSources(t *testing.T) {
 		{
 			name: "worktree list",
 			setup: func(m *uiModel) {
-				m.worktrees.listPending = true
+				m.worktrees.list = &worktreeListDestination{inFlight: 1}
 			}},
 		{
 			name: "worktree target lookup",
 			setup: func(m *uiModel) {
-				m.worktrees.deleteTargetResolutionPending = true
+				m.worktrees.deletePreview = &worktreeDeletePreview{selector: "feature"}
 			}},
 		{
 			name: "worktree switch scheduling",
@@ -155,11 +155,11 @@ func TestNativeProgressUsesOneDelayedAggregateInterval(t *testing.T) {
 
 func TestNativeProgressEndingDuringDelayInvalidatesStaleTimerAndStartsFreshInterval(t *testing.T) {
 	model, _ := nativeProgressTestModel(t, true)
-	model.worktrees.create.submitting = true
+	model.worktrees.create.setupProgress = &uiWorktreeSetupProgressState{}
 	delayCmd := model.reconcileNativeProgress()
 	generation := model.nativeProgress.generation
 
-	model.worktrees.create.submitting = false
+	model.worktrees.create.setupProgress = nil
 	if cmd := model.reconcileNativeProgress(); cmd != nil {
 		t.Fatal("ending activity during delay scheduled a command")
 	}
@@ -173,7 +173,7 @@ func TestNativeProgressEndingDuringDelayInvalidatesStaleTimerAndStartsFreshInter
 		t.Fatal("initial eligible activity did not schedule a delay")
 	}
 
-	model.worktrees.deleteConfirm.submitting = true
+	model.worktrees.deleteConfirm.deletion = &worktreeDeletion{}
 	if cmd := model.reconcileNativeProgress(); cmd == nil {
 		t.Fatal("later eligible interval did not schedule a fresh delay")
 	}
@@ -184,7 +184,7 @@ func TestNativeProgressEndingDuringDelayInvalidatesStaleTimerAndStartsFreshInter
 
 func TestNativeProgressStaleShowCommandIsCanceledBeforeOutput(t *testing.T) {
 	model, output := nativeProgressTestModel(t, true)
-	model.worktrees.create.submitting = true
+	model.worktrees.create.setupProgress = &uiWorktreeSetupProgressState{}
 	_ = model.reconcileNativeProgress()
 	generation := model.nativeProgress.generation
 	_, showCmd := model.Update(nativeProgressDelayMsg{generation: generation})
@@ -192,7 +192,7 @@ func TestNativeProgressStaleShowCommandIsCanceledBeforeOutput(t *testing.T) {
 		t.Fatal("eligible operation did not schedule native progress")
 	}
 
-	model.worktrees.create.submitting = false
+	model.worktrees.create.setupProgress = nil
 	if cmd := model.reconcileNativeProgress(); cmd != nil {
 		t.Fatal("ended operation scheduled a stale native progress command")
 	}
@@ -214,7 +214,7 @@ func TestNativeProgressStaleShowCommandIsCanceledBeforeOutput(t *testing.T) {
 
 func TestNativeProgressClearsAfterLastEligibleSource(t *testing.T) {
 	model, output := nativeProgressTestModel(t, true)
-	model.worktrees.create.submitting = true
+	model.worktrees.create.setupProgress = &uiWorktreeSetupProgressState{}
 	_ = model.reconcileNativeProgress()
 	generation := model.nativeProgress.generation
 	_, showCmd := model.Update(nativeProgressDelayMsg{generation: generation})
@@ -224,7 +224,7 @@ func TestNativeProgressClearsAfterLastEligibleSource(t *testing.T) {
 	}
 	_, _ = model.Update(showDone)
 
-	model.worktrees.create.submitting = false
+	model.worktrees.create.setupProgress = nil
 	resetCmd := model.reconcileNativeProgress()
 	if resetCmd == nil {
 		t.Fatal("ending last eligible source did not request reset")
@@ -244,7 +244,7 @@ func TestNativeProgressClearsAfterLastEligibleSource(t *testing.T) {
 
 func TestNativeProgressDisabledSuppressesAllOutput(t *testing.T) {
 	model, output := nativeProgressTestModel(t, false)
-	model.worktrees.create.submitting = true
+	model.worktrees.create.setupProgress = &uiWorktreeSetupProgressState{}
 	if cmd := model.reconcileNativeProgress(); cmd != nil {
 		t.Fatal("disabled native progress scheduled a command")
 	}
@@ -255,7 +255,7 @@ func TestNativeProgressDisabledSuppressesAllOutput(t *testing.T) {
 
 func TestNativeProgressWriteFailureUsesFatalPolicyWithoutRetry(t *testing.T) {
 	model, _ := nativeProgressTestModel(t, true)
-	model.worktrees.create.submitting = true
+	model.worktrees.create.setupProgress = &uiWorktreeSetupProgressState{}
 	model.nativeProgress.phase = uiNativeProgressWaiting
 	model.nativeProgress.delayElapsed = true
 	pending := newNativeProgressWrite(uiNativeProgressShow)
@@ -303,7 +303,7 @@ func TestNativeProgressResetFailureUsesFatalPolicyWithoutRetry(t *testing.T) {
 
 func TestNativeProgressTransitionClearsDelayAndStopsScheduling(t *testing.T) {
 	model, _ := nativeProgressTestModel(t, true)
-	model.worktrees.create.submitting = true
+	model.worktrees.create.setupProgress = &uiWorktreeSetupProgressState{}
 	if cmd := model.reconcileNativeProgress(); cmd == nil {
 		t.Fatal("eligible operation did not start delay")
 	}

@@ -679,21 +679,29 @@ func isClipboardPasteKey(msg tea.KeyMsg) bool {
 func (m *uiModel) pasteClipboardCmd(target uiClipboardPasteTarget) tea.Cmd {
 	paster := m.clipboardPaster
 	mainDraftToken := m.mainInputDraftToken
-	askToken := m.ask.currentToken
+	var ask *askEvent
+	if target == uiClipboardPasteTargetAsk {
+		ask = m.ask.current
+	}
 	return func() tea.Msg {
 		if paster == nil {
-			return clipboardPasteDoneMsg{Target: target, MainDraftToken: mainDraftToken, AskToken: askToken, Err: &uiClipboardPasteError{Kind: uiClipboardPasteErrorUnsupported, Message: "Clipboard paste is unavailable"}}
+			return clipboardPasteDoneMsg{Target: target, MainDraftToken: mainDraftToken, Ask: ask, Err: &uiClipboardPasteError{Kind: uiClipboardPasteErrorUnsupported, Message: "Clipboard paste is unavailable"}}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), clipboardPasteTimeout)
 		defer cancel()
 		content, err := paster.Paste(ctx)
-		return clipboardPasteDoneMsg{Target: target, MainDraftToken: mainDraftToken, AskToken: askToken, Content: content, Err: err}
+		return clipboardPasteDoneMsg{Target: target, MainDraftToken: mainDraftToken, Ask: ask, Content: content, Err: err}
 	}
 }
 
 func (m *uiModel) handleClipboardPasteDone(msg clipboardPasteDoneMsg) tea.Cmd {
 	if msg.Err != nil {
 		m.logClipboardPasteFailure(msg.Target, msg.Err)
+	}
+	if msg.Target == uiClipboardPasteTargetAsk && (msg.Ask == nil || msg.Ask != m.ask.current) {
+		return m.discardStaleClipboardImageCmd(msg.Content)
+	}
+	if msg.Err != nil {
 		message, kind := clipboardPasteStatus(msg.Err)
 		return m.sendTransientStatusWithNoticeID(message, kind, transientStatusDuration, uiStatusNoticeReplace, "")
 	}
@@ -705,7 +713,7 @@ func (m *uiModel) handleClipboardPasteDone(msg clipboardPasteDoneMsg) tea.Cmd {
 	}
 	switch msg.Target {
 	case uiClipboardPasteTargetAsk:
-		if !m.ask.hasCurrent() || !m.ask.freeform || msg.AskToken == 0 || msg.AskToken != m.ask.currentToken {
+		if !m.ask.freeform {
 			return m.discardStaleClipboardImageCmd(msg.Content)
 		}
 		m.insertAskInputRunes(chars)
