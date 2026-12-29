@@ -36,8 +36,7 @@ func observationContext(ctx context.Context, timeout time.Duration) (context.Con
 
 type runObservation struct {
 	identity      runtimeids.SessionIdentity
-	handle        *runtime.LiveRunWaitHandle
-	ctx           context.Context
+	waitContext   context.Context
 	stopProgress  func()
 	observer      LiveRunObserver
 	response      *runpromptpb.Success
@@ -49,31 +48,43 @@ type runObservation struct {
 }
 
 type observedContinuationProgress struct {
+	ctx      context.Context
 	progress *continuationProgress
 	sink     serverapi.RunPromptProgressSink
 	first    *runpromptpb.ProgressEvent
 }
 
 func (o *runObservation) Complete(timeout time.Duration) (response *runpromptpb.Success, err error) {
-	ctx, cancelObservation := context.WithCancelCause(o.ctx)
-	defer cancelObservation(nil)
-	if o.cancel != nil {
-		defer o.cancel()
-	}
+	waitCtx, cancelWait := context.WithCancelCause(o.waitContext)
+	defer cancelWait(nil)
 	var finish func() error
+	var cancelDelivery context.CancelCauseFunc
 	if o.delivery != nil {
-		finish = o.delivery.progress.deliver(ctx, cancelObservation, o.delivery.sink, o.delivery.first)
+		var deliveryCtx context.Context
+		deliveryCtx, cancelDelivery = context.WithCancelCause(o.delivery.ctx)
+		defer cancelDelivery(nil)
+		finish = o.delivery.progress.deliver(deliveryCtx, func(cause error) {
+			cancelWait(cause)
+			cancelDelivery(cause)
+		}, o.delivery.sink, o.delivery.first)
 	}
 	if o.recordHistory != nil {
 		o.recordHistory()
 	}
-	if o.cancel == nil && timeout > 0 {
-		timer := time.AfterFunc(timeout, func() { cancelObservation(context.DeadlineExceeded) })
-		defer timer.Stop()
+	stopDeadline := o.cancel
+	if stopDeadline == nil {
+		waitCtx, stopDeadline = observationContext(waitCtx, timeout)
 	}
-	response, err = o.observe(ctx)
-	if err != nil && o.cancel != nil && errors.Is(context.Cause(ctx), errContinuationTimeout) {
-		err = errors.Join(context.DeadlineExceeded, o.execution.Stop(context.Background()))
+	response, err = o.awaitAcceptedInput(waitCtx)
+	cause := context.Cause(waitCtx)
+	stopDeadline()
+	if cause != nil && errors.Is(err, cause) {
+		if cancelDelivery != nil {
+			cancelDelivery(cause)
+		}
+		if errors.Is(cause, errContinuationTimeout) {
+			err = errors.Join(context.DeadlineExceeded, o.execution.Stop(context.Background()))
+		}
 	}
 	if o.stopProgress != nil {
 		o.stopProgress()
@@ -86,23 +97,24 @@ func (o *runObservation) Complete(timeout time.Duration) (response *runpromptpb.
 	return response, err
 }
 
-func (o *runObservation) observe(ctx context.Context) (*runpromptpb.Success, error) {
+func (o *runObservation) awaitAcceptedInput(ctx context.Context) (*runpromptpb.Success, error) {
+	handle, err := o.capture.Wait(ctx, o.execution.Done())
+	if err != nil {
+		if errors.Is(err, runtime.ErrNoActiveLiveRun) {
+			if executionErr := o.execution.Wait(ctx); executionErr != nil {
+				return o.response, executionErr
+			}
+		}
+		return o.response, err
+	}
+	return o.observe(ctx, handle)
+}
+
+func (o *runObservation) observe(ctx context.Context, handle *runtime.LiveRunWaitHandle) (*runpromptpb.Success, error) {
 	if o.observer == nil {
 		return o.response, errors.New("headless live run observer is required")
 	}
-	if o.capture != nil {
-		handle, err := o.capture.Wait(ctx, o.execution.Done())
-		if err != nil {
-			if errors.Is(err, runtime.ErrNoActiveLiveRun) {
-				if executionErr := o.execution.Wait(ctx); executionErr != nil {
-					return o.response, executionErr
-				}
-			}
-			return o.response, err
-		}
-		o.handle = handle
-	}
-	observed, err := o.observer.ObserveLiveRun(ctx, o.identity.ID, o.handle)
+	observed, err := o.observer.ObserveLiveRun(ctx, o.identity.ID, handle)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			if cause := context.Cause(ctx); cause != nil {

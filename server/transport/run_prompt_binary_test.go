@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http/httptest"
 	"reflect"
 	"sync"
@@ -11,6 +12,7 @@ import (
 
 	"core/internal/testharness/httpclient"
 	"core/internal/testharness/requestfixture"
+	"core/internal/testharness/testsetup"
 	"core/shared/apicontract"
 	remoteclient "core/shared/client"
 	"core/shared/config"
@@ -24,6 +26,131 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
+
+type overflowingRunPrompt struct {
+	progress *testsetup.StartBarrier
+	socket   *testsetup.StartBarrier
+	armed    chan struct{}
+}
+
+func (s overflowingRunPrompt) RunPrompt(ctx context.Context, _ *runpromptpb.Request, sink serverapi.RunPromptProgressSink) (*runpromptpb.Success, error) {
+	close(s.armed)
+	progressCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		sink.PublishRunPromptProgress(progressCtx, &runpromptpb.ProgressEvent{Payload: &runpromptpb.ProgressEvent_AssistantMessage{
+			AssistantMessage: &runpromptpb.AssistantMessage{Phase: runpromptpb.MessagePhase_MESSAGE_PHASE_COMMENTARY, Content: "progress"},
+		}})
+	}()
+	select {
+	case <-s.socket.Entered():
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	cancel(serverapi.ErrRunProgressOverflow)
+	if err := s.progress.ArriveAndWait(ctx); err != nil {
+		return nil, err
+	}
+	<-written
+	return nil, serverapi.ErrRunProgressOverflow
+}
+
+type runPromptWriteGateListener struct {
+	net.Listener
+	armed  <-chan struct{}
+	gate   *testsetup.StartBarrier
+	closed chan struct{}
+}
+
+func (l runPromptWriteGateListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &runPromptWriteGateConn{Conn: conn, listener: l, ctx: ctx, cancel: cancel}, nil
+}
+
+type runPromptWriteGateConn struct {
+	net.Conn
+	listener runPromptWriteGateListener
+	ctx      context.Context
+	cancel   context.CancelFunc
+	once     sync.Once
+}
+
+func (c *runPromptWriteGateConn) Write(p []byte) (int, error) {
+	select {
+	case <-c.listener.armed:
+		if err := c.listener.gate.ArriveAndWait(c.ctx); err != nil {
+			return 0, err
+		}
+	default:
+	}
+	return c.Conn.Write(p)
+}
+
+func (c *runPromptWriteGateConn) Close() error {
+	c.once.Do(func() {
+		c.cancel()
+		select {
+		case <-c.listener.gate.Entered():
+			select {
+			case c.listener.closed <- struct{}{}:
+			default:
+			}
+		default:
+		}
+	})
+	return c.Conn.Close()
+}
+
+func TestRunPromptBinaryReportsOverflowAfterBlockedWebSocketWrite(t *testing.T) {
+	core, _ := newGatewayTestCore(t, true, true)
+	defer core.Close()
+	overflow, write := testsetup.NewStartBarrier(), testsetup.NewStartBarrier()
+	armed, closed := make(chan struct{}), make(chan struct{}, 1)
+	gateway, err := NewGateway(runPromptTestDependencies{GatewayDependencies: core, run: overflowingRunPrompt{progress: overflow, socket: write, armed: armed}}, gatewayTestIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(gateway.Handler())
+	server.Listener = runPromptWriteGateListener{Listener: server.Listener, armed: armed, gate: write, closed: closed}
+	server.Start()
+	defer server.Close()
+	defer write.Unblock()
+	defer overflow.Unblock()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client, err := remoteclient.DialRemoteForProject(ctx, remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)), core.ProjectID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	request := requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
+		Intent: serverapi.OpenExistingSessionLaunchIntent(runtimeids.NewSessionID()), Prompt: "continue",
+	})
+	result := testsetup.Start(func() (*runpromptpb.Success, error) { return client.RunPrompt(ctx, request, nil) })
+	select {
+	case <-overflow.Entered():
+	case <-ctx.Done():
+		t.Fatal("did not overflow during a blocked WebSocket write")
+	}
+	// Model a reader that resumes after its observation has already overflowed.
+	select {
+	case <-closed:
+	case <-time.After(100 * time.Millisecond):
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	write.Unblock()
+	overflow.Unblock()
+	if got := <-result; !errors.Is(got.Err, serverapi.ErrRunProgressOverflow) {
+		t.Fatalf("remote Run result = %v, want typed progress overflow", got.Err)
+	}
+}
 
 type rejectedSelectionRunPrompt struct {
 	reason chatsettingspb.MutationRejectionReason

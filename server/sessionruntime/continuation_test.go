@@ -206,12 +206,12 @@ func TestContinuationWakesWhenStartingLiveGroupBecomesReady(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		joined, changed, err := fixture.authority.AcceptContinuation(t.Context(), ContinuationInput{Session: id,
-			Resource: &ref, Message: continuationTestMessage("redirect")})
+			Resource: &ref, Message: continuationTestMessage("redirect"), Capture: runtime.NewQueuedInputCapture()})
 		if err == nil && (changed || joined.Scope().ID() != original.Scope().ID()) {
 			err = errors.New("startup continuation did not join the starting execution")
 		}
 		if err == nil {
-			observer = joined.Outcome
+			observer, err = joined.Capture.Wait(t.Context(), joined.Done())
 		}
 		done <- err
 	}()
@@ -330,12 +330,16 @@ func TestContinuationCompetingStartRetainsAcceptingResource(t *testing.T) {
 		t.Fatalf("refresh = %v, err=%v", next, err)
 	}
 	joined, changed, err := fixture.authority.AcceptContinuation(t.Context(), ContinuationInput{Session: id, Resource: &ref,
-		Message: continuationTestMessage("redirect")})
+		Message: continuationTestMessage("redirect"), Capture: runtime.NewQueuedInputCapture()})
 	close(client.releaseFirst)
 	if err != nil || changed || joined.Scope().ID() != competing.Scope().ID() {
 		t.Fatalf("joined=%v changed=%t err=%v", joined, changed, err)
 	}
-	if _, err := joined.Outcome.Wait(t.Context()); err != nil {
+	handle, err := joined.Capture.Wait(t.Context(), joined.Done())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handle.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if err := competing.Wait(t.Context()); err != nil {

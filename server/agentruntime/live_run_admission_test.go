@@ -14,15 +14,15 @@ func TestStoppedRunRejectsJoinBeforeFirstPromptPreview(t *testing.T) {
 	store := mustCreateTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	err := engine.stepLifecycle.Run(t.Context(), exclusiveStepOptions{ActiveKind: ActiveKindUserShell, EmitRunState: true}, func(ctx context.Context, _ string) error {
-		_, _, accepted, err := engine.QueueSteerForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "late input", nil, QueueInputOwner{}, func(commit func() (bool, error)) (bool, error) {
+		_, err := engine.QueueSteerForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "late input", nil, QueueInputOwner{}, func(commit func() (bool, error)) (bool, error) {
 			stopped, err := engine.TryInterruptActiveRun()
 			if !stopped || err != nil {
 				t.Fatalf("Stop: %t, %v", stopped, err)
 			}
 			return commit()
 		})
-		if accepted || !errors.Is(err, context.Canceled) {
-			t.Fatalf("join after Stop: %t, %v", accepted, err)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("join after Stop: %v", err)
 		}
 		return ctx.Err()
 	})
@@ -41,20 +41,16 @@ func TestQueueMessageForActiveRunCancellationPreventsAcceptance(t *testing.T) {
 	})
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	type result struct {
-		accepted bool
-		err      error
-	}
-	done := make(chan result, 1)
+	done := make(chan error, 1)
 	caller, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go func() {
-		_, _, accepted, err := eng.QueueSteerForActiveRun(caller, runtimeids.NewQueueItemID().String(), "queued", nil, QueueInputOwner{}, func(commit func() (bool, error)) (bool, error) {
+		_, err := eng.QueueSteerForActiveRun(caller, runtimeids.NewQueueItemID().String(), "queued", nil, QueueInputOwner{}, func(commit func() (bool, error)) (bool, error) {
 			close(entered)
 			<-release
 			return commit()
 		})
-		done <- result{accepted: accepted, err: err}
+		done <- err
 	}()
 	select {
 	case <-entered:
@@ -63,9 +59,8 @@ func TestQueueMessageForActiveRunCancellationPreventsAcceptance(t *testing.T) {
 	}
 	cancel()
 	close(release)
-	got := <-done
-	if got.accepted || !errors.Is(got.err, context.Canceled) {
-		t.Fatalf("queue result accepted=%t err=%v, want unaccepted canceled operation", got.accepted, got.err)
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("queue error=%v, want canceled operation", err)
 	}
 	if eng.HasQueuedUserWork() {
 		t.Fatal("caller cancellation admitted queued message")

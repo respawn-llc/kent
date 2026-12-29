@@ -112,10 +112,10 @@ func TestQueuedAgentSteerStartsNewMismatchWarningStep(t *testing.T) {
 	}()
 	<-started
 	steer := NewAgentSteer(runtimeids.SessionIdentity{ID: runtimeids.NewSessionID()}, "new instructions")
-	_, _, accepted, err := engine.QueueSteerForActiveRun(context.Background(), runtimeids.NewQueueItemID().String(), "", &steer, QueueInputOwner{}, nil)
+	_, err := engine.QueueSteerForActiveRun(context.Background(), runtimeids.NewQueueItemID().String(), "", &steer, QueueInputOwner{}, nil)
 	release()
-	if err != nil || !accepted {
-		t.Fatalf("queue Agent Steer: accepted=%v error=%v", accepted, err)
+	if err != nil {
+		t.Fatalf("queue Agent Steer: %v", err)
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)

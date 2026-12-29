@@ -485,7 +485,6 @@ type ContinuationInput struct {
 type AcceptedContinuation struct {
 	ExecutionHandle
 	Item         runtime.QueuedUserMessage
-	Outcome      *runtime.LiveRunWaitHandle
 	Capture      *runtime.QueuedInputCapture
 	Started      bool
 	SessionName  *string
@@ -532,7 +531,7 @@ func (a *Authority) AcceptContinuation(ctx context.Context, input ContinuationIn
 				changed = true
 				return nil
 			}
-			accepted := &AcceptedContinuation{Started: input.Workflow != nil && input.Workflow.workflow.Resumed}
+			accepted := &AcceptedContinuation{Started: input.Workflow != nil && input.Workflow.workflow.Resumed, Capture: input.Capture}
 			result := admission.submit(ctx, commitContinuation, func(ctx context.Context, engine *runtime.Engine, _ runtimeids.ExecutionScopeID, accept runtime.CommandAcceptance) error {
 				if input.Workflow != nil {
 					accept = a.workflowContinuationAcceptance(current, engine, accept)
@@ -549,7 +548,7 @@ func (a *Authority) AcceptContinuation(ctx context.Context, input ContinuationIn
 					})
 				}
 				scope := current.scope.ID()
-				accepted.Item, accepted.Outcome, _, err = engine.QueueSteerForActiveRun(ctx, input.Message.ID, input.Message.ExecutionText, input.Agent, runtime.QueueInputOwner{Scope: &scope, Capture: input.Capture}, acceptObserved)
+				accepted.Item, err = engine.QueueSteerForActiveRun(ctx, input.Message.ID, input.Message.ExecutionText, input.Agent, runtime.QueueInputOwner{Scope: &scope, Capture: input.Capture}, acceptObserved)
 				accepted.SessionName, accepted.engine = engine.SessionName(), engine
 				return err
 			})

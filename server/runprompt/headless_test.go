@@ -731,6 +731,69 @@ func TestIdleRunContinuationStopsAtDeadlineWhileProgressWriteUnwinds(t *testing.
 	}
 }
 
+func TestIdleRunContinuationDrainsProgressAfterCompletionDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	provider := testsetup.NewStartBarrier()
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if provider.ArriveAndWait(r.Context()) == nil {
+			modelstub.WriteCompletedResponseStream(w, "continued", 1, 1)
+		}
+	}))
+	defer httpServer.Close()
+	defer provider.Unblock()
+	fixture := newSelectedRunPromptFixtureWithLog(t, httpServer.URL, nil, func(string) (io.Writer, io.Closer, error) {
+		return failingRunLogWriter{}, nil, nil
+	})
+	id := mustRunPromptSessionID(t, fixture.store.Meta().SessionID)
+	write := testsetup.NewStartBarrier()
+	defer write.Unblock()
+	writeContext := make(chan context.Context, 1)
+	const timeout = 2 * time.Second
+	gotFinal := false
+	request := requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
+		Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "continue", Timeout: timeout,
+	})
+	result := testsetup.Start(func() (*runpromptpb.Success, error) {
+		return fixture.client.RunPrompt(ctx, request, serverapi.RunPromptProgressFunc(func(writeCtx context.Context, p *runpromptpb.ProgressEvent) {
+			if p.GetRunLoggingFailed() != nil {
+				writeContext <- writeCtx
+				_ = write.ArriveAndWait(ctx)
+			}
+			gotFinal = gotFinal || p.GetAssistantMessage().GetPhase() == runpromptpb.MessagePhase_MESSAGE_PHASE_FINAL
+		}))
+	})
+	for _, ready := range []<-chan struct{}{write.Entered(), provider.Entered()} {
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			t.Fatal("did not reach provider and progress gates")
+		}
+	}
+	execution, live := fixture.authority.SessionExecution(id)
+	if !live {
+		t.Fatal("expected a running execution")
+	}
+	provider.Unblock()
+	select {
+	case <-execution.Done():
+	case <-ctx.Done():
+		t.Fatal("execution did not finish while progress was held")
+	}
+	select {
+	case <-time.After(timeout):
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := (<-writeContext).Err(); err != nil {
+		t.Errorf("completion deadline canceled response delivery: %v", err)
+	}
+	write.Unblock()
+	if got := <-result; got.Err != nil || got.Value.GetFinalAnswer() != "continued" || !gotFinal {
+		t.Fatalf("Run result = %v, %v; final progress delivered = %t", got.Value, got.Err, gotFinal)
+	}
+}
+
 func TestHeadlessSiblingWorkspacePatchUsesProjectBoundary(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	ctx := context.Background()

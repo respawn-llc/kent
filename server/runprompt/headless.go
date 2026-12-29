@@ -316,7 +316,7 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 		}
 		var delivery *observedContinuationProgress
 		if progress != nil {
-			delivery = &observedContinuationProgress{progress: progress, sink: request.observe.progress}
+			delivery = &observedContinuationProgress{ctx: ctx, progress: progress, sink: request.observe.progress}
 			if active {
 				delivery.first = &runpromptpb.ProgressEvent{Payload: &runpromptpb.ProgressEvent_ActiveSteerAccepted{ActiveSteerAccepted: &runpromptpb.ActiveSteerAccepted{IgnoredSettings: request.observe.ignored}}}
 			}
@@ -333,8 +333,8 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 				response.Warnings, response.SelectionWarnings = plan.Warnings, plan.RunSelectionWarnings
 			}
 			result.observation = &runObservation{
-				identity: identity, ctx: admissionCtx, cancel: cancel, observer: l.boot.LiveRunObserver,
-				response: response, capture: accepted.Capture, handle: accepted.Outcome,
+				identity: identity, waitContext: admissionCtx, cancel: cancel, observer: l.boot.LiveRunObserver,
+				response: response, capture: accepted.Capture,
 				execution: accepted.ExecutionHandle, stopProgress: accepted.StopProgress, delivery: delivery, recordHistory: recordHistory,
 			}
 		} else if recordHistory != nil {
@@ -582,8 +582,8 @@ func (r *headlessPromptRuntime) submitUserMessage(ctx context.Context) (*runprom
 	if active.err != nil {
 		return response, active.err
 	}
-	observation := &runObservation{identity: r.identity, handle: active.observerHandle, observer: r.liveRunObserver, response: response}
-	response, err = observation.observe(ctx)
+	observation := &runObservation{identity: r.identity, observer: r.liveRunObserver, response: response}
+	response, err = observation.observe(ctx, active.observerHandle)
 	if err == nil && response.GetQuestion() == nil {
 		err = r.plan.handle.Wait(ctx)
 	}

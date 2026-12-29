@@ -245,33 +245,33 @@ func (t *goalLoopInterruptTracker) resolve(err error, snapshot *RunSnapshot) {
 	t.engine.goalLoopState().ClearInterruptPending()
 }
 
-func (e *Engine) QueueSteerForActiveRun(ctx context.Context, id string, text string, steer *AgentSteer, owner QueueInputOwner, accept CommandAcceptance) (QueuedUserMessage, *LiveRunWaitHandle, bool, error) {
+func (e *Engine) QueueSteerForActiveRun(ctx context.Context, id string, text string, steer *AgentSteer, owner QueueInputOwner, accept CommandAcceptance) (QueuedUserMessage, error) {
 	if e == nil {
-		return QueuedUserMessage{}, nil, false, ErrNoActiveLiveRun
+		return QueuedUserMessage{}, ErrNoActiveLiveRun
 	}
 	if e.closed.Load() {
-		return QueuedUserMessage{}, nil, false, ErrEngineClosed
+		return QueuedUserMessage{}, ErrEngineClosed
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := context.Cause(ctx); err != nil {
-		return QueuedUserMessage{}, nil, false, err
+		return QueuedUserMessage{}, err
 	}
 	item, namingTask, err := queuedMessage(QueuedUserInput{ID: id, ExecutionText: text, CanonicalPresentation: text}, steer)
 	if err != nil {
-		return QueuedUserMessage{}, nil, false, err
+		return QueuedUserMessage{}, err
 	}
 	if err := e.requirePendingWorkCapacity(); err != nil {
-		return QueuedUserMessage{}, nil, false, err
+		return QueuedUserMessage{}, err
 	}
 	group, err := e.liveRun.beginAdmission()
 	if err != nil {
-		return QueuedUserMessage{}, nil, false, err
+		return QueuedUserMessage{}, err
 	}
 	defer e.liveRun.endAdmission(group)
 	if err := context.Cause(ctx); err != nil {
-		return QueuedUserMessage{}, nil, false, err
+		return QueuedUserMessage{}, err
 	}
 	capture := owner.Capture
 	owner.Capture = nil
@@ -289,9 +289,9 @@ func (e *Engine) QueueSteerForActiveRun(ctx context.Context, id string, text str
 		return true, nil
 	})
 	if err := commandAcceptanceResult(accepted, err); err != nil {
-		return QueuedUserMessage{}, nil, false, err
+		return QueuedUserMessage{}, err
 	}
-	return item, group.outcome, true, nil
+	return item, nil
 }
 
 func (e *Engine) finishLiveRunStep(snapshot *RunSnapshot, err error) func() {

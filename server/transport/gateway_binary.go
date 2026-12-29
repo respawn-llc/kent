@@ -27,7 +27,7 @@ type gatewayBinaryBinding struct {
 	policy            gatewayBinaryExecutionPolicy
 	request           func() proto.Message
 	scope             func(proto.Message) (routeScopeParams, error)
-	invoke            func(*Gateway, context.Context, *connectionState, proto.Message, func(context.Context, proto.Message) error) (proto.Message, error)
+	invoke            func(*Gateway, context.Context, *connectionState, proto.Message, func(proto.Message) error) (proto.Message, error)
 	progressEvent     *protoapi.Operation
 	subscribe         func(*Gateway, context.Context, *connectionState, proto.Message) (gatewayBinarySubscriber, error)
 	associated        *protoapi.SubscriptionOperations
@@ -204,7 +204,7 @@ func registerGatewayBinaryUnary[
 		ctx context.Context,
 		state *connectionState,
 		message proto.Message,
-		_ func(context.Context, proto.Message) error,
+		_ func(proto.Message) error,
 	) (proto.Message, error) {
 		request, ok := message.(Request)
 		if !ok {
@@ -237,7 +237,7 @@ func registerGatewayBinaryUnary[
 func registerGatewayProgress[Request gatewayRequest[Payload], Payload any](
 	bindings map[string]gatewayBinaryBinding, method protoreflect.MethodDescriptor,
 	failure func(Request, error) proto.Message,
-	invoke func(*Gateway, context.Context, *connectionState, Request, func(context.Context, proto.Message) error) (proto.Message, error),
+	invoke func(*Gateway, context.Context, *connectionState, Request, func(proto.Message) error) (proto.Message, error),
 ) error {
 	operation, event, err := protoapi.ResolveProgressOperations(method)
 	if err != nil {
@@ -248,7 +248,7 @@ func registerGatewayProgress[Request gatewayRequest[Payload], Payload any](
 			return failure(request, err)
 		})
 	binding.progressEvent = &event
-	binding.invoke = func(g *Gateway, ctx context.Context, state *connectionState, message proto.Message, emit func(context.Context, proto.Message) error) (proto.Message, error) {
+	binding.invoke = func(g *Gateway, ctx context.Context, state *connectionState, message proto.Message, emit func(proto.Message) error) (proto.Message, error) {
 		return invoke(g, ctx, state, message.(Request), emit)
 	}
 	return gatewayRegistration(bindings).register(binding)
@@ -618,11 +618,11 @@ func (g *Gateway) serveBinaryRequest(
 	state *connectionState,
 	request gatewayBinaryRequest,
 ) bool {
-	subscription, result, transportFailure := g.dispatchBinary(ctx, state, request, func(deliveryCtx context.Context, event proto.Message) error {
+	subscription, result, transportFailure := g.dispatchBinary(ctx, state, request, func(event proto.Message) error {
 		if request.binding.progressEvent == nil {
 			return errors.New("binary operation does not declare progress")
 		}
-		return sendBinaryNotification(deliveryCtx, conn, *request.binding.progressEvent, event)
+		return sendBinaryNotification(ctx, conn, *request.binding.progressEvent, event)
 	})
 	if transportFailure != nil {
 		return sendTransportFailure(ctx, conn, transportFailure)
@@ -668,7 +668,7 @@ func (g *Gateway) dispatchBinary(
 	ctx context.Context,
 	state *connectionState,
 	request gatewayBinaryRequest,
-	progress func(context.Context, proto.Message) error,
+	progress func(proto.Message) error,
 ) (gatewayBinarySubscriber, proto.Message, *sharedpb.TransportFailure) {
 	binding := request.binding
 	var decoded proto.Message

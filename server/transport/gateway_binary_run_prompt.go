@@ -44,7 +44,7 @@ func registerRunPromptGatewayBinaryBinding(bindings map[string]gatewayBinaryBind
 			}
 			return binaryAuthReadinessFailure(err)
 		},
-		func(g *Gateway, ctx context.Context, state *connectionState, request *runpromptpb.Request, emit func(context.Context, proto.Message) error) (proto.Message, error) {
+		func(g *Gateway, ctx context.Context, state *connectionState, request *runpromptpb.Request, emit func(proto.Message) error) (proto.Message, error) {
 			runCtx, cancel := context.WithCancel(ctx)
 			defer cancel()
 			client, err := g.runPromptClientForState(runCtx, state)
@@ -56,14 +56,12 @@ func registerRunPromptGatewayBinaryBinding(bindings map[string]gatewayBinaryBind
 			sink := serverapi.RunPromptProgressFunc(func(progressCtx context.Context, event *runpromptpb.ProgressEvent) {
 				mu.Lock()
 				defer mu.Unlock()
-				if progressErr != nil || runCtx.Err() != nil {
+				if progressErr != nil || runCtx.Err() != nil || progressCtx.Err() != nil {
 					return
 				}
-				writeCtx, cancelWrite := context.WithCancel(progressCtx)
-				defer cancelWrite()
-				stop := context.AfterFunc(runCtx, cancelWrite)
-				defer stop()
-				if err := emit(writeCtx, event); err != nil && progressCtx.Err() == nil {
+				// Canceling a WebSocket write closes the connection. Let an
+				// in-flight frame finish so the terminal result can follow it.
+				if err := emit(event); err != nil {
 					progressErr = err
 					cancel()
 				}

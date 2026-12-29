@@ -18,11 +18,11 @@ func registerTaskImportGatewayBinaryBinding(bindings map[string]gatewayBinaryBin
 			}
 			return binaryAuthReadinessFailure(err)
 		},
-		func(g *Gateway, ctx context.Context, _ *connectionState, request *taskimportpb.Request, emit func(context.Context, proto.Message) error) (proto.Message, error) {
+		func(g *Gateway, ctx context.Context, _ *connectionState, request *taskimportpb.Request, emit func(proto.Message) error) (proto.Message, error) {
 			var deliveryErr error
 			sink := serverapi.TaskImportProgressFunc(func(event *taskimportpb.ProgressEvent) {
 				if deliveryErr == nil {
-					deliveryErr = emit(ctx, event)
+					deliveryErr = emit(event)
 				}
 			})
 			result, err := g.deps.TaskImportClient().ImportTasks(ctx, request, sink)
