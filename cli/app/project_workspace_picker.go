@@ -17,11 +17,14 @@ import (
 )
 
 type projectWorkspacePickerModel struct {
-	requestContext context.Context
-	loader         projectbinding.WorkspacePageLoader
-	projectID      string
-	phase          projectWorkspacePickerPhase
-	startupPickerPageWindow[projectWorkspacePickerPageSegment]
+	requestContext  context.Context
+	loader          projectbinding.WorkspacePageLoader
+	projectID       string
+	phase           projectWorkspacePickerPhase
+	segments        []*projectWorkspacePickerPageSegment
+	request         *projectWorkspacePickerPageRequest
+	nextEdge        projectWorkspacePickerEdge
+	previousEdge    projectWorkspacePickerEdge
 	selected        *projectWorkspacePickerOccurrence
 	viewport        *projectWorkspacePickerOccurrence
 	cursor          int
@@ -31,7 +34,6 @@ type projectWorkspacePickerModel struct {
 	theme           string
 	styles          sessionPickerStyles
 	headerMD        *startupMarkdownRenderer
-	failure         error
 	startupStatus   *startupPickerStatusModel
 	result          projectWorkspacePickerResult
 	spinnerFrame    int
@@ -59,35 +61,44 @@ const (
 	projectWorkspacePickerPagePrevious = startupPickerPagePrevious
 )
 
-type projectWorkspacePickerEdgeState = startupPickerEdgeState
+type projectWorkspacePickerEdgeState uint8
 
 const (
-	projectWorkspacePickerEdgeUnknown   = startupPickerEdgeUnknown
-	projectWorkspacePickerEdgeLoading   = startupPickerEdgeLoading
-	projectWorkspacePickerEdgeExhausted = startupPickerEdgeExhausted
-	projectWorkspacePickerEdgeFailed    = startupPickerEdgeFailed
+	projectWorkspacePickerEdgeUnknown projectWorkspacePickerEdgeState = iota + 1
+	projectWorkspacePickerEdgeLoading
+	projectWorkspacePickerEdgeExhausted
+	projectWorkspacePickerEdgeFailed
 )
 
-type projectWorkspacePickerEdge = startupPickerPageEdge
+type projectWorkspacePickerEdge struct {
+	state         projectWorkspacePickerEdgeState
+	request       *projectWorkspacePickerPageRequest
+	failedRequest *projectWorkspacePickerPageRequest
+}
 
-type projectWorkspacePickerPageRequest = startupPickerPageRequest
+type projectWorkspacePickerPageRequest = startupPickerPageRequest[projectWorkspacePickerPageIntent]
+
+type projectWorkspacePickerPageIntent struct {
+	query            *projectpb.ProjectWorkspaceListRequest
+	boundary         *projectpb.ProjectWorkspaceCatalogSummary
+	crossing         bool
+	pageMove         bool
+	pageMoveOverflow int
+}
 
 type projectWorkspacePickerPageSegment struct {
-	generation uint64
 	offset     int
 	workspaces []*projectpb.ProjectWorkspaceCatalogSummary
 	nextOffset *int32
 }
 
 type projectWorkspacePickerOccurrence struct {
-	generation uint64
-	offset     int
-	index      int
-	workspace  string
+	page  *projectWorkspacePickerPageSegment
+	index int
 }
 
 type projectWorkspacePickerPageLoadedMsg struct {
-	request  projectWorkspacePickerPageRequest
+	request  *projectWorkspacePickerPageRequest
 	response *projectpb.ListProjectWorkspacesSuccess
 	err      error
 }
@@ -323,7 +334,7 @@ func (m *projectWorkspacePickerModel) moveCursorPage(direction int) tea.Cmd {
 }
 
 func (m *projectWorkspacePickerModel) workspaces() []*projectpb.ProjectWorkspaceCatalogSummary {
-	return flattenBoundedPickerPages(m.segments, func(segment projectWorkspacePickerPageSegment) []*projectpb.ProjectWorkspaceCatalogSummary {
+	return flattenBoundedPickerPages(m.segments, func(segment *projectWorkspacePickerPageSegment) []*projectpb.ProjectWorkspaceCatalogSummary {
 		return segment.workspaces
 	})
 }
@@ -338,10 +349,7 @@ func (m *projectWorkspacePickerModel) selectIndex(index int) {
 	for _, segment := range m.segments {
 		if index < count+len(segment.workspaces) {
 			local := index - count
-			m.selected = &projectWorkspacePickerOccurrence{
-				generation: segment.generation, offset: segment.offset, index: local,
-				workspace: segment.workspaces[local].WorkspaceId,
-			}
+			m.selected = &projectWorkspacePickerOccurrence{page: segment, index: local}
 			break
 		}
 		count += len(segment.workspaces)
@@ -370,10 +378,7 @@ func (m *projectWorkspacePickerModel) ensureCursorVisible() {
 	for _, segment := range m.segments {
 		if top < count+len(segment.workspaces) {
 			local := top - count
-			m.viewport = &projectWorkspacePickerOccurrence{
-				generation: segment.generation, offset: segment.offset, index: local,
-				workspace: segment.workspaces[local].WorkspaceId,
-			}
+			m.viewport = &projectWorkspacePickerOccurrence{page: segment, index: local}
 			return
 		}
 		count += len(segment.workspaces)
@@ -408,7 +413,7 @@ func (m *projectWorkspacePickerModel) visiblePageDistance() int {
 }
 
 func (m *projectWorkspacePickerModel) reconcileSpinner() tea.Cmd {
-	if !m.hasPendingRequest() || m.spinnerPending != nil {
+	if (m.request == nil && m.previousEdge.request == nil && m.nextEdge.request == nil) || m.spinnerPending != nil {
 		return nil
 	}
 	m.spinnerSequence++
@@ -430,50 +435,14 @@ func (m *projectWorkspacePickerModel) requestEdge(direction projectWorkspacePick
 	if edge.state == projectWorkspacePickerEdgeExhausted {
 		return nil
 	}
-	pageMoveOverflow := m.pageMoveOverflow(direction, pageMove, visibleDistance)
-	if edge.state == projectWorkspacePickerEdgeFailed {
-		request, ok := m.retryEdge(direction, crossing, pageMove, visibleDistance, pageMoveOverflow)
-		if !ok {
-			return nil
-		}
-		return m.loadPageRequest(request)
-	}
 	offset, ok := m.edgeOffset(direction)
 	if !ok {
-		edge.state = projectWorkspacePickerEdgeExhausted
+		if edge.state != projectWorkspacePickerEdgeFailed {
+			edge.state = projectWorkspacePickerEdgeExhausted
+		}
 		return nil
 	}
-	return m.startPageRequestWithIntent(offset, direction, crossing, pageMove, visibleDistance, pageMoveOverflow)
-}
-
-func (m *projectWorkspacePickerModel) retryEdge(
-	direction projectWorkspacePickerPageDirection,
-	crossing bool,
-	pageMove bool,
-	visibleDistance int,
-	pageMoveOverflow int,
-) (projectWorkspacePickerPageRequest, bool) {
-	edge := m.edge(direction)
-	if edge.failedRequest == nil {
-		return projectWorkspacePickerPageRequest{}, false
-	}
-	offset, ok := m.edgeOffset(direction)
-	if !ok {
-		return projectWorkspacePickerPageRequest{}, false
-	}
-	if visibleDistance < 1 {
-		visibleDistance = edge.failedRequest.visibleDistance
-	}
-	return m.begin(
-		direction,
-		offset,
-		m.pageBoundary(direction),
-		crossing,
-		pageMove,
-		visibleDistance,
-		pageMoveOverflow,
-		edge.failedRequest.move,
-	)
+	return m.startPageRequestWithIntent(offset, direction, crossing, pageMove, m.pageMoveOverflow(direction, pageMove, visibleDistance))
 }
 
 func (m *projectWorkspacePickerModel) pageMoveOverflow(
@@ -517,7 +486,7 @@ func (m *projectWorkspacePickerModel) edgeOffset(direction projectWorkspacePicke
 }
 
 func (m *projectWorkspacePickerModel) startPageRequest(offset int, direction projectWorkspacePickerPageDirection) tea.Cmd {
-	return m.startPageRequestWithIntent(offset, direction, false, false, 0, 0)
+	return m.startPageRequestWithIntent(offset, direction, false, false, 0)
 }
 
 func (m *projectWorkspacePickerModel) startPageRequestWithIntent(
@@ -525,48 +494,73 @@ func (m *projectWorkspacePickerModel) startPageRequestWithIntent(
 	direction projectWorkspacePickerPageDirection,
 	crossing bool,
 	pageMove bool,
-	visibleDistance int,
 	pageMoveOverflow int,
 ) tea.Cmd {
-	request, ok := m.begin(
-		direction,
-		offset,
-		m.pageBoundary(direction),
-		crossing,
-		pageMove,
-		visibleDistance,
-		pageMoveOverflow,
-		0,
-	)
-	if !ok {
+	requestSlot := m.requestSlot(direction)
+	if *requestSlot != nil {
 		return nil
 	}
+	request := &projectWorkspacePickerPageRequest{
+		direction: direction,
+		intent: projectWorkspacePickerPageIntent{
+			query: &projectpb.ProjectWorkspaceListRequest{
+				ProjectId: m.projectID, Offset: int32(offset), Limit: projectWorkspacePickerPageSize,
+			},
+			boundary: m.pageBoundary(direction),
+			crossing: crossing, pageMove: pageMove, pageMoveOverflow: pageMoveOverflow,
+		},
+	}
+	*requestSlot = request
 	if direction == projectWorkspacePickerPageInitial {
 		m.phase = projectWorkspacePickerInitialLoading
 		m.segments = nil
 		m.selected = nil
 		m.viewport = nil
 		m.cursor, m.offset = 0, 0
-		m.failure = nil
+	} else {
+		m.edge(direction).state = projectWorkspacePickerEdgeLoading
 	}
 	return m.loadPageRequest(request)
 }
 
-func (m *projectWorkspacePickerModel) loadPageRequest(request projectWorkspacePickerPageRequest) tea.Cmd {
+func (m *projectWorkspacePickerModel) requestSlot(direction projectWorkspacePickerPageDirection) **projectWorkspacePickerPageRequest {
+	if direction == projectWorkspacePickerPageInitial {
+		return &m.request
+	}
+	return &m.edge(direction).request
+}
+
+func (m *projectWorkspacePickerModel) edge(direction projectWorkspacePickerPageDirection) *projectWorkspacePickerEdge {
+	switch direction {
+	case projectWorkspacePickerPagePrevious:
+		return &m.previousEdge
+	case projectWorkspacePickerPageNext:
+		return &m.nextEdge
+	default:
+		panic("Workspace picker initial page has no directional edge")
+	}
+}
+
+func (m *projectWorkspacePickerModel) complete(request *projectWorkspacePickerPageRequest) {
+	*m.requestSlot(request.direction) = nil
+	if request.direction != projectWorkspacePickerPageInitial {
+		m.edge(request.direction).failedRequest = nil
+	}
+}
+
+func (m *projectWorkspacePickerModel) loadPageRequest(request *projectWorkspacePickerPageRequest) tea.Cmd {
 	return func() tea.Msg {
-		response, err := m.loader.ListProjectWorkspaces(m.requestContext, &projectpb.ProjectWorkspaceListRequest{
-			ProjectId: m.projectID, Offset: int32(request.offset), Limit: projectWorkspacePickerPageSize,
-		})
+		response, err := m.loader.ListProjectWorkspaces(m.requestContext, request.intent.query)
 		return projectWorkspacePickerPageLoadedMsg{request: request, response: response, err: err}
 	}
 }
 
 func (m *projectWorkspacePickerModel) applyPageLoaded(message projectWorkspacePickerPageLoadedMsg) tea.Cmd {
-	active := m.requestFor(message.request.direction)
-	if active == nil || *active != message.request {
+	request := message.request
+	if request == nil || *m.requestSlot(request.direction) != request {
 		return nil
 	}
-	request := *active
+	intent := request.intent
 	if request.direction != projectWorkspacePickerPageInitial && !m.pageBoundaryMatches(request) {
 		m.completeStalePage(request)
 		return nil
@@ -575,37 +569,29 @@ func (m *projectWorkspacePickerModel) applyPageLoaded(message projectWorkspacePi
 		m.failPage(request, sessionPickerFailurePageRequest, message.err)
 		return nil
 	}
-	if err := client.ValidateProjectWorkspacePage(message.response, &projectpb.ProjectWorkspaceListRequest{
-		ProjectId: m.projectID,
-		Offset:    int32(request.offset),
-		Limit:     projectWorkspacePickerPageSize,
-	}); err != nil {
+	if err := client.ValidateProjectWorkspacePage(message.response, intent.query); err != nil {
 		m.failPage(request, sessionPickerFailurePageContract, err)
 		return nil
 	}
-	segment := projectWorkspacePickerPageSegment{
-		generation: request.generation, offset: request.offset,
+	segment := &projectWorkspacePickerPageSegment{
+		offset:     int(intent.query.Offset),
 		workspaces: cloneProjectWorkspaceCatalogRows(message.response.Workspaces),
 		nextOffset: clonePointer(message.response.NextOffset),
 	}
+	m.complete(request)
+	m.clearFailure(m.operationID(request.direction))
 	if request.direction == projectWorkspacePickerPageInitial {
 		if len(segment.workspaces) == 0 {
-			m.complete(request)
-			m.clearFailure(startupPickerWorkspaceOperationFirstPage, request.generation)
 			m.phase = projectWorkspacePickerEmpty
 			m.previousEdge.state, m.nextEdge.state = projectWorkspacePickerEdgeExhausted, projectWorkspacePickerEdgeExhausted
 			return nil
 		}
 		if len(segment.workspaces) == 1 && segment.nextOffset == nil {
-			m.complete(request)
-			m.clearFailure(startupPickerWorkspaceOperationFirstPage, request.generation)
 			m.result = projectbinding.WorkspacePickerSelected{Workspace: segment.workspaces[0]}
 			return tea.Quit
 		}
-		m.complete(request)
-		m.segments = []projectWorkspacePickerPageSegment{segment}
+		m.segments = []*projectWorkspacePickerPageSegment{segment}
 		m.selectIndex(0)
-		m.clearFailure(startupPickerWorkspaceOperationFirstPage, request.generation)
 		m.previousEdge.state = projectWorkspacePickerEdgeExhausted
 		if segment.nextOffset == nil {
 			m.nextEdge.state = projectWorkspacePickerEdgeExhausted
@@ -616,18 +602,12 @@ func (m *projectWorkspacePickerModel) applyPageLoaded(message projectWorkspacePi
 		return nil
 	}
 	if len(segment.workspaces) == 0 {
-		m.complete(request)
 		edge := m.edge(request.direction)
 		edge.state = projectWorkspacePickerEdgeExhausted
-		edge.requestedOffset = request.offset
-		edge.generation = request.generation
-		edge.diagnostic = nil
-		m.phase, m.failure = m.edgeFailurePhase(), nil
-		m.clearFailure(m.operationID(request.direction), request.generation)
+		m.phase = m.edgeFailurePhase()
 		return nil
 	}
-	m.complete(request)
-	candidate := append([]projectWorkspacePickerPageSegment(nil), m.segments...)
+	candidate := append([]*projectWorkspacePickerPageSegment(nil), m.segments...)
 	if request.direction == projectWorkspacePickerPageNext {
 		candidate = appendBoundedPickerPage(candidate, segment)
 	} else {
@@ -636,7 +616,6 @@ func (m *projectWorkspacePickerModel) applyPageLoaded(message projectWorkspacePi
 	if !occurrenceInSegments(m.selected, candidate) || !occurrenceInSegments(m.viewport, candidate) {
 		edge := m.edge(request.direction)
 		edge.state = projectWorkspacePickerEdgeUnknown
-		m.clearFailure(m.operationID(request.direction), request.generation)
 		m.phase = m.edgeFailurePhase()
 		return nil
 	}
@@ -650,14 +629,13 @@ func (m *projectWorkspacePickerModel) applyPageLoaded(message projectWorkspacePi
 		edge.state = projectWorkspacePickerEdgeExhausted
 	}
 	m.syncBoundaryEdges()
-	m.phase, m.failure = m.edgeFailurePhase(), nil
-	m.clearFailure(m.operationID(request.direction), request.generation)
-	if request.crossing && len(segment.workspaces) > 0 {
+	m.phase = m.edgeFailurePhase()
+	if intent.crossing {
 		local := len(segment.workspaces) - 1
 		if request.direction == projectWorkspacePickerPageNext {
 			local = 0
-			if request.pageMove {
-				local = request.pageMoveOverflow
+			if intent.pageMove {
+				local = intent.pageMoveOverflow
 				if local < 0 {
 					local = 0
 				}
@@ -665,98 +643,53 @@ func (m *projectWorkspacePickerModel) applyPageLoaded(message projectWorkspacePi
 					local = len(segment.workspaces) - 1
 				}
 			}
-		} else if request.pageMove {
-			local = len(segment.workspaces) + request.pageMoveOverflow
+		} else if intent.pageMove {
+			local = len(segment.workspaces) + intent.pageMoveOverflow
 			if local < 0 {
 				local = 0
 			}
 		}
-		m.selected = &projectWorkspacePickerOccurrence{
-			generation: segment.generation, offset: segment.offset,
-			index: local, workspace: segment.workspaces[local].WorkspaceId,
-		}
+		m.selected = &projectWorkspacePickerOccurrence{page: segment, index: local}
 	}
 	m.remapCursor()
-	if request.crossing {
+	if intent.crossing {
 		m.ensureCursorVisible()
 	}
 	return nil
 }
 
-func (m *projectWorkspacePickerModel) pageBoundary(direction projectWorkspacePickerPageDirection) *startupPickerPageBoundary {
+// The edge row identifies this loaded page without keeping an evicted page alive.
+func (m *projectWorkspacePickerModel) pageBoundary(direction projectWorkspacePickerPageDirection) *projectpb.ProjectWorkspaceCatalogSummary {
 	if len(m.segments) == 0 {
 		return nil
 	}
 	switch direction {
 	case projectWorkspacePickerPagePrevious:
-		first := m.segments[0]
-		if len(first.workspaces) == 0 {
-			return nil
-		}
-		return &startupPickerPageBoundary{
-			generation: first.generation,
-			offset:     first.offset,
-			index:      0,
-		}
+		return m.segments[0].workspaces[0]
 	case projectWorkspacePickerPageNext:
-		last := m.segments[len(m.segments)-1]
-		if len(last.workspaces) == 0 {
-			return nil
-		}
-		return &startupPickerPageBoundary{
-			generation: last.generation,
-			offset:     last.offset,
-			index:      len(last.workspaces) - 1,
-		}
+		rows := m.segments[len(m.segments)-1].workspaces
+		return rows[len(rows)-1]
 	default:
 		return nil
 	}
 }
 
-func (m *projectWorkspacePickerModel) pageBoundaryMatches(request projectWorkspacePickerPageRequest) bool {
-	boundary := request.boundary
-	if boundary == nil || len(m.segments) == 0 {
+func (m *projectWorkspacePickerModel) pageBoundaryMatches(request *projectWorkspacePickerPageRequest) bool {
+	boundary := request.intent.boundary
+	if boundary == nil || boundary != m.pageBoundary(request.direction) {
 		return false
 	}
-	switch request.direction {
-	case projectWorkspacePickerPagePrevious:
-		first := m.segments[0]
-		if len(first.workspaces) == 0 ||
-			boundary.generation != first.generation ||
-			boundary.offset != first.offset ||
-			boundary.index != 0 ||
-			first.offset == 0 {
-			return false
-		}
-		expectedOffset := first.offset - projectWorkspacePickerPageSize
-		if expectedOffset < 0 {
-			expectedOffset = 0
-		}
-		return request.offset == expectedOffset
-	case projectWorkspacePickerPageNext:
-		last := m.segments[len(m.segments)-1]
-		if len(last.workspaces) == 0 ||
-			boundary.generation != last.generation ||
-			boundary.offset != last.offset ||
-			boundary.index != len(last.workspaces)-1 ||
-			last.nextOffset == nil {
-			return false
-		}
-		return request.offset == int(*last.nextOffset)
-	default:
-		return false
-	}
+	offset, ok := m.edgeOffset(request.direction)
+	return ok && int(request.intent.query.Offset) == offset
 }
 
-func (m *projectWorkspacePickerModel) completeStalePage(request projectWorkspacePickerPageRequest) {
-	if !m.complete(request) {
-		return
-	}
+func (m *projectWorkspacePickerModel) completeStalePage(request *projectWorkspacePickerPageRequest) {
+	m.complete(request)
 	edge := m.edge(request.direction)
 	edge.state = projectWorkspacePickerEdgeUnknown
-	m.clearFailure(m.operationID(request.direction), request.generation)
+	m.clearFailure(m.operationID(request.direction))
 	m.syncBoundaryEdges()
-	m.phase, m.failure = m.edgeFailurePhase(), nil
+	m.phase = m.edgeFailurePhase()
 }
 
 func (m *projectWorkspacePickerModel) syncBoundaryEdges() {
@@ -786,14 +719,12 @@ func (m *projectWorkspacePickerModel) invalidateStaleFailedEdge(direction projec
 	if edge.state != projectWorkspacePickerEdgeFailed || edge.failedRequest == nil {
 		return
 	}
-	failedRequest := *edge.failedRequest
-	if m.pageBoundaryMatches(failedRequest) {
+	if m.pageBoundaryMatches(edge.failedRequest) {
 		return
 	}
 	edge.state = projectWorkspacePickerEdgeUnknown
 	edge.failedRequest = nil
-	edge.diagnostic = nil
-	m.clearFailure(m.operationID(direction), failedRequest.generation)
+	m.clearFailure(m.operationID(direction))
 }
 
 func (m *projectWorkspacePickerModel) edgeFailurePhase() projectWorkspacePickerPhase {
@@ -804,18 +735,12 @@ func (m *projectWorkspacePickerModel) edgeFailurePhase() projectWorkspacePickerP
 	return projectWorkspacePickerReady
 }
 
-func occurrenceInSegments(occurrence *projectWorkspacePickerOccurrence, segments []projectWorkspacePickerPageSegment) bool {
+func occurrenceInSegments(occurrence *projectWorkspacePickerOccurrence, segments []*projectWorkspacePickerPageSegment) bool {
 	if occurrence == nil {
 		return true
 	}
-	for _, segment := range segments {
-		if segment.generation == occurrence.generation && segment.offset == occurrence.offset &&
-			occurrence.index >= 0 && occurrence.index < len(segment.workspaces) &&
-			segment.workspaces[occurrence.index].WorkspaceId == occurrence.workspace {
-			return true
-		}
-	}
-	return false
+	_, ok := occurrenceIndex(occurrence, segments)
+	return ok
 }
 
 func (m *projectWorkspacePickerModel) remapCursor() {
@@ -837,15 +762,13 @@ func (m *projectWorkspacePickerModel) remapCursor() {
 	m.selectIndex(0)
 }
 
-func occurrenceIndex(occurrence *projectWorkspacePickerOccurrence, segments []projectWorkspacePickerPageSegment) (int, bool) {
+func occurrenceIndex(occurrence *projectWorkspacePickerOccurrence, segments []*projectWorkspacePickerPageSegment) (int, bool) {
 	if occurrence == nil {
 		return 0, false
 	}
 	index := 0
 	for _, segment := range segments {
-		if segment.generation == occurrence.generation && segment.offset == occurrence.offset &&
-			occurrence.index >= 0 && occurrence.index < len(segment.workspaces) &&
-			segment.workspaces[occurrence.index].WorkspaceId == occurrence.workspace {
+		if segment == occurrence.page {
 			return index + occurrence.index, true
 		}
 		index += len(segment.workspaces)
@@ -861,20 +784,22 @@ func cloneProjectWorkspaceCatalogRows(rows []*projectpb.ProjectWorkspaceCatalogS
 	return cloned
 }
 
-func (m *projectWorkspacePickerModel) failPage(request projectWorkspacePickerPageRequest, kind sessionPickerFailureKind, diagnostic error) {
+func (m *projectWorkspacePickerModel) failPage(request *projectWorkspacePickerPageRequest, kind sessionPickerFailureKind, diagnostic error) {
 	if request.direction == projectWorkspacePickerPageInitial {
 		m.complete(request)
 		m.phase = projectWorkspacePickerFirstPageFailed
 		m.segments = nil
 		m.selected, m.viewport = nil, nil
 		m.cursor, m.offset = 0, 0
-		m.failure = diagnostic
-		m.recordFailure(startupPickerWorkspaceOperationFirstPage, request, kind, diagnostic)
+		m.recordFailure(startupPickerWorkspaceOperationFirstPage, kind, diagnostic)
 		return
 	}
-	m.fail(request, diagnostic)
+	edge := m.edge(request.direction)
+	edge.request = nil
+	edge.state = projectWorkspacePickerEdgeFailed
+	edge.failedRequest = request
 	m.phase = projectWorkspacePickerReadyWithEdgeFailure
-	m.recordFailure(m.operationID(request.direction), request, kind, diagnostic)
+	m.recordFailure(m.operationID(request.direction), kind, diagnostic)
 }
 
 func (m *projectWorkspacePickerModel) operationID(direction projectWorkspacePickerPageDirection) startupPickerWorkspaceOperationKind {
@@ -888,17 +813,16 @@ func (m *projectWorkspacePickerModel) operationID(direction projectWorkspacePick
 	}
 }
 
-func (m *projectWorkspacePickerModel) recordFailure(operation startupPickerWorkspaceOperationKind, request projectWorkspacePickerPageRequest, kind sessionPickerFailureKind, diagnostic error) {
+func (m *projectWorkspacePickerModel) recordFailure(operation startupPickerWorkspaceOperationKind, kind sessionPickerFailureKind, diagnostic error) {
 	m.startupStatus.Record(startupPickerStatusFailure{
 		Operation:  startupPickerWorkspaceOperation{kind: operation},
-		Generation: request.generation,
 		Kind:       kind,
 		Diagnostic: diagnostic,
 	})
 }
 
-func (m *projectWorkspacePickerModel) clearFailure(operation startupPickerWorkspaceOperationKind, generation uint64) {
-	m.startupStatus.ClearWorkspace(operation, generation)
+func (m *projectWorkspacePickerModel) clearFailure(operation startupPickerWorkspaceOperationKind) {
+	m.startupStatus.Clear(startupPickerWorkspaceOperation{kind: operation})
 }
 func (m *projectWorkspacePickerModel) renderHeader() string {
 	if m.headerMD != nil {

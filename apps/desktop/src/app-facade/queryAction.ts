@@ -82,6 +82,23 @@ function guardedReadAction<R extends Pick<QueryObserverResult, "isEnabled" | "is
   );
 }
 
+// The observer reports only its latest call. Each destination supplies its own
+// mutation function, so earlier concurrent calls also count toward its spinner.
+export function concurrentQueryAction<A, E, V, C>(
+  client: QueryClient,
+  observer: MutationObserver<A, E, V, C>,
+) {
+  const { mutationFn } = observer.options;
+  if (!mutationFn) throw new Error("Concurrent actions require a mutation function");
+  const pending = mutationPendingAtom(client, {
+    predicate: (mutation) => mutation.options.mutationFn === mutationFn,
+  });
+  const submit = async (input: V) => {
+    await observer.mutate(input).catch(() => undefined);
+  };
+  return { request: queryAtom(observer), pending, submit };
+}
+
 export function queryAction<A, E, V, C>(observer: MutationObserver<A, E, V, C>) {
   const request = queryAtom(observer);
   const action = Atom.fn<V>()(

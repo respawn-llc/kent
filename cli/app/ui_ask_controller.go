@@ -539,7 +539,7 @@ func (c uiAskController) cancelActiveDelivery() {
 
 func (c uiAskController) applyDeliveryResult(result promptAnswerDeliveryResultMsg) tea.Cmd {
 	m := c.model
-	if m == nil || !m.ask.activeDelivery.matches(result.key, result.generation) {
+	if m == nil || m.ask.activeDelivery == nil || m.ask.activeDelivery != result.delivery {
 		return nil
 	}
 	c.cancelActiveDelivery()

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
-	"strconv"
 
 	"core/cli/internal/pathdisplay"
 	"core/cli/tui"
@@ -163,11 +162,11 @@ func (m *uiModel) handleQuestionProjectionError(result questionRenderResultMsg) 
 		toolCallID = transcriptPromptToolCallID(m.ask.current.prompt)
 	}
 	m.logf(
-		"ask.question_projection.error tool_call_id=%q rendered_at=%+v desired=%+v delivery_generation=%s err=%q stack=%s",
+		"ask.question_projection.error tool_call_id=%q rendered_at=%+v desired=%+v delivering=%t err=%q stack=%s",
 		toolCallID,
 		questionRenderIdentityDiagnosticsFor(m.ask.activeProjection),
 		questionRenderIdentityDiagnostics(result.request.identity),
-		activePromptDeliveryGeneration(m.ask.activeDelivery),
+		m.ask.activeDelivery != nil,
 		result.err.Error(),
 		result.stack,
 	)
@@ -199,21 +198,4 @@ func questionRenderIdentityDiagnosticsFor(projection *activeQuestionProjection) 
 	}
 	diagnostic := questionRenderIdentityDiagnostics(projection.renderedAt)
 	return &diagnostic
-}
-
-type promptDeliveryGenerationDiagnostic uint64
-
-func (g *promptDeliveryGenerationDiagnostic) String() string {
-	if g == nil {
-		return "<none>"
-	}
-	return strconv.FormatUint(uint64(*g), 10)
-}
-
-func activePromptDeliveryGeneration(delivery *activePromptAnswerDelivery) *promptDeliveryGenerationDiagnostic {
-	if delivery == nil {
-		return nil
-	}
-	generation := promptDeliveryGenerationDiagnostic(delivery.generation)
-	return &generation
 }

@@ -30,7 +30,6 @@ func TestAskProjectionInvalidationPreservesVisibleDeliveryStateAndKeys(t *testin
 		t.Fatal("visible prompt did not establish answer delivery")
 	}
 	activeDelivery := delivering.ask.activeDelivery
-	generation := activeDelivery.generation
 
 	replacement := testQuestionAskEvent("ask-1", "Updated question", "new one", "new two")
 	next, projectionCommand := delivering.Update(askEventMsg{event: replacement})
@@ -38,8 +37,7 @@ func TestAskProjectionInvalidationPreservesVisibleDeliveryStateAndKeys(t *testin
 	if projectionCommand == nil {
 		t.Fatal("same-ID question invalidation did not schedule projection")
 	}
-	if reprojecting.ask.activeDelivery != activeDelivery ||
-		reprojecting.ask.activeDelivery.generation != generation {
+	if reprojecting.ask.activeDelivery != activeDelivery {
 		t.Fatal("projection invalidation changed answer delivery")
 	}
 	if !reprojecting.askReadyForInteraction() {
@@ -56,7 +54,6 @@ func TestAskProjectionInvalidationPreservesVisibleDeliveryStateAndKeys(t *testin
 	next, _ = reprojecting.Update(projectionCommand())
 	updated := next.(*uiModel)
 	if updated.ask.activeDelivery != activeDelivery ||
-		updated.ask.activeDelivery.generation != generation ||
 		updated.ask.editor.Text() != "retry" ||
 		!updated.ask.freeform {
 		t.Fatal("projection install mutated delivery ownership or retry draft")

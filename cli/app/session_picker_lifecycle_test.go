@@ -213,9 +213,13 @@ func TestSessionPickerLifecycleDirectionalTraversal(t *testing.T) {
 	}}
 	lifecycle := newTestSessionPickerLifecycle(t, loader)
 	runSessionPickerTestCommands(lifecycle.Init(), lifecycle)
-	for range sessionPickerPageSize + 1 {
+	for range sessionPickerPageSize {
 		updateSessionPickerLifecycle(t, lifecycle, tea.KeyMsg{Type: tea.KeyDown})
 	}
+	_, loadOlder := lifecycle.Update(tea.KeyMsg{Type: tea.KeyDown})
+	_, repeated := lifecycle.Update(tea.KeyMsg{Type: tea.KeyDown})
+	requireSessionPicker(t, loadOlder != nil && repeated == nil, "crossing a loading edge should issue one page request")
+	runSessionPickerTestCommands(loadOlder, lifecycle)
 	updateSessionPickerLifecycle(t, lifecycle, tea.KeyMsg{Type: tea.KeyDown})
 	requireSessionPicker(t, !lifecycle.picker.main.includesCreateRow(), "evicted newest page retained create row")
 	updateSessionPickerLifecycle(t, lifecycle, tea.KeyMsg{Type: tea.KeyUp}, tea.KeyMsg{Type: tea.KeyUp})
@@ -256,26 +260,29 @@ func TestSessionPickerLifecyclePreservesRepeatedLiveRows(t *testing.T) {
 		"resident count = %d, want repeated rows included", lifecycle.picker.main.residentSessionCount())
 }
 
-func TestSessionPickerPageResultRequiresRequestedOffset(t *testing.T) {
-	model := newSessionPickerModel(t.Context(), &recordingSessionPageLoader{}, "dark", sessionPickerHeaderInfo{})
-	model.startBodyRequest(sessioncontract.SessionCategoryMain, sessionPickerBodyRequestInitial)
-	request := model.main.bodyRequest
-	requireSessionPicker(t, request != nil, "main request was not started")
+func TestSessionPickerLateCompletionCannotSettleRetryAtSameOffset(t *testing.T) {
+	firstFailure := errors.New("first page unavailable")
+	loader := &recordingSessionPageLoader{responses: func(request sessionPageRequest) sessionPageLoadResult {
+		return sessionPageLoadResult{err: firstFailure}
+	}}
+	model := newSessionPickerModel(t.Context(), loader, "dark", sessionPickerHeaderInfo{})
+	first := model.startBodyRequest(sessioncontract.SessionCategoryMain, sessionPickerBodyRequestInitial)()
+	model.Update(first)
+	loader.responses = func(request sessionPageRequest) sessionPageLoadResult {
+		return sessionPageLoadResult{response: pickerPageResponse(t, request, "20000000-0000-4000-8000-000000000001")}
+	}
+	_, retry := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	_, next := model.Update(first)
+	failure, ok := model.startupStatus.failure(sessioncontract.SessionCategoryMain, sessionPickerOperationBodyPage)
+	requireSessionPicker(t, next == nil && model.main.bodyPhase == sessionPickerBodyInitialLoading &&
+		ok && errors.Is(failure.Diagnostic, firstFailure), "late completion interrupted the retry")
 
-	model.applyPageLoaded(sessionPickerPageLoadedMsg{
-		category:        sessioncontract.SessionCategoryMain,
-		generation:      request.generation,
-		requestedOffset: sessionPickerPageSize,
-		response: sessionPageResponse{
-			ProjectID: (&recordingSessionPageLoader{}).ProjectID(),
-			Category:  sessioncontract.SessionCategoryMain,
-		},
-	})
-	requireSessionPicker(t, model.main.bodyRequest == request,
-		"page with stale requested offset replaced the active request")
+	runSessionPickerTestCommands(retry, &sessionPickerLifecycle{picker: model})
+	_, failed := model.startupStatus.failure(sessioncontract.SessionCategoryMain, sessionPickerOperationBodyPage)
+	requireSessionPicker(t, !failed && model.main.residentSessionCount() == 1, "retry did not display the page")
 }
 
-func TestSessionPickerZeroMovementDirectionalResultUsesDebugPolicy(t *testing.T) {
+func TestSessionPickerInvalidDirectionalResultUsesDebugPolicy(t *testing.T) {
 	for _, debugMode := range []bool{false, true} {
 		t.Run(fmt.Sprintf("debug_%t", debugMode), func(t *testing.T) {
 			model := newSessionPickerModel(
@@ -286,20 +293,11 @@ func TestSessionPickerZeroMovementDirectionalResultUsesDebugPolicy(t *testing.T)
 					Debug: debugMode,
 				},
 			)
-			model.main.bodyRequest = nil
 			model.main.bodyPhase = sessionPickerBodyReady
-			model.main.generation = 1
-			pageRequest := &startupPickerPageRequest{
-				generation: 1,
-				offset:     sessionPickerPageSize,
-				direction:  startupPickerPageNext,
-			}
-			model.main.nextEdge.request = pageRequest
+			pageRequest := model.pageRequest(sessioncontract.SessionCategoryMain, startupPickerPageDirection(0), sessionPickerPageSize)
+			model.main.request = pageRequest
 			message := sessionPickerPageLoadedMsg{
-				category:        sessioncontract.SessionCategoryMain,
-				generation:      1,
-				requestedOffset: sessionPickerPageSize,
-				pageRequest:     pageRequest,
+				request: pageRequest,
 				response: sessionPageResponse{
 					ProjectID: model.loader.ProjectID(),
 					Category:  sessioncontract.SessionCategoryMain,
@@ -309,14 +307,14 @@ func TestSessionPickerZeroMovementDirectionalResultUsesDebugPolicy(t *testing.T)
 			if debugMode {
 				defer func() {
 					if recover() == nil {
-						t.Fatal("debug picker did not panic on zero directional movement")
+						t.Fatal("debug picker did not panic on invalid directional movement")
 					}
 				}()
-				model.applyPageLoaded(message)
+				model.Update(message)
 				return
 			}
 
-			model.applyPageLoaded(message)
+			model.Update(message)
 			failure, ok := model.startupStatus.failure(
 				sessioncontract.SessionCategoryMain,
 				sessionPickerOperationDirectionalPage,
@@ -325,7 +323,7 @@ func TestSessionPickerZeroMovementDirectionalResultUsesDebugPolicy(t *testing.T)
 				failure.Kind == sessionPickerFailurePageContract &&
 				failure.Diagnostic != nil &&
 				model.main.bodyPhase == sessionPickerBodyFailed,
-				"release picker did not surface zero-movement invariant: failure=%+v present=%v phase=%q",
+				"release picker did not surface invalid direction: failure=%+v present=%v phase=%q",
 				failure, ok, model.main.bodyPhase)
 		})
 	}
@@ -530,7 +528,7 @@ func waitSessionPickerValue[T any](t *testing.T, values <-chan T) T {
 
 func waitSessionPickerPageLoaded(t *testing.T, messages <-chan tea.Msg, category sessioncontract.SessionCategory) sessionPickerPageLoadedMsg {
 	for {
-		if loaded, ok := waitSessionPickerValue(t, messages).(sessionPickerPageLoadedMsg); ok && loaded.category == category {
+		if loaded, ok := waitSessionPickerValue(t, messages).(sessionPickerPageLoadedMsg); ok && loaded.request.intent.Category == category {
 			return loaded
 		}
 	}

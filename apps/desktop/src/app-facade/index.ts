@@ -22,6 +22,7 @@ export * from "./chatTranscriptHost";
 export * from "./debugFailure";
 export { projectEventDiagnostics } from "./projectEventDiagnostics";
 export {
+  concurrentQueryAction,
   infiniteQueryReadActions,
   keyedQueryAction,
   submitKeyedMutation,

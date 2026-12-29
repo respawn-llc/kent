@@ -15,7 +15,7 @@ import {
   freshFetchWorktreeDeletePreview,
   worktreeDeletePreviewQueryOptions,
   queryAtom,
-  mutationPendingAtom,
+  concurrentQueryAction,
   type StatusController,
 } from "@/app-facade";
 import { branchCleanupWarnings } from "@/shared/workspaces";
@@ -116,9 +116,7 @@ export function createWorktreeDeletion({
   push,
   t,
 }: Parameters<typeof createWorktreeDelete>[0]) {
-  const mutationKey = ["worktree-delete", scope, crypto.randomUUID()];
   const observer = new MutationObserver(client, {
-    mutationKey,
     mutationFn: async ({ preview, choice }: DeleteRequest) => api.deleteWorktree(scope, preview, choice),
     retry: false,
     networkMode: "always",
@@ -144,11 +142,7 @@ export function createWorktreeDeletion({
       });
     },
   });
-  const deletion = queryAtom(observer);
-  const requestPending = mutationPendingAtom(client, { mutationKey });
-  const submit = async (request: DeleteRequest) => {
-    await observer.mutate(request).catch(() => undefined);
-  };
+  const { request: deletion, pending: requestPending, submit } = concurrentQueryAction(client, observer);
   const confirm = Atom.fn<DeleteRequest>()((request) => Effect.promise(async () => submit(request)), {
     concurrent: true,
   });
