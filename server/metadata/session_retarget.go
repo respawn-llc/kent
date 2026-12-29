@@ -301,9 +301,25 @@ func (s *Store) CommitSessionWorkspaceRetarget(ctx context.Context, plan Session
 	if rows == 0 {
 		return SessionWorkspaceRetargetResult{}, errors.New("session project or artifact changed while rebinding")
 	}
+	var visibility *SessionCatalogVisibility
+	if plan.CrossProject() && s.sessionCatalogVisibilityObserver != nil {
+		id, err := runtimeids.ParseSessionID(state.SessionID)
+		if err != nil {
+			return SessionWorkspaceRetargetResult{}, err
+		}
+		// Read the new scope from this transaction, never from a later write.
+		route, err := sessionCatalogRouting(ctx, q, id)
+		if err != nil {
+			return SessionWorkspaceRetargetResult{}, err
+		}
+		visibility = &SessionCatalogVisibility{
+			SessionID: id, PreviousProjectID: &state.ProjectID, SessionCatalogRouting: route,
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return SessionWorkspaceRetargetResult{}, fmt.Errorf("commit session retarget tx: %w", err)
 	}
+	s.notifySessionCatalogVisibility(ctx, visibility)
 	return SessionWorkspaceRetargetResult{Binding: binding, WorkspaceBindingCreated: created, UpdatedAt: updatedAt}, nil
 }
 

@@ -22,6 +22,7 @@ import (
 	settingspb "core/shared/protoapi/gen/kent/api/chat_settings"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
+	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/protocol"
 	"core/shared/runtimeids"
@@ -301,7 +302,12 @@ func TestSessionCatalogGroupPageMembershipAndPagination(t *testing.T) {
 
 func (f catalogFixture) subscribe(t *testing.T) apicontract.WorkflowEventSubscription {
 	t.Helper()
-	sub, err := f.app.WorkflowClient().SubscribeWorkflowProject(t.Context(), &pb.ProjectSubscribeRequest{ProjectId: &f.binding.ProjectID})
+	return f.subscribeProject(t, f.binding.ProjectID)
+}
+
+func (f catalogFixture) subscribeProject(t *testing.T, projectID string) apicontract.WorkflowEventSubscription {
+	t.Helper()
+	sub, err := f.app.WorkflowClient().SubscribeWorkflowProject(t.Context(), &pb.ProjectSubscribeRequest{ProjectId: &projectID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -748,49 +754,98 @@ func TestSessionCatalogGroupDrainPublishesEntriesWhileMetadataPoolBusy(t *testin
 	assertCatalogPage(t, f.page(t, f.binding.ProjectID, catalogMain, &group, nil, nil), &group, false, nil)
 }
 
+func (f catalogFixture) attentionVersion(t *testing.T, projectID string, category projectpb.SessionCategory, want ...string) uint64 {
+	t.Helper()
+	group := catalogAttention
+	page := f.page(t, projectID, category, &group, nil, nil)
+	assertCatalogPage(t, page, &group, len(want) > 0, nil, want...)
+	return catalogVersion(t, page).Entries
+}
+
+func TestSessionCatalogGroupRebindMovesResidentEntriesBetweenProjects(t *testing.T) {
+	f := newCatalogFixture(t, catalogNoModel(t))
+	source := f.binding.ProjectID
+	target := testsetup.ProjectForWorkspace(t, f.app.MetadataStore(), t.TempDir())
+	id := f.registered(t, catalogSubagent, time.Now().UTC())
+	sourceBefore := f.attentionVersion(t, source, catalogSubagent)
+	targetBefore := f.attentionVersion(t, target.ProjectID, catalogSubagent)
+	left := f.subscribe(t)
+	joined := f.subscribeProject(t, target.ProjectID)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := f.app.SessionLifecycleClient().RetargetSessionWorkspace(ctx, &sessionlaunchpb.SessionRetargetWorkspaceRequest{
+		SessionId: requestfixture.Selector(t, id), WorkspaceRoot: target.CanonicalRoot, ProjectId: &target.ProjectID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The initial response may only acknowledge scheduling. Maintenance can
+	// enter Active before the move, then return to Inactive in the new scope.
+	for {
+		event := nextCatalogEvent(t, left, false)
+		if event.SessionGroupEntry == nil {
+			break
+		}
+	}
+	for {
+		event := nextCatalogEvent(t, joined, true)
+		if event.GetProjectId() != target.ProjectID || event.SessionGroupEntry.Category != catalogSubagent {
+			t.Fatalf("entry routed outside the target Subagent catalog: %v", event)
+		}
+		if event.SessionGroupEntry.Group == catalogInactive {
+			break
+		}
+	}
+	group := catalogInactive
+	assertCatalogPage(t, f.page(t, source, catalogSubagent, &group, nil, nil), &group, false, nil)
+	assertCatalogPage(t, f.page(t, target.ProjectID, catalogSubagent, &group, nil, nil), &group, true, nil, id)
+	f.publish(id, catalogWaiting)
+	if got := f.attentionVersion(t, source, catalogSubagent); got != sourceBefore {
+		t.Errorf("source entries after rebind = %d, want %d", got, sourceBefore)
+	}
+	if got := f.attentionVersion(t, target.ProjectID, catalogSubagent, id); got != targetBefore+1 {
+		t.Fatalf("target entries after rebind = %d, want %d", got, targetBefore+1)
+	}
+	event := nextCatalogEvent(t, joined, true)
+	if event.SessionGroupEntry.Category != catalogSubagent || event.SessionGroupEntry.Group != catalogAttention {
+		t.Errorf("entry after rebind = %v, want target Subagent Needs Attention", event)
+	}
+}
+
 func TestSessionCatalogGroupPromotionRoutesResidentEntriesToMain(t *testing.T) {
 	f := newCatalogFixture(t, catalogNoModel(t))
 	pid := f.binding.ProjectID
 	id := f.registered(t, catalogSubagent, time.Now().UTC())
-	group := catalogAttention
-	version := func(category projectpb.SessionCategory, want ...string) uint64 {
-		t.Helper()
-		page := f.page(t, pid, category, &group, nil, nil)
-		assertCatalogPage(t, page, &group, len(want) > 0, nil, want...)
-		return catalogVersion(t, page).Entries
-	}
-	mainBefore := version(catalogMain)
+	mainBefore := f.attentionVersion(t, pid, catalogMain)
 	f.publish(id, catalogWaiting)
-	subagentBefore := version(catalogSubagent, id)
+	subagentBefore := f.attentionVersion(t, pid, catalogSubagent, id)
+	sub := f.subscribe(t)
+	if _, err := f.app.SessionLifecycleClient().Promote(t.Context(), &sessionlaunchpb.SessionPromoteRequest{
+		SessionId: requestfixture.Selector(t, id),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.attentionVersion(t, pid, catalogMain, id); got != mainBefore+1 {
+		t.Fatalf("Main entry version after promotion = %d, want %d", got, mainBefore+1)
+	}
 	snapshot, err := f.app.MetadataStore().ResolvePersistedSession(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)
-	}
-	snapshot.Meta.Category = new(sessioncontract.SessionCategoryMain)
-	save := func() {
-		t.Helper()
-		if err := f.app.MetadataStore().ImportSessionSnapshot(t.Context(), session.PersistedStoreSnapshot{
-			Meta: *snapshot.Meta, SessionDir: snapshot.SessionDir,
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	sub := f.subscribe(t)
-	save()
-	if got := version(catalogMain, id); got != mainBefore+1 {
-		t.Fatalf("Main entry version after promotion = %d, want %d", got, mainBefore+1)
 	}
 	// A nil category still means Main. Clearing the name must not hide a
 	// previously visible Session or announce an additional entry.
 	snapshot.Meta.Category = nil
 	snapshot.Meta.Name = nil
-	save()
+	if err := f.app.MetadataStore().ImportSessionSnapshot(t.Context(), session.PersistedStoreSnapshot{
+		Meta: *snapshot.Meta, SessionDir: snapshot.SessionDir,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	f.publish(id, catalogRunning)
 	f.publish(id, catalogWaiting)
-	if got := version(catalogMain, id); got != mainBefore+2 {
+	if got := f.attentionVersion(t, pid, catalogMain, id); got != mainBefore+2 {
 		t.Errorf("Main entry version = %d, want %d", got, mainBefore+2)
 	}
-	if got := version(catalogSubagent); got != subagentBefore {
+	if got := f.attentionVersion(t, pid, catalogSubagent); got != subagentBefore {
 		t.Errorf("Subagent entry version = %d, want %d", got, subagentBefore)
 	}
 	for _, want := range []projectpb.SessionGroup{catalogAttention, catalogActive, catalogAttention} {

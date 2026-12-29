@@ -2152,12 +2152,19 @@ func (s *Store) upsertSessionSnapshot(ctx context.Context, snapshot session.Pers
 			return session.DefinitelyUncommittedMutation(err)
 		}
 	}
-	if visibility != nil && s.sessionCatalogVisibilityObserver != nil {
-		if err := s.sessionCatalogVisibilityObserver(ctx, *visibility); err != nil {
-			log.Printf("publish Session catalog visibility for %q: %v", visibility.SessionID, err)
-		}
-	}
+	s.notifySessionCatalogVisibility(ctx, visibility)
 	return nil
+}
+
+// A delivery failure must never turn a committed write into an apparent
+// rollback, especially after moving a Session's artifacts between Projects.
+func (s *Store) notifySessionCatalogVisibility(ctx context.Context, visibility *SessionCatalogVisibility) {
+	if visibility == nil || s.sessionCatalogVisibilityObserver == nil {
+		return
+	}
+	if err := s.sessionCatalogVisibilityObserver(context.WithoutCancel(ctx), *visibility); err != nil {
+		log.Printf("publish Session catalog visibility for %q: %v", visibility.SessionID, err)
+	}
 }
 
 func (s *Store) upsertSessionSnapshotWithQueries(

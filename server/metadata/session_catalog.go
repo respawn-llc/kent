@@ -67,14 +67,16 @@ type SessionCatalogRouting struct {
 }
 
 // SessionCatalogVisibility reports the committed routing of a Session
-// becoming visible or changing category in the operator-facing catalog.
+// becoming visible, changing category or moving between Projects.
 type SessionCatalogVisibility struct {
 	SessionID runtimeids.SessionID
+	// PreviousProjectID is present only for a cross-Project rebind.
+	PreviousProjectID *string
 	SessionCatalogRouting
 }
 
-// SessionCatalogVisibilityObserver publishes the ordinary catalog invalidation
-// when a Session becomes visible or moves between visible categories.
+// SessionCatalogVisibilityObserver updates routing and invalidates affected
+// catalogs after the corresponding metadata transaction commits.
 type SessionCatalogVisibilityObserver func(context.Context, SessionCatalogVisibility) error
 
 func sessionPageFromRows(
@@ -238,10 +240,14 @@ func (s *Store) SessionCatalogRouting(ctx context.Context, sessionID runtimeids.
 	if s == nil || s.queries == nil {
 		return SessionCatalogRouting{}, errors.New("metadata store is required")
 	}
+	return sessionCatalogRouting(ctx, s.queries, sessionID)
+}
+
+func sessionCatalogRouting(ctx context.Context, q *sqlitegen.Queries, sessionID runtimeids.SessionID) (SessionCatalogRouting, error) {
 	if sessionID.IsZero() {
 		return SessionCatalogRouting{}, errors.New("session id is required")
 	}
-	row, err := s.queries.GetSessionCatalogRouting(ctx, sessionID.String())
+	row, err := q.GetSessionCatalogRouting(ctx, sessionID.String())
 	if errors.Is(err, sql.ErrNoRows) {
 		return SessionCatalogRouting{}, fmt.Errorf("%w: %q", sessioncontract.ErrSessionNotFound, sessionID)
 	}

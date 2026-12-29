@@ -50,21 +50,39 @@ func (r *RuntimeRegistry) loadSessionCatalogRoute(ctx context.Context, entry *au
 }
 
 func (r *RuntimeRegistry) SessionCatalogVisibilityChanged(ctx context.Context, change metadata.SessionCatalogVisibility) error {
-	if entry := r.authorityEntryBySession(change.SessionID.String()); entry != nil {
+	entry := r.authorityEntryBySession(change.SessionID.String())
+	if entry != nil {
 		entry.catalogRoute.Store(&change.SessionCatalogRouting)
-		if change.LaunchVisible {
-			if r.sessionGroupPublisher == nil {
-				return errors.New("Session group publisher is required for catalog visibility")
-			}
-			return r.sessionGroupPublisher(ctx, change.ProjectID, workflowcontract.SessionGroupEntry{
-				Category: change.Category, Group: sessionCatalogGroup(entry),
-			})
-		}
 	}
+	if !change.LaunchVisible {
+		return nil
+	}
+	err := r.publishSessionCatalogArrival(ctx, entry, change.SessionCatalogRouting)
+	if change.PreviousProjectID != nil {
+		// Refresh the source Project after removing a row without advancing
+		// its Needs Attention entry version.
+		err = errors.Join(err, r.invalidateSessionCatalog(ctx, *change.PreviousProjectID))
+	}
+	return err
+}
+
+func (r *RuntimeRegistry) publishSessionCatalogArrival(ctx context.Context, entry *authorityRuntimeEntry, route metadata.SessionCatalogRouting) error {
+	if entry == nil {
+		return r.invalidateSessionCatalog(ctx, route.ProjectID)
+	}
+	if r.sessionGroupPublisher == nil {
+		return errors.New("Session group publisher is required for catalog visibility")
+	}
+	return r.sessionGroupPublisher(ctx, route.ProjectID, workflowcontract.SessionGroupEntry{
+		Category: route.Category, Group: sessionCatalogGroup(entry),
+	})
+}
+
+func (r *RuntimeRegistry) invalidateSessionCatalog(ctx context.Context, projectID string) error {
 	if r.workflowEventPublisher == nil {
 		return errors.New("workflow publisher is required for catalog visibility")
 	}
-	return r.workflowEventPublisher(ctx, workflowcontract.SessionCatalogUpdate(change.ProjectID))
+	return r.workflowEventPublisher(ctx, workflowcontract.SessionCatalogUpdate(projectID))
 }
 
 // SessionCatalogEntries reports registered Runtime generations in live groups,
