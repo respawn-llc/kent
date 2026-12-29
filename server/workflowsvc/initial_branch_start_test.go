@@ -31,7 +31,7 @@ func TestServiceTaskStartMaterializesLatestTaskScopedPendingBranch(t *testing.T)
 	branchA := "feature/request-a"
 	branchB := "feature/request-b"
 	materializedBranch := ""
-	worktreeID := "worktree-" + task.Task.Id
+	worktreeID := "worktree-" + task.Summary.Id
 	worktreeRoot := filepath.Join(t.TempDir(), "task-worktree")
 	targets := &recordingExecutionTargetInfrastructure{
 		resolution: workflowstore.ExecutionTargetSnapshot{
@@ -63,11 +63,11 @@ func TestServiceTaskStartMaterializesLatestTaskScopedPendingBranch(t *testing.T)
 	}
 	service.executionTargets = targets
 
-	if _, err := service.preflightInitiatingActionTarget(ctx, workflow.TaskID(task.Task.Id), nil, &branchA); err != nil {
+	if _, err := service.preflightInitiatingActionTarget(ctx, workflow.TaskID(task.Summary.Id), nil, &branchA); err != nil {
 		t.Fatalf("initial branch preflight: %v", err)
 	}
 	response, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		TaskId: task.Task.Id, BranchName: &branchB,
+		TaskId: task.Summary.Id, BranchName: &branchB,
 	})
 	if err != nil || response.GetApplied() == nil {
 		t.Fatalf("StartWorkflowTask = %+v, %v; want placed task", response, err)
@@ -79,7 +79,7 @@ func TestServiceTaskStartMaterializesLatestTaskScopedPendingBranch(t *testing.T)
 		*targets.materializeRequest.BranchName != branchB {
 		t.Fatalf("materialization assertion = %v, want originating request %q", targets.materializeRequest.BranchName, branchB)
 	}
-	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, workflow.TaskID(task.Task.Id))
+	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, workflow.TaskID(task.Summary.Id))
 	if err != nil {
 		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
 	}

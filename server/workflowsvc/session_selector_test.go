@@ -26,7 +26,7 @@ func TestWorkflowInterruptResolvesSessionSelectors(t *testing.T) {
 	service.currentNodeExecution = execution
 	for _, selector := range []runtimeids.SessionSelector{id, *record.ShortID} {
 		_, err := service.InterruptWorkflowTask(ctx, &taskpb.InterruptRequest{
-			TaskId: task.Task.Id, SessionId: protoapi.SessionSelectorToProto(selector),
+			TaskId: task.Summary.Id, SessionId: protoapi.SessionSelectorToProto(selector),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -45,8 +45,8 @@ func TestWorkflowForcedCompletionResolvesSessionSelectors(t *testing.T) {
 			workflowID := createWorkflowServiceValidWorkflow(t, ctx, service)
 			linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 			task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-			started := startWorkflowServiceTask(t, ctx, service, task.Task.Id)
-			id := bindWorkflowServiceSessionToTask(t, service, store, binding, workflow.TaskID(task.Task.Id), started.CurrentNodes[0])
+			started := startWorkflowServiceTask(t, ctx, service, task.Summary.Id)
+			id := bindWorkflowServiceSessionToTask(t, service, store, binding, workflow.TaskID(task.Summary.Id), started.CurrentNodes[0])
 			record, err := store.ResolvePersistedSession(ctx, id.String())
 			if err != nil {
 				t.Fatal(err)
@@ -59,7 +59,7 @@ func TestWorkflowForcedCompletionResolvesSessionSelectors(t *testing.T) {
 				SessionId: protoapi.SessionSelectorToProto(selector), Force: true,
 				ActorKind: taskpb.CompleteActorKind_COMPLETE_ACTOR_KIND_USER, TransitionId: proto.String("done"),
 			})
-			if err != nil || result.GetForcedMove().GetTaskId() != task.Task.Id {
+			if err != nil || result.GetForcedMove().GetTaskId() != task.Summary.Id {
 				t.Fatalf("complete %s: %+v, %v", selector, result, err)
 			}
 		})
@@ -76,7 +76,7 @@ func TestWorkflowMutationMissingNumericSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := protoapi.SessionSelectorToProto(short)
-	_, err = service.InterruptWorkflowTask(ctx, &taskpb.InterruptRequest{TaskId: task.Task.Id, SessionId: target})
+	_, err = service.InterruptWorkflowTask(ctx, &taskpb.InterruptRequest{TaskId: task.Summary.Id, SessionId: target})
 	if !errors.Is(err, session.ErrSessionNotFound) {
 		t.Fatalf("interrupt missing: %v", err)
 	}

@@ -39,7 +39,7 @@ type taskCreateConflictService struct {
 	apicontract.WorkflowService
 }
 
-func (s *taskCreateConflictService) CreateWorkflowTask(context.Context, *taskpb.CreateRequest) (*taskpb.CreateSuccess, error) {
+func (s *taskCreateConflictService) CreateWorkflowTask(context.Context, *taskpb.CreateRequest) (*taskpb.TaskDetail, error) {
 	return nil, workflowstore.TaskCreateConflictError{Reason: workflowstore.TaskCreateConflictSerialization}
 }
 
@@ -206,8 +206,8 @@ func TestWorkflowBinaryTaskUnicodeBodyCreateReadEditRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkflowTask: %v", err)
 	}
-	taskID := created.GetTask().GetId()
-	if got := created.GetTask().GetBodyPreview(); got != body {
+	taskID := created.GetSummary().GetId()
+	if got := created.GetSummary().GetBodyPreview(); got != body {
 		t.Fatalf("created Task preview = %q, want %q", got, body)
 	}
 
@@ -343,7 +343,7 @@ func TestTaskDeleteBlockedWorktreeRoundTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, taskID := range []string{first.Id, second.Task.Id} {
+	for _, taskID := range []string{first.Id, second.Summary.Id} {
 		updated, err := store.Queries().BindInitialTaskManagedWorktree(t.Context(), sqlitegen.BindInitialTaskManagedWorktreeParams{
 			TaskID: taskID, ManagedWorktreeID: sql.NullString{String: worktreeID, Valid: true},
 			UpdatedAtUnixMs: time.Now().UnixMilli(),
@@ -362,7 +362,7 @@ func TestTaskDeleteBlockedWorktreeRoundTrip(t *testing.T) {
 	if !errors.Is(err, worktreecontract.ErrWorktreeBlocked) || !errors.As(err, &blocked) || blocked.Details == nil {
 		t.Fatalf("Task deletion lost the Worktree blocker: %T %v", err, err)
 	}
-	for _, expected := range []*taskpb.TaskSummary{first, second.Task} {
+	for _, expected := range []*taskpb.TaskSummary{first, second.Summary} {
 		retained, err := remote.GetWorkflowTask(t.Context(), &taskpb.GetRequest{TaskId: proto.String(expected.Id)})
 		if err != nil || retained.GetTask().GetSummary().GetTitle() != expected.Title {
 			t.Fatalf("blocked deletion changed Task %q: %v, %v", expected.Id, retained, err)

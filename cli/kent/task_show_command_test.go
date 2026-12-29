@@ -36,16 +36,16 @@ func TestTaskShowFromWorkspaceSharedByProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	var edited, editErr bytes.Buffer
-	if code := taskEditSubcommand([]string{created.Task.Id, "--source-workspace", f.a.CanonicalRoot}, &edited, &editErr); code != 0 {
+	if code := taskEditSubcommand([]string{created.Summary.Id, "--source-workspace", f.a.CanonicalRoot}, &edited, &editErr); code != 0 {
 		t.Fatalf("task edit with shared source workspace exited %d: %s", code, &editErr)
 	}
-	for _, ref := range []string{created.Task.Id, created.Task.ShortId} {
+	for _, ref := range []string{created.Summary.Id, created.Summary.ShortId} {
 		var out, stderr bytes.Buffer
 		if code := taskShowSubcommand([]string{ref, "--json"}, &out, &stderr); code != 0 {
 			t.Fatalf("task show %s exited %d: %s", ref, code, &stderr)
 		}
 		var detail taskShowOutput
-		if err := json.Unmarshal(out.Bytes(), &detail); err != nil || detail.Summary.ID != created.Task.Id {
+		if err := json.Unmarshal(out.Bytes(), &detail); err != nil || detail.Summary.ID != created.Summary.Id {
 			t.Fatalf("task show %s returned %s (%v)", ref, &out, err)
 		}
 	}
@@ -98,11 +98,11 @@ func TestTaskShowFullIDUsesImplicitProjectForNotice(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Chdir(tc.root)
 			var out, stderr bytes.Buffer
-			if code := taskShowSubcommand([]string{created.Task.Id, "--json"}, &out, &stderr); code != 0 {
+			if code := taskShowSubcommand([]string{created.Summary.Id, "--json"}, &out, &stderr); code != 0 {
 				t.Fatalf("task show exited %d: %s", code, &stderr)
 			}
 			var detail taskShowOutput
-			if err := json.Unmarshal(out.Bytes(), &detail); err != nil || detail.Summary.ID != created.Task.Id {
+			if err := json.Unmarshal(out.Bytes(), &detail); err != nil || detail.Summary.ID != created.Summary.Id {
 				t.Fatalf("task show returned %s (%v)", &out, err)
 			}
 			if tc.wantNotice {

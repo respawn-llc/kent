@@ -786,7 +786,7 @@ func createGatewaySearchableTask(t *testing.T, appCore *core.Core) *taskpb.TaskS
 	if err != nil {
 		t.Fatalf("CreateWorkflowTask: %v", err)
 	}
-	return task.Task
+	return task.Summary
 }
 
 func TestGatewayRejectsMethodsBeforeHandshake(t *testing.T) {

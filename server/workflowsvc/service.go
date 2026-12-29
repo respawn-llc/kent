@@ -568,7 +568,7 @@ func (s *Service) SaveWorkflowGraph(ctx context.Context, req *pb.GraphSaveReques
 	return resp, nil
 }
 
-func (s *Service) CreateWorkflowTask(ctx context.Context, req *taskpb.CreateRequest) (*taskpb.CreateSuccess, error) {
+func (s *Service) CreateWorkflowTask(ctx context.Context, req *taskpb.CreateRequest) (*taskpb.TaskDetail, error) {
 	var workflowID *runtimeids.WorkflowID
 	if req.WorkflowId != nil {
 		id, err := runtimeids.WorkflowIDFromProto(*req.WorkflowId)
@@ -614,7 +614,7 @@ func (s *Service) CreateWorkflowTask(ctx context.Context, req *taskpb.CreateRequ
 	if err != nil {
 		return nil, &serverapi.CommittedTaskCreationError{TaskID: string(task.ID), ShortID: task.ShortID, ProjectID: task.ProjectID, Cause: err}
 	}
-	return &taskpb.CreateSuccess{Task: detail.Summary}, nil
+	return detail, nil
 }
 
 func (s *Service) AddWorkflowTaskDependency(ctx context.Context, req *taskpb.DependencyAddRequest) (*taskpb.DependencyMutationSuccess, error) {

@@ -75,7 +75,7 @@ func resolveWorkflowTask(
 		return nil, err
 	}
 	if selector.kind == workflowTaskSelectorTaskID {
-		detail, err := getWorkflowTaskByID(ctx, workflows, selector.value)
+		detail, err := getWorkflowTask(ctx, workflows, &taskpb.GetRequest{TaskId: &selector.value})
 		if err != nil && isWorkflowTaskNotFound(err) {
 			return nil, workflowTaskNotFoundError{err}
 		}
@@ -85,9 +85,9 @@ func resolveWorkflowTask(
 	if err != nil {
 		return nil, err
 	}
-	detail, err := getWorkflowTaskByProjectShortID(ctx, workflows, projectID, selector.value)
+	detail, err := getWorkflowTask(ctx, workflows, &taskpb.GetRequest{ProjectId: &projectID, ShortId: &selector.value})
 	if err != nil {
-		if errors.Is(err, serverapi.ErrWorkflowTaskNotFound) || errors.Is(err, sql.ErrNoRows) {
+		if isWorkflowTaskNotFound(err) {
 			return nil, workflowTaskNotFoundError{fmt.Errorf("task %q not found in the selected Project", selector.value)}
 		}
 		return nil, err
@@ -99,30 +99,10 @@ func isWorkflowTaskNotFound(err error) bool {
 	return errors.Is(err, sql.ErrNoRows) || errors.Is(err, serverapi.ErrWorkflowTaskNotFound)
 }
 
-func getWorkflowTaskByID(ctx context.Context, remote apicontract.WorkflowService, taskID string) (*taskpb.TaskDetail, error) {
+func getWorkflowTask(ctx context.Context, remote apicontract.WorkflowService, req *taskpb.GetRequest) (*taskpb.TaskDetail, error) {
 	rpcCtx, cancel := context.WithTimeout(ctx, workflowCommandTimeout)
 	defer cancel()
-	resp, err := remote.GetWorkflowTask(rpcCtx, &taskpb.GetRequest{TaskId: &taskID})
-	if err != nil {
-		return nil, err
-	}
-	return resp.Task, nil
-}
-
-func getWorkflowTaskByProjectShortID(ctx context.Context, remote apicontract.WorkflowService, projectID string, shortID string) (*taskpb.TaskDetail, error) {
-	rpcCtx, cancel := context.WithTimeout(ctx, workflowCommandTimeout)
-	defer cancel()
-	resp, err := remote.GetWorkflowTask(rpcCtx, &taskpb.GetRequest{ProjectId: &projectID, ShortId: &shortID})
-	if err != nil {
-		return nil, err
-	}
-	return resp.Task, nil
-}
-
-func getWorkflowTaskByShortID(ctx context.Context, remote apicontract.WorkflowService, shortID string) (*taskpb.TaskDetail, error) {
-	rpcCtx, cancel := context.WithTimeout(ctx, workflowCommandTimeout)
-	defer cancel()
-	resp, err := remote.GetWorkflowTask(rpcCtx, &taskpb.GetRequest{ShortId: &shortID})
+	resp, err := remote.GetWorkflowTask(rpcCtx, req)
 	if err != nil {
 		return nil, err
 	}

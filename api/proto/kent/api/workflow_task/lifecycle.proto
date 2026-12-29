@@ -177,10 +177,6 @@ message CreateRequest {
   };
 }
 
-message CreateSuccess {
-  TaskSummary task = 1 [(buf.validate.field).required = true];
-}
-
 message UpdateRequest {
   string task_id = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
   optional string title = 2 [
@@ -1164,7 +1160,7 @@ message ObserveError {
 message CreateResult {
   oneof outcome {
     option (buf.validate.oneof).required = true;
-    CreateSuccess success = 1 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_SUCCESS];
+    TaskDetail success = 1 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_SUCCESS];
     CreateError error = 2 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR];
   }
 }

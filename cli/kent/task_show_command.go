@@ -142,11 +142,11 @@ func getWorkflowTaskForShow(
 		return nil, nil, presentWorkspaceAmbiguity(err, rerunWithProject)
 	}
 	if selector.kind == workflowTaskSelectorTaskID {
-		detail, err := getWorkflowTaskByID(ctx, workflows, selector.value)
+		detail, err := getWorkflowTask(ctx, workflows, &taskpb.GetRequest{TaskId: &selector.value})
 		return requestedProjectID, detail, err
 	}
 	if requestedProjectID != nil {
-		detail, err := getWorkflowTaskByProjectShortID(ctx, workflows, *requestedProjectID, selector.value)
+		detail, err := getWorkflowTask(ctx, workflows, &taskpb.GetRequest{ProjectId: requestedProjectID, ShortId: &selector.value})
 		if err == nil {
 			return requestedProjectID, detail, nil
 		}
@@ -154,7 +154,7 @@ func getWorkflowTaskForShow(
 			return requestedProjectID, nil, err
 		}
 	}
-	detail, err := getWorkflowTaskByShortID(ctx, workflows, selector.value)
+	detail, err := getWorkflowTask(ctx, workflows, &taskpb.GetRequest{ShortId: &selector.value})
 	if err == nil {
 		return requestedProjectID, detail, nil
 	}

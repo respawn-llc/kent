@@ -5,26 +5,22 @@ import * as taskLifecycle from "@app/server-api-contract/gen/kent/api/workflow_t
 import { create } from "@app/server-api-contract";
 import { unexpectedProjectOverflow } from "@/test-support/api";
 import { FakeRpcTransport } from "@/test-support/api";
+import { taskDetailResponse } from "@/test-support/task-detail";
 import { ApiClient } from "./client";
 import { RpcError, WorkflowLabelError } from "./errors";
 const priorityID = "f74ce532-9e6e-4cf6-b3c1-d67d5a3eedcf";
 const urgentID = "942495c2-5958-4959-8445-94046ad74fbd";
 const smallID = "11111111-1111-4111-8111-111111111111";
 function createdTaskResult(id: string, shortId: string, title: string) {
+  const { summary } = taskDetailResponse.task;
+  if (!summary) throw new Error("Task fixture requires a summary");
   return create(taskLifecycle.CreateResultSchema, {
     outcome: {
       case: "success",
-      value: {
-        task: {
-          id,
-          shortId,
-          title,
-          projectId: "project-1",
-          workflowId: smallID,
-          createdAt: { seconds: 0n, nanos: 1_000_000 },
-          updatedAt: { seconds: 0n, nanos: 1_000_000 },
-        },
-      },
+      value: create(taskRead.TaskDetailSchema, {
+        ...taskDetailResponse.task,
+        summary: { ...summary, id, shortId, title },
+      }),
     },
   });
 }

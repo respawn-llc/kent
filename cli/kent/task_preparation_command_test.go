@@ -98,7 +98,7 @@ func newTaskForLifecycleCommand(t *testing.T, fixture worktreeCommandFixture) st
 	if err != nil {
 		t.Fatal(err)
 	}
-	return task.Task.Id
+	return task.Summary.Id
 }
 
 func useTaskLifecycleCommandGateway(t *testing.T, fixture worktreeCommandFixture, service apicontract.WorkflowService, onConnection func(net.Conn, http.ConnState)) {

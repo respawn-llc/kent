@@ -60,7 +60,7 @@ func TestWorkflowCommandsSubmitNormalizedSessionSelectors(t *testing.T) {
 				var stdout, stderr bytes.Buffer
 				var code int
 				if command == "interrupt" {
-					code = taskInterruptSubcommand([]string{task.Task.Id, "--session", input}, &stdout, &stderr)
+					code = taskInterruptSubcommand([]string{task.Summary.Id, "--session", input}, &stdout, &stderr)
 				} else {
 					code = taskCompleteSubcommand([]string{"--force", "--session", input}, &stdout, &stderr)
 				}
@@ -81,7 +81,7 @@ func TestWorkflowCommandsSubmitNormalizedSessionSelectors(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"--force"},
-		{"--force", "--session", record.ShortID.String(), "--task", task.Task.Id},
+		{"--force", "--session", record.ShortID.String(), "--task", task.Summary.Id},
 	} {
 		capture.target = nil
 		var stdout, stderr bytes.Buffer
@@ -134,14 +134,14 @@ func TestWorkflowCommandsSubmitNormalizedSessionSelectors(t *testing.T) {
 			t.Fatalf("completion fixture validation: %v", result)
 		}
 	}
-	if _, err := fixture.core.MetadataStore().DB().ExecContext(t.Context(), "UPDATE sessions SET task_id = ? WHERE id = ?", task.Task.Id, fixture.sessionID); err != nil {
+	if _, err := fixture.core.MetadataStore().DB().ExecContext(t.Context(), "UPDATE sessions SET task_id = ? WHERE id = ?", task.Summary.Id, fixture.sessionID); err != nil {
 		t.Fatal(err)
 	}
 	agentBlob, err := runtimeids.GraphEntityIDBlob(agentID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fixture.core.MetadataStore().DB().ExecContext(t.Context(), "UPDATE task_current_nodes SET node_id = ?, effective_assignee = ?, assignee_origin = 'configured_fallback' WHERE task_id = ?", agentBlob, config.DefaultSubagentRole, task.Task.Id); err != nil {
+	if _, err := fixture.core.MetadataStore().DB().ExecContext(t.Context(), "UPDATE task_current_nodes SET node_id = ?, effective_assignee = ?, assignee_origin = 'configured_fallback' WHERE task_id = ?", agentBlob, config.DefaultSubagentRole, task.Summary.Id); err != nil {
 		t.Fatal(err)
 	}
 	for _, selectorArgs := range [][]string{

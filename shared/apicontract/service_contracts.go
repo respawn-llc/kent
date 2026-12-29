@@ -262,7 +262,7 @@ type WorkflowService interface {
 	ReorderWorkflowProjectLabels(ctx context.Context, req *workflowpb.ProjectLabelReorderRequest) (*workflowpb.ProjectLabelReorderSuccess, error)
 	GetWorkflowTaskLabels(ctx context.Context, req *taskpb.LabelsGetRequest) (*taskpb.LabelsGetSuccess, error)
 	UpdateWorkflowTaskLabels(ctx context.Context, req *taskpb.LabelsUpdateRequest) (*taskpb.LabelsUpdateSuccess, error)
-	CreateWorkflowTask(ctx context.Context, req *taskpb.CreateRequest) (*taskpb.CreateSuccess, error)
+	CreateWorkflowTask(ctx context.Context, req *taskpb.CreateRequest) (*taskpb.TaskDetail, error)
 	AddWorkflowTaskDependency(ctx context.Context, req *taskpb.DependencyAddRequest) (*taskpb.DependencyMutationSuccess, error)
 	RemoveWorkflowTaskDependency(ctx context.Context, req *taskpb.DependencyRemoveRequest) (*taskpb.DependencyMutationSuccess, error)
 	ListWorkflowTaskDependencies(ctx context.Context, req *taskpb.DependencyListRequest) (*taskpb.DependencyListSuccess, error)

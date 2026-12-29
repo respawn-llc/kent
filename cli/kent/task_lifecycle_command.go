@@ -101,7 +101,7 @@ func taskCreateSubcommand(args []string, stdout io.Writer, stderr io.Writer) int
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), workflowCommandTimeout)
 		defer cancel()
-		resp, err := remote.CreateWorkflowTask(ctx, &taskpb.CreateRequest{
+		task, err := remote.CreateWorkflowTask(ctx, &taskpb.CreateRequest{
 			ProjectId:         projectID,
 			WorkflowId:        workflowID,
 			Title:             *title,
@@ -132,19 +132,6 @@ func taskCreateSubcommand(args []string, stdout io.Writer, stderr io.Writer) int
 				LabelSelectors:     append([]string(nil), labelSelectors...),
 				JSON:               *jsonOut,
 			})
-			return 1
-		}
-		if resp.Task.ProjectId != projectID {
-			fmt.Fprintln(stderr, "Task creation returned a Task for a different Project.")
-			return 1
-		}
-		task, err := getWorkflowTaskByID(context.Background(), remote, resp.Task.Id)
-		if err != nil {
-			fmt.Fprintf(stderr, "created task %s but failed to load task detail for output: %v\n", resp.Task.Id, err)
-			return 1
-		}
-		if task.Summary.Id != resp.Task.Id {
-			fmt.Fprintf(stderr, "created task detail ID %q does not match create response task %q\n", task.Summary.Id, resp.Task.Id)
 			return 1
 		}
 		if task.Summary.ProjectId != projectID {
@@ -738,7 +725,7 @@ func taskApproveSubcommand(args []string, stdout io.Writer, stderr io.Writer) in
 			return 1
 		}
 		applied := resp.GetApplied()
-		detail, err := getWorkflowTaskByID(context.Background(), remote, applied.TaskId)
+		detail, err := getWorkflowTask(context.Background(), remote, &taskpb.GetRequest{TaskId: &applied.TaskId})
 		if err != nil {
 			fmt.Fprintf(stderr, "approved workflow change %s but failed to load task detail for output: %v\n", positionals[0], err)
 			return 1

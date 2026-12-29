@@ -47,7 +47,7 @@ func TestStartDependencyPreflightWarnsBeforeExecutionTargetWorkAndProceedSkipsRe
 		t.Fatalf("create blocked: %v", err)
 	}
 	if _, err := service.AddWorkflowTaskDependency(ctx, &taskpb.DependencyAddRequest{
-		BlockerTaskId: blocker.Task.Id, BlockedTaskId: blocked.Task.Id,
+		BlockerTaskId: blocker.Summary.Id, BlockedTaskId: blocked.Summary.Id,
 	}); err != nil {
 		t.Fatalf("add dependency: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestStartDependencyPreflightWarnsBeforeExecutionTargetWorkAndProceedSkipsRe
 	branchName := "feature/dependency-warning"
 
 	warning, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		TaskId:     blocked.Task.Id,
+		TaskId:     blocked.Summary.Id,
 		BranchName: &branchName,
 	})
 	if err != nil {
@@ -72,17 +72,17 @@ func TestStartDependencyPreflightWarnsBeforeExecutionTargetWorkAndProceedSkipsRe
 	if targets.resolveSelection != (workflow.ExecutionTargetSelection{}) || targets.materializeTaskID != "" || targets.restoreTaskID != "" {
 		t.Fatalf("target infrastructure used during warning: %+v", targets)
 	}
-	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, workflow.TaskID(blocked.Task.Id))
+	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, workflow.TaskID(blocked.Summary.Id))
 	if err != nil {
 		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
 	}
 	if targetContext.Task.PendingInitialManagedBranchName == nil ||
-		*targetContext.Task.PendingInitialManagedBranchName != blocked.Task.ShortId {
-		t.Fatalf("pending branch after dependency warning = %v, want unchanged %q", targetContext.Task.PendingInitialManagedBranchName, blocked.Task.ShortId)
+		*targetContext.Task.PendingInitialManagedBranchName != blocked.Summary.ShortId {
+		t.Fatalf("pending branch after dependency warning = %v, want unchanged %q", targetContext.Task.PendingInitialManagedBranchName, blocked.Summary.ShortId)
 	}
 
 	proceeded, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		TaskId:                     blocked.Task.Id,
+		TaskId:                     blocked.Summary.Id,
 		ProceedDespiteDependencies: true,
 	})
 	if err != nil {
@@ -141,7 +141,7 @@ func TestExecutableMoveWithProceedSkipsDependencyReaderBeforeTargetInfrastructur
 	service.executionTargets = nil
 
 	_, err = service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
-		TaskId:                     task.Task.Id,
+		TaskId:                     task.Summary.Id,
 		TargetNodeId:               workflowServiceNodeIDByKey(t, definition.Definition, "plan"),
 		ProceedDespiteDependencies: true,
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{
@@ -163,8 +163,8 @@ func TestExecutableMoveDependencyPreflightRequiresExplicitProceed(t *testing.T) 
 	blocker := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	blocked := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	if _, err := service.AddWorkflowTaskDependency(ctx, &taskpb.DependencyAddRequest{
-		BlockerTaskId: blocker.Task.Id,
-		BlockedTaskId: blocked.Task.Id,
+		BlockerTaskId: blocker.Summary.Id,
+		BlockedTaskId: blocked.Summary.Id,
 	}); err != nil {
 		t.Fatalf("AddWorkflowTaskDependency: %v", err)
 	}
@@ -179,7 +179,7 @@ func TestExecutableMoveDependencyPreflightRequiresExplicitProceed(t *testing.T) 
 	service.executionTargets = targets
 
 	warning, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
-		TaskId:       blocked.Task.Id,
+		TaskId:       blocked.Summary.Id,
 		TargetNodeId: targetNodeID,
 	})
 	if err != nil {
@@ -200,7 +200,7 @@ func TestExecutableMoveDependencyPreflightRequiresExplicitProceed(t *testing.T) 
 	}
 
 	proceeded, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
-		TaskId:                     blocked.Task.Id,
+		TaskId:                     blocked.Summary.Id,
 		TargetNodeId:               targetNodeID,
 		ExecutionTarget:            &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE},
 		ProceedDespiteDependencies: true,
@@ -222,7 +222,7 @@ func TestExecutableMoveWithProceedSkipsDependencyReaderBeforeTargetCompatibility
 	workflowID := createWorkflowServiceChainedWorkflow(t, ctx, service)
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	startWorkflowServiceTask(t, ctx, service, task.Task.Id)
+	startWorkflowServiceTask(t, ctx, service, task.Summary.Id)
 	definition, err := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
 	if err != nil {
 		t.Fatalf("GetWorkflow: %v", err)
@@ -232,7 +232,7 @@ func TestExecutableMoveWithProceedSkipsDependencyReaderBeforeTargetCompatibility
 	service.currentNodeExecution = newManualMoveExecutionStub(service)
 
 	_, err = service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
-		TaskId:                     task.Task.Id,
+		TaskId:                     task.Summary.Id,
 		TargetNodeId:               workflowServiceNodeIDByKey(t, definition.Definition, "implement"),
 		ProceedDespiteDependencies: true,
 		Values:                     []*taskpb.NodeOutputValues{{NodeKey: "plan", Outputs: []*taskpb.NamedValue{{Name: "prior_summary", Value: "manual plan"}}}},
