@@ -33,5 +33,5 @@ func PrepareInspectionRequest(ctx context.Context, eng *Engine, allowTools bool)
 	if err := eng.stepFlow.prepareModelTurn(ctx, stepID); err != nil {
 		return llm.Request{}, err
 	}
-	return eng.buildContextFreeRequest(ctx, stepID, nil, allowTools)
+	return eng.buildRequest(ctx, nil, allowTools)
 }

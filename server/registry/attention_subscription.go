@@ -74,7 +74,7 @@ func attentionNotification(pending *clientui.AttentionNotification) (*taskpb.Att
 		result.State = &taskpb.AttentionNotification_Approval{Approval: attentionApprovalState(pending.Approval)}
 	case clientui.AttentionNotificationKindWorkflowApproval:
 		result.State = &taskpb.AttentionNotification_WorkflowApproval{WorkflowApproval: &taskpb.WorkflowApprovalState{
-			Message: textutil.OptionalExactString(pending.WorkflowApproval.Message),
+			SourceNodeName: pending.WorkflowApproval.SourceNodeName, TargetNodeNames: pending.WorkflowApproval.TargetNodeNames,
 		}}
 	case clientui.AttentionNotificationKindInterruptedCurrentNode:
 		state := pending.InterruptedCurrentNode

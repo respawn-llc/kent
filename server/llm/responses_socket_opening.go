@@ -86,7 +86,7 @@ func (opening *responsesOpeningTransport) RoundTrip(request *http.Request) (*htt
 	return response, err
 }
 
-func (t *HTTPTransport) openResponsesSocket(ctx context.Context, request ResponsesRequest, preparation responsesDispatchPreparation) (*sdkwebsocket.Connection[responsesSocketEvent], *http.Response, error) {
+func (t *HTTPTransport) openResponsesSocket(ctx context.Context, request Request, preparation responsesDispatchPreparation) (*sdkwebsocket.Connection[responsesSocketEvent], *http.Response, error) {
 	base, err := url.Parse(t.serviceBaseURL())
 	if err != nil {
 		return nil, nil, err

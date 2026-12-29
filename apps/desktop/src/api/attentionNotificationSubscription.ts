@@ -120,6 +120,7 @@ function attentionNotification(value: pb.AttentionNotificationValid): AttentionN
         question: {
           preview: state.preview,
           displayCount: state.displayCount,
+          accessFileCount: state.accessFileCount,
         },
       };
     }
@@ -138,7 +139,8 @@ function attentionNotification(value: pb.AttentionNotificationValid): AttentionN
       return {
         ...base,
         workflowApproval: {
-          message: value.state.value.message,
+          sourceNodeName: value.state.value.sourceNodeName,
+          targetNodeNames: value.state.value.targetNodeNames,
         },
       };
     case "interruptedCurrentNode": {
@@ -164,6 +166,7 @@ function attentionTarget(value: pb.AttentionNotificationTargetValid): AttentionN
         kind: "session_prompt",
         projectID: value.target.value.projectId,
         sessionID: value.target.value.sessionId,
+        shortID: value.target.value.shortId,
       };
     case "workflowTask": {
       const target = value.target.value;

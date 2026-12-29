@@ -25,11 +25,13 @@ func TestWorkflowSessionStateRequiresValidTaskAndWorkflowIdentity(t *testing.T) 
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			execution := &workflowruntime.CurrentNodeExecutionConfig{
-				ScopeID: runtimeids.NewExecutionScopeID(),
-				Instructions: workflowruntime.TaskInstructions{
-					CurrentNode: workflow.CurrentNodeReference{TaskID: testCase.taskID, NodeID: testCase.nodeID},
-					WorkflowID:  testCase.workflowID,
+				PromptContract: workflowruntime.PromptContract{
+					Instructions: workflowruntime.TaskInstructions{
+						CurrentNode: workflow.CurrentNodeReference{TaskID: testCase.taskID, NodeID: testCase.nodeID},
+						WorkflowID:  testCase.workflowID,
+					},
 				},
+				ScopeID: runtimeids.NewExecutionScopeID(),
 			}
 			engine := &Engine{
 				currentNodeExecution: newCurrentNodeExecutionState(),

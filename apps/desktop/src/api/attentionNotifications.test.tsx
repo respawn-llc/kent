@@ -24,7 +24,7 @@ import * as Effect from "effect/Effect";
 
 const service = pb.AttentionNotificationService.method;
 const occurredAt = { seconds: 1_789_578_000n, nanos: 0 };
-const sessionTarget = sessionAttentionTarget("project-1", "11111111-1111-4111-8111-111111111111");
+const sessionTarget = sessionAttentionTarget("project-1", "11111111-1111-4111-8111-111111111111", 42n);
 const questionID = questionAttentionID("batch-1");
 const question = create(pb.AttentionNotificationSchema, {
   id: questionID,
@@ -111,6 +111,7 @@ describe("attention notification API", () => {
             kind: "session_prompt",
             projectID: "project-1",
             sessionID: "11111111-1111-4111-8111-111111111111",
+            shortID: 42n,
           },
         },
       },
@@ -134,7 +135,10 @@ describe("attention notification API", () => {
     pending(
       transport,
       create(pb.AttentionNotificationSchema, {
-        ...question,
+        id: question.id,
+        occurredAt,
+        revision: 1n,
+        state: { case: "question", value: { displayCount: 2, accessFileCount: 3 } },
         target: taskTarget(
           create(pb.AttentionNotificationTaskFocusSchema, {
             focus: { case: "question", value: { askIds: ["ask-2", "ask-1"] } },
@@ -149,7 +153,7 @@ describe("attention notification API", () => {
       {
         type: "pending",
         pending: {
-          question: { displayCount: 2 },
+          question: { displayCount: 2, accessFileCount: 3 },
           target: { kind: "workflow_task", focus: { kind: "question", askIDs: ["ask-2", "ask-1"] } },
         },
       },
@@ -301,7 +305,10 @@ describe("attention notification API", () => {
         id: { kind: pb.AttentionNotificationKind.WORKFLOW_APPROVAL, uuid: "notification-1" },
         occurredAt,
         revision: 1n,
-        state: { case: "workflowApproval", value: { message: "Approval context" } },
+        state: {
+          case: "workflowApproval",
+          value: { sourceNodeName: "Plan", targetNodeNames: ["Implement", "Review", "Test"] },
+        },
         target: taskTarget(
           create(pb.AttentionNotificationTaskFocusSchema, {
             focus: { case: "approval", value: { approvalId: "approval-1" } },
@@ -332,7 +339,7 @@ describe("attention notification API", () => {
         pending: {
           approval: null,
           id: { kind: "workflow_approval", uuid: "notification-1" },
-          workflowApproval: { message: "Approval context" },
+          workflowApproval: { sourceNodeName: "Plan", targetNodeNames: ["Implement", "Review", "Test"] },
           target: { focus: { kind: "approval", approvalID: "approval-1" } },
         },
       },

@@ -49,11 +49,11 @@ type PromptAnswerResult struct {
 }
 
 type preparedPromptAnswer struct {
-	index         int
-	entry         *executionPromptEntry
-	delivery      executionPromptResult
-	stepID        runtimeids.StepID
-	questionBatch *validatedQuestionBatchDescriptor
+	index      int
+	entry      *executionPromptEntry
+	delivery   executionPromptResult
+	stepID     runtimeids.StepID
+	successors []string
 }
 
 func SameStepPendingPromptOrderLess(left tools.AskQuestionRequest, leftCreatedAt time.Time, right tools.AskQuestionRequest, rightCreatedAt time.Time) bool {
@@ -126,17 +126,17 @@ func (s *executionPromptStore) resolvePromptBatch(
 			s.mu.RUnlock()
 			return nil, err
 		}
-		questionBatch, err := validateQuestionBatchMetadata(entry.snapshot.Request)
+		successors, err := validatedQuestionSuccessors(entry.snapshot.Request)
 		if err != nil {
 			s.mu.RUnlock()
 			return nil, err
 		}
 		prepared = append(prepared, preparedPromptAnswer{
-			index:         index,
-			entry:         entry,
-			delivery:      delivery,
-			stepID:        stepID,
-			questionBatch: questionBatch,
+			index:      index,
+			entry:      entry,
+			delivery:   delivery,
+			stepID:     stepID,
+			successors: successors,
 		})
 	}
 	s.mu.RUnlock()
@@ -179,7 +179,7 @@ func (s *executionPromptStore) resolvePreparedPromptAnswer(ctx context.Context, 
 	s.mu.Lock()
 	removed := s.removePromptEntryLocked(string(id), entry)
 	if removed {
-		s.resolvePromptFollowUpLocked(answer.stepID, id, answer.questionBatch)
+		s.resolvePromptFollowUpLocked(answer.stepID, id, answer.successors)
 	}
 	s.mu.Unlock()
 	if !removed {

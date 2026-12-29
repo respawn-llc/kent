@@ -20,10 +20,7 @@ import (
 )
 
 func (s *Service) ObserveWorkflowTask(ctx context.Context, req *taskpb.ObserveRequest) (*taskpb.ObserveSuccess, error) {
-	sub, err := s.events.subscribe(&req.ProjectId, nil)
-	if err != nil {
-		return nil, err
-	}
+	sub := s.events.subscribe(&req.ProjectId, nil)
 	defer func() { _ = sub.Close() }()
 
 	for {

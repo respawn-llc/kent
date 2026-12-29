@@ -19,7 +19,6 @@ import (
 	"core/shared/protoapi"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
-	"core/shared/serverapi"
 	"core/shared/textutil"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -271,9 +270,8 @@ func InterruptionDetails(raw string) (*taskpb.InterruptedCurrentNodeDetails, err
 	sort.Slice(result.Fields, func(i, j int) bool { return result.Fields[i].Name < result.Fields[j].Name })
 	if unavailable := detail.ConfiguredExecutionTargetUnavailable; unavailable != nil {
 		result.Detail = &taskpb.InterruptedCurrentNodeDetails_ConfiguredExecutionTargetUnavailable{
-			ConfiguredExecutionTargetUnavailable: serverapi.WorkflowConfiguredTargetUnavailableDetails(
-				serverapi.WorkflowExecutionTargetMode(unavailable.Mode), unavailable.RequestedRef,
-				serverapi.WorkflowExecutionTargetUnavailableCause(unavailable.Cause)),
+			ConfiguredExecutionTargetUnavailable: protoapi.WorkflowConfiguredTargetUnavailableDetails(
+				unavailable.Mode, unavailable.RequestedRef, unavailable.Cause),
 		}
 	}
 	if detail.OriginalExecutionTargetUnavailable != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"core/internal/testharness/httpclient"
 	"core/internal/testharness/requestfixture"
 	"core/shared/protoapi"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
@@ -36,7 +37,7 @@ func TestRemoteLiveWatchPreservesStreamFailureAndSessionTarget(t *testing.T) {
 	})
 
 	ctx := context.Background()
-	remote, err := DialRemoteURL(ctx, "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(ctx, WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}

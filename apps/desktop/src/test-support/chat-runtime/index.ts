@@ -249,6 +249,7 @@ export function runtimeApi({
   getMainView: Mock<ChatRuntimeApi["getMainView"]>;
   getTranscriptPage: Mock<ChatRuntimeApi["getTranscriptPage"]>;
   subscribeTranscript: Mock<ChatRuntimeApi["subscribeTranscript"]>;
+  closeTranscript: Mock<() => void>;
   handlers: readonly ChatTranscriptHandler[];
 }> {
   let readIndex = 0;
@@ -262,14 +263,15 @@ export function runtimeApi({
     const page = pages[pageIndex++];
     return page ?? Promise.reject(new Error("Unexpected transcript page call."));
   });
+  const closeTranscript = vi.fn<() => void>();
   const subscribeTranscript = vi.fn(() =>
     transcriptSource((handler) => {
       handlers.push(handler);
-      return { close: vi.fn() };
+      return { close: closeTranscript };
     }),
   );
   const api: ChatRuntimeApi = { getMainView, getTranscriptPage, subscribeTranscript };
-  return { api, getMainView, getTranscriptPage, subscribeTranscript, handlers };
+  return { api, getMainView, getTranscriptPage, subscribeTranscript, closeTranscript, handlers };
 }
 
 export function deferred<Value>() {

@@ -4,7 +4,7 @@ use crate::attention_contract::kent::api::workflow_task::{
 };
 use crate::AttentionNotificationActivation;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, sync::LazyLock};
+use std::sync::LazyLock;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,12 +78,15 @@ struct AttentionCopy {
     question_title: String,
     questions_title: String,
     approval_title: String,
-    interrupted_current_node_title: String,
     question_fallback: String,
     approval_fallback: String,
-    interrupted_current_node_fallback: String,
-    interruption_reason_copy: HashMap<String, String>,
-    interruption_copy: HashMap<String, String>,
+    task_title: String,
+    transition_approval: String,
+    transition_unavailable: String,
+    parallel_approval: String,
+    file_approval: String,
+    files_approval: String,
+    task_interrupted: String,
 }
 
 impl Target {
@@ -180,35 +183,61 @@ impl Alert {
 
     fn pending(pending: at::AttentionNotification) -> Result<Self, &'static str> {
         use at::attention_notification::State;
+        use at::attention_notification_target::Target as WireTarget;
         let target = pending
             .target
             .into_option()
             .ok_or("Missing pending attention target")?;
-        let short_id = match target.target.as_ref() {
-            Some(at::attention_notification_target::Target::WorkflowTask(task)) => {
-                task.task_short_id.clone()
-            }
+        let task = match target.target.as_ref() {
+            Some(WireTarget::WorkflowTask(task)) => Some(task),
             _ => None,
         };
-        let (title, body) = match pending.state.ok_or("Missing pending attention state")? {
-            State::Question(q) => (
-                if q.display_count > 1 {
-                    COPY.questions_title
-                        .replace("{{count}}", &q.display_count.to_string())
-                } else {
-                    COPY.question_title.clone()
-                },
-                nonempty(q.preview).unwrap_or_else(|| COPY.question_fallback.clone()),
-            ),
-            State::Approval(a) => approval_copy(a.message),
-            State::WorkflowApproval(a) => approval_copy(a.message),
-            State::InterruptedCurrentNode(state) => (
-                COPY.interrupted_current_node_title.clone(),
-                state
-                    .message
+        let (other_title, body) = match pending.state.ok_or("Missing pending attention state")? {
+            State::Question(q) => {
+                let title = task.is_none().then(|| {
+                    if q.display_count > 1 {
+                        COPY.questions_title
+                            .replace("{{count}}", &q.display_count.to_string())
+                    } else {
+                        COPY.question_title.clone()
+                    }
+                });
+                let body = match q.access_file_count {
+                    Some(count) => file_approval(
+                        usize::try_from(count).map_err(|_| "Invalid approval file count")?,
+                    )?,
+                    None => nonempty(q.preview).unwrap_or_else(|| COPY.question_fallback.clone()),
+                };
+                (title, body)
+            }
+            State::Approval(a) if !a.access_targets.is_empty() => {
+                let Some(WireTarget::SessionPrompt(session)) = target.target.as_ref() else {
+                    return Err("Missing Session target for file approval");
+                };
+                let title = session
+                    .short_id
+                    .map_or_else(|| session.session_id.clone(), |id| id.to_string());
+                (Some(title), file_approval(a.access_targets.len())?)
+            }
+            State::Approval(a) => (
+                Some(COPY.approval_title.clone()),
+                a.message
                     .and_then(nonempty)
-                    .unwrap_or_else(|| interruption_copy(state.reason.as_deref()).clone()),
+                    .unwrap_or_else(|| COPY.approval_fallback.clone()),
             ),
+            State::WorkflowApproval(a) => (None, workflow_approval(&a)),
+            State::InterruptedCurrentNode(_) => {
+                let task = task.ok_or("Missing Task target for interruption")?;
+                (
+                    None,
+                    COPY.task_interrupted
+                        .replace("{{shortID}}", task_short_id(task)),
+                )
+            }
+        };
+        let title = match task {
+            Some(task) => task_title(task),
+            None => other_title.ok_or("Missing Task target for pending attention")?,
         };
         let id = pending
             .id
@@ -217,7 +246,7 @@ impl Alert {
         Ok(Self {
             id: id_key(id)?,
             revision: Some(pending.revision),
-            title: short_id.map_or_else(|| title.clone(), |id| format!("{id}: {title}")),
+            title,
             body: Some(body),
             target: Target::pending(target, id)?,
             danger: false,
@@ -258,20 +287,65 @@ fn nonempty(value: String) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-fn approval_copy(message: Option<String>) -> (String, String) {
-    (
-        COPY.approval_title.clone(),
-        message
-            .and_then(nonempty)
-            .unwrap_or_else(|| COPY.approval_fallback.clone()),
-    )
+fn task_short_id(task: &at::WorkflowTaskAttentionTarget) -> &str {
+    task.task_short_id.as_deref().unwrap_or(&task.task_id)
 }
 
-fn interruption_copy(reason: Option<&str>) -> &'static String {
-    reason
-        .and_then(|reason| COPY.interruption_reason_copy.get(reason.trim()))
-        .map(|key| &COPY.interruption_copy[key])
-        .unwrap_or(&COPY.interrupted_current_node_fallback)
+fn task_title(task: &at::WorkflowTaskAttentionTarget) -> String {
+    let short_id = task_short_id(task);
+    match task.task_title.as_deref() {
+        Some(title) => interpolate(&COPY.task_title, &[("shortID", short_id), ("title", title)]),
+        None => short_id.to_owned(),
+    }
+}
+
+fn file_approval(count: usize) -> Result<String, &'static str> {
+    match count {
+        0 => Err("Missing approval file count"),
+        1 => Ok(COPY.file_approval.clone()),
+        _ => Ok(COPY
+            .files_approval
+            .replace("{{fileCount}}", &count.to_string())),
+    }
+}
+
+fn workflow_approval(approval: &at::WorkflowApprovalState) -> String {
+    let source = approval.source_node_name.as_str();
+    let Some((first, rest)) = approval.target_node_names.split_first() else {
+        return COPY.transition_unavailable.replace("{{source}}", source);
+    };
+    if rest.is_empty() {
+        interpolate(
+            &COPY.transition_approval,
+            &[("source", source), ("target", first)],
+        )
+    } else {
+        interpolate(
+            &COPY.parallel_approval,
+            &[
+                ("source", source),
+                ("target", first),
+                ("remaining", &rest.len().to_string()),
+            ],
+        )
+    }
+}
+
+fn interpolate(mut template: &str, values: &[(&str, &str)]) -> String {
+    let mut result = String::new();
+    while let Some((leading, (key, suffix))) = template
+        .split_once("{{")
+        .and_then(|(leading, tail)| tail.split_once("}}").map(|token| (leading, token)))
+    {
+        let value = values
+            .iter()
+            .find_map(|(name, value)| (*name == key).then_some(*value));
+        result.push_str(leading);
+        result.push_str(value.expect("Known Desktop attention translation placeholder"));
+        template = suffix;
+    }
+    result.push_str(template);
+    result
 }
 
 fn preview(markdown: &str) -> String {
@@ -325,5 +399,150 @@ fn truncate(value: String) -> String {
     match boundary {
         Some(index) if chars.nth(2).is_some() => format!("{}...", &value[..index]),
         _ => value,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::attention_contract::kent::api::{
+        attention::{ApprovalState, QuestionState},
+        prompt::FileAccessTarget,
+    };
+    use at::{
+        attention_notification::State, attention_notification_target::Target as WireTarget,
+        attention_notification_task_focus::Focus as WireFocus,
+    };
+
+    fn pending_alert(
+        kind: at::AttentionNotificationKind,
+        target: WireTarget,
+        state: State,
+    ) -> Alert {
+        Alert::from_event(AttentionNotificationEvent {
+            payload: Some(Payload::Pending(Box::new(at::AttentionNotification {
+                id: at::AttentionNotificationID {
+                    kind: kind.into(),
+                    uuid: "notification-id".into(),
+                    ..Default::default()
+                }
+                .into(),
+                target: at::AttentionNotificationTarget {
+                    target: Some(target),
+                    ..Default::default()
+                }
+                .into(),
+                state: Some(state),
+                revision: 1,
+                ..Default::default()
+            }))),
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    fn task_target(short_id: &str, title: &str, focus: WireFocus) -> WireTarget {
+        at::WorkflowTaskAttentionTarget {
+            task_id: "task-id".into(),
+            task_short_id: Some(short_id.into()),
+            task_title: Some(title.into()),
+            focus: at::AttentionNotificationTaskFocus {
+                focus: Some(focus),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }
+        .into()
+    }
+
+    #[test]
+    fn task_question_identifies_the_task_and_preserves_the_preview() {
+        let task_id = "KENT-859";
+        let task_title = "Review workspace changes";
+        let question = "Which files should I keep?";
+        let alert = pending_alert(
+            at::AttentionNotificationKind::Question,
+            task_target(
+                task_id,
+                task_title,
+                at::QuestionFocus {
+                    ask_ids: vec!["ask-id".into()],
+                    ..Default::default()
+                }
+                .into(),
+            ),
+            QuestionState {
+                display_count: 1,
+                preview: question.into(),
+                ..Default::default()
+            }
+            .into(),
+        );
+        assert_eq!(alert.title, format!("{task_id} {task_title}"));
+        assert_eq!(alert.body.as_deref(), Some(question));
+    }
+
+    #[test]
+    fn parallel_approval_shows_the_first_target_and_counts_the_rest() {
+        let source = "Implementation {{target}}";
+        let targets = ["Code Review", "Integration Tests", "Security Review"];
+        let alert = pending_alert(
+            at::AttentionNotificationKind::WorkflowApproval,
+            task_target(
+                "KENT-859",
+                "Review workspace changes",
+                at::ApprovalFocus {
+                    approval_id: "approval-id".into(),
+                    ..Default::default()
+                }
+                .into(),
+            ),
+            at::WorkflowApprovalState {
+                source_node_name: source.into(),
+                target_node_names: targets.map(str::to_owned).to_vec(),
+                ..Default::default()
+            }
+            .into(),
+        );
+        let expected = COPY
+            .parallel_approval
+            .replace("{{target}}", targets[0])
+            .replace("{{remaining}}", &(targets.len() - 1).to_string())
+            .replace("{{source}}", source);
+        assert_eq!(alert.body.as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn standalone_file_approval_uses_the_session_short_id_and_file_count() {
+        let short_id = 42;
+        let files = ["/tmp/first", "/tmp/second"];
+        let alert = pending_alert(
+            at::AttentionNotificationKind::Approval,
+            at::SessionPromptAttentionTarget {
+                session_id: "3cfd446e-3747-4073-a06c-17fe9e26f014".into(),
+                project_id: "project".into(),
+                short_id: Some(short_id),
+                ..Default::default()
+            }
+            .into(),
+            ApprovalState {
+                access_targets: files
+                    .iter()
+                    .map(|path| FileAccessTarget {
+                        requested_path: (*path).into(),
+                        resolved_path: (*path).into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }
+            .into(),
+        );
+        let expected = COPY
+            .files_approval
+            .replace("{{fileCount}}", &files.len().to_string());
+        assert_eq!(alert.title, short_id.to_string());
+        assert_eq!(alert.body.as_deref(), Some(expected.as_str()));
     }
 }

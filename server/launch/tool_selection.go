@@ -45,3 +45,16 @@ func retainedToolTarget(target PreparedBaseTarget, meta session.Meta) (PreparedB
 	target.EnabledTools, err = ActiveToolIDsForPlan(app.Settings, app.Source, meta.Locked)
 	return target, err
 }
+
+func (r *RuntimeSettings) BindRetainedTools(meta session.Meta) error {
+	if meta.RetainedToolSelection == nil {
+		return nil
+	}
+	target, err := retainedToolTarget(PreparedBaseTarget{Settings: r.ActiveSettings, Source: r.Source}, meta)
+	if err != nil {
+		return err
+	}
+	r.ActiveSettings, r.Source, r.EnabledTools = target.Settings, target.Source, target.EnabledTools
+	r.requireTools(r.RequiredTools)
+	return nil
+}

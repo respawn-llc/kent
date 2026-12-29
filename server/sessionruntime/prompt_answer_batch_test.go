@@ -211,12 +211,11 @@ func TestExecutionPromptStoreResolvePromptBatchDoesNotWaitForPreparedSuccessor(t
 	first := promptBatchQuestion("first", stepID, time.Unix(1, 0))
 	first.snapshot.Request.Origin = tools.AskQuestionOriginModelTool
 	first.snapshot.Request.QuestionBatch = &tools.AskQuestionBatchMetadata{
-		Origin:              tools.AskQuestionOriginModelTool,
-		StepID:              stepID.String(),
-		ToolCallID:          "first",
-		BatchToolCallIDs:    []string{"first", "future"},
-		CandidateOrdinal:    0,
-		PreparedPromptCount: 2,
+		Origin:           tools.AskQuestionOriginModelTool,
+		StepID:           stepID.String(),
+		ToolCallID:       "first",
+		BatchToolCallIDs: []string{"first", "future"},
+		CandidateOrdinal: 0,
 	}
 	installPromptBatchEntries(&store, first)
 	selected := 1
@@ -243,7 +242,7 @@ func TestExecutionPromptStoreResolvesModelQuestionsInOriginalCallOrder(t *testin
 		entry.snapshot.Request.Origin = tools.AskQuestionOriginModelTool
 		entry.snapshot.Request.QuestionBatch = &tools.AskQuestionBatchMetadata{
 			Origin: tools.AskQuestionOriginModelTool, StepID: stepID.String(),
-			ToolCallID: runtimeids.ToolCallID(id), BatchToolCallIDs: ids, CandidateOrdinal: index, PreparedPromptCount: len(ids),
+			ToolCallID: runtimeids.ToolCallID(id), BatchToolCallIDs: ids, CandidateOrdinal: index,
 		}
 		entries[index] = entry
 		commands[len(ids)-index-1] = promptDeclined(id)

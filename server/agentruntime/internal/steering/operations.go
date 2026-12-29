@@ -5,7 +5,6 @@ import (
 	"core/server/sessionstore"
 	"core/server/tools"
 	"core/shared/config"
-	"core/shared/runtimeids"
 	"core/shared/transcriptmodel"
 	"time"
 )
@@ -51,22 +50,20 @@ func HistoryReplacement[R interface{ HistoryReplacement(H) error }, H any](paylo
 }
 
 type resultGroupReport[R interface {
-	ResultGroupReport(C, runtimeids.ToolCallID, U, O, *tools.AskQuestionBatchMetadata) error
-}, C, U, O any] struct {
+	ResultGroupReport(C, tools.Result, *tools.AskQuestionBatchMetadata) error
+}, C any] struct {
 	collector C
-	callID    runtimeids.ToolCallID
-	unit      U
-	outcome   O
+	unit      tools.Result
 	batch     *tools.AskQuestionBatchMetadata
 }
 
-func (i resultGroupReport[R, C, U, O]) dispatch(r R) error {
-	return r.ResultGroupReport(i.collector, i.callID, i.unit, i.outcome, i.batch)
+func (i resultGroupReport[R, C]) dispatch(r R) error {
+	return r.ResultGroupReport(i.collector, i.unit, i.batch)
 }
 func ResultGroupReport[R interface {
-	ResultGroupReport(C, runtimeids.ToolCallID, U, O, *tools.AskQuestionBatchMetadata) error
-}, C, U, O any](collector C, callID runtimeids.ToolCallID, unit U, outcome O, batch *tools.AskQuestionBatchMetadata) Intent[R] {
-	return Intent[R]{op: resultGroupReport[R, C, U, O]{collector, callID, unit, outcome, batch}, priority: normal}
+	ResultGroupReport(C, tools.Result, *tools.AskQuestionBatchMetadata) error
+}, C any](collector C, unit tools.Result, batch *tools.AskQuestionBatchMetadata) Intent[R] {
+	return Intent[R]{op: resultGroupReport[R, C]{collector, unit, batch}, priority: normal}
 }
 
 type resultGroupOperationalFailure[R interface{ ResultGroupOperationalFailure(C, error) error }, C any] struct {
@@ -146,16 +143,13 @@ func CommittedAssistantMessage[R interface{ CommittedAssistantMessage(M) error }
 	return Intent[R]{op: committedAssistantMessage[R, M]{committed}, priority: runtimeEvent}
 }
 
-type completedResponseResolution[R interface{ CompletedResponseResolution(I, O) error }, I, O any] struct {
-	instruction I
-	outcome     O
-}
+type discardCompletedResponse[R interface{ DiscardCompletedResponse() error }] struct{}
 
-func (i completedResponseResolution[R, I, O]) dispatch(r R) error {
-	return r.CompletedResponseResolution(i.instruction, i.outcome)
+func (i discardCompletedResponse[R]) dispatch(r R) error {
+	return r.DiscardCompletedResponse()
 }
-func CompletedResponseResolution[R interface{ CompletedResponseResolution(I, O) error }, I, O any](instruction I, outcome O) Intent[R] {
-	return Intent[R]{op: completedResponseResolution[R, I, O]{instruction, outcome}, priority: runtimeEvent}
+func DiscardCompletedResponse[R interface{ DiscardCompletedResponse() error }]() Intent[R] {
+	return Intent[R]{op: discardCompletedResponse[R]{}, priority: runtimeEvent}
 }
 
 type clearStreamingState[R interface{ ClearStreamingState() error }] struct{}
@@ -273,17 +267,31 @@ func CacheRequest[R interface {
 }
 
 type providerObservation[R interface {
-	ProviderObservation(T, *transcript.CacheWarning) error
-}, T any] struct {
-	response T
+	ProviderObservation(session.CacheResponseObservationRecord, *transcript.CacheWarning) error
+}] struct {
+	response session.CacheResponseObservationRecord
 	warning  *transcript.CacheWarning
 }
 
-func (i providerObservation[R, T]) dispatch(r R) error {
+func (i providerObservation[R]) dispatch(r R) error {
 	return r.ProviderObservation(i.response, i.warning)
 }
 func ProviderObservation[R interface {
-	ProviderObservation(T, *transcript.CacheWarning) error
-}, T any](response T, warning *transcript.CacheWarning) Intent[R] {
-	return Intent[R]{op: providerObservation[R, T]{response, warning}, priority: runtimeEvent}
+	ProviderObservation(session.CacheResponseObservationRecord, *transcript.CacheWarning) error
+}](response session.CacheResponseObservationRecord, warning *transcript.CacheWarning) Intent[R] {
+	return Intent[R]{op: providerObservation[R]{response, warning}, priority: runtimeEvent}
+}
+
+type decisionNotice[R interface {
+	DecisionNotice(transcript.DecisionNotice) error
+}] struct {
+	notice transcript.DecisionNotice
+}
+
+func (i decisionNotice[R]) dispatch(r R) error { return r.DecisionNotice(i.notice) }
+
+func DecisionNotice[R interface {
+	DecisionNotice(transcript.DecisionNotice) error
+}](notice transcript.DecisionNotice) Intent[R] {
+	return Intent[R]{op: decisionNotice[R]{notice}, priority: runtimeEvent}
 }

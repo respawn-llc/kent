@@ -107,12 +107,12 @@ func testChatSettingsRuntimeMutation(t *testing.T, switchAgent bool) {
 	model := newChatSettingsBoundaryLLMClient()
 	appCore, err := NewWithContextOptions(t.Context(), resolved.Config, authSupport, background, Options{
 		MetadataStore: metadataStore,
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(
+		RuntimeClientFactory: func(
 			context.Context,
 			runtimewire.RuntimeClientRequest,
 		) (llm.Client, error) {
 			return model, nil
-		}),
+		},
 	})
 	if err != nil {
 		t.Fatalf("NewWithContextOptions: %v", err)

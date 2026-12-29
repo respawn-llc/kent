@@ -320,6 +320,177 @@ func TestPersistedWebSearchTranscriptMatchesActualEngineLiveDelivery(t *testing.
 	}
 }
 
+func TestPersistedShellInputMatchesAcceptedLiveInputAtSharedLocator(t *testing.T) {
+	store := newRuntimeViewStore(t)
+	arguments, err := json.Marshal(struct {
+		SessionID int    `json:"session_id"`
+		Input     string `json:"input"`
+		Stdin     string `json:"stdin"`
+	}{
+		SessionID: 12,
+		Input:     "  first line\nsecond line  ",
+		Stdin:     "competing supplied value",
+	})
+	if err != nil {
+		t.Fatalf("encode native Shell input arguments: %v", err)
+	}
+	providerItem, err := json.Marshal(struct {
+		Type      string `json:"type"`
+		ID        string `json:"id"`
+		CallID    string `json:"call_id"`
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	}{
+		Type: "function_call", ID: "call-shell-input", CallID: "call-shell-input",
+		Name: string(toolspec.ToolWriteStdin), Arguments: string(arguments),
+	})
+	if err != nil {
+		t.Fatalf("encode native Shell input provider item: %v", err)
+	}
+	assistant, err := llm.MessageFromNativeResponse(session.NativeResponseBody{
+		Format: session.NativeResponseOpenAI,
+		Items:  [][]byte{providerItem},
+	})
+	if err != nil {
+		t.Fatalf("decode native Shell input call: %v", err)
+	}
+
+	handler := toolfixture.InputCaptureHandler{Inputs: make(chan json.RawMessage, 1)}
+	registry := toolfixture.NewRegistry(t, tools.HandlerRegistration{
+		ID: toolspec.ToolWriteStdin, Handler: handler,
+	})
+	eventLog, err := store.MaterializeEventLog()
+	if err != nil {
+		t.Fatalf("materialize event log: %v", err)
+	}
+	var events []runtime.Event
+	engine, err := runtime.New(
+		store,
+		eventLog,
+		scriptedllm.NewClient(scriptedllm.Script{Steps: []scriptedllm.Step{
+			{
+				Response: llm.Response{
+					Assistant: assistant,
+					ToolCalls: assistant.ToolCalls,
+					Usage:     llm.Usage{WindowTokens: 200000},
+				},
+			},
+			{
+				Response: scriptedllm.FinalAnswer("done").Response,
+				ExpectedToolResults: []scriptedllm.ExpectedToolResult{{
+					CallID: "call-shell-input", Name: string(toolspec.ToolWriteStdin),
+				}},
+			},
+		}}),
+		registry,
+		runtime.Config{
+			Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolWriteStdin},
+			ProjectWorkspaceContextReader: testsetup.OpenSessionProjectWorkspaceContextReader(t, store),
+			OnEvent: func(event runtime.Event) {
+				if event.CommittedTranscriptChanged {
+					events = append(events, event)
+				}
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("create Shell input parity engine: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := engine.Close(); err != nil {
+			t.Errorf("close Shell input parity engine: %v", err)
+		}
+	})
+	if _, err := engine.SubmitUserMessage(t.Context(), "write exact text"); err != nil {
+		t.Fatalf("submit Shell input: %v", err)
+	}
+
+	executableInput := <-handler.Inputs
+	var decodedInput struct {
+		Chars string `json:"chars"`
+	}
+	if err := json.Unmarshal(executableInput, &decodedInput); err != nil {
+		t.Fatalf("decode accepted Shell input %s: %v", executableInput, err)
+	}
+	if decodedInput.Chars == "" {
+		t.Fatal("accepted Shell input is empty")
+	}
+	var livePendingToolRow *transcriptpb.CommittedRow
+	var liveToolRow *transcriptpb.CommittedRow
+	foundLiveStart := false
+	for _, event := range events {
+		if event.Kind == runtime.EventToolCallStarted {
+			if start := event.ToolCall; start != nil && start.Presentation != nil &&
+				start.Presentation.ShellInput != nil &&
+				*start.Presentation.ShellInput == decodedInput.Chars {
+				foundLiveStart = true
+			}
+		}
+		messages, projectErr := PrepareTranscriptEvent(event).Messages(nil)
+		if projectErr != nil {
+			t.Fatalf("project live Shell input event %q: %v", event.Kind, projectErr)
+		}
+		for _, message := range messages {
+			row := message.GetCommittedRow()
+			if row != nil && row.GetToolCall() != nil &&
+				row.GetToolCall().GetToolCallId() == "call-shell-input" {
+				livePendingToolRow = row
+			}
+			if row != nil && row.GetTool() != nil && row.GetTool().GetToolCallId() == "call-shell-input" {
+				liveToolRow = row
+			}
+		}
+	}
+	if !foundLiveStart {
+		t.Fatal("live Shell input start did not expose the accepted exact value")
+	}
+	if livePendingToolRow == nil || livePendingToolRow.GetToolCall().GetPresentation() == nil ||
+		livePendingToolRow.GetToolCall().GetPresentation().GetShellSessionId() != 12 ||
+		livePendingToolRow.GetToolCall().GetPresentation().ShellInput == nil ||
+		*livePendingToolRow.GetToolCall().GetPresentation().ShellInput != decodedInput.Chars {
+		t.Fatalf("live pending Shell input = %v, want %q", livePendingToolRow, decodedInput.Chars)
+	}
+	if liveToolRow == nil || liveToolRow.GetTool().Presentation == nil ||
+		liveToolRow.GetTool().Presentation.ShellInput == nil ||
+		*liveToolRow.GetTool().Presentation.ShellInput != decodedInput.Chars {
+		t.Fatalf("live Shell input completion = %v", liveToolRow)
+	}
+	if !proto.Equal(livePendingToolRow.GetLocator(), liveToolRow.GetLocator()) {
+		t.Fatalf("pending and completed Shell input locators differ: %v / %v", livePendingToolRow, liveToolRow)
+	}
+
+	page, hydration := mustProjectNewestPersistedTranscript(t, store, eventLog)
+	var persistedToolRow *transcriptpb.CommittedRow
+	var persistedToolRowIndex *int
+	for index, row := range page.Entries {
+		if row.GetTool() != nil && row.GetTool().GetToolCallId() == "call-shell-input" {
+			persistedToolRow = row
+			persistedToolRowIndex = textutil.Value(index)
+		}
+	}
+	if persistedToolRow == nil || persistedToolRowIndex == nil ||
+		persistedToolRow.GetTool().Presentation == nil ||
+		persistedToolRow.GetTool().Presentation.GetShellSessionId() != 12 ||
+		persistedToolRow.GetTool().Presentation.ShellInput == nil ||
+		*persistedToolRow.GetTool().Presentation.ShellInput != decodedInput.Chars {
+		t.Fatalf("bounded saved Shell input completion = %v", persistedToolRow)
+	}
+	if len(hydration.TailSegment.Entries) != len(page.Entries) {
+		t.Fatalf("saved page/hydration row counts = %d/%d", len(page.Entries), len(hydration.TailSegment.Entries))
+	}
+	hydratedToolRow := hydration.TailSegment.Entries[*persistedToolRowIndex]
+	if !proto.Equal(persistedToolRow, hydratedToolRow) ||
+		!proto.Equal(durableParityRow(liveToolRow), persistedToolRow) {
+		t.Fatalf(
+			"Shell input rows differ at %v:\nlive: %v\npage: %v\nhydration: %v",
+			liveToolRow.Locator,
+			liveToolRow,
+			persistedToolRow,
+			hydratedToolRow,
+		)
+	}
+}
+
 func newParityToolRegistry(t *testing.T, store *session.Store) *tools.Registry {
 	t.Helper()
 	manager, err := shelltool.NewManager(t.TempDir())

@@ -148,11 +148,13 @@ func newSettingsPlanWithSource(t *testing.T, workspace string, settings config.S
 	t.Helper()
 	store := createTestSession(t, workspace)
 	return sessionPlanWithSnapshot(SessionPlan{
-		ActiveSettings:      settings,
-		EnabledTools:        []toolspec.ID{toolspec.ToolExecCommand},
 		ConfiguredModelName: settings.Model,
 		WorkspaceRoot:       workspace,
-		Source:              source,
+		RuntimeSettings: RuntimeSettings{
+			ActiveSettings: settings,
+			EnabledTools:   []toolspec.ID{toolspec.ToolExecCommand},
+			Source:         source,
+		},
 	}, store), store
 }
 

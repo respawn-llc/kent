@@ -187,7 +187,7 @@ func TestBuildReviewerTranscriptMessagesIncludesConversationAndToolCalls(t *test
 		{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeEnvironment), Content: textutil.Value(environmentInjectedHeader + "\nOS: darwin")},
 	}
 
-	reviewerMessages := buildReviewerTranscriptMessages(messages)
+	_, _, reviewerMessages := reviewerInput(llm.ItemsFromMessages(messages))
 	if len(reviewerMessages) != 6 {
 		t.Fatalf("Reviewer transcript messages = %d, want 6", len(reviewerMessages))
 	}

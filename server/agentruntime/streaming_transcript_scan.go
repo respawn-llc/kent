@@ -24,8 +24,9 @@ import (
 // An assistant turn's tool result can be persisted as a tool_completed event
 // (synthesized at render) and/or a RoleTool message (materialized at render).
 // Whether a call is materialized is only known once the turn's later events have
-// streamed in, so the assistant message is buffered until the turn closes (the
-// next non-tool event or end of stream) before its entries are emitted.
+// streamed in, so the assistant message is buffered until the turn closes. If an
+// interruption closes it before its result arrives, retain the call presentation
+// with the completion until the later RoleTool message is projected.
 type streamingTranscriptScan struct {
 	pageEntries      []ChatEntry
 	results          transcriptResults
@@ -56,9 +57,10 @@ type toolFeedback struct {
 type transcriptResults map[runtimeids.ToolCallID]transcriptResult
 
 type transcriptResult struct {
-	result       *tools.Result
-	provenance   *TranscriptCommittedRowProvenance
-	materialized bool
+	result           *tools.Result
+	provenance       *TranscriptCommittedRowProvenance
+	materialized     bool
+	callPresentation *transcript.ToolCallMeta
 }
 
 func newStreamingTranscriptScan(cacheWarningMode config.CacheWarningMode) *streamingTranscriptScan {
@@ -117,12 +119,12 @@ func (s *streamingTranscriptScan) ApplyPersistedEvent(record session.EventRecord
 		if provenanceErr != nil {
 			return provenanceErr
 		}
-		s.results[callID] = transcriptResult{result: &completion.Result, provenance: &provenance}
+		result := s.results[callID]
+		result.result = &completion.Result
+		result.provenance = &provenance
+		s.results[callID] = result
 	case session.LocalEntryRecord:
-		entry, err := storedLocalEntryFromSessionRecord(payload)
-		if err != nil {
-			return fmt.Errorf("restore session local entry record: %w", err)
-		}
+		entry := storedLocalEntryFromSessionRecord(payload)
 		provenance, provenanceErr := transcriptProvenanceFromRecord(record)
 		if provenanceErr != nil {
 			return provenanceErr
@@ -188,26 +190,22 @@ func (s *streamingTranscriptScan) ApplyPersistedEvent(record session.EventRecord
 		if err != nil {
 			return fmt.Errorf("restore session history replacement record: %w", err)
 		}
-		provenance, provenanceErr := transcriptProvenanceFromRecord(record)
-		if provenanceErr != nil {
-			return provenanceErr
-		}
 		replacement.Items = llm.PrepareResponsesInputItems(replacement.Items)
-		entries := transcriptEntriesFromHistoryReplacement(replacement)
-		for index := range entries {
-			entries[index].StepID = cloneOptionalStepID(stepID)
+		entries, err := committedCompactionEntries(record, transcriptEntriesFromHistoryReplacement(replacement))
+		if err != nil {
+			return err
 		}
-		for _, entry := range assignHistoryReplacementEntryProvenance(entries, &provenance) {
+		for _, entry := range entries {
 			s.appendEntry(entry)
 		}
 		s.lastCommittedAssistantFinalAnswer = textutil.Pointer(replacement.LastCommittedAssistantFinalAnswer)
 	case session.GenerationContextRecord:
 		s.closeTurn()
-		entries, err := generationContextEntries(record, payload)
+		projection, err := projectGenerationContext(record, payload)
 		if err != nil {
 			return err
 		}
-		for _, entry := range entries {
+		for _, entry := range projection.entries {
 			s.appendEntry(entry)
 		}
 	}
@@ -227,6 +225,9 @@ func (s *streamingTranscriptScan) applyReconstructedMessage(msg llm.Message, pro
 	}
 	s.closeTurn()
 	s.applyMessage(msg, provenance, stepID)
+	if msg.Role == llm.RoleTool {
+		delete(s.results, toolCallID)
+	}
 }
 
 func (turn *turnBuffer) ownsCall(callID runtimeids.ToolCallID) bool {
@@ -299,7 +300,16 @@ func (s *streamingTranscriptScan) closeTurn() {
 	sort.SliceStable(outputs, func(left, right int) bool {
 		return transcriptCommittedProvenanceBefore(outputs[left].provenance, outputs[right].provenance)
 	})
-	s.applyMessage(assistant.message, assistant.provenance, assistant.stepID)
+	for _, call := range assistant.message.ToolCalls {
+		result := s.results[call.ID]
+		result.callPresentation = transcriptCallMeta(call, callArgumentsOriginal)
+		s.results[call.ID] = result
+	}
+	s.applyMessage(
+		assistant.message,
+		assistant.provenance,
+		assistant.stepID,
+	)
 	for _, feedback := range s.turn.feedback {
 		if !s.results[feedback.callID].materialized {
 			s.appendEntry(feedback.entry)
@@ -316,7 +326,13 @@ func (s *streamingTranscriptScan) closeTurn() {
 		}
 	}
 	for _, call := range assistant.message.ToolCalls {
-		delete(s.results, call.ID)
+		result := s.results[call.ID]
+		if result.result != nil ||
+			result.materialized ||
+			result.callPresentation == nil ||
+			(result.callPresentation.ShellInput == nil && result.callPresentation.ShellSessionID == nil) {
+			delete(s.results, call.ID)
+		}
 	}
 	s.turn = turnBuffer{}
 }

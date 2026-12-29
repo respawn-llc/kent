@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"core/server/metadata/sqlitegen"
 	"core/server/workflow"
 	"core/shared/protoapi"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
@@ -66,24 +67,14 @@ func (d *TaskDependencies) projectTaskDependencies(
 	taskID string,
 	observation TaskStatusObservation,
 ) (*taskpb.TaskDependencies, error) {
-	rows, err := d.queries.ListTaskDependencyProjectionRows(ctx, taskID)
+	rows, err := d.queries.ListTaskDependencyProjectionRows(ctx, sqlitegen.ListTaskDependencyProjectionRowsParams{
+		TaskID: taskID, LiveTaskStatesJson: observation.LiveTaskStatesJSON,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("list task dependencies for %q: %w", taskID, err)
 	}
 	if len(rows) > workflow.MaxTaskDependencies*2 {
 		return nil, fmt.Errorf("task %q exceeds dependency limit %d per direction", taskID, workflow.MaxTaskDependencies)
-	}
-	ids := make([]workflow.TaskID, len(rows))
-	for i, row := range rows {
-		ids[i] = workflow.TaskID(row.TaskID)
-	}
-	encoded, err := encodeTaskIDs(ids)
-	if err != nil {
-		return nil, err
-	}
-	statuses, err := projectedStatuses(ctx, d.queries, encoded, observation.LiveTaskStatesJSON)
-	if err != nil {
-		return nil, err
 	}
 	result := &taskpb.TaskDependencies{}
 	blockers := &taskpb.DependencyDirectionProjection{
@@ -92,17 +83,27 @@ func (d *TaskDependencies) projectTaskDependencies(
 	}
 	blocks := &taskpb.DependencyDirectionProjection{Direction: taskpb.DependencyDirection_DEPENDENCY_DIRECTION_BLOCKS}
 	result.Directions = []*taskpb.DependencyDirectionProjection{blockers, blocks}
+	seen := make(map[string]struct{}, len(rows))
 	for _, row := range rows {
 		direction, err := protoapi.TaskDependencyDirection.Encode(row.Direction)
 		if err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(row.ShortID) == "" {
+		if strings.TrimSpace(row.TaskID) == "" || strings.TrimSpace(row.ShortID.String) == "" || !row.Title.Valid || row.WorkflowID == nil {
 			return nil, fmt.Errorf("task %q dependency projection returned incomplete related Task %q", taskID, row.TaskID)
 		}
+		if _, duplicate := seen[row.TaskID]; duplicate {
+			return nil, fmt.Errorf("workflow task id %q is duplicated", row.TaskID)
+		}
+		seen[row.TaskID] = struct{}{}
+		status, err := decodeStatus(taskStatusInput{TaskID: row.TaskID, Kind: row.Kind,
+			NodeIDsJSON: row.NodeIdsJson, AttentionTypesJSON: row.AttentionTypesJson})
+		if err != nil {
+			return nil, err
+		}
 		item := &taskpb.DependencyItem{
-			TaskId: row.TaskID, ShortId: row.ShortID, Title: row.Title,
-			WorkflowId: row.WorkflowID.String(), Status: statuses[workflow.TaskID(row.TaskID)],
+			TaskId: row.TaskID, ShortId: row.ShortID.String, Title: row.Title.String,
+			WorkflowId: row.WorkflowID.String(), Status: status,
 		}
 		if direction == blockers.Direction {
 			satisfaction := taskpb.DependencySatisfaction_DEPENDENCY_SATISFACTION_SATISFIED

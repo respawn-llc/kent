@@ -40,9 +40,14 @@ type PromptCommandResolver interface {
 	ResolvePromptCommand(ctx context.Context, sessionID, name, arguments string) (promptcommands.ResolvedCommand, error)
 }
 
+type RuntimeOpeningService interface {
+	Open(context.Context, runtimeids.SessionID, *serverapi.RunPromptOverrides) error
+}
+
 type Service struct {
 	metadata       *metadata.Store
 	authority      *sessionruntime.Authority
+	runtimes       RuntimeOpeningService
 	feedback       SessionSettingFeedbackPublisher
 	promptStore    PromptHistoryStore
 	promptCommands PromptCommandResolver
@@ -54,6 +59,11 @@ type Service struct {
 
 func NewService(authority *sessionruntime.Authority, metadataStore *metadata.Store) *Service {
 	return &Service{authority: authority, metadata: metadataStore}
+}
+
+func (s *Service) WithRuntimeOpeningService(runtimes RuntimeOpeningService) *Service {
+	s.runtimes = runtimes
+	return s
 }
 
 func (s *Service) WithSessionSettingsPublisher(publisher SessionSettingsPublisher) *Service {

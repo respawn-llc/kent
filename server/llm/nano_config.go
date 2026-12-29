@@ -1,11 +1,18 @@
 package llm
 
 import (
+	"context"
 	"fmt"
 
 	"core/shared/config"
 	"core/shared/textutil"
 )
+
+type NanoPrepareRequest func(NanoTarget) (Request, error)
+
+// NanoInvocation returns the Connection selected by rotation, including on subsequent failure.
+type NanoInvocation func(context.Context, config.Settings, NanoPrepareRequest) (Response, *config.ConnectionID, error)
+type NanoAdmission func() (NanoInvocation, error)
 
 type NanoTarget struct {
 	Settings             config.Settings

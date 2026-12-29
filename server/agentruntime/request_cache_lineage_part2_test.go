@@ -15,10 +15,10 @@ import (
 func TestCurrentEventLogRejectsUnsupportedCacheDigestVersion(t *testing.T) {
 	t.Parallel()
 	store := mustCreateFileTestSession(t)
-	_, _, err := appendTestEvent(t, store, "legacy-request", persistedCacheRequestObserved{
+	_, _, err := appendTestEvent(t, store, "legacy-request", session.CacheRequestObservationRecord{
 		DigestVersion: 999,
-		CacheKey:      "cache-key-1",
-		Scope:         transcript.CacheWarningScopeConversation,
+		CacheKey:      textutil.Value("cache-key-1"),
+		Scope:         textutil.Value(session.CacheScopeConversation),
 		ChunkCount:    1,
 		TerminalHash:  "0000000000000000000000000000000000000000000000000000000000000000",
 	})

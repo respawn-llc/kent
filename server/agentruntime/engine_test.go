@@ -987,7 +987,7 @@ func TestLockedRequestShapeSurvivesRuntimeConfigToolAndWebSearchToggles(t *testi
 	eng.cfg.EnabledTools = []toolspec.ID{toolspec.ToolAskQuestion}
 	eng.cfg.WebSearchMode = "off"
 
-	requestTools, err := eng.requestTools(context.Background(), "")
+	requestTools, err := eng.requestTools(nil)
 	if err != nil {
 		t.Fatalf("requestTools: %v", err)
 	}

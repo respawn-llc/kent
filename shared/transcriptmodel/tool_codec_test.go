@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"core/shared/textutil"
+	"core/shared/toolspec"
 	patchformat "core/shared/transcriptmodel/patchformat"
 )
 
@@ -24,6 +25,33 @@ func TestDecodeToolCallMetaRoundTripsNonEmptyMetadata(t *testing.T) {
 	meta := result.Meta
 	if meta.ToolName != "shell" || meta.Command != "echo hi" {
 		t.Fatalf("unexpected decoded metadata: %+v", meta)
+	}
+}
+
+func TestAcceptedToolCallReferenceDoesNotBecomeDisplayMetadata(t *testing.T) {
+	selectedField := "stdin"
+	meta := ToolCallMeta{ToolName: string(toolspec.ToolWriteStdin)}
+	raw, err := TryEncodeAcceptedToolCallMeta(meta, &ShellArgumentFields{ShellInputField: &selectedField})
+	if err != nil {
+		t.Fatalf("encode accepted tool call metadata: %v", err)
+	}
+	accepted := DecodeAcceptedToolCallMeta(raw)
+	if accepted.Kind != ToolCallMetaDecodeCurrent ||
+		accepted.ShellArgumentFields == nil || accepted.ShellInputField == nil ||
+		*accepted.ShellInputField != selectedField {
+		t.Fatalf("accepted call metadata = %+v, want source field %q", accepted, selectedField)
+	}
+	if accepted.Meta == nil || accepted.Meta.ToolName != string(toolspec.ToolWriteStdin) {
+		t.Fatalf("accepted display metadata = %+v", accepted.Meta)
+	}
+	if displayDecode := DecodeToolCallMeta(raw); displayDecode.Kind != ToolCallMetaDecodeInvalid {
+		t.Fatalf("generic display decoder accepted accepted-call metadata: %+v", displayDecode)
+	}
+
+	displayRaw := EncodeToolCallMeta(meta)
+	display := DecodeToolCallMeta(displayRaw)
+	if display.Kind != ToolCallMetaDecodeCurrent || display.Meta == nil {
+		t.Fatalf("standalone display metadata decoded incorrectly: %+v", display)
 	}
 }
 

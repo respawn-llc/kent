@@ -229,6 +229,7 @@ func (s *Core) newSessionLaunchService(projectCtx projectContext) *sessionlaunch
 
 func (s *Core) runPromptClientForProjectContext(projectCtx projectContext) apicontract.RunPromptService {
 	return runprompt.NewInProcessRunPromptClient(runprompt.HeadlessBootstrap{
+		Operations:             s.operations,
 		Metadata:               s.metadataStore,
 		SessionLaunch:          s.newSessionLaunchService(projectCtx),
 		PromptHistory:          s.metadataStore,

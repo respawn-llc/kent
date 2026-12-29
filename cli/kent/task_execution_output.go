@@ -42,7 +42,7 @@ func taskSelectionOutput(selection *taskpb.SelectionRequired) (*taskSelectionJSO
 	case *taskpb.SelectionRequired_ConfiguredTargetUnavailable:
 		detail := reason.ConfiguredTargetUnavailable
 		mode := protoapi.WorkflowExecutionTargetMode.FromProto(detail.Mode)
-		cause := serverapi.WorkflowUnavailableTargetCause(detail.Cause)
+		cause := protoapi.WorkflowUnavailableTargetCause.FromProto(detail.Cause)
 		name := string(cause)
 		return &taskSelectionJSON{
 			Reason: "configured_target_unavailable", UnavailableCause: &name,

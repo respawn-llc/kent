@@ -239,9 +239,6 @@ func attentionNotificationApprovalMessage(notification clientui.AttentionNotific
 		}
 		return clientui.FormatFileAccessApprovalMarkdown(notification.Approval.AccessTargets)
 	}
-	if notification.WorkflowApproval != nil {
-		return notification.WorkflowApproval.Message
-	}
 	return ""
 }
 

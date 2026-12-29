@@ -191,7 +191,7 @@ func CloneResponseItems(items []ResponseItem) []ResponseItem {
 			copyItem.Raw = append(json.RawMessage(nil), item.Raw...)
 		}
 		if len(item.ReasoningSummary) > 0 {
-			copyItem.ReasoningSummary = append([]ReasoningEntry(nil), item.ReasoningSummary...)
+			copyItem.ReasoningSummary = appendReasoningEntries(nil, item.ReasoningSummary)
 		}
 		if len(item.VerbatimReasoning) > 0 {
 			copyItem.VerbatimReasoning = append([]string(nil), item.VerbatimReasoning...)
@@ -528,6 +528,7 @@ func HasEffectiveAdvertisedTools(tools []Tool, enableNativeWebSearch bool) bool 
 }
 
 type Request struct {
+	ObserveAttempt *ProviderAttemptObservation `json:"-"`
 	// Purpose is local dispatch metadata, never part of the provider payload.
 	Purpose                 *modelcontract.ProviderOperationPurpose `json:"-"`
 	Model                   string                                  `json:"model"`
@@ -546,6 +547,22 @@ type Request struct {
 	Tools                   []Tool                                  `json:"tools,omitempty"`
 	ToolChoiceMode          ToolChoiceMode                          `json:"tool_choice_mode"`
 	StructuredOutput        *StructuredOutput                       `json:"structured_output,omitempty"`
+}
+
+type ProviderAttemptObservation struct {
+	Dispatch func([]byte) error
+	Response func(Response) error
+}
+
+func (o *ProviderAttemptObservation) beforeSend(payload any) error {
+	if o == nil {
+		return nil
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return o.Dispatch(body)
 }
 
 func (r Request) Validate() error {
@@ -647,6 +664,20 @@ type ReasoningEntry struct {
 	Text             string                     `json:"text"`
 	SourceCoordinate *ReasoningSourceCoordinate `json:"-"`
 	ItemIdentity     *ReasoningItemIdentity     `json:"-"`
+}
+
+func (entry ReasoningEntry) clone() ReasoningEntry {
+	entry.Role = textutil.Pointer(entry.Role)
+	entry.SourceCoordinate = CloneReasoningSourceCoordinate(entry.SourceCoordinate)
+	entry.ItemIdentity = CloneReasoningItemIdentity(entry.ItemIdentity)
+	return entry
+}
+
+func appendReasoningEntries(dst, entries []ReasoningEntry) []ReasoningEntry {
+	for _, entry := range entries {
+		dst = append(dst, entry.clone())
+	}
+	return dst
 }
 
 type ReasoningSourceCoordinate struct {

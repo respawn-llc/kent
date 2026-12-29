@@ -512,7 +512,7 @@ func TestTaskSetupGuidanceContracts(t *testing.T) {
 				},
 				Diagnostic:               "failed twice",
 				ScriptPath:               &script,
-				ExecutionTarget:          &worktreepb.SetupExecutionTargetSelection{Mode: worktreepb.SetupExecutionTargetMode_WORKTREE_SETUP_EXECUTION_TARGET_MODE_HEAD},
+				ExecutionTarget:          &worktreepb.SetupExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD},
 				RetainedWorktree:         taskContractSetupWorktree("/tmp/retained").GetRegistered(),
 				RetainedPreviousWorktree: &worktreepb.RetainedPreviousWorktree{Worktree: taskContractSetupWorktree("/tmp/previous").GetRegistered()},
 			},

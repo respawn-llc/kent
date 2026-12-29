@@ -28,7 +28,7 @@ func TestWorkflowOpaqueNativeResponseContinuesWithoutFeedback(t *testing.T) {
 	client := &fakeClient{responses: []llm.Response{
 		{
 			EndTurn: textutil.Value(true), Assistant: message,
-			OutputItems: message.NativeResponse.PresentationItems(),
+			OutputItems: llm.ItemsFromMessages([]llm.Message{message}),
 			Usage:       llm.Usage{WindowTokens: 200000},
 		},
 		commentaryResponse("complete the workflow", llm.ToolCall{

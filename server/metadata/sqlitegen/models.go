@@ -437,7 +437,6 @@ type WorkflowTaskStatusRecord struct {
 	TaskID             string
 	IsDone             int64
 	Kind               string
-	PrimaryStatusRank  int64
 	NodeIdsJson        interface{}
 	AttentionTypesJson interface{}
 }

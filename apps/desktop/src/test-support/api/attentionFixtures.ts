@@ -175,7 +175,7 @@ export function workflowTaskApprovalNotification(
     ),
     state: {
       case: "workflowApproval",
-      value: {},
+      value: { sourceNodeName: "Planning", targetNodeNames: ["Review"] },
     },
   });
 }
@@ -236,9 +236,13 @@ function questionNotification(
   });
 }
 
-export function sessionAttentionTarget(projectID: string, sessionID: string): pb.AttentionNotificationTarget {
+export function sessionAttentionTarget(
+  projectID: string,
+  sessionID: string,
+  shortId?: bigint,
+): pb.AttentionNotificationTarget {
   return create(pb.AttentionNotificationTargetSchema, {
-    target: { case: "sessionPrompt", value: { projectId: projectID, sessionId: sessionID } },
+    target: { case: "sessionPrompt", value: { projectId: projectID, sessionId: sessionID, shortId } },
   });
 }
 

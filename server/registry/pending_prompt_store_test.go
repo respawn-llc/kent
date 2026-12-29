@@ -38,7 +38,7 @@ func TestPendingPromptsRetainOriginalBatchReadinessAcrossExternalAnswers(t *test
 			Question: "Proceed?", Origin: askquestion.AskQuestionOriginModelTool,
 			QuestionBatch: &askquestion.AskQuestionBatchMetadata{
 				Origin: askquestion.AskQuestionOriginModelTool, StepID: registryTestStepID,
-				ToolCallID: runtimeids.ToolCallID(ids[index]), BatchToolCallIDs: ids, CandidateOrdinal: index, PreparedPromptCount: len(ids),
+				ToolCallID: runtimeids.ToolCallID(ids[index]), BatchToolCallIDs: ids, CandidateOrdinal: index,
 			},
 		}
 	}

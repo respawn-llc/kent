@@ -2,6 +2,7 @@ package workflowattention
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -26,6 +27,8 @@ func TestFinalizerPublishesCurrentNodeApprovalNotification(t *testing.T) {
 		Source:           source,
 		ProjectID:        "project-1",
 		WorkflowID:       runtimeids.NewWorkflowID(),
+		SourceNodeName:   "Plan",
+		TargetNodeNames:  []string{"Write code", "Add tests"},
 		OccurredAtUnixMs: 1,
 	}
 	broker := attentionnotify.NewBroker()
@@ -49,6 +52,10 @@ func TestFinalizerPublishesCurrentNodeApprovalNotification(t *testing.T) {
 	got := *pendingEvent.Pending
 	if got.ID.Kind != clientui.AttentionNotificationKindWorkflowApproval || got.WorkflowApproval == nil {
 		t.Fatalf("pending notification = %+v, want workflow approval", got)
+	}
+	if got.WorkflowApproval.SourceNodeName != projection.SourceNodeName ||
+		!slices.Equal(got.WorkflowApproval.TargetNodeNames, projection.TargetNodeNames) {
+		t.Fatalf("pending workflow approval Node names = %+v", got.WorkflowApproval)
 	}
 	if got.ID.UUID != approvalID.String() || got.Target.TaskID != string(source.TaskID) {
 		t.Fatalf("approval notification = %+v, want current-node task and approval identity", got)

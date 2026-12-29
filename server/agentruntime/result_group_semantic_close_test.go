@@ -50,15 +50,15 @@ func TestSemanticCloseDoesNotRereportCompletedCellAndLeavesNoEmptySlot(t *testin
 		{ID: "needs-interruption", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
 	}
 	for _, call := range calls {
-		normalized := normalizeToolCallForTranscript(call, engine.transcriptWorkingDir())
+		normalized, err := normalizeToolCallForTranscriptChecked(call, engine.transcriptWorkingDir(), nil)
+		if err != nil {
+			t.Fatalf("normalize tool call %q: %v", call.ID, err)
+		}
 		if err := engine.steer(stepID, steering.ToolStarted[*outputReducer](normalized, nil)); err != nil {
 			t.Fatalf("start tool %q: %v", call.ID, err)
 		}
 	}
-	collector, err := newResultGroupCollector([]resultGroupCallIdentity{
-		resultGroupIdentityFromToolCall(calls[0]),
-		resultGroupIdentityFromToolCall(calls[1]),
-	})
+	collector, err := newResultGroupCollector(calls)
 	if err != nil {
 		t.Fatalf("new semantic close collector: %v", err)
 	}
@@ -67,14 +67,11 @@ func TestSemanticCloseDoesNotRereportCompletedCellAndLeavesNoEmptySlot(t *testin
 		Name:   toolspec.ToolExecCommand,
 		Output: json.RawMessage(`{"ok":true}`),
 	}
-	var outcome *resultGroupReportOutcome
 	if err := engine.steer(stepID, steerResultGroupReportIntent(
 		collector,
-		first.CallID,
-		resultGroupUnit{result: first},
-		&outcome,
-	)); err != nil || outcome == nil || *outcome != resultGroupReportAccepted {
-		t.Fatalf("report completed cell = outcome:%v err:%v", outcome, err)
+		first,
+	)); err != nil {
+		t.Fatalf("report completed cell: %v", err)
 	}
 
 	postJoin, err := engine.coordinateAcceptedResponsePostJoin(
@@ -115,6 +112,21 @@ func TestSemanticCloseDoesNotRereportCompletedCellAndLeavesNoEmptySlot(t *testin
 	}
 }
 
+func TestPostJoinPreservesOperationalAbortBeforeMissingResultSynthesis(t *testing.T) {
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	collector := testResultGroupCollector(t, "failed")
+	cause := errors.New("tool start failed")
+	fatal := &resultGroupFatal{Cause: cause}
+	_, err := engine.coordinateAcceptedResponsePostJoin(
+		runtimeTestStepID("failed-start"),
+		[]executorToolCall{{call: llm.ToolCall{ID: "failed", Name: string(toolspec.ToolExecCommand)}}},
+		collector, errors.Join(context.Canceled, fatal),
+	)
+	if !errors.Is(err, cause) {
+		t.Fatalf("operational failure lost at join: %v", err)
+	}
+}
+
 func TestSemanticCloseSteeringFailureAbortsResultGroupWithoutPanicking(t *testing.T) {
 	t.Parallel()
 	engine := mustNewTestEngine(
@@ -129,16 +141,14 @@ func TestSemanticCloseSteeringFailureAbortsResultGroupWithoutPanicking(t *testin
 		Name:  string(toolspec.ToolExecCommand),
 		Input: json.RawMessage(`{"cmd":"true"}`),
 	}
-	collector, err := newResultGroupCollector([]resultGroupCallIdentity{
-		resultGroupIdentityFromToolCall(call),
-	})
+	collector, err := newResultGroupCollector([]llm.ToolCall{call})
 	if err != nil {
 		t.Fatalf("new semantic-close collector: %v", err)
 	}
 	engine.closed.Store(true)
 
 	_, err = engine.coordinateAcceptedResponsePostJoin(
-		"step",
+		runtimeTestStepID("shutdown"),
 		[]executorToolCall{{call: call, toolID: toolspec.ToolExecCommand, knownTool: true}},
 		collector,
 		context.Canceled,

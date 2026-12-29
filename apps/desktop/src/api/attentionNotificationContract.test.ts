@@ -107,7 +107,10 @@ describe("Attention notification contract", () => {
         id,
         occurredAt,
         revision: 1n,
-        state: { case: "workflowApproval", value: {} },
+        state: {
+          case: "workflowApproval",
+          value: { sourceNodeName: "Plan", targetNodeNames: ["Implement"] },
+        },
         target: {
           target: {
             case: "workflowTask",

@@ -5,13 +5,14 @@ import (
 
 	"core/internal/testharness/testsetup"
 	"core/server/workflow"
+	"core/shared/workflowcontract"
 )
 
 func TestDefinitionRejectsInvalidExecutionTargetPolicies(t *testing.T) {
 	customRef := "refs/tags/v1"
 	for _, policy := range []workflow.ExecutionTargetPolicy{
-		{Mode: workflow.ExecutionTargetModeHead, CustomRef: &customRef},
-		{Mode: workflow.ExecutionTargetMode("future")},
+		{Mode: workflowcontract.ExecutionTargetModeHead, CustomRef: &customRef},
+		{Mode: workflowcontract.ExecutionTargetMode("future")},
 	} {
 		def := parameterWorkflow(t)
 		def.ExecutionTargetPolicy = policy
@@ -34,14 +35,14 @@ func TestExecutionTargetSelectionValidation(t *testing.T) {
 		selection workflow.ExecutionTargetSelection
 		wantErr   bool
 	}{
-		{name: "none", selection: workflow.ExecutionTargetSelection{Mode: workflow.ExecutionTargetModeNone}},
-		{name: "head", selection: workflow.ExecutionTargetSelection{Mode: workflow.ExecutionTargetModeHead}},
-		{name: "default branch", selection: workflow.ExecutionTargetSelection{Mode: workflow.ExecutionTargetModeDefaultBranch}},
-		{name: "custom ref", selection: workflow.ExecutionTargetSelection{Mode: workflow.ExecutionTargetModeCustomRef, CustomRef: &customRef}},
-		{name: "ask on first execution cannot be selected", selection: workflow.ExecutionTargetSelection{Mode: workflow.ExecutionTargetModeAskOnFirstExecution}, wantErr: true},
-		{name: "custom selection requires ref", selection: workflow.ExecutionTargetSelection{Mode: workflow.ExecutionTargetModeCustomRef}, wantErr: true},
-		{name: "custom selection rejects blank ref", selection: workflow.ExecutionTargetSelection{Mode: workflow.ExecutionTargetModeCustomRef, CustomRef: &blankRef}, wantErr: true},
-		{name: "concrete non custom selection rejects ref", selection: workflow.ExecutionTargetSelection{Mode: workflow.ExecutionTargetModeHead, CustomRef: &customRef}, wantErr: true},
+		{name: "none", selection: workflow.ExecutionTargetSelection{Mode: workflowcontract.ExecutionTargetModeNone}},
+		{name: "head", selection: workflow.ExecutionTargetSelection{Mode: workflowcontract.ExecutionTargetModeHead}},
+		{name: "default branch", selection: workflow.ExecutionTargetSelection{Mode: workflowcontract.ExecutionTargetModeDefaultBranch}},
+		{name: "custom ref", selection: workflow.ExecutionTargetSelection{Mode: workflowcontract.ExecutionTargetModeCustomRef, CustomRef: &customRef}},
+		{name: "ask on first execution cannot be selected", selection: workflow.ExecutionTargetSelection{Mode: workflowcontract.ExecutionTargetModeAskOnFirstExecution}, wantErr: true},
+		{name: "custom selection requires ref", selection: workflow.ExecutionTargetSelection{Mode: workflowcontract.ExecutionTargetModeCustomRef}, wantErr: true},
+		{name: "custom selection rejects blank ref", selection: workflow.ExecutionTargetSelection{Mode: workflowcontract.ExecutionTargetModeCustomRef, CustomRef: &blankRef}, wantErr: true},
+		{name: "concrete non custom selection rejects ref", selection: workflow.ExecutionTargetSelection{Mode: workflowcontract.ExecutionTargetModeHead, CustomRef: &customRef}, wantErr: true},
 	}
 
 	for _, test := range tests {
@@ -56,7 +57,7 @@ func TestExecutionTargetSelectionValidation(t *testing.T) {
 
 func TestDefinitionReportsCustomRefDraftIssueWithoutBlockingDraft(t *testing.T) {
 	def := parameterWorkflow(t)
-	def.ExecutionTargetPolicy = workflow.ExecutionTargetPolicy{Mode: workflow.ExecutionTargetModeCustomRef}
+	def.ExecutionTargetPolicy = workflow.ExecutionTargetPolicy{Mode: workflowcontract.ExecutionTargetModeCustomRef}
 
 	draft := workflow.ValidateDefinition(def, workflow.ValidationOptions{Context: workflow.ValidationContextDraft, RoleResolver: testsetup.QuestionsEnabled("coder")})
 	if !hasValidationCode(draft, workflow.CodeExecutionTargetCustomRefRequired) {
