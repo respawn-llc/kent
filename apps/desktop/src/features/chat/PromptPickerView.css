@@ -84,7 +84,7 @@
 .chat-prompt-picker-toggle {
   position: absolute;
   z-index: 1;
-  top: 0;
+  top: var(--space-2);
   right: var(--space-2);
   transform: translateY(-50%);
 }

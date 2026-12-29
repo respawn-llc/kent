@@ -34,6 +34,8 @@
 }
 
 .chat-composer-input:has(.chat-prompt-picker) {
+  gap: 0;
+  padding-block-start: 0;
   --chat-composer-form-max-height: max(
     0px,
     calc(
