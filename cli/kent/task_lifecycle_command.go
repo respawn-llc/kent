@@ -800,7 +800,7 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	}
 	positionals = append(positionals, fs.Args()...)
 	if len(positionals) != 2 {
-		fmt.Fprintln(stderr, "task move requires <short-id-or-task-id> <target-node-id>")
+		fmt.Fprintln(stderr, "task move requires <short-id-or-task-id> <target-node-key>")
 		return 2
 	}
 	invokingSessionID, err := workflowTaskInvokingSessionID()
@@ -829,8 +829,62 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 			return 1
 		}
 		taskID := task.Summary.Id
+		workflowID, err := runtimeids.ParseWorkflowID(task.Workflow.WorkflowId)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		targetNodeID := positionals[1]
+		var targetNodeKey *string
+		var definition *workflowpb.WorkflowDefinition
+		if _, err := runtimeids.ParseCanonicalUUIDv4(targetNodeID, "target node ID"); err != nil {
+			definition, err = resolveWorkflowDefinition(context.Background(), remote, workflowID)
+			if err != nil {
+				fmt.Fprintln(stderr, err)
+				return 1
+			}
+			found := false
+			for _, node := range definition.Nodes {
+				if node.Key == positionals[1] {
+					targetNodeID = node.Id
+					targetNodeKey = proto.String(node.Key)
+					found = true
+					break
+				}
+			}
+			if !found {
+				fmt.Fprintf(
+					stderr,
+					"Node key %q was not found in Task Workflow %q (%s).\n  Inspect it with: %s workflow inspect %s\n",
+					positionals[1],
+					task.Workflow.DisplayName,
+					workflowID,
+					config.Command,
+					workflowID,
+				)
+				return 1
+			}
+		}
+		destinationKeyForRetry := func() (string, error) {
+			if targetNodeKey != nil {
+				return *targetNodeKey, nil
+			}
+			key, resolvedDefinition, err := taskMoveDestinationKey(
+				context.Background(),
+				remote,
+				task,
+				targetNodeID,
+				definition,
+			)
+			if err != nil {
+				return "", err
+			}
+			targetNodeKey = proto.String(key)
+			definition = resolvedDefinition
+			return key, nil
+		}
 		preview, err := remote.PreviewWorkflowTaskMove(context.Background(), &taskpb.MovePreviewRequest{
-			TaskId: taskID, TargetNodeId: positionals[1],
+			TaskId: taskID, TargetNodeId: targetNodeID,
 		})
 		if err != nil {
 			fmt.Fprintln(stderr, err)
@@ -860,7 +914,7 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 			}
 			detail, detailErr := getWorkflowTaskByID(context.Background(), remote, taskID)
 			if detailErr != nil {
-				fmt.Fprintf(stderr, "task %s is already at %s but failed to load task detail: %v\n", taskID, positionals[1], detailErr)
+				fmt.Fprintf(stderr, "task %s is already at its current node but failed to load task detail: %v\n", taskID, detailErr)
 				return 1
 			}
 			writeTaskLifecycleResult(stdout, "No-op move", detail)
@@ -887,10 +941,21 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 		if flagExplicit(fs, "commentary") {
 			recoveryCommentary = commentary
 		}
-		recoveryArgs, err := taskMoveRecoveryArgs(positionals[0], positionals[1], recoveryProject, recoveryCommentary, transitionKey, values, *ignoreDependencies, *jsonOut)
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
+		humanRecoveryArgs := func() ([]string, error) {
+			targetNodeKey, err := destinationKeyForRetry()
+			if err != nil {
+				return nil, err
+			}
+			return taskMoveRecoveryArgs(
+				positionals[0],
+				targetNodeKey,
+				recoveryProject,
+				recoveryCommentary,
+				transitionKey,
+				values,
+				*ignoreDependencies,
+				false,
+			)
 		}
 		var requestedValues []*taskpb.NodeOutputValues
 		for nodeKey, outputs := range values {
@@ -903,7 +968,7 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 		resp, err := remote.MoveWorkflowTask(context.Background(), &taskpb.MoveRequest{
 			TaskId:                     taskID,
 			InvokingSessionId:          invokingSessionID,
-			TargetNodeId:               positionals[1],
+			TargetNodeId:               targetNodeID,
 			TransitionKey:              transitionKey,
 			Values:                     requestedValues,
 			Commentary:                 commentary,
@@ -917,6 +982,11 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 				if *jsonOut {
 					output := taskSetupRetainedOutput(setupErr.Details)
 					_ = writeCommandJSON(stdout, stderr, output)
+					return 1
+				}
+				recoveryArgs, err := humanRecoveryArgs()
+				if err != nil {
+					fmt.Fprintln(stderr, err)
 					return 1
 				}
 				guidance, projectionErr := projectRetainedSetupGuidance(recoveryArgs, executionTarget, setupErr)
@@ -933,8 +1003,46 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 			}
 			return 1
 		}
-		return writeTaskMoveOutcome(stdout, stderr, remote, taskID, positionals[0], resp, *jsonOut, "")
+		var recoveryCommand string
+		if !*jsonOut && (resp.GetSelectionRequired() != nil || resp.GetDependencyConfirmationRequired() != nil) {
+			recoveryArgs, err := humanRecoveryArgs()
+			if err != nil {
+				fmt.Fprintln(stderr, err)
+				return 1
+			}
+			recoveryCommand = commandString(recoveryArgs)
+		}
+		return writeTaskMoveOutcome(stdout, stderr, remote, taskID, positionals[0], resp, *jsonOut, recoveryCommand)
 	})
+}
+
+func taskMoveDestinationKey(
+	ctx context.Context,
+	remote apicontract.WorkflowService,
+	task *taskpb.TaskDetail,
+	targetNodeID string,
+	definition *workflowpb.WorkflowDefinition,
+) (string, *workflowpb.WorkflowDefinition, error) {
+	workflowID, err := runtimeids.ParseWorkflowID(task.Workflow.WorkflowId)
+	if err != nil {
+		return "", nil, err
+	}
+	if definition == nil {
+		definition, err = resolveWorkflowDefinition(ctx, remote, workflowID)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	for _, node := range definition.Nodes {
+		if node.Id == targetNodeID {
+			return node.Key, definition, nil
+		}
+	}
+	return "", nil, fmt.Errorf(
+		"destination Node was not present in Task Workflow %q (%s)",
+		task.Workflow.DisplayName,
+		workflowID,
+	)
 }
 
 func writeTaskMoveOutcome(
@@ -1251,7 +1359,7 @@ func taskFreshTargetChoiceActions(base []string) []taskSetupAction {
 
 func taskAlreadyStartedGuidance(taskRef string, project *string) taskSetupGuidance {
 	resume := []string{config.Command, "task", "resume", taskRef}
-	move := []string{config.Command, "task", "move", taskRef, "<target-node-id>"}
+	move := []string{config.Command, "task", "move", taskRef, "<target-node-key>"}
 	if project != nil {
 		resume = append(resume, "--project", *project)
 		move = append(move, "--project", *project)
