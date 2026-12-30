@@ -1,0 +1,570 @@
+package runtime
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"core/server/llm"
+	"core/shared/config"
+	"core/shared/imagefileio"
+	"core/shared/textutil"
+)
+
+func TestMetaContextBuildAppendsMentionedAgentFile(t *testing.T) {
+	t.Parallel()
+
+	workspace := t.TempDir()
+	rootContent := "root instructions\n\n@rules.md\n"
+	childContent := "included rule body"
+	if err := os.WriteFile(filepath.Join(workspace, agentsFileName), []byte(rootContent), 0o600); err != nil {
+		t.Fatalf("write root instructions: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "rules.md"), []byte(childContent), 0o600); err != nil {
+		t.Fatalf("write mentioned file: %v", err)
+	}
+
+	result, err := newMetaContextBuilder(workspace, "", "", config.SkillPolicy{}, time.Time{}).
+		withGlobalConfigDir(filepath.Join(t.TempDir(), "global")).
+		Build(metaContextBuildOptions{IncludeAgents: true})
+	if err != nil {
+		t.Fatalf("build meta context: %v", err)
+	}
+	if len(result.Agents) != 1 {
+		t.Fatalf("agent messages = %d, want one root message", len(result.Agents))
+	}
+	content := messageContent(result.Agents[0])
+	if !strings.Contains(content, rootContent) || !strings.Contains(content, childContent) {
+		t.Fatalf("agent message omitted root or mentioned file content: %q", content)
+	}
+}
+
+func TestMetaContextBuildSkipsIneligibleMentionedFilesAndKeepsValidSibling(t *testing.T) {
+	t.Parallel()
+
+	workspace := t.TempDir()
+	rootContent := "@rules.kwf\n@invalid.data\n@binary.data\n@missing.data\n@directory\n"
+	if err := os.WriteFile(filepath.Join(workspace, agentsFileName), []byte(rootContent), 0o600); err != nil {
+		t.Fatalf("write root instructions: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "rules.kwf"), []byte("valid text from an unknown extension"), 0o600); err != nil {
+		t.Fatalf("write valid mentioned file: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "invalid.data"), append([]byte("invalid file payload"), 0xff), 0o600); err != nil {
+		t.Fatalf("write invalid UTF-8 file: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "binary.data"), []byte("\x00binary file payload"), 0o600); err != nil {
+		t.Fatalf("write NUL-containing file: %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(workspace, "directory"), 0o700); err != nil {
+		t.Fatalf("make mentioned directory: %v", err)
+	}
+
+	result, err := newMetaContextBuilder(workspace, "", "", config.SkillPolicy{}, time.Time{}).
+		withGlobalConfigDir(filepath.Join(t.TempDir(), "global")).
+		Build(metaContextBuildOptions{IncludeAgents: true})
+	if err != nil {
+		t.Fatalf("build meta context: %v", err)
+	}
+	content := messageContent(result.Agents[0])
+	if !strings.Contains(content, "valid text from an unknown extension") {
+		t.Fatalf("eligible mentioned file was omitted: %q", content)
+	}
+	for _, rejected := range []string{"invalid file payload", "binary file payload"} {
+		if strings.Contains(content, rejected) {
+			t.Fatalf("ineligible mention %q contributed content: %q", rejected, content)
+		}
+	}
+}
+
+func TestMetaContextBuildSkipsSelectedRootAndExpandsUndeliveredRoot(t *testing.T) {
+	t.Parallel()
+
+	globalDirectory := t.TempDir()
+	globalPath := filepath.Join(globalDirectory, agentsFileName)
+	var globalInstructions strings.Builder
+	for index := range agentMentionMaxPaths + 1 {
+		fmt.Fprintf(&globalInstructions, "@missing-%03d\n", index)
+	}
+	if err := os.WriteFile(globalPath, []byte(globalInstructions.String()), 0o600); err != nil {
+		t.Fatalf("write global instructions: %v", err)
+	}
+
+	workspace := t.TempDir()
+	workspacePath := filepath.Join(workspace, agentsFileName)
+	workspaceInstructions := "@workspace-rules.md\n"
+	if err := os.WriteFile(workspacePath, []byte(workspaceInstructions), 0o600); err != nil {
+		t.Fatalf("write workspace instructions: %v", err)
+	}
+	workspaceRules := "newly discovered workspace rule"
+	if err := os.WriteFile(filepath.Join(workspace, "workspace-rules.md"), []byte(workspaceRules), 0o600); err != nil {
+		t.Fatalf("write workspace rule: %v", err)
+	}
+
+	selectedGlobal := llm.Message{
+		Role:        llm.RoleDeveloper,
+		MessageType: textutil.Value(llm.MessageTypeAgentsMD),
+		SourcePath:  textutil.Value(globalPath),
+		Content:     textutil.Value("already selected global instructions"),
+	}
+	result, err := newMetaContextBuilder(workspace, "", "", config.SkillPolicy{}, time.Time{}).
+		withGlobalConfigDir(globalDirectory).
+		Build(metaContextBuildOptions{
+			ExistingMessages: []llm.Message{selectedGlobal},
+			IncludeAgents:    true,
+		})
+	if err != nil {
+		t.Fatalf("build meta context: %v", err)
+	}
+	if len(result.Agents) != 2 {
+		t.Fatalf("agent messages = %d, want selected global and discovered workspace roots", len(result.Agents))
+	}
+	if messageContent(result.Agents[0]) != "already selected global instructions" {
+		t.Fatalf("selected root content changed: %q", messageContent(result.Agents[0]))
+	}
+	if !strings.Contains(messageContent(result.Agents[1]), workspaceRules) {
+		t.Fatalf("undelivered workspace root was not expanded: %q", messageContent(result.Agents[1]))
+	}
+}
+
+func TestMetaContextBuildRecognizesMentionBoundariesAndPathForms(t *testing.T) {
+	t.Parallel()
+
+	workspace := t.TempDir()
+	rootContent := "@start.md\nread @space.md\n(@paren.md [@square.md\n\"@quote.md\"\n" +
+		"name@embedded.md\n\\@escaped.md\n@ missing.md\n@<unfinished.md\n" +
+		"@README\n@📘指南\n「@cjk-open.md\n@notes,#.md\n@<angle space.md>\n@escaped\\ space.md\n@cut:ignored.md\n"
+	if err := os.WriteFile(filepath.Join(workspace, agentsFileName), []byte(rootContent), 0o600); err != nil {
+		t.Fatalf("write root instructions: %v", err)
+	}
+	bodies := map[string]string{
+		"start.md":         "body from line-start mention",
+		"space.md":         "body from whitespace mention",
+		"paren.md":         "body from parenthesis mention",
+		"square.md":        "body from bracket mention",
+		"quote.md":         "body from quote mention",
+		"embedded.md":      "body from embedded at-sign",
+		"escaped.md":       "body from escaped at-sign",
+		"missing.md":       "body from separated at-sign",
+		"unfinished.md":    "body from incomplete angle form",
+		"README":           "body from extensionless mention",
+		"📘指南":              "body from Unicode mention",
+		"cjk-open.md":      "body from Unicode opening punctuation",
+		"notes,#.md":       "body from literal punctuation",
+		"angle space.md":   "body from angle-delimited path",
+		"escaped space.md": "body from escaped-space path",
+		"cut":              "body from forbidden-character boundary",
+		"notes/_guide_.md": "body from source-spanning path",
+	}
+	for path, body := range bodies {
+		targetPath := filepath.Join(workspace, path)
+		if err := os.MkdirAll(filepath.Dir(targetPath), 0o700); err != nil {
+			t.Fatalf("create target directory for %q: %v", path, err)
+		}
+		if err := os.WriteFile(targetPath, []byte(body), 0o600); err != nil {
+			t.Fatalf("write mention target %q: %v", path, err)
+		}
+	}
+	rootContent += "@<notes/_guide_.md>\n"
+	if err := os.WriteFile(filepath.Join(workspace, agentsFileName), []byte(rootContent), 0o600); err != nil {
+		t.Fatalf("append source-spanning mention: %v", err)
+	}
+
+	result, err := newMetaContextBuilder(workspace, "", "", config.SkillPolicy{}, time.Time{}).
+		withGlobalConfigDir(filepath.Join(t.TempDir(), "global")).
+		Build(metaContextBuildOptions{IncludeAgents: true})
+	if err != nil {
+		t.Fatalf("build meta context: %v", err)
+	}
+	content := messageContent(result.Agents[0])
+	for _, body := range []string{
+		bodies["start.md"], bodies["space.md"], bodies["paren.md"], bodies["square.md"],
+		bodies["quote.md"], bodies["README"], bodies["📘指南"], bodies["cjk-open.md"], bodies["notes,#.md"],
+		bodies["angle space.md"], bodies["escaped space.md"], bodies["cut"],
+		bodies["notes/_guide_.md"],
+	} {
+		if !strings.Contains(content, body) {
+			t.Errorf("eligible mention body %q is absent", body)
+		}
+	}
+	orderedBodies := []string{
+		bodies["start.md"], bodies["space.md"], bodies["paren.md"], bodies["square.md"],
+		bodies["quote.md"], bodies["README"], bodies["📘指南"], bodies["cjk-open.md"], bodies["notes,#.md"],
+		bodies["angle space.md"], bodies["escaped space.md"], bodies["cut"], bodies["notes/_guide_.md"],
+	}
+	last := -1
+	for _, body := range orderedBodies {
+		position := strings.Index(content, body)
+		if position <= last {
+			t.Fatalf("mention body %q appears out of source order", body)
+		}
+		last = position
+	}
+	for _, body := range []string{
+		bodies["embedded.md"], bodies["escaped.md"], bodies["missing.md"], bodies["unfinished.md"],
+	} {
+		if strings.Contains(content, body) {
+			t.Errorf("ineligible mention body %q was included", body)
+		}
+	}
+}
+
+func TestMetaContextBuildIgnoresMarkdownCodeButScansComments(t *testing.T) {
+	t.Parallel()
+
+	workspace := t.TempDir()
+	rootContent := "` @inline-code.md ` then @after-code.md\n**` @nested-inline-code.md `** then @after-nested-code.md\n" +
+		"``` @fence-info.md\n@fenced-code.md\n```\n" +
+		"    @indented-code.md\n\n<!-- @comment-mention.md -->\n@normal.md\n@plain.txt\n@nested.mdx\n@nested.markdown\n"
+	if err := os.WriteFile(filepath.Join(workspace, agentsFileName), []byte(rootContent), 0o600); err != nil {
+		t.Fatalf("write root instructions: %v", err)
+	}
+	bodies := map[string]string{
+		"inline-code.md":        "body from inline code",
+		"fence-info.md":         "body from fence info",
+		"fenced-code.md":        "body from fenced code",
+		"indented-code.md":      "body from indented code",
+		"comment-mention.md":    "body from comment",
+		"normal.md":             "body from normal text",
+		"after-code.md":         "body after inline code",
+		"nested-inline-code.md": "body from nested inline code",
+		"after-nested-code.md":  "body after nested inline code",
+		"plain.txt":             "    @indented-text.md\n",
+		"indented-text.md":      "body from indented plain text",
+		"nested.mdx":            "` @mdx-code.md `\n",
+		"nested.markdown":       "    @markdown-code.md\n",
+		"mdx-code.md":           "body from MDX code",
+		"markdown-code.md":      "body from Markdown code",
+	}
+	for path, body := range bodies {
+		if err := os.WriteFile(filepath.Join(workspace, path), []byte(body), 0o600); err != nil {
+			t.Fatalf("write mention target %q: %v", path, err)
+		}
+	}
+
+	result, err := newMetaContextBuilder(workspace, "", "", config.SkillPolicy{}, time.Time{}).
+		withGlobalConfigDir(filepath.Join(t.TempDir(), "global")).
+		Build(metaContextBuildOptions{IncludeAgents: true})
+	if err != nil {
+		t.Fatalf("build meta context: %v", err)
+	}
+	content := messageContent(result.Agents[0])
+	for _, body := range []string{
+		bodies["comment-mention.md"], bodies["normal.md"], bodies["after-code.md"], bodies["after-nested-code.md"], bodies["indented-text.md"],
+	} {
+		if !strings.Contains(content, body) {
+			t.Errorf("plain-text or comment mention body %q is absent", body)
+		}
+	}
+	for _, body := range []string{
+		bodies["inline-code.md"], bodies["fence-info.md"], bodies["fenced-code.md"], bodies["indented-code.md"],
+		bodies["nested-inline-code.md"], bodies["mdx-code.md"], bodies["markdown-code.md"],
+	} {
+		if strings.Contains(content, body) {
+			t.Errorf("Markdown code mention body %q was included", body)
+		}
+	}
+}
+
+func TestMetaContextBuildWalksNestedMentionsDepthFirstAndStopsCycles(t *testing.T) {
+	t.Parallel()
+
+	workspace := t.TempDir()
+	outside := t.TempDir()
+	rootPath := filepath.Join(workspace, agentsFileName)
+	rootContent := "@linked.md\n@second.md\n"
+	if err := os.WriteFile(rootPath, []byte(rootContent), 0o600); err != nil {
+		t.Fatalf("write root instructions: %v", err)
+	}
+
+	firstPath := filepath.Join(outside, "first.md")
+	thirdPath := filepath.Join(outside, "third.md")
+	firstBody := "alpha nested instruction\n@third.md\n@<" + rootPath + ">\n"
+	thirdBody := "charlie nested instruction"
+	secondBody := "bravo sibling instruction\n@third-alias.md\n"
+	for path, body := range map[string]string{
+		firstPath:                             firstBody,
+		thirdPath:                             thirdBody,
+		filepath.Join(workspace, "second.md"): secondBody,
+		filepath.Join(workspace, "third.md"):  "wrong workspace-relative target",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write nested mention target %q: %v", path, err)
+		}
+	}
+	if err := os.Symlink(firstPath, filepath.Join(workspace, "linked.md")); err != nil {
+		t.Fatalf("link outside nested target: %v", err)
+	}
+	if err := os.Symlink(thirdPath, filepath.Join(workspace, "third-alias.md")); err != nil {
+		t.Fatalf("link repeated nested target: %v", err)
+	}
+
+	result, err := newMetaContextBuilder(workspace, "", "", config.SkillPolicy{}, time.Time{}).
+		withGlobalConfigDir(filepath.Join(t.TempDir(), "global")).
+		Build(metaContextBuildOptions{IncludeAgents: true})
+	if err != nil {
+		t.Fatalf("build meta context: %v", err)
+	}
+	content := messageContent(result.Agents[0])
+	orderedBodies := []string{
+		"alpha nested instruction",
+		"charlie nested instruction",
+		"bravo sibling instruction",
+	}
+	last := -1
+	for _, body := range orderedBodies {
+		if strings.Count(content, body) != 1 {
+			t.Fatalf("nested body %q count = %d, want one", body, strings.Count(content, body))
+		}
+		position := strings.Index(content, body)
+		if position <= last {
+			t.Fatalf("nested body %q appears out of depth-first order", body)
+		}
+		last = position
+	}
+	if strings.Contains(content, "wrong workspace-relative target") {
+		t.Fatal("symlink child was resolved relative to the link's directory")
+	}
+	if strings.Count(content, rootContent) != 1 {
+		t.Fatalf("root instructions appear %d times after cycle traversal", strings.Count(content, rootContent))
+	}
+	resolvedFirst, err := filepath.EvalSymlinks(firstPath)
+	if err != nil {
+		t.Fatalf("resolve outside target: %v", err)
+	}
+	if !strings.Contains(content, resolvedFirst) {
+		t.Fatalf("resolved outside target path is absent from its section heading: %q", content)
+	}
+}
+
+func TestMetaContextBuildAllowsOneHundredDistinctMentionsAndSkipsRepeats(t *testing.T) {
+	t.Parallel()
+
+	workspace := t.TempDir()
+	var rootContent strings.Builder
+	for index := 0; index < 100; index++ {
+		name := fmt.Sprintf("target-%03d.md", index)
+		fmt.Fprintf(&rootContent, "@%s\n", name)
+		if err := os.WriteFile(filepath.Join(workspace, name), []byte(fmt.Sprintf("eligible mention body %03d", index)), 0o600); err != nil {
+			t.Fatalf("write target %q: %v", name, err)
+		}
+	}
+	rootContent.WriteString("@target-000.md\n@target-000.md\n")
+	if err := os.WriteFile(filepath.Join(workspace, agentsFileName), []byte(rootContent.String()), 0o600); err != nil {
+		t.Fatalf("write root instructions: %v", err)
+	}
+
+	result, err := newMetaContextBuilder(workspace, "", "", config.SkillPolicy{}, time.Time{}).
+		withGlobalConfigDir(filepath.Join(t.TempDir(), "global")).
+		Build(metaContextBuildOptions{IncludeAgents: true})
+	if err != nil {
+		t.Fatalf("build meta context: %v", err)
+	}
+	content := messageContent(result.Agents[0])
+	if !strings.Contains(content, "eligible mention body 099") {
+		t.Fatal("the hundredth distinct mentioned file was omitted")
+	}
+	if strings.Count(content, "eligible mention body 099") != 1 {
+		t.Fatalf("hundredth distinct body count = %d, want one", strings.Count(content, "eligible mention body 099"))
+	}
+	for index := 1; index < 99; index++ {
+		body := fmt.Sprintf("eligible mention body %03d", index)
+		if strings.Count(content, body) != 1 {
+			t.Fatalf("eligible body %q count = %d, want one", body, strings.Count(content, body))
+		}
+	}
+	if strings.Count(content, "eligible mention body 000") != 1 {
+		t.Fatalf("repeated mention body count = %d, want one", strings.Count(content, "eligible mention body 000"))
+	}
+}
+
+func TestMetaContextBuildDiscardsNestedAdditionsAtTheOneHundredFirstRequest(t *testing.T) {
+	t.Parallel()
+
+	workspace := t.TempDir()
+	rootContent := "@sibling.md\n@nested.md\n"
+	siblingBody := "staged sibling body"
+	nestedBody := "staged nested body"
+	if err := os.WriteFile(filepath.Join(workspace, agentsFileName), []byte(rootContent), 0o600); err != nil {
+		t.Fatalf("write root instructions: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "sibling.md"), []byte(siblingBody), 0o600); err != nil {
+		t.Fatalf("write sibling target: %v", err)
+	}
+	var nestedContent strings.Builder
+	nestedContent.WriteString(nestedBody)
+	nestedContent.WriteByte('\n')
+	for index := 0; index < 99; index++ {
+		fmt.Fprintf(&nestedContent, "@missing-%03d.md\n", index)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "nested.md"), []byte(nestedContent.String()), 0o600); err != nil {
+		t.Fatalf("write nested target: %v", err)
+	}
+
+	result, err := newMetaContextBuilder(workspace, "", "", config.SkillPolicy{}, time.Time{}).
+		withGlobalConfigDir(filepath.Join(t.TempDir(), "global")).
+		Build(metaContextBuildOptions{IncludeAgents: true})
+	if err != nil {
+		t.Fatalf("build meta context: %v", err)
+	}
+	content := messageContent(result.Agents[0])
+	if !strings.Contains(content, rootContent) {
+		t.Fatal("overflow discarded the original root instructions")
+	}
+	if strings.Contains(content, siblingBody) || strings.Contains(content, nestedBody) {
+		t.Fatalf("overflow retained a partial nested expansion: %q", content)
+	}
+}
+
+func TestMetaContextBuildEnforcesTheCompleteReminderTokenBoundary(t *testing.T) {
+	t.Parallel()
+
+	workspace := t.TempDir()
+	rootContent := "@payload.md\n"
+	if err := os.WriteFile(filepath.Join(workspace, agentsFileName), []byte(rootContent), 0o600); err != nil {
+		t.Fatalf("write root instructions: %v", err)
+	}
+	payloadPath := filepath.Join(workspace, "payload.md")
+	if err := os.WriteFile(payloadPath, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write baseline payload: %v", err)
+	}
+	buildContent := func() string {
+		t.Helper()
+		result, err := newMetaContextBuilder(workspace, "", "", config.SkillPolicy{}, time.Time{}).
+			withGlobalConfigDir(filepath.Join(t.TempDir(), "global")).
+			Build(metaContextBuildOptions{IncludeAgents: true})
+		if err != nil {
+			t.Fatalf("build meta context: %v", err)
+		}
+		return messageContent(result.Agents[0])
+	}
+	baseline := buildContent()
+	const maxReminderBytes = 4 * 40_000
+	bodyLength := maxReminderBytes - (len(baseline) - 1)
+	if bodyLength <= 0 {
+		t.Fatalf("baseline message length %d exceeds the combined size boundary", len(baseline))
+	}
+
+	exactBody := strings.Repeat("x", bodyLength)
+	if err := os.WriteFile(payloadPath, []byte(exactBody), 0o600); err != nil {
+		t.Fatalf("write exact-boundary payload: %v", err)
+	}
+	exactContent := buildContent()
+	if len(exactContent) != maxReminderBytes || textutil.ApproxTokenCount(len(exactContent)) != 40_000 {
+		t.Fatalf("exact-boundary message size = %d bytes / %d tokens", len(exactContent), textutil.ApproxTokenCount(len(exactContent)))
+	}
+	if !strings.HasSuffix(exactContent, exactBody) {
+		t.Fatal("payload at the combined limit was omitted")
+	}
+
+	overflowBody := exactBody + "x"
+	if err := os.WriteFile(payloadPath, []byte(overflowBody), 0o600); err != nil {
+		t.Fatalf("write over-boundary payload: %v", err)
+	}
+	overflowContent := buildContent()
+	if !strings.Contains(overflowContent, rootContent) || strings.Contains(overflowContent, overflowBody) {
+		t.Fatal("one-byte combined overflow did not keep the root and discard all additions")
+	}
+}
+
+func TestAgentMentionReadRejectsGrowthPastTheIndividualLimit(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "growing.txt")
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", agentMentionMaxFileBytes)), 0o600); err != nil {
+		t.Fatalf("write initial file: %v", err)
+	}
+	file, info, err := imagefileio.OpenRegularFile(path)
+	if err != nil {
+		t.Fatalf("open regular file: %v", err)
+	}
+	defer func() {
+		if err := file.Close(); err != nil {
+			t.Errorf("close opened file: %v", err)
+		}
+	}()
+	if info.Size() != agentMentionMaxFileBytes {
+		t.Fatalf("opened file size = %d, want exact individual limit", info.Size())
+	}
+
+	appender, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatalf("open file for growth: %v", err)
+	}
+	if _, err := appender.Write([]byte("x")); err != nil {
+		_ = appender.Close()
+		t.Fatalf("append after open: %v", err)
+	}
+	if err := appender.Close(); err != nil {
+		t.Fatalf("close file after growth: %v", err)
+	}
+
+	data, oversized, err := readAgentMentionContents(file)
+	if err != nil {
+		t.Fatalf("read bounded file: %v", err)
+	}
+	if !oversized || len(data) != agentMentionMaxFileBytes+1 {
+		t.Fatalf("bounded read size/overflow = %d/%t, want limit plus one and overflow", len(data), oversized)
+	}
+}
+
+func TestMetaContextBuildHandlesIndividualMentionSizeBoundary(t *testing.T) {
+	t.Parallel()
+
+	t.Run("equal limit participates in complete reminder limit", func(t *testing.T) {
+		workspace := t.TempDir()
+		rootContent := "@small.md\n@exact.md\n"
+		smallBody := "small sibling staged before exact-size file"
+		exactBody := strings.Repeat("q", agentMentionMaxFileBytes)
+		for path, body := range map[string][]byte{
+			filepath.Join(workspace, agentsFileName): []byte(rootContent),
+			filepath.Join(workspace, "small.md"):     []byte(smallBody),
+			filepath.Join(workspace, "exact.md"):     []byte(exactBody),
+		} {
+			if err := os.WriteFile(path, body, 0o600); err != nil {
+				t.Fatalf("write file %q: %v", path, err)
+			}
+		}
+
+		result, err := newMetaContextBuilder(workspace, "", "", config.SkillPolicy{}, time.Time{}).
+			withGlobalConfigDir(filepath.Join(t.TempDir(), "global")).
+			Build(metaContextBuildOptions{IncludeAgents: true})
+		if err != nil {
+			t.Fatalf("build meta context: %v", err)
+		}
+		content := messageContent(result.Agents[0])
+		if !strings.Contains(content, rootContent) || strings.Contains(content, smallBody) || strings.Contains(content, strings.Repeat("q", 32)) {
+			t.Fatal("eligible exact-size file did not discard every addition on combined overflow")
+		}
+	})
+
+	t.Run("over limit file is skipped and valid sibling survives", func(t *testing.T) {
+		workspace := t.TempDir()
+		rootContent := "@oversized.md\n@valid.md\n"
+		oversizedBody := "oversized individual body" + strings.Repeat("z", agentMentionMaxFileBytes)
+		validBody := "valid sibling after oversized file"
+		if err := os.WriteFile(filepath.Join(workspace, agentsFileName), []byte(rootContent), 0o600); err != nil {
+			t.Fatalf("write root instructions: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(workspace, "oversized.md"), []byte(oversizedBody), 0o600); err != nil {
+			t.Fatalf("write oversized file: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(workspace, "valid.md"), []byte(validBody), 0o600); err != nil {
+			t.Fatalf("write valid sibling: %v", err)
+		}
+
+		result, err := newMetaContextBuilder(workspace, "", "", config.SkillPolicy{}, time.Time{}).
+			withGlobalConfigDir(filepath.Join(t.TempDir(), "global")).
+			Build(metaContextBuildOptions{IncludeAgents: true})
+		if err != nil {
+			t.Fatalf("build meta context: %v", err)
+		}
+		content := messageContent(result.Agents[0])
+		if !strings.Contains(content, validBody) || strings.Contains(content, "oversized individual body") {
+			t.Fatal("individually oversized file was not skipped independently of its valid sibling")
+		}
+	})
+}

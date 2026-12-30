@@ -69,6 +69,33 @@
 - Generated-folder recovery notices follow the [full-warning wrapping policy](ongoing-scrollback-buffer.md#grouping-and-separators).
 - Generated skills are always seeded. `[skills]` settings only control their model visibility. Empty files, invalid frontmatter, duplicate names, symlinks, and non-regular generated entries are rejected.
 
+### File mentions in `AGENTS.md`
+
+Kent must expand mentions independently in each global and Workspace or Worktree root `AGENTS.md` it loads. Kent must append the full contents of included files after the original instructions in the same developer message. Mentions must not cause Kent to discover additional instruction files automatically.
+
+Kent must resolve relative mentions from the directory of the file that contains them, after following symlinks. Kent must expand `~/` relative to the server user's home directory. Mentions may reference readable regular text files outside the project through absolute paths, parent paths or symlinks. Kent must not request approval for these reads.
+
+Kent must follow mentions in source order under the same limits as the original `AGENTS.md`. After appending a file, Kent must follow its mentions before continuing with the next sibling. Kent must stop cycles. Each appended file must use the same H1 template and blank line as `AGENTS.md`. Its heading must identify the resolved target using the model-facing path rules.
+
+Kent must recognize `@` at the start of a line, after whitespace or after opening punctuation such as `(`, `[` or a quote. The path must start immediately after `@`. Kent must ignore `name@file` and `\@file`.
+
+In `AGENTS.md` and files with the extensions `.md`, `.mdx` or `.markdown`, Kent must ignore mentions in Markdown code spans and code blocks but recognize mentions in comments. Kent must scan other text files literally, including indented lines.
+
+Kent must accept Unicode names, including emoji, and names without extensions. Kent must accept both `@<./path with spaces.md>` and `@./path\ with\ spaces.md`. The closing `>` must occur on the same line.
+
+Unescaped whitespace, control characters and Windows-reserved filename characters must end a bare path. Kent must accept `/` as a path separator on every platform. On Windows, Kent must also recognize drive prefixes and `\` separators. Kent must treat punctuation such as commas, periods and `#` as literal filename characters.
+
+Kent must accept UTF-8 text without NUL bytes regardless of extension. Kent must not unpack or convert files. Kent must skip mentioned files larger than 272 KiB before reading their contents. For missing, inaccessible, non-regular, binary or individually oversized files, Kent must keep other eligible files and give no user or model warning.
+
+Kent must count distinct requested paths across all levels of one reminder, including failed lookups. Kent must skip repeated requests and include each resolved file at most once. Kent must allow up to 100 distinct paths and must not look up the 101st.
+
+If Kent encounters a 101st distinct path or including a file would take the complete reminder above 40,000 estimated tokens including headings, Kent must stop expansion and discard all appended files. Kent must keep the original instructions in full and append only this note:
+
+```text
+---END FILE---
+This file contains mentions of other files (with `@`-syntax). Read the provided documents in full when relevant to your work.
+```
+
 ## Core Tools And Runtime Integration
 
 - The core model tools are `exec_command`, `write_stdin`, `view_image`, `patch`, `ask_question`, and `trigger_handoff`.
