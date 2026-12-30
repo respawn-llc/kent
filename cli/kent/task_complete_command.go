@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"core/shared/client"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 
 	"core/prompts"
 	"core/shared/apicontract"
+	"core/shared/client"
 	"core/shared/config"
 	"core/shared/jsoncontract"
 	"core/shared/protoapi"
@@ -67,7 +67,7 @@ func taskCompleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 		return 2
 	}
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
-		req, err := parsed.request(context.Background(), cfg, remote, remote, agentSessionID, agentContext)
+		req, taskShortID, err := parsed.request(context.Background(), cfg, remote, remote, agentSessionID, agentContext)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
@@ -85,7 +85,7 @@ func taskCompleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 				stderr,
 				remote,
 				moved.TaskId,
-				nil,
+				taskShortID,
 				moved.Outcome,
 				parsed.JSONPayloadSet || parsed.JSONFileSet,
 				fmt.Sprintf("%s task move %s %s", config.Command, moved.TaskId, moved.TargetNodeId),
@@ -122,12 +122,12 @@ func (a taskCompleteArgs) request(
 	workflows apicontract.WorkflowService,
 	agentSessionID string,
 	agentContext bool,
-) (*taskpb.CompleteRequest, error) {
+) (*taskpb.CompleteRequest, *string, error) {
 	req := &taskpb.CompleteRequest{Commentary: &a.Commentary}
 	if a.SessionID != "" {
 		selector, err := runtimeids.ParseSessionSelector(a.SessionID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		req.SessionId = protoapi.SessionSelectorToProto(selector)
 	}
@@ -143,7 +143,7 @@ func (a taskCompleteArgs) request(
 		rawStepID, _ := sessionenv.LookupStepID(os.LookupEnv)
 		stepID, err := runtimeids.ParseStepID(rawStepID)
 		if err != nil {
-			return nil, fmt.Errorf("agent completion step provenance: %w", err)
+			return nil, nil, fmt.Errorf("agent completion step provenance: %w", err)
 		}
 		req.StepId = proto.String(stepID.String())
 	} else {
@@ -151,14 +151,14 @@ func (a taskCompleteArgs) request(
 		req.Force = a.Force
 	}
 	if a.TaskRef == nil {
-		return req, nil
+		return req, nil, nil
 	}
-	taskID, err := resolveWorkflowTaskID(ctx, cfg, projects, workflows, a.ProjectRef, *a.TaskRef)
+	task, err := resolveWorkflowTask(ctx, cfg, projects, workflows, a.ProjectRef, *a.TaskRef)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	req.TaskId = &taskID
-	return req, nil
+	req.TaskId = &task.Summary.Id
+	return req, &task.Summary.ShortId, nil
 }
 
 func parseTaskCompleteArgs(
