@@ -11,6 +11,7 @@ import (
 	"core/server/llm"
 	"core/shared/config"
 	"core/shared/imagefileio"
+	"core/shared/pathutil"
 	"core/shared/textutil"
 )
 
@@ -212,6 +213,66 @@ func TestMetaContextBuildRecognizesMentionBoundariesAndPathForms(t *testing.T) {
 	}
 }
 
+func TestMetaContextBuildPreservesWindowsNativeMentionPaths(t *testing.T) {
+	t.Parallel()
+	if os.PathSeparator != '\\' {
+		t.Skip("Windows path syntax is exercised on Windows")
+	}
+
+	base := t.TempDir()
+	targetPath := filepath.Join(base, "rules.md")
+	targetBody := "resolved with native Windows path spelling"
+	if err := os.WriteFile(targetPath, []byte(targetBody), 0o600); err != nil {
+		t.Fatalf("write target file: %v", err)
+	}
+	currentDirectory, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("resolve current directory: %v", err)
+	}
+	volume := filepath.VolumeName(targetPath)
+	if !strings.HasSuffix(volume, ":") || !strings.EqualFold(volume, filepath.VolumeName(currentDirectory)) {
+		t.Skip("temporary target and process current directory do not share a drive-letter volume")
+	}
+	rootedPath := strings.ReplaceAll(strings.TrimPrefix(targetPath, volume), " ", `\ `)
+	relativePath, err := filepath.Rel(currentDirectory, targetPath)
+	if err != nil {
+		t.Fatalf("make drive-relative target: %v", err)
+	}
+	tests := []struct {
+		label    string
+		spelling string
+		angled   bool
+	}{
+		{label: "absolute drive", spelling: targetPath, angled: true},
+		{label: "volume rooted", spelling: rootedPath},
+		{label: "drive relative", spelling: volume + strings.ReplaceAll(relativePath, " ", `\ `)},
+	}
+	for _, test := range tests {
+		t.Run(test.label, func(t *testing.T) {
+			workspace := filepath.Join(base, test.label)
+			if err := os.MkdirAll(workspace, 0o700); err != nil {
+				t.Fatalf("create workspace: %v", err)
+			}
+			mention := "@" + test.spelling
+			if test.angled {
+				mention = "@<" + test.spelling + ">"
+			}
+			if err := os.WriteFile(filepath.Join(workspace, agentsFileName), []byte(mention+"\n"), 0o600); err != nil {
+				t.Fatalf("write root instructions: %v", err)
+			}
+			result, err := newMetaContextBuilder(workspace, "", "", config.SkillPolicy{}, time.Time{}).
+				withGlobalConfigDir(filepath.Join(t.TempDir(), "global")).
+				Build(metaContextBuildOptions{IncludeAgents: true})
+			if err != nil {
+				t.Fatalf("build meta context: %v", err)
+			}
+			if !strings.Contains(messageContent(result.Agents[0]), targetBody) {
+				t.Fatalf("native Windows path %q did not resolve the target", test.spelling)
+			}
+		})
+	}
+}
+
 func TestMetaContextBuildIgnoresMarkdownCodeButScansComments(t *testing.T) {
 	t.Parallel()
 
@@ -265,6 +326,73 @@ func TestMetaContextBuildIgnoresMarkdownCodeButScansComments(t *testing.T) {
 	} {
 		if strings.Contains(content, body) {
 			t.Errorf("Markdown code mention body %q was included", body)
+		}
+	}
+}
+
+func TestMetaContextBuildKeepsMentionsOutsideMarkdownCodeSpans(t *testing.T) {
+	t.Parallel()
+
+	workspace := t.TempDir()
+	rootContent := "[`sample`](https://example.test \"read @rules.md\")\nRead @rules.md` @code.md `\n"
+	rulesBody := "outside-code-span rule"
+	codeBody := "inside-code-span rule"
+	if err := os.WriteFile(filepath.Join(workspace, agentsFileName), []byte(rootContent), 0o600); err != nil {
+		t.Fatalf("write root instructions: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "rules.md"), []byte(rulesBody), 0o600); err != nil {
+		t.Fatalf("write outside-code target: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "code.md"), []byte(codeBody), 0o600); err != nil {
+		t.Fatalf("write inside-code target: %v", err)
+	}
+
+	result, err := newMetaContextBuilder(workspace, "", "", config.SkillPolicy{}, time.Time{}).
+		withGlobalConfigDir(filepath.Join(t.TempDir(), "global")).
+		Build(metaContextBuildOptions{IncludeAgents: true})
+	if err != nil {
+		t.Fatalf("build meta context: %v", err)
+	}
+	content := messageContent(result.Agents[0])
+	if strings.Count(content, rulesBody) != 1 || strings.Contains(content, codeBody) {
+		t.Fatalf("code-span boundary content = %q", content)
+	}
+}
+
+func TestMetaContextBuildFindsMentionAfterMalformedAngleFlood(t *testing.T) {
+	t.Parallel()
+
+	workspace := t.TempDir()
+	rootContent := "@plain.txt\n"
+	if err := os.WriteFile(filepath.Join(workspace, agentsFileName), []byte(rootContent), 0o600); err != nil {
+		t.Fatalf("write root instructions: %v", err)
+	}
+	plainText := strings.Repeat("@< ", 50_000) + "@same-line.md\n@after-malformed.md\n"
+	if err := os.WriteFile(filepath.Join(workspace, "plain.txt"), []byte(plainText), 0o600); err != nil {
+		t.Fatalf("write malformed text fixture: %v", err)
+	}
+	for path, body := range map[string]string{
+		"same-line.md":       "same-line mention after malformed angle syntax",
+		"after-malformed.md": "next-line mention after malformed angle syntax",
+	} {
+		if err := os.WriteFile(filepath.Join(workspace, path), []byte(body), 0o600); err != nil {
+			t.Fatalf("write valid sibling target %q: %v", path, err)
+		}
+	}
+
+	result, err := newMetaContextBuilder(workspace, "", "", config.SkillPolicy{}, time.Time{}).
+		withGlobalConfigDir(filepath.Join(t.TempDir(), "global")).
+		Build(metaContextBuildOptions{IncludeAgents: true})
+	if err != nil {
+		t.Fatalf("build meta context: %v", err)
+	}
+	content := messageContent(result.Agents[0])
+	for _, body := range []string{
+		"same-line mention after malformed angle syntax",
+		"next-line mention after malformed angle syntax",
+	} {
+		if !strings.Contains(content, body) {
+			t.Errorf("valid mention body %q after malformed angle syntax was omitted", body)
 		}
 	}
 }
@@ -335,8 +463,13 @@ func TestMetaContextBuildWalksNestedMentionsDepthFirstAndStopsCycles(t *testing.
 	if err != nil {
 		t.Fatalf("resolve outside target: %v", err)
 	}
-	if !strings.Contains(content, resolvedFirst) {
-		t.Fatalf("resolved outside target path is absent from its section heading: %q", content)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("resolve home for heading assertion: %v", err)
+	}
+	workingDirectory := workspace
+	if !strings.Contains(content, pathutil.Compact(resolvedFirst, &home, &workingDirectory)) {
+		t.Fatalf("compact resolved target path is absent from its section heading: %q", content)
 	}
 }
 
@@ -428,18 +561,20 @@ func TestMetaContextBuildEnforcesTheCompleteReminderTokenBoundary(t *testing.T) 
 		t.Fatalf("write root instructions: %v", err)
 	}
 	payloadPath := filepath.Join(workspace, "payload.md")
-	if err := os.WriteFile(payloadPath, []byte("x"), 0o600); err != nil {
-		t.Fatalf("write baseline payload: %v", err)
-	}
+	globalDirectory := filepath.Join(t.TempDir(), "global")
 	buildContent := func() string {
 		t.Helper()
 		result, err := newMetaContextBuilder(workspace, "", "", config.SkillPolicy{}, time.Time{}).
-			withGlobalConfigDir(filepath.Join(t.TempDir(), "global")).
+			withGlobalConfigDir(globalDirectory).
 			Build(metaContextBuildOptions{IncludeAgents: true})
 		if err != nil {
 			t.Fatalf("build meta context: %v", err)
 		}
 		return messageContent(result.Agents[0])
+	}
+	rootOnlyContent := buildContent()
+	if err := os.WriteFile(payloadPath, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write baseline payload: %v", err)
 	}
 	baseline := buildContent()
 	const maxReminderBytes = 4 * 40_000
@@ -448,7 +583,13 @@ func TestMetaContextBuildEnforcesTheCompleteReminderTokenBoundary(t *testing.T) 
 		t.Fatalf("baseline message length %d exceeds the combined size boundary", len(baseline))
 	}
 
-	exactBody := strings.Repeat("x", bodyLength)
+	const startMarker = "unique-payload-start:"
+	const endMarker = ":unique-payload-end"
+	paddingLength := bodyLength - len(startMarker) - len(endMarker)
+	if paddingLength < 0 {
+		t.Fatalf("message overhead %d leaves no room for fixture markers", len(baseline)-1)
+	}
+	exactBody := startMarker + strings.Repeat("x", paddingLength) + endMarker
 	if err := os.WriteFile(payloadPath, []byte(exactBody), 0o600); err != nil {
 		t.Fatalf("write exact-boundary payload: %v", err)
 	}
@@ -460,21 +601,31 @@ func TestMetaContextBuildEnforcesTheCompleteReminderTokenBoundary(t *testing.T) 
 		t.Fatal("payload at the combined limit was omitted")
 	}
 
-	overflowBody := exactBody + "x"
+	overflowPaddingLength := bodyLength + 1 - len(startMarker) - len(endMarker)
+	overflowBody := startMarker + strings.Repeat("x", overflowPaddingLength) + endMarker
 	if err := os.WriteFile(payloadPath, []byte(overflowBody), 0o600); err != nil {
 		t.Fatalf("write over-boundary payload: %v", err)
 	}
 	overflowContent := buildContent()
-	if !strings.Contains(overflowContent, rootContent) || strings.Contains(overflowContent, overflowBody) {
-		t.Fatal("one-byte combined overflow did not keep the root and discard all additions")
+	overflowSuffix := strings.TrimPrefix(overflowContent, rootOnlyContent)
+	noteLines := strings.Split(strings.TrimPrefix(overflowSuffix, "\n\n"), "\n")
+	paddingMarker := strings.Repeat("x", 64)
+	if !strings.HasPrefix(overflowContent, rootOnlyContent) ||
+		!strings.HasPrefix(overflowSuffix, "\n\n") ||
+		len(noteLines) != 2 || noteLines[0] == "" || noteLines[1] == "" ||
+		strings.Contains(overflowContent, startMarker) ||
+		strings.Contains(overflowContent, paddingMarker) ||
+		strings.Contains(overflowContent, endMarker) {
+		t.Fatal("one-byte combined overflow did not keep the root, append a note, and discard all file bytes")
 	}
 }
 
 func TestAgentMentionReadRejectsGrowthPastTheIndividualLimit(t *testing.T) {
 	t.Parallel()
 
+	const individualLimit = 278_528
 	path := filepath.Join(t.TempDir(), "growing.txt")
-	if err := os.WriteFile(path, []byte(strings.Repeat("x", agentMentionMaxFileBytes)), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", individualLimit)), 0o600); err != nil {
 		t.Fatalf("write initial file: %v", err)
 	}
 	file, info, err := imagefileio.OpenRegularFile(path)
@@ -486,7 +637,7 @@ func TestAgentMentionReadRejectsGrowthPastTheIndividualLimit(t *testing.T) {
 			t.Errorf("close opened file: %v", err)
 		}
 	}()
-	if info.Size() != agentMentionMaxFileBytes {
+	if info.Size() != individualLimit {
 		t.Fatalf("opened file size = %d, want exact individual limit", info.Size())
 	}
 
@@ -502,23 +653,24 @@ func TestAgentMentionReadRejectsGrowthPastTheIndividualLimit(t *testing.T) {
 		t.Fatalf("close file after growth: %v", err)
 	}
 
-	data, oversized, err := readAgentMentionContents(file)
+	data, oversized, err := imagefileio.ReadLimited(file, individualLimit)
 	if err != nil {
 		t.Fatalf("read bounded file: %v", err)
 	}
-	if !oversized || len(data) != agentMentionMaxFileBytes+1 {
-		t.Fatalf("bounded read size/overflow = %d/%t, want limit plus one and overflow", len(data), oversized)
+	if !oversized || len(data) != 0 {
+		t.Fatalf("bounded read returned %d bytes and oversized=%t, want no data and overflow", len(data), oversized)
 	}
 }
 
 func TestMetaContextBuildHandlesIndividualMentionSizeBoundary(t *testing.T) {
 	t.Parallel()
 
+	const individualLimit = 278_528
 	t.Run("equal limit participates in complete reminder limit", func(t *testing.T) {
 		workspace := t.TempDir()
 		rootContent := "@small.md\n@exact.md\n"
 		smallBody := "small sibling staged before exact-size file"
-		exactBody := strings.Repeat("q", agentMentionMaxFileBytes)
+		exactBody := strings.Repeat("q", individualLimit)
 		for path, body := range map[string][]byte{
 			filepath.Join(workspace, agentsFileName): []byte(rootContent),
 			filepath.Join(workspace, "small.md"):     []byte(smallBody),
@@ -544,8 +696,12 @@ func TestMetaContextBuildHandlesIndividualMentionSizeBoundary(t *testing.T) {
 	t.Run("over limit file is skipped and valid sibling survives", func(t *testing.T) {
 		workspace := t.TempDir()
 		rootContent := "@oversized.md\n@valid.md\n"
-		oversizedBody := "oversized individual body" + strings.Repeat("z", agentMentionMaxFileBytes)
+		oversizedMarker := "oversized individual body"
+		oversizedBody := oversizedMarker + strings.Repeat("z", individualLimit+1-len(oversizedMarker))
 		validBody := "valid sibling after oversized file"
+		if len(oversizedBody) != individualLimit+1 {
+			t.Fatalf("oversized fixture size = %d, want exactly one byte above boundary", len(oversizedBody))
+		}
 		if err := os.WriteFile(filepath.Join(workspace, agentsFileName), []byte(rootContent), 0o600); err != nil {
 			t.Fatalf("write root instructions: %v", err)
 		}
@@ -563,7 +719,7 @@ func TestMetaContextBuildHandlesIndividualMentionSizeBoundary(t *testing.T) {
 			t.Fatalf("build meta context: %v", err)
 		}
 		content := messageContent(result.Agents[0])
-		if !strings.Contains(content, validBody) || strings.Contains(content, "oversized individual body") {
+		if !strings.Contains(content, validBody) || strings.Contains(content, oversizedMarker) {
 			t.Fatal("individually oversized file was not skipped independently of its valid sibling")
 		}
 	})

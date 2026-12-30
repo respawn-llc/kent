@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"bytes"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -33,6 +32,7 @@ type agentMentionScanner struct {
 	cursor          int
 	excludedRanges  []agentMentionRange
 	excludedCurrent int
+	angleNoCloseEnd int
 }
 
 type agentMentionRange struct {
@@ -137,7 +137,7 @@ func (e *agentMentionExpansion) walk(source []byte, containingDirectory string, 
 			continue
 		}
 
-		data, oversized, readErr := readAgentMentionContents(file)
+		data, oversized, readErr := imagefileio.ReadLimited(file, agentMentionMaxFileBytes)
 		closeErr := file.Close()
 		if readErr != nil {
 			log.Printf("read AGENTS.md mention %q: %v", resolvedPath, readErr)
@@ -172,7 +172,9 @@ func (e *agentMentionExpansion) requestPath(mention, containingDirectory string)
 	path := filepath.FromSlash(mention)
 	if strings.HasPrefix(mention, "~/") {
 		path = filepath.Join(e.home, filepath.FromSlash(strings.TrimPrefix(mention, "~/")))
-	} else if !filepath.IsAbs(path) {
+	} else if !filepath.IsAbs(path) &&
+		filepath.VolumeName(path) == "" &&
+		!(os.PathSeparator == '\\' && len(path) > 0 && path[0] == '\\') {
 		path = filepath.Join(containingDirectory, path)
 	}
 	absolute, err := filepath.Abs(path)
@@ -189,11 +191,6 @@ func (e *agentMentionExpansion) wasIncluded(info os.FileInfo) bool {
 		}
 	}
 	return false
-}
-
-func readAgentMentionContents(file *os.File) ([]byte, bool, error) {
-	data, err := io.ReadAll(io.LimitReader(file, agentMentionMaxFileBytes+1))
-	return data, len(data) > agentMentionMaxFileBytes, err
 }
 
 func (s *agentMentionScanner) next() (string, bool) {
@@ -213,8 +210,19 @@ func (s *agentMentionScanner) next() (string, bool) {
 		if r != '@' || !agentMentionCanStart(s.source, index) {
 			continue
 		}
-		path, end, ok := parseAgentMentionPath(s.source, index+width)
+		if index < s.angleNoCloseEnd && index+width < len(s.source) && s.source[index+width] == '<' {
+			continue
+		}
+		limit := len(s.source)
+		if s.excludedCurrent < len(s.excludedRanges) &&
+			s.excludedRanges[s.excludedCurrent].start > index {
+			limit = s.excludedRanges[s.excludedCurrent].start
+		}
+		path, end, ok := parseAgentMentionPath(s.source, index+width, limit)
 		if !ok {
+			if index+width < len(s.source) && s.source[index+width] == '<' && end > s.angleNoCloseEnd {
+				s.angleNoCloseEnd = end
+			}
 			continue
 		}
 		s.cursor = end
@@ -242,9 +250,23 @@ func agentMarkdownCodeRanges(source []byte) []agentMentionRange {
 		switch typed := node.(type) {
 		case *ast.CodeSpan:
 			start := typed.Pos()
-			end := agentMarkdownInlineEnd(typed, source)
-			if start >= 0 && start < end {
-				ranges = append(ranges, agentMentionRange{start: start, end: end})
+			if start >= 0 && start < len(source) {
+				openerEnd := start
+				for openerEnd < len(source) && source[openerEnd] == '`' {
+					openerEnd++
+				}
+				if openerEnd > start {
+					ranges = append(ranges, agentMentionRange{start: start, end: openerEnd})
+				}
+			}
+			for child := typed.FirstChild(); child != nil; child = child.NextSibling() {
+				textNode, ok := child.(*ast.Text)
+				if ok && textNode.Segment.Start < textNode.Segment.Stop {
+					ranges = append(ranges, agentMentionRange{
+						start: textNode.Segment.Start,
+						end:   textNode.Segment.Stop,
+					})
+				}
 			}
 		case *ast.CodeBlock, *ast.FencedCodeBlock:
 			start := typed.Pos()
@@ -279,21 +301,6 @@ func agentMarkdownCodeRanges(source []byte) []agentMentionRange {
 	return merged
 }
 
-func agentMarkdownInlineEnd(node *ast.CodeSpan, source []byte) int {
-	for current := ast.Node(node); current != nil; current = current.Parent() {
-		if sibling := current.NextSibling(); sibling != nil && sibling.Pos() > node.Pos() {
-			return sibling.Pos()
-		}
-	}
-	for parent := node.Parent(); parent != nil; parent = parent.Parent() {
-		if parent.Type() == ast.TypeBlock && parent.Lines().Len() > 0 {
-			last := parent.Lines().At(parent.Lines().Len() - 1)
-			return agentMarkdownLineRange(source, last.Stop).end
-		}
-	}
-	return agentMarkdownLineRange(source, node.Pos()).end
-}
-
 func agentMarkdownLineRange(source []byte, position int) agentMentionRange {
 	if position < 0 {
 		position = 0
@@ -322,15 +329,18 @@ func agentMentionCanStart(source []byte, at int) bool {
 		strings.ContainsRune("'\"", previous)
 }
 
-func parseAgentMentionPath(source []byte, start int) (string, int, bool) {
-	if start >= len(source) {
+func parseAgentMentionPath(source []byte, start, limit int) (string, int, bool) {
+	if limit > len(source) {
+		limit = len(source)
+	}
+	if start >= limit {
 		return "", start, false
 	}
 	if source[start] == '<' {
-		for end := start + 1; end < len(source); {
+		for end := start + 1; end < limit; {
 			r, width := utf8.DecodeRune(source[end:])
 			if r == '\n' || r == '\r' || unicode.IsControl(r) {
-				return "", end, false
+				return "", agentMentionLineEnd(source, end, limit), false
 			}
 			if r == '>' {
 				if end == start+1 {
@@ -340,14 +350,14 @@ func parseAgentMentionPath(source []byte, start int) (string, int, bool) {
 			}
 			end += width
 		}
-		return "", len(source), false
+		return "", limit, false
 	}
 
 	var path strings.Builder
 	end := start
-	for end < len(source) {
+	for end < limit {
 		r, width := utf8.DecodeRune(source[end:])
-		if r == ':' && agentMentionDrivePrefix(source, start, end, width) {
+		if r == ':' && agentMentionDrivePrefix(source, start, end, width, limit) {
 			path.WriteRune(r)
 			end += width
 			continue
@@ -374,16 +384,20 @@ func parseAgentMentionPath(source []byte, start int) (string, int, bool) {
 	return path.String(), end, true
 }
 
-func agentMentionDrivePrefix(source []byte, pathStart, colon, width int) bool {
-	if os.PathSeparator != '\\' || width != 1 || colon+1 >= len(source) {
+func agentMentionDrivePrefix(source []byte, pathStart, colon, width, limit int) bool {
+	if os.PathSeparator != '\\' || width != 1 || colon+width > limit {
 		return false
 	}
-	if source[colon+1] != '/' && source[colon+1] != '\\' {
-		return false
-	}
-	return filepath.VolumeName(string(source[pathStart:colon+2])) != ""
+	return filepath.VolumeName(string(source[pathStart:colon+width])) != ""
 }
 
 func unescapeAgentMentionSpaces(path string) string {
 	return strings.ReplaceAll(path, `\ `, " ")
+}
+
+func agentMentionLineEnd(source []byte, start, limit int) int {
+	if newline := bytes.IndexAny(source[start:limit], "\r\n"); newline >= 0 {
+		return start + newline
+	}
+	return limit
 }
