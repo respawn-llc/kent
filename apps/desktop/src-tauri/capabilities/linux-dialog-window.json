@@ -3,10 +3,6 @@
   "identifier": "linux-dialog-window",
   "description": "Allows Linux Desktop windows to show, restore, and focus native dialogs.",
   "windows": ["main", "native-dialog-*"],
-  "permissions": [
-    "core:window:allow-show",
-    "core:window:allow-unminimize",
-    "core:window:allow-set-focus"
-  ],
+  "permissions": ["core:window:allow-show", "core:window:allow-unminimize", "core:window:allow-set-focus"],
   "platforms": ["linux"]
 }
