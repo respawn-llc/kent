@@ -51,6 +51,12 @@ type canonicalPriorityTestInput struct {
 	Cmd string `json:"cmd"`
 }
 
+type staticContractTestWriteStdinInput struct {
+	SessionID   int    `json:"session_id"`
+	Chars       string `json:"chars"`
+	YieldTimeMS int    `json:"yield_time_ms"`
+}
+
 func staticContractTestSources() []StaticContractSource {
 	ids := []toolspec.ID{
 		toolspec.ToolExecCommand,
@@ -67,6 +73,18 @@ func staticContractTestSources() []StaticContractSource {
 		sources = append(sources, StaticContractSource{ID: id, Input: staticContractTestInput{}})
 	}
 	return sources
+}
+
+func staticContractTestWriteStdinOwner(t *testing.T) StaticToolContracts {
+	t.Helper()
+	contracts, err := NewStaticToolContracts(
+		jsoncontract.NewPreparer(false),
+		StaticContractSource{ID: toolspec.ToolWriteStdin, Input: staticContractTestWriteStdinInput{}},
+	)
+	if err != nil {
+		t.Fatalf("prepare static Shell input contract: %v", err)
+	}
+	return contracts
 }
 
 func staticContractTestOwner(t *testing.T) StaticToolContracts {
@@ -108,6 +126,43 @@ func TestRegistryDefinitionsFollowCentralCatalog(t *testing.T) {
 	}
 	if !defs[0].Schema.Prepared() || !defs[1].Schema.Prepared() {
 		t.Fatalf("missing centralized schema: %+v", defs)
+	}
+}
+
+func TestWriteStdinPreparationTracksOnlyTheAcceptedConflictingAlias(t *testing.T) {
+	prepared, err := staticContractTestWriteStdinOwner(t).prepareInputOutcome(
+		toolspec.ToolWriteStdin,
+		[]byte(`{"session_id":12,"input":"from input","stdin":"from stdin"}`),
+	)
+	if err != nil {
+		t.Fatalf("prepare conflicting Shell input: %v", err)
+	}
+	if prepared.ShellFields == nil || prepared.ShellFields.ShellInputField == nil {
+		t.Fatal("conflicting Shell input did not preserve its accepted source field")
+	}
+	var canonical struct {
+		Chars string `json:"chars"`
+	}
+	if err := json.Unmarshal(prepared.Canonical, &canonical); err != nil {
+		t.Fatalf("decode prepared Shell input: %v", err)
+	}
+	acceptedValue, exists := map[string]string{
+		"input": "from input",
+		"stdin": "from stdin",
+	}[*prepared.ShellFields.ShellInputField]
+	if !exists || canonical.Chars != acceptedValue {
+		t.Fatalf("prepared Shell input source=%q chars=%q", *prepared.ShellFields.ShellInputField, canonical.Chars)
+	}
+
+	unambiguous, err := staticContractTestWriteStdinOwner(t).prepareInputOutcome(
+		toolspec.ToolWriteStdin,
+		[]byte(`{"session_id":12,"stdin":"same value"}`),
+	)
+	if err != nil {
+		t.Fatalf("prepare unambiguous Shell input: %v", err)
+	}
+	if unambiguous.ShellFields != nil {
+		t.Fatalf("unambiguous Shell input preserved source fields %+v", unambiguous.ShellFields)
 	}
 }
 

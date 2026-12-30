@@ -110,14 +110,37 @@ WHERE canonical_root_path = (
 ) LIMIT 2;
 
 -- name: WorkflowSourcesAtPath :many
-SELECT s.* FROM workflow_sources s WHERE s.workspace_id IS NULL AND s.path = sqlc.arg(path)
-UNION
-SELECT s.* FROM json_each(CAST(sqlc.arg(locations_json) AS TEXT)) a
-CROSS JOIN workspaces w ON w.canonical_root_path = json_extract(a.value, '$.root')
-CROSS JOIN workflow_sources s ON s.workspace_id = w.id AND s.path = json_extract(a.value, '$.path');
+WITH locations AS (
+    SELECT CAST(NULL AS TEXT) AS workspace_id, CAST(sqlc.arg(path) AS TEXT) AS path,
+           CAST(sqlc.arg(path) AS TEXT) AS stored_location, CAST(sqlc.arg(path) AS TEXT) AS selected_location
+    UNION ALL
+    SELECT w.id AS workspace_id, a.value AS path, w.canonical_root_path, a.key
+    FROM json_each(CAST(sqlc.arg(locations_json) AS TEXT)) a
+    CROSS JOIN workspaces w ON w.canonical_root_path = a.key COLLATE kent_workflow_path_v1
+)
+SELECT s.*, CAST(l.path AS TEXT) AS selected_path,
+       CAST(l.stored_location AS TEXT) AS stored_location, CAST(l.selected_location AS TEXT) AS selected_location
+FROM locations l CROSS JOIN workflow_sources s
+ON s.workspace_id IS l.workspace_id AND s.path = l.path COLLATE kent_workflow_path_v1;
 
 -- name: GetWorkflowSource :one
 SELECT * FROM workflow_sources WHERE workflow_id = ?;
+
+-- name: ListSourcelessWorkflowIDs :many
+SELECT w.id FROM workflows w
+WHERE NOT EXISTS (SELECT 1 FROM workflow_sources s WHERE s.workflow_id = w.id)
+ORDER BY w.id LIMIT sqlc.arg(limit_rows);
+
+-- name: RememberWorkflowFile :exec
+INSERT INTO workflow_recents(path, name, opened_order)
+VALUES (sqlc.arg(path), sqlc.narg(name), (SELECT COALESCE(MAX(opened_order), 0) + 1 FROM workflow_recents))
+ON CONFLICT(path) DO UPDATE SET name = excluded.name, opened_order = excluded.opened_order;
+
+-- name: RecentWorkflowFiles :many
+SELECT path, name FROM workflow_recents ORDER BY opened_order DESC LIMIT sqlc.arg(limit_rows) OFFSET sqlc.arg(offset_rows);
+
+-- name: RemoveRecentWorkflowFile :exec
+DELETE FROM workflow_recents WHERE path = sqlc.arg(path);
 
 -- name: PutWorkflowSource :exec
 INSERT INTO workflow_sources(workflow_id, workspace_id, path, applied_hash) VALUES (?, ?, ?, ?)
@@ -379,11 +402,16 @@ SELECT
     ) AS INTEGER) AS global_activity_at_unix_ms,
     project_latest_task.updated_at_unix_ms AS project_activity_at_unix_ms,
     project_link.is_default AS project_link_default,
+    project_link.id AS project_link_id,
+    source.path AS source_path,
+    source_workspace.canonical_root_path AS source_root,
     lower(workflows.name) AS project_name_order_key
 FROM workflows
 LEFT JOIN project_workflow_link_records project_link
     ON project_link.project_id = sqlc.narg(project_id)
    AND project_link.workflow_id = workflows.id
+LEFT JOIN workflow_sources source ON source.workflow_id = project_link.workflow_id
+LEFT JOIN workspaces source_workspace ON source_workspace.id = source.workspace_id
 LEFT JOIN tasks project_latest_task
     ON project_latest_task.id = (
         SELECT latest_task.id
@@ -912,6 +940,49 @@ WHERE p.id = sqlc.arg(project_id);
 SELECT id
 FROM task_records
 WHERE workflow_id = sqlc.arg(workflow_id);
+
+-- name: ListLinkedWorkflowTaskIDs :many
+SELECT id FROM tasks
+WHERE project_workflow_link_id = sqlc.arg(link_id)
+ORDER BY id;
+
+-- name: GetLinkedWorkflowDeleteImpact :one
+SELECT
+    link.id AS link_id, link.project_id, link.workflow_id,
+    source.path, workspace.canonical_root_path,
+    (SELECT COUNT(*) FROM project_workflow_links other
+     WHERE other.workflow_id = link.workflow_id AND other.project_id <> link.project_id) AS other_project_count,
+    (SELECT COUNT(*) FROM project_workflow_links other
+     WHERE other.project_id = link.project_id AND other.id <> link.id
+       AND p.default_project_workflow_link_id = link.id) AS default_replacement_count,
+    (SELECT COUNT(*) FROM tasks t WHERE t.project_workflow_link_id = link.id) AS task_count,
+    (SELECT COUNT(DISTINCT n.task_id) FROM task_current_nodes n
+     JOIN tasks t ON t.id = n.task_id JOIN workflow_nodes node ON node.id = n.node_id
+     WHERE t.project_workflow_link_id = link.id AND node.kind NOT IN ('start', 'terminal')) AS current_node_count,
+    (SELECT COUNT(*) FROM task_pending_approvals a JOIN tasks t ON t.id = a.source_task_id
+     WHERE t.project_workflow_link_id = link.id) AS pending_approval_count
+FROM project_workflow_links link
+JOIN projects p ON p.id = link.project_id
+LEFT JOIN workflow_sources source ON source.workflow_id = link.workflow_id
+LEFT JOIN workspaces workspace ON workspace.id = source.workspace_id
+WHERE link.id = sqlc.arg(link_id);
+
+-- name: DeleteLinkedWorkflowTasks :execrows
+DELETE FROM tasks WHERE project_workflow_link_id = sqlc.arg(link_id);
+
+-- name: DeleteLinkedWorkflowTaskCurrentNodes :exec
+DELETE FROM task_current_nodes
+WHERE task_id IN (SELECT id FROM tasks WHERE project_workflow_link_id = sqlc.arg(link_id));
+
+-- name: TouchLinkedWorkflowDependencySurvivors :exec
+WITH victims AS (SELECT victim.id FROM tasks victim WHERE victim.project_workflow_link_id = sqlc.arg(link_id))
+UPDATE tasks
+SET updated_at_unix_ms = MAX(updated_at_unix_ms + 1, sqlc.arg(updated_at_unix_ms))
+WHERE id NOT IN victims AND id IN (
+    SELECT blocked_task_id FROM task_dependencies WHERE blocker_task_id IN victims
+    UNION
+    SELECT blocker_task_id FROM task_dependencies WHERE blocked_task_id IN victims
+);
 
 -- name: ListProjectTaskIDs :many
 SELECT id

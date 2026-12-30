@@ -138,7 +138,8 @@ func (s *transcriptRuntimeState) ToolPresentation(callID runtimeids.ToolCallID) 
 	if !ok {
 		return nil, nil
 	}
-	return transcriptToolCallMetaChecked(call, s.WorkingDir())
+	projection, err := projectToolCallTranscriptPresentation(call, s.WorkingDir(), callArgumentsOriginal)
+	return projection.meta, err
 }
 
 func (s *transcriptRuntimeState) LiveToolSnapshot() []TranscriptLiveToolStart {
