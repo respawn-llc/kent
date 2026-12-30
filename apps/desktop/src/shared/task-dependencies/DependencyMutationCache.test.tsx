@@ -37,7 +37,10 @@ describe("Task dependency removal", () => {
     queryClient.setQueryData(taskListKey, {});
     const { result } = renderHook(
       () =>
-        useTaskDependencyActions("project-1", "00000000-0000-4000-8000-000000000001", { blockerTaskID: "00000000-0000-4000-8000-000000000003", blockedTaskID: "00000000-0000-4000-8000-000000000001" }),
+        useTaskDependencyActions("project-1", "00000000-0000-4000-8000-000000000001", {
+          blockerTaskID: "00000000-0000-4000-8000-000000000003",
+          blockedTaskID: "00000000-0000-4000-8000-000000000001",
+        }),
       {
         wrapper: testWrapper(services, queryClient),
       },
@@ -81,7 +84,10 @@ describe("Task dependency removal", () => {
     queryClient.setQueryData(taskListKey, {});
     const { result } = renderHook(
       () =>
-        useTaskDependencyActions("project-1", "00000000-0000-4000-8000-000000000001", { blockerTaskID: "00000000-0000-4000-8000-000000000002", blockedTaskID: "00000000-0000-4000-8000-000000000001" }),
+        useTaskDependencyActions("project-1", "00000000-0000-4000-8000-000000000001", {
+          blockerTaskID: "00000000-0000-4000-8000-000000000002",
+          blockedTaskID: "00000000-0000-4000-8000-000000000001",
+        }),
       {
         wrapper: testWrapper(services, queryClient),
       },
@@ -91,7 +97,10 @@ describe("Task dependency removal", () => {
       result.current.submit({ kind: "remove" });
     });
 
-    expect(queryClient.getQueryData<TaskDetail>(queryKeys.task("00000000-0000-4000-8000-000000000001"))?.dependencies.blockerCount).toBe(0);
+    expect(
+      queryClient.getQueryData<TaskDetail>(queryKeys.task("00000000-0000-4000-8000-000000000001"))
+        ?.dependencies.blockerCount,
+    ).toBe(0);
     expect(queryClient.getQueryState(relatedTaskKey)?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(boardKey)?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(cardsKey)?.isInvalidated).toBe(true);
@@ -108,7 +117,10 @@ describe("Task dependency removal", () => {
     const invalidate = vi.spyOn(queryClient, "invalidateQueries");
     const { result } = renderHook(
       () =>
-        useTaskDependencyActions("project-1", "00000000-0000-4000-8000-000000000001", { blockerTaskID: "00000000-0000-4000-8000-000000000002", blockedTaskID: "00000000-0000-4000-8000-000000000001" }),
+        useTaskDependencyActions("project-1", "00000000-0000-4000-8000-000000000001", {
+          blockerTaskID: "00000000-0000-4000-8000-000000000002",
+          blockedTaskID: "00000000-0000-4000-8000-000000000001",
+        }),
       {
         wrapper: testWrapper(services, queryClient),
       },
@@ -119,7 +131,10 @@ describe("Task dependency removal", () => {
     });
 
     expect(invalidate).not.toHaveBeenCalled();
-    expect(queryClient.getQueryData<TaskDetail>(queryKeys.task("00000000-0000-4000-8000-000000000001"))?.dependencies.blockerCount).toBe(1);
+    expect(
+      queryClient.getQueryData<TaskDetail>(queryKeys.task("00000000-0000-4000-8000-000000000001"))
+        ?.dependencies.blockerCount,
+    ).toBe(1);
   });
 });
 

@@ -40,7 +40,11 @@ describe("ApiClient Task Activity pagination", () => {
     });
     expect(transport.descriptorCalls).toContainEqual({
       descriptor: lifecycle.TaskActivityService.method.list,
-      request: create(lifecycle.TaskOffsetPageRequestSchema, { taskId: "00000000-0000-4000-8000-000000000001", offset: 0, limit: 50 }),
+      request: create(lifecycle.TaskOffsetPageRequestSchema, {
+        taskId: "00000000-0000-4000-8000-000000000001",
+        offset: 0,
+        limit: 50,
+      }),
     });
 
     const mismatchedClient = new ApiClient(
@@ -69,7 +73,9 @@ describe("ApiClient Task Activity pagination", () => {
       ]),
       unexpectedProjectOverflow,
     );
-    expect(mismatchedClient.listTaskActivity("00000000-0000-4000-8000-000000000001", 0)).rejects.toBeInstanceOf(ContractError);
+    expect(
+      mismatchedClient.listTaskActivity("00000000-0000-4000-8000-000000000001", 0),
+    ).rejects.toBeInstanceOf(ContractError);
   });
 });
 
@@ -108,7 +114,11 @@ describe("ApiClient Task Comment pagination", () => {
     });
     expect(transport.descriptorCalls).toContainEqual({
       descriptor: lifecycle.TaskCommentService.method.list,
-      request: create(lifecycle.TaskOffsetPageRequestSchema, { taskId: "00000000-0000-4000-8000-000000000001", offset: 0, limit: 50 }),
+      request: create(lifecycle.TaskOffsetPageRequestSchema, {
+        taskId: "00000000-0000-4000-8000-000000000001",
+        offset: 0,
+        limit: 50,
+      }),
     });
   });
 

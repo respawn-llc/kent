@@ -442,7 +442,12 @@ describe("KanbanColumn retained replacement boundary", () => {
   });
 
   it("shows loading only for the pending Task action", () => {
-    const secondCard = { ...card, id: "00000000-0000-4000-8000-000000000002", shortID: "KNT-2", title: "Second Task" };
+    const secondCard = {
+      ...card,
+      id: "00000000-0000-4000-8000-000000000002",
+      shortID: "KNT-2",
+      title: "Second Task",
+    };
     renderColumn(
       <KanbanColumn
         cards={[card, secondCard]}

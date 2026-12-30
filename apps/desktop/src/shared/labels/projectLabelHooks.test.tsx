@@ -102,11 +102,17 @@ describe("project label mutations", () => {
     });
 
     expect(catalog(view.queryClient).labels).toEqual([originalBeta]);
-    expect(view.queryClient.getQueryData<TaskLabelAssignment>(queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"))).toEqual({
+    expect(
+      view.queryClient.getQueryData<TaskLabelAssignment>(
+        queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"),
+      ),
+    ).toEqual({
       taskID: "00000000-0000-4000-8000-000000000001",
       labelIDs: [betaID],
     });
-    expect(view.queryClient.getQueryData<CachedTask>(queryKeys.task("00000000-0000-4000-8000-000000000001"))).toEqual({
+    expect(
+      view.queryClient.getQueryData<CachedTask>(queryKeys.task("00000000-0000-4000-8000-000000000001")),
+    ).toEqual({
       id: "00000000-0000-4000-8000-000000000001",
       labelIDs: [betaID],
     });

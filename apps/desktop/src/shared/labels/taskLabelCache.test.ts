@@ -29,9 +29,18 @@ describe("task label board-cache projections", () => {
 
   it("preserves numeric board offsets when removing a deleted task", () => {
     const queryClient = new QueryClient();
-    queryClient.setQueryData(boardCacheKey, boardCardsData(["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"]));
-    queryClient.setQueryData(queryKeys.task("00000000-0000-4000-8000-000000000001"), { id: "00000000-0000-4000-8000-000000000001", labelIDs: [] });
-    queryClient.setQueryData(queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"), { taskID: "00000000-0000-4000-8000-000000000001", labelIDs: [] });
+    queryClient.setQueryData(
+      boardCacheKey,
+      boardCardsData(["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"]),
+    );
+    queryClient.setQueryData(queryKeys.task("00000000-0000-4000-8000-000000000001"), {
+      id: "00000000-0000-4000-8000-000000000001",
+      labelIDs: [],
+    });
+    queryClient.setQueryData(queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"), {
+      taskID: "00000000-0000-4000-8000-000000000001",
+      labelIDs: [],
+    });
 
     removeDeletedTaskFromExistingCaches(queryClient, "00000000-0000-4000-8000-000000000001");
 
@@ -39,7 +48,9 @@ describe("task label board-cache projections", () => {
     expect(data?.pageParams).toEqual([25]);
     expect(data?.pages[0]?.cards.map((card) => card.id)).toEqual(["00000000-0000-4000-8000-000000000002"]);
     const deletedTask = queryClient.getQueryData(queryKeys.task("00000000-0000-4000-8000-000000000001"));
-    const deletedAssignment = queryClient.getQueryData(queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"));
+    const deletedAssignment = queryClient.getQueryData(
+      queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"),
+    );
     expect(deletedTask).toBeUndefined();
     expect(deletedAssignment).toBeUndefined();
   });
@@ -70,11 +81,17 @@ describe("task label board-cache projections", () => {
       projectID: "project-1",
       labels: [{ id: betaID, name: "Beta" }],
     });
-    expect(queryClient.getQueryData<TaskLabelAssignment>(queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"))).toEqual({
+    expect(
+      queryClient.getQueryData<TaskLabelAssignment>(
+        queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"),
+      ),
+    ).toEqual({
       taskID: "00000000-0000-4000-8000-000000000001",
       labelIDs: [betaID],
     });
-    expect(queryClient.getQueryData<CachedTask>(queryKeys.task("00000000-0000-4000-8000-000000000001"))).toMatchObject({
+    expect(
+      queryClient.getQueryData<CachedTask>(queryKeys.task("00000000-0000-4000-8000-000000000001")),
+    ).toMatchObject({
       labelIDs: [betaID],
     });
     expect(

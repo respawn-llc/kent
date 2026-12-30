@@ -33,7 +33,9 @@ describe("TaskInitiatingActionDialogs", () => {
     "retries a %s setup failure from its operation response and stays pending until completion",
     async (kind) => {
       const action =
-        kind === "start" ? startTaskInitiatingAction("00000000-0000-4000-8000-000000000001") : resumeTaskInitiatingAction("00000000-0000-4000-8000-000000000001");
+        kind === "start"
+          ? startTaskInitiatingAction("00000000-0000-4000-8000-000000000001")
+          : resumeTaskInitiatingAction("00000000-0000-4000-8000-000000000001");
       const completion = deferred<TaskInitiatingActionResult>();
       const execute = vi
         .fn(async (): Promise<TaskInitiatingActionResult> => completion.promise)
@@ -264,7 +266,10 @@ describe("TaskInitiatingActionDialogs", () => {
     await user.click(screen.getByTestId("initiate-action"));
     await user.click(await screen.findByTestId("dependency-confirmation-view"));
 
-    expect(onResult).toHaveBeenCalledWith({ kind: "view_dependencies", taskID: "00000000-0000-4000-8000-000000000001" });
+    expect(onResult).toHaveBeenCalledWith({
+      kind: "view_dependencies",
+      taskID: "00000000-0000-4000-8000-000000000001",
+    });
     expect(screen.queryByTestId("dependency-confirmation-view")).not.toBeInTheDocument();
   });
 

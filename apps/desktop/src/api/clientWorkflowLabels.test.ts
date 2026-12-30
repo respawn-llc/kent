@@ -180,8 +180,14 @@ describe("ApiClient workflow labels", () => {
           sourceWorkspaceId: "workspace-origin",
           labelIds: [],
           dependencyIntents: [
-            { relatedTaskId: "00000000-0000-4000-8000-000000002008", newTaskRole: taskLifecycle.DependencyRole.BLOCKER },
-            { relatedTaskId: "00000000-0000-4000-8000-000000002009", newTaskRole: taskLifecycle.DependencyRole.BLOCKED },
+            {
+              relatedTaskId: "00000000-0000-4000-8000-000000002008",
+              newTaskRole: taskLifecycle.DependencyRole.BLOCKER,
+            },
+            {
+              relatedTaskId: "00000000-0000-4000-8000-000000002009",
+              newTaskRole: taskLifecycle.DependencyRole.BLOCKED,
+            },
           ],
         }),
       },
@@ -352,7 +358,9 @@ describe("ApiClient workflow labels", () => {
       taskID: "00000000-0000-4000-8000-000000000001",
       labelIDs: [priorityID],
     });
-    expect(client.updateTaskLabels("00000000-0000-4000-8000-000000000001", [urgentID], [priorityID])).resolves.toEqual({
+    expect(
+      client.updateTaskLabels("00000000-0000-4000-8000-000000000001", [urgentID], [priorityID]),
+    ).resolves.toEqual({
       taskID: "00000000-0000-4000-8000-000000000001",
       labelIDs: [urgentID],
     });

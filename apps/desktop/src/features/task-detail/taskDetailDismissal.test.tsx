@@ -5,7 +5,9 @@ import { useExactTaskDetailDeleteDismissal } from "./taskDetailDismissal";
 
 it("dismisses the current standalone Task host and propagates navigation failure", async () => {
   const dismiss = vi.fn(async () => undefined);
-  const { result } = renderHook(() => useExactTaskDetailDeleteDismissal("00000000-0000-4000-8000-000000000001", dismiss));
+  const { result } = renderHook(() =>
+    useExactTaskDetailDeleteDismissal("00000000-0000-4000-8000-000000000001", dismiss),
+  );
 
   expect(result.current()).resolves.toEqual({ kind: "accepted" });
   expect(dismiss).toHaveBeenCalledTimes(1);

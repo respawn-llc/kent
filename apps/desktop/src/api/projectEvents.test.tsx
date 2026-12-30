@@ -93,7 +93,10 @@ it("retains 1,000 queued observations and reports each incoming overflow without
       wireEvent(1002),
     );
   });
-  expect(received.at(-1)).toMatchObject({ kind: "event", event: { primaryEntityID: "00000000-0000-4000-8000-000000001002" } });
+  expect(received.at(-1)).toMatchObject({
+    kind: "event",
+    event: { primaryEntityID: "00000000-0000-4000-8000-000000001002" },
+  });
 });
 
 function wireEvent(index: number) {

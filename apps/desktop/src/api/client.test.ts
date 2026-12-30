@@ -214,7 +214,9 @@ describe("ApiClient", () => {
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
     expect(client.listAttention("cursor-1")).resolves.toMatchObject({ items: [], nextPageToken: null });
-    expect(client.listTaskAttention("00000000-0000-4000-8000-000000000001")).resolves.toMatchObject({ items: [] });
+    expect(client.listTaskAttention("00000000-0000-4000-8000-000000000001")).resolves.toMatchObject({
+      items: [],
+    });
     expect(transport.descriptorCalls).toEqual([
       {
         descriptor: attention.AttentionReadService.method.list,
@@ -222,7 +224,9 @@ describe("ApiClient", () => {
       },
       {
         descriptor: attention.AttentionReadService.method.listTask,
-        request: create(attention.TaskAttentionListRequestSchema, { taskId: "00000000-0000-4000-8000-000000000001" }),
+        request: create(attention.TaskAttentionListRequestSchema, {
+          taskId: "00000000-0000-4000-8000-000000000001",
+        }),
       },
     ]);
   });

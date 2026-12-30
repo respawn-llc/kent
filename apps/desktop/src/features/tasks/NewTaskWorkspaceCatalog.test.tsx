@@ -421,9 +421,14 @@ describe("New Task Workspace catalog integration", () => {
       />,
     );
     fireEvent.click(screen.getByTestId("dependency-row-00000000-0000-4000-8000-000000002006"));
-    expect(navigator.push).toHaveBeenCalledWith({ kind: "taskDetail", taskID: "00000000-0000-4000-8000-000000002006" });
+    expect(navigator.push).toHaveBeenCalledWith({
+      kind: "taskDetail",
+      taskID: "00000000-0000-4000-8000-000000002006",
+    });
     fireEvent.click(screen.getByTestId("dependency-remove-00000000-0000-4000-8000-000000002006"));
-    expect(screen.queryByTestId("dependency-row-00000000-0000-4000-8000-000000002006")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("dependency-row-00000000-0000-4000-8000-000000002006"),
+    ).not.toBeInTheDocument();
   });
 
   it("pushes a stacked child without an unsaved-parent relationship and captures the complete Draft", () => {
@@ -539,7 +544,11 @@ describe("New Task Workspace catalog integration", () => {
 
   it("stages searched dependencies through the 49→50 limit and cannot select a 51st", async () => {
     loadAttachedCatalog();
-    state.searchResults = [candidate("00000000-0000-4000-8000-000000000049"), candidate("00000000-0000-4000-8000-000000000050"), candidate("00000000-0000-4000-8000-000000000051")];
+    state.searchResults = [
+      candidate("00000000-0000-4000-8000-000000000049"),
+      candidate("00000000-0000-4000-8000-000000000050"),
+      candidate("00000000-0000-4000-8000-000000000051"),
+    ];
     const user = userEvent.setup({ delay: null });
     render(
       <NewTaskForm
@@ -555,11 +564,15 @@ describe("New Task Workspace catalog integration", () => {
     );
     await user.click(screen.getByTestId("dependency-add-blocked-by"));
     await user.click(screen.getByTestId("dependency-candidate-00000000-0000-4000-8000-000000000049"));
-    expect(screen.getByTestId("dependency-candidate-00000000-0000-4000-8000-000000000050")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("dependency-candidate-00000000-0000-4000-8000-000000000050"),
+    ).toBeInTheDocument();
     await user.click(screen.getByTestId("dependency-candidate-00000000-0000-4000-8000-000000000050"));
     expect(screen.getByTestId("dependency-row-00000000-0000-4000-8000-000000000049")).toBeInTheDocument();
     expect(screen.getByTestId("dependency-row-00000000-0000-4000-8000-000000000050")).toBeInTheDocument();
-    expect(screen.queryByTestId("dependency-candidate-00000000-0000-4000-8000-000000000051")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("dependency-candidate-00000000-0000-4000-8000-000000000051"),
+    ).not.toBeInTheDocument();
     expect(screen.getByTestId("dependency-add-blocked-by")).toBeDisabled();
   });
 
@@ -613,7 +626,12 @@ describe("New Task Workspace catalog integration", () => {
     view.unmount();
     back.mockReturnValue("stale");
     await act(async () => {
-      response.resolve({ id: "00000000-0000-4000-8000-000000002002", shortID: "KENT-42", title: "Child", workflowID: "workflow-1" });
+      response.resolve({
+        id: "00000000-0000-4000-8000-000000002002",
+        shortID: "KENT-42",
+        title: "Child",
+        workflowID: "workflow-1",
+      });
     });
     await waitFor(() => {
       expect(navigator.back).toHaveBeenCalledTimes(1);
@@ -662,7 +680,9 @@ describe("New Task Workspace catalog integration", () => {
     expect(state.loggerAppend.mock.lastCall?.[2]).toHaveProperty("error");
     expect(state.loggerAppend.mock.lastCall?.[2]).toHaveProperty("reason", "reciprocal_dependency");
     expect(screen.getAllByTestId("dependency-row-00000000-0000-4000-8000-000000002010")).toHaveLength(2);
-    const [removeDependency] = screen.getAllByTestId("dependency-remove-00000000-0000-4000-8000-000000002010");
+    const [removeDependency] = screen.getAllByTestId(
+      "dependency-remove-00000000-0000-4000-8000-000000002010",
+    );
     if (removeDependency === undefined) throw new Error("Expected a removable prepared dependency.");
     await user.click(removeDependency);
     fireEvent.submit(addDependency);

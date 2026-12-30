@@ -104,7 +104,10 @@ describe("worktree setup API", () => {
         throw error;
       },
     });
-    await client.startTask({ taskID: "00000000-0000-4000-8000-000000000001", setupOperationID: startSetupID });
+    await client.startTask({
+      taskID: "00000000-0000-4000-8000-000000000001",
+      setupOperationID: startSetupID,
+    });
     await client.moveTask({
       taskID: "00000000-0000-4000-8000-000000000001",
       targetNodeID: "node-1",

@@ -261,7 +261,12 @@ describe("Home global attention data", () => {
         return attentionResponse([]);
       }
       return attentionResponse(
-        callIndex === 0 ? [attentionItem("00000000-0000-4000-8000-000000000001")] : [attentionItem("00000000-0000-4000-8000-000000000001"), attentionItem("00000000-0000-4000-8000-000000000002")],
+        callIndex === 0
+          ? [attentionItem("00000000-0000-4000-8000-000000000001")]
+          : [
+              attentionItem("00000000-0000-4000-8000-000000000001"),
+              attentionItem("00000000-0000-4000-8000-000000000002"),
+            ],
       );
     });
     const openedDestinations: SidebarDestination[] = [];

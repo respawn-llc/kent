@@ -642,7 +642,10 @@ describe("Chat Settings descriptor adapter", () => {
   });
 
   it("rejects unpaired Task facts without manufacturing a navigation target", async () => {
-    for (const taskFacts of [{ taskId: "00000000-0000-4000-8000-000000002004" }, { taskShortId: "KENT-416" }]) {
+    for (const taskFacts of [
+      { taskId: "00000000-0000-4000-8000-000000002004" },
+      { taskShortId: "KENT-416" },
+    ]) {
       const transport = new FakeRpcTransport([
         {
           descriptor: ChatSettingsService.method.read,

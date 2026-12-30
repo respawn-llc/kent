@@ -62,7 +62,11 @@ it("admits independent Task previews and replaces the dialog with the newest rec
     { wrapper: ({ children }) => <TestAppProviders services={services}>{children}</TestAppProviders> },
   );
   await act(async () => {
-    for (const taskID of ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"]) {
+    for (const taskID of [
+      "00000000-0000-4000-8000-000000000001",
+      "00000000-0000-4000-8000-000000000001",
+      "00000000-0000-4000-8000-000000000002",
+    ]) {
       result.current.preview({
         taskID,
         targetNodeID: "node-2",
@@ -73,7 +77,9 @@ it("admits independent Task previews and replaces the dialog with the newest rec
     }
   });
   expect(preview).toHaveBeenCalledTimes(2);
-  expect(result.current.pendingStartMoveTaskIDs).toEqual(new Set(["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"]));
+  expect(result.current.pendingStartMoveTaskIDs).toEqual(
+    new Set(["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"]),
+  );
   const response: TaskMovePreviewResponse = {
     outcome: "transition",
     transition: {

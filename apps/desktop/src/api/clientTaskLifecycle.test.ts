@@ -56,7 +56,9 @@ describe("task lifecycle client", () => {
         ]),
         unexpectedProjectOverflow,
       );
-      const error = await client.startTask({ taskID: "00000000-0000-4000-8000-000000000001" }).catch((error: unknown) => error);
+      const error = await client
+        .startTask({ taskID: "00000000-0000-4000-8000-000000000001" })
+        .catch((error: unknown) => error);
       expect(errorMessage(error)).toBe(
         cause ?? `${operationName(method)} failed with code internal_failure.`,
       );
@@ -120,7 +122,11 @@ describe("task lifecycle client", () => {
       outcome: "applied",
     });
     expect(
-      client.moveTask({ taskID: "00000000-0000-4000-8000-000000000001", targetNodeID: "node-2", branchName: "task-reopened" }),
+      client.moveTask({
+        taskID: "00000000-0000-4000-8000-000000000001",
+        targetNodeID: "node-2",
+        branchName: "task-reopened",
+      }),
     ).resolves.toMatchObject({
       outcome: "applied",
     });
@@ -163,7 +169,9 @@ describe("task lifecycle client", () => {
           },
         }),
       );
-      expect(client.moveTask({ taskID: "00000000-0000-4000-8000-000000000001", targetNodeID: "node-2" })).resolves.toMatchObject({
+      expect(
+        client.moveTask({ taskID: "00000000-0000-4000-8000-000000000001", targetNodeID: "node-2" }),
+      ).resolves.toMatchObject({
         selectionRequired: { configuredTarget: { requestedRef: null }, unavailableCause: "git_failure" },
       });
     }
@@ -180,7 +188,9 @@ describe("task lifecycle client", () => {
         },
       }),
     );
-    expect(original.moveTask({ taskID: "00000000-0000-4000-8000-000000000001", targetNodeID: "node-2" })).resolves.toEqual({
+    expect(
+      original.moveTask({ taskID: "00000000-0000-4000-8000-000000000001", targetNodeID: "node-2" }),
+    ).resolves.toEqual({
       outcome: "selection_required",
       selectionRequired: { reason: "original_target_unavailable", originalTargetCause: "missing_branch" },
     });
@@ -189,7 +199,9 @@ describe("task lifecycle client", () => {
         outcome: { case: "dependencyConfirmationRequired", value: { unsatisfiedDependencyCount: 2 } },
       }),
     );
-    expect(confirmation.moveTask({ taskID: "00000000-0000-4000-8000-000000000001", targetNodeID: "node-2" })).resolves.toEqual({
+    expect(
+      confirmation.moveTask({ taskID: "00000000-0000-4000-8000-000000000001", targetNodeID: "node-2" }),
+    ).resolves.toEqual({
       outcome: "dependency_confirmation_required",
       unsatisfiedDependencyCount: 2,
     });
@@ -230,7 +242,9 @@ describe("task lifecycle client", () => {
         outcome: { case: "noOp", value: { currentNodes: [{ nodeId: "node-1" }] } },
       }),
     );
-    expect(unchanged.moveTask({ taskID: "00000000-0000-4000-8000-000000000001", targetNodeID: "node-1" })).resolves.toMatchObject({
+    expect(
+      unchanged.moveTask({ taskID: "00000000-0000-4000-8000-000000000001", targetNodeID: "node-1" }),
+    ).resolves.toMatchObject({
       outcome: "no_op",
     });
     const previews = [
@@ -255,7 +269,10 @@ describe("task lifecycle client", () => {
       },
     ] as const;
     for (const { response, expected } of previews) {
-      const result = await previewClient(response).previewMoveTask("00000000-0000-4000-8000-000000000001", "node-2");
+      const result = await previewClient(response).previewMoveTask(
+        "00000000-0000-4000-8000-000000000001",
+        "node-2",
+      );
       expect(result).toMatchObject(expected);
     }
   });
@@ -311,6 +328,8 @@ describe("task lifecycle client", () => {
     const client = moveClient(
       create(lifecycle.MoveSuccessSchema, { outcome: { case: "applied", value: {} } }),
     );
-    expect(client.moveTask({ taskID: "00000000-0000-4000-8000-000000000001", targetNodeID: "node-2" })).rejects.toThrow();
+    expect(
+      client.moveTask({ taskID: "00000000-0000-4000-8000-000000000001", targetNodeID: "node-2" }),
+    ).rejects.toThrow();
   });
 });

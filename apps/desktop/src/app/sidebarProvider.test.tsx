@@ -190,7 +190,12 @@ function installAttentionTargetScrollSpy() {
 }
 
 function mountSidebarTaskDetail(initialFocus: TaskDetailInitialFocus | undefined, strictMode = false) {
-  const otherTask = taskIdentityFixture(taskDetailResponse, "00000000-0000-4000-8000-000000000002", "Dependency target", "T-2");
+  const otherTask = taskIdentityFixture(
+    taskDetailResponse,
+    "00000000-0000-4000-8000-000000000002",
+    "Dependency target",
+    "T-2",
+  );
   const comments = taskCommentPage(
     Array.from({ length: 20 }, (_value, index) => ({
       id: `comment-${String(index)}`,
@@ -202,11 +207,17 @@ function mountSidebarTaskDetail(initialFocus: TaskDetailInitialFocus | undefined
     attention: taskAttentionResponse,
     comments,
     routes: [
-      taskGetRoute((taskID) => (taskID === "00000000-0000-4000-8000-000000000002" ? otherTask : taskDetailResponse)),
-      taskAttentionRoute((taskID) =>
-        taskID === "00000000-0000-4000-8000-000000000002" ? emptyTaskAttentionResponse : taskAttentionResponse,
+      taskGetRoute((taskID) =>
+        taskID === "00000000-0000-4000-8000-000000000002" ? otherTask : taskDetailResponse,
       ),
-      taskCommentRoute((taskID) => (taskID === "00000000-0000-4000-8000-000000000002" ? taskCommentPage([]) : comments)),
+      taskAttentionRoute((taskID) =>
+        taskID === "00000000-0000-4000-8000-000000000002"
+          ? emptyTaskAttentionResponse
+          : taskAttentionResponse,
+      ),
+      taskCommentRoute((taskID) =>
+        taskID === "00000000-0000-4000-8000-000000000002" ? taskCommentPage([]) : comments,
+      ),
     ],
   });
   const router = createRouter({
@@ -385,10 +396,19 @@ describe("SidebarProvider stack", () => {
     let reopened: ReturnType<typeof result.current.roots.open> | undefined;
 
     act(() => {
-      original = result.current.roots.open({ kind: "taskDetail", taskID: "00000000-0000-4000-8000-000000000001" });
-      reopened = result.current.roots.open({ kind: "taskDetail", taskID: "00000000-0000-4000-8000-000000000001" });
+      original = result.current.roots.open({
+        kind: "taskDetail",
+        taskID: "00000000-0000-4000-8000-000000000001",
+      });
+      reopened = result.current.roots.open({
+        kind: "taskDetail",
+        taskID: "00000000-0000-4000-8000-000000000001",
+      });
     });
-    expect(result.current.shell.activeDestination).toMatchObject({ kind: "taskDetail", taskID: "00000000-0000-4000-8000-000000000001" });
+    expect(result.current.shell.activeDestination).toMatchObject({
+      kind: "taskDetail",
+      taskID: "00000000-0000-4000-8000-000000000001",
+    });
     const originalHandle = original;
     const reopenedHandle = reopened;
     if (originalHandle === undefined || reopenedHandle === undefined)
@@ -398,7 +418,10 @@ describe("SidebarProvider stack", () => {
     act(() => {
       originalHandle.release();
     });
-    expect(result.current.shell.activeDestination).toMatchObject({ kind: "taskDetail", taskID: "00000000-0000-4000-8000-000000000001" });
+    expect(result.current.shell.activeDestination).toMatchObject({
+      kind: "taskDetail",
+      taskID: "00000000-0000-4000-8000-000000000001",
+    });
 
     act(() => {
       reopenedHandle.release();
@@ -1045,9 +1068,12 @@ describe("SidebarProvider stack", () => {
     const discardedCapture = vi.fn(() => newTaskDraft);
     act(() => {
       requireNavigator(result.current).registerCapture(discardedCapture);
-      expect(requireNavigator(result.current).push({ kind: "taskDetail", taskID: "00000000-0000-4000-8000-000000002006" })).toBe(
-        "accepted",
-      );
+      expect(
+        requireNavigator(result.current).push({
+          kind: "taskDetail",
+          taskID: "00000000-0000-4000-8000-000000002006",
+        }),
+      ).toBe("accepted");
     });
     expect(discardedCapture).not.toHaveBeenCalled();
     expect(result.current.shell.activeDestination).toMatchObject({

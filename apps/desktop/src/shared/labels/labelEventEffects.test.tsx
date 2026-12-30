@@ -113,7 +113,11 @@ describe("Project label event effects", () => {
     });
     const unsubscribe = observer.subscribe(() => undefined);
     await waitFor(() => {
-      expect(queryClient.getQueryData<TaskLabelAssignment>(queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"))).toEqual({
+      expect(
+        queryClient.getQueryData<TaskLabelAssignment>(
+          queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"),
+        ),
+      ).toEqual({
         taskID: "00000000-0000-4000-8000-000000000001",
         labelIDs: [],
       });
@@ -167,11 +171,17 @@ describe("Project label event effects", () => {
     expect(
       queryClient.getQueryData<ProjectLabelCatalog>(queryKeys.projectLabels("project-1"))?.labels,
     ).toEqual([{ id: betaID, name: "Beta" }]);
-    expect(queryClient.getQueryData<TaskLabelAssignment>(queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"))).toEqual({
+    expect(
+      queryClient.getQueryData<TaskLabelAssignment>(
+        queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"),
+      ),
+    ).toEqual({
       taskID: "00000000-0000-4000-8000-000000000001",
       labelIDs: [betaID],
     });
-    expect(queryClient.getQueryData<CachedTask>(queryKeys.task("00000000-0000-4000-8000-000000000001"))).toEqual({
+    expect(
+      queryClient.getQueryData<CachedTask>(queryKeys.task("00000000-0000-4000-8000-000000000001")),
+    ).toEqual({
       id: "00000000-0000-4000-8000-000000000001",
       labelIDs: [betaID],
     });
@@ -273,7 +283,7 @@ describe("Project label event effects", () => {
 
     const failure = new Error("event refresh failed");
     refresh.reject(failure);
-    await expect(consumed).rejects.toBe(failure);
+    expect(await consumed.catch((error: unknown) => error)).toBe(failure);
     expect(settled).toHaveBeenCalledTimes(1);
   });
 
@@ -283,7 +293,10 @@ describe("Project label event effects", () => {
       taskID: "00000000-0000-4000-8000-000000000001",
       labelIDs: [alphaID],
     });
-    queryClient.setQueryData(queryKeys.task("00000000-0000-4000-8000-000000000001"), { id: "00000000-0000-4000-8000-000000000001", labelIDs: [alphaID] });
+    queryClient.setQueryData(queryKeys.task("00000000-0000-4000-8000-000000000001"), {
+      id: "00000000-0000-4000-8000-000000000001",
+      labelIDs: [alphaID],
+    });
     queryClient.setQueryData(queryKeys.taskLabels("00000000-0000-4000-8000-000000000002"), {
       taskID: "00000000-0000-4000-8000-000000000002",
       labelIDs: [betaID],
@@ -308,12 +321,19 @@ describe("Project label event effects", () => {
       taskID: "00000000-0000-4000-8000-000000000001",
       labelIDs: [alphaID],
     });
-    queryClient.setQueryData(queryKeys.task("00000000-0000-4000-8000-000000000001"), { id: "00000000-0000-4000-8000-000000000001", labelIDs: [alphaID] });
+    queryClient.setQueryData(queryKeys.task("00000000-0000-4000-8000-000000000001"), {
+      id: "00000000-0000-4000-8000-000000000001",
+      labelIDs: [alphaID],
+    });
     const effects = createEffects(queryClient);
 
-    const consumed = effects.consumeProjectEvent(taskEvent("deleted", "00000000-0000-4000-8000-000000000001"));
+    const consumed = effects.consumeProjectEvent(
+      taskEvent("deleted", "00000000-0000-4000-8000-000000000001"),
+    );
 
-    const deletedAssignment = queryClient.getQueryData(queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"));
+    const deletedAssignment = queryClient.getQueryData(
+      queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"),
+    );
     const deletedTask = queryClient.getQueryData(queryKeys.task("00000000-0000-4000-8000-000000000001"));
     expect(deletedAssignment).toBeUndefined();
     expect(deletedTask).toBeUndefined();
@@ -361,7 +381,10 @@ describe("Project label event effects", () => {
       taskID: "00000000-0000-4000-8000-000000000001",
       labelIDs: [alphaID],
     });
-    queryClient.setQueryData(queryKeys.task("00000000-0000-4000-8000-000000000001"), { id: "00000000-0000-4000-8000-000000000001", labelIDs: [alphaID] });
+    queryClient.setQueryData(queryKeys.task("00000000-0000-4000-8000-000000000001"), {
+      id: "00000000-0000-4000-8000-000000000001",
+      labelIDs: [alphaID],
+    });
     queryClient.setQueryData(queryKeys.taskLabels("00000000-0000-4000-8000-000000000002"), {
       taskID: "00000000-0000-4000-8000-000000000002",
       labelIDs: [betaID],

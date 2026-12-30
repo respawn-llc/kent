@@ -261,11 +261,15 @@ describe("task initiating action controller", () => {
       result.current.run(startTaskInitiatingAction("00000000-0000-4000-8000-000000000002"));
     });
     expect(execute).toHaveBeenCalledTimes(2);
-    expect(result.current.pending).toMatchObject({ action: { taskID: "00000000-0000-4000-8000-000000000002" } });
+    expect(result.current.pending).toMatchObject({
+      action: { taskID: "00000000-0000-4000-8000-000000000002" },
+    });
     await act(async () => {
       first.resolve(undefined);
     });
-    expect(result.current.pending).toMatchObject({ action: { taskID: "00000000-0000-4000-8000-000000000001" } });
+    expect(result.current.pending).toMatchObject({
+      action: { taskID: "00000000-0000-4000-8000-000000000001" },
+    });
   });
 
   it("carries proceed intent through executable Move continuation", async () => {

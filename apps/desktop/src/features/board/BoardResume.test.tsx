@@ -44,7 +44,10 @@ const board: SelectedWorkflowBoard = {
     },
   ],
 };
-const cards: readonly BoardCard[] = ["00000000-0000-4000-8000-000000002000", "00000000-0000-4000-8000-000000002001"].map((id) => ({
+const cards: readonly BoardCard[] = [
+  "00000000-0000-4000-8000-000000002000",
+  "00000000-0000-4000-8000-000000002001",
+].map((id) => ({
   id,
   shortID: id,
   title: id,
@@ -82,7 +85,9 @@ it("resumes another Board card while the first Resume remains pending", async ()
   const b = deferred<TaskResumeResponse>();
   const resume = vi
     .spyOn(services.api, "resumeTask")
-    .mockImplementation(async ({ taskID }) => (taskID === "00000000-0000-4000-8000-000000002000" ? a.promise : b.promise));
+    .mockImplementation(async ({ taskID }) =>
+      taskID === "00000000-0000-4000-8000-000000002000" ? a.promise : b.promise,
+    );
   const originalIntersectionObserver = Object.getOwnPropertyDescriptor(globalThis, "IntersectionObserver");
   // Happy DOM doesn't report visible columns, so exercise the explicit no-observer path.
   Object.defineProperty(globalThis, "IntersectionObserver", {
@@ -115,7 +120,10 @@ it("resumes another Board card while the first Resume remains pending", async ()
     expect(second).toBeEnabled();
     fireEvent.click(second);
     await waitFor(() => {
-      expect(resume.mock.calls.map(([input]) => input.taskID)).toEqual(["00000000-0000-4000-8000-000000002000", "00000000-0000-4000-8000-000000002001"]);
+      expect(resume.mock.calls.map(([input]) => input.taskID)).toEqual([
+        "00000000-0000-4000-8000-000000002000",
+        "00000000-0000-4000-8000-000000002001",
+      ]);
     });
     const applied: TaskResumeResponse = { outcome: "applied" };
     await act(async () => {

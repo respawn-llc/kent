@@ -25,14 +25,23 @@ describe("Task Detail retained sidebar state", () => {
   it("restores the selected Activity feed but opens back at the top after visiting another Task", async () => {
     const geometry = installVirtualizedScrollGeometry(600);
     const pageNavigator = createTestSidebarNavigator();
-    const taskB = taskIdentityFixture(taskDetailResponse, "00000000-0000-4000-8000-000000000002", "Dependency target", "T-2");
+    const taskB = taskIdentityFixture(
+      taskDetailResponse,
+      "00000000-0000-4000-8000-000000000002",
+      "Dependency target",
+      "T-2",
+    );
     const services = mountTaskDetailSurface(taskDetailResponse, {
       attention: emptyTaskAttentionResponse,
       comments: commentListResponse,
       navigator: pageNavigator,
       routes: [
-        taskGetRoute((taskID) => (taskID === "00000000-0000-4000-8000-000000000002" ? taskB : taskDetailResponse)),
-        taskCommentRoute((taskID) => (taskID === "00000000-0000-4000-8000-000000000002" ? taskCommentPage([]) : commentListResponse)),
+        taskGetRoute((taskID) =>
+          taskID === "00000000-0000-4000-8000-000000000002" ? taskB : taskDetailResponse,
+        ),
+        taskCommentRoute((taskID) =>
+          taskID === "00000000-0000-4000-8000-000000000002" ? taskCommentPage([]) : commentListResponse,
+        ),
         taskActivityRoute((taskID) => taskActivityPage(taskID, 50)),
       ],
     });

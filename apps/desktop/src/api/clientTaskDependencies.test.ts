@@ -81,7 +81,15 @@ describe("task dependency client contract", () => {
       );
       const client = new ApiClient(transport, unexpectedProjectOverflow);
       await expectRejected(
-        add ? client.addTaskDependency("00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002") : client.removeTaskDependency("00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"),
+        add
+          ? client.addTaskDependency(
+              "00000000-0000-4000-8000-000000000001",
+              "00000000-0000-4000-8000-000000000002",
+            )
+          : client.removeTaskDependency(
+              "00000000-0000-4000-8000-000000000001",
+              "00000000-0000-4000-8000-000000000002",
+            ),
       );
     }
   });
@@ -145,7 +153,9 @@ describe("task dependency client contract", () => {
       ],
     ]) {
       expect(
-        detailClient(create(read.TaskDependenciesSchema, { directions })).getTask("00000000-0000-4000-8000-000000000001"),
+        detailClient(create(read.TaskDependenciesSchema, { directions })).getTask(
+          "00000000-0000-4000-8000-000000000001",
+        ),
       ).rejects.toThrow();
     }
   });
@@ -200,8 +210,14 @@ describe("task dependency client contract", () => {
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
     const [added, removed, dependencies] = await Promise.all([
-      client.addTaskDependency("00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"),
-      client.removeTaskDependency("00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"),
+      client.addTaskDependency(
+        "00000000-0000-4000-8000-000000000001",
+        "00000000-0000-4000-8000-000000000002",
+      ),
+      client.removeTaskDependency(
+        "00000000-0000-4000-8000-000000000001",
+        "00000000-0000-4000-8000-000000000002",
+      ),
       client.listTaskDependencies("00000000-0000-4000-8000-000000000002", "blocked-by"),
     ]);
     expect(added).toBeUndefined();
@@ -219,8 +235,14 @@ describe("task dependency client contract", () => {
       ],
     });
     expect(transport.descriptorCalls.map(({ request }) => request)).toEqual([
-      create(lifecycle.DependencyAddRequestSchema, { blockerTaskId: "00000000-0000-4000-8000-000000000001", blockedTaskId: "00000000-0000-4000-8000-000000000002" }),
-      create(lifecycle.DependencyRemoveRequestSchema, { blockerTaskId: "00000000-0000-4000-8000-000000000001", blockedTaskId: "00000000-0000-4000-8000-000000000002" }),
+      create(lifecycle.DependencyAddRequestSchema, {
+        blockerTaskId: "00000000-0000-4000-8000-000000000001",
+        blockedTaskId: "00000000-0000-4000-8000-000000000002",
+      }),
+      create(lifecycle.DependencyRemoveRequestSchema, {
+        blockerTaskId: "00000000-0000-4000-8000-000000000001",
+        blockedTaskId: "00000000-0000-4000-8000-000000000002",
+      }),
       create(lifecycle.DependencyListRequestSchema, {
         taskId: "00000000-0000-4000-8000-000000000002",
         direction: read.DependencyDirection.BLOCKED_BY,

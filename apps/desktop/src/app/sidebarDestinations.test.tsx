@@ -83,7 +83,8 @@ await mock.module("@/features/tasks", () => ({
         <button
           data-testid="new-task-success"
           onClick={() => {
-            if (props.navigator.back() === "accepted") void props.onCreated?.("00000000-0000-4000-8000-000000002002");
+            if (props.navigator.back() === "accepted")
+              void props.onCreated?.("00000000-0000-4000-8000-000000002002");
           }}
         />
       </>
@@ -422,7 +423,10 @@ describe("Sidebar destination completion ownership", () => {
       });
 
       expect(fixture.openWindow).toHaveBeenCalledWith(
-        expect.objectContaining({ params: { taskID: "00000000-0000-4000-8000-000000000001" }, route: "/native-dialog/task-detail" }),
+        expect.objectContaining({
+          params: { taskID: "00000000-0000-4000-8000-000000000001" },
+          route: "/native-dialog/task-detail",
+        }),
       );
       expect(navigator.close).toHaveBeenCalledTimes(1);
     },

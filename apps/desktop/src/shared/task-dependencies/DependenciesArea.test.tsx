@@ -16,7 +16,9 @@ function TaskDependenciesArea(
     <DependenciesArea
       {...props}
       interaction={{ kind: "persisted", taskID: "00000000-0000-4000-8000-000000000001" }}
-      excludedTaskIDs={() => new Set(["00000000-0000-4000-8000-000000000001", ...dependencyRelatedTaskIDs(props.dependencies)])}
+      excludedTaskIDs={() =>
+        new Set(["00000000-0000-4000-8000-000000000001", ...dependencyRelatedTaskIDs(props.dependencies)])
+      }
     />
   );
 }
@@ -241,8 +243,14 @@ describe("TaskDependenciesArea", () => {
     expect(onAdd).toHaveBeenCalledWith("blocked-by");
     expect(onAdd).toHaveBeenCalledWith("blocks");
     expect(onRemove).toHaveBeenCalledTimes(2);
-    expect(onRemove).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000001");
-    expect(onRemove).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000003");
+    expect(onRemove).toHaveBeenCalledWith(
+      "00000000-0000-4000-8000-000000000002",
+      "00000000-0000-4000-8000-000000000001",
+    );
+    expect(onRemove).toHaveBeenCalledWith(
+      "00000000-0000-4000-8000-000000000001",
+      "00000000-0000-4000-8000-000000000003",
+    );
   });
 
   it("adds an existing searched Task and resets accepted IDs after close", async () => {
@@ -303,11 +311,18 @@ describe("TaskDependenciesArea", () => {
     await user.click(screen.getByTestId("dependency-add-blocked-by"));
     await user.click(screen.getByTestId("dependency-candidate-00000000-0000-4000-8000-000000000009"));
 
-    expect(onAddExisting).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000009", "00000000-0000-4000-8000-000000000001");
-    expect(screen.queryByTestId("dependency-candidate-00000000-0000-4000-8000-000000000009")).not.toBeInTheDocument();
+    expect(onAddExisting).toHaveBeenCalledWith(
+      "00000000-0000-4000-8000-000000000009",
+      "00000000-0000-4000-8000-000000000001",
+    );
+    expect(
+      screen.queryByTestId("dependency-candidate-00000000-0000-4000-8000-000000000009"),
+    ).not.toBeInTheDocument();
     await user.click(screen.getByTestId("dependency-add-blocked-by"));
     await user.click(screen.getByTestId("dependency-add-blocked-by"));
-    expect(screen.getByTestId("dependency-candidate-00000000-0000-4000-8000-000000000009")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("dependency-candidate-00000000-0000-4000-8000-000000000009"),
+    ).toBeInTheDocument();
   });
 
   it("blocks relationship navigation while keeping Remove independently available", async () => {
@@ -330,7 +345,10 @@ describe("TaskDependenciesArea", () => {
     expect(screen.getByTestId("dependency-add-blocked-by")).toBeDisabled();
     const dependencyButton = screen
       .getAllByRole("button")
-      .find((button) => within(button).queryByTestId("dependency-row-00000000-0000-4000-8000-000000000002") !== null);
+      .find(
+        (button) =>
+          within(button).queryByTestId("dependency-row-00000000-0000-4000-8000-000000000002") !== null,
+      );
     if (dependencyButton === undefined) throw new Error("Expected the dependency row button.");
     expect(dependencyButton).toBeDisabled();
     expect(screen.getByTestId("dependency-remove-00000000-0000-4000-8000-000000000002")).toBeEnabled();

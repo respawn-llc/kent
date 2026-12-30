@@ -586,7 +586,9 @@ export function mountTaskDetailSurface(
 ): MountedTaskDetailServices {
   const services = createTaskDetailTestServices(task, options);
   const router = createRouter({
-    history: createMemoryHistory({ initialEntries: [options.path ?? "/tasks/00000000-0000-4000-8000-000000000001"] }),
+    history: createMemoryHistory({
+      initialEntries: [options.path ?? "/tasks/00000000-0000-4000-8000-000000000001"],
+    }),
     routeTree: createRootRoute(),
   });
   const renderSurface = (taskID: string, retainedState: unknown) =>

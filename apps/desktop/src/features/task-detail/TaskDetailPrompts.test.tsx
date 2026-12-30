@@ -156,7 +156,10 @@ function setup(attention: readonly QuestionAttentionItem[]) {
   client.setQueryData(queryKeys.taskAttention("00000000-0000-4000-8000-000000000001"), { items: attention });
   const read = vi
     .spyOn(services.api, "listTaskAttention")
-    .mockImplementation(async () => client.getQueryData(queryKeys.taskAttention("00000000-0000-4000-8000-000000000001")) ?? { items: [] });
+    .mockImplementation(
+      async () =>
+        client.getQueryData(queryKeys.taskAttention("00000000-0000-4000-8000-000000000001")) ?? { items: [] },
+    );
   const deliveries: ReturnType<typeof deferred<PromptAnswerBatchResponse>>[] = [];
   const send = vi.spyOn(services.api, "answerPromptBatch").mockImplementation(async () => {
     const delivery = deferred<PromptAnswerBatchResponse>();
