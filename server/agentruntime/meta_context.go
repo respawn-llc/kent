@@ -575,7 +575,7 @@ func workflowTaskInstructionsContent(kind prompts.WorkflowTaskPromptKind, cfg *w
 		return "", nil
 	}
 	return prompts.RenderWorkflowTaskInstructions(kind, prompts.WorkflowNodeContextArgs{
-		TaskId:                         string(instructions.CurrentNode.TaskID),
+		TaskId:                         instructions.CurrentNode.TaskID.String(),
 		TaskShortId:                    instructions.TaskShortID,
 		TaskTitle:                      instructions.TaskTitle,
 		TaskBody:                       instructions.TaskBody,

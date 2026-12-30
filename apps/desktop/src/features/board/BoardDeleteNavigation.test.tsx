@@ -66,7 +66,7 @@ function fixture() {
     return (
       <button
         onClick={() => {
-          deletion.confirm("task-a");
+          deletion.confirm("00000000-0000-4000-8000-000000002000");
         }}
       >
         Delete A
@@ -76,7 +76,7 @@ function fixture() {
   const home = createRoute({ getParentRoute: () => root, path: "/", component: () => <div>Home</div> });
   const router = createRouter({
     routeTree: root.addChildren([board, home]),
-    history: createMemoryHistory({ initialEntries: ["/projects/project-1?taskId=task-a"] }),
+    history: createMemoryHistory({ initialEntries: ["/projects/project-1?taskId=00000000-0000-4000-8000-000000002000"] }),
   });
   render(<RouterProvider router={router} />);
   return { router, response, deleted, remove, invalidate };
@@ -87,7 +87,7 @@ const deletionEvent: ProjectObservation = {
   event: {
     resource: "task",
     action: "deleted",
-    primaryEntityID: "task-a",
+    primaryEntityID: "00000000-0000-4000-8000-000000002000",
     projectID: "project-1",
     workflowID: "workflow-1",
     relatedIDs: [],
@@ -95,7 +95,7 @@ const deletionEvent: ProjectObservation = {
   },
 };
 
-it.each(["task-b", null])("keeps the current destination after Delete completes from %s", async (next) => {
+it.each(["00000000-0000-4000-8000-000000002001", null])("keeps the current destination after Delete completes from %s", async (next) => {
   const view = fixture();
   fireEvent.click(await screen.findByRole("button", { name: "Delete A" }));
   await waitFor(() => {
@@ -118,12 +118,12 @@ it.each(["task-b", null])("keeps the current destination after Delete completes 
   await waitFor(() => {
     expect(view.invalidate).toHaveBeenCalledWith(
       expect.objectContaining({
-        queryKey: queryKeys.task("task-a"),
+        queryKey: queryKeys.task("00000000-0000-4000-8000-000000002000"),
       }),
     );
   });
   expect(view.router.state.location.pathname).toBe(next === null ? "/" : "/projects/project-1");
-  expect(view.router.state.location.search).toEqual(next === null ? {} : { taskId: "task-b" });
+  expect(view.router.state.location.search).toEqual(next === null ? {} : { taskId: "00000000-0000-4000-8000-000000002001" });
 });
 
 it("closes the currently selected Task from the mounted Board deletion observation", async () => {

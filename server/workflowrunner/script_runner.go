@@ -75,7 +75,7 @@ func currentNodeScriptCommand(input workflowstore.CurrentNodeStartContext, persi
 	}
 	env := tools.EnrichShellEnv(os.Environ())
 	env = append(env,
-		"KENT_WORKFLOW_TASK_ID="+string(input.Task.ID),
+		"KENT_WORKFLOW_TASK_ID="+input.Task.ID.String(),
 		"KENT_WORKFLOW_ID="+input.Task.WorkflowID.String(),
 		"KENT_WORKFLOW_NODE_ID="+string(input.Node.ID),
 		"KENT_EXECUTION_ROOT="+executionRoot.EffectiveRoot(),

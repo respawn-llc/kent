@@ -5,7 +5,7 @@ import { useExactTaskDetailDeleteDismissal } from "./taskDetailDismissal";
 
 it("dismisses the current standalone Task host and propagates navigation failure", async () => {
   const dismiss = vi.fn(async () => undefined);
-  const { result } = renderHook(() => useExactTaskDetailDeleteDismissal("task-1", dismiss));
+  const { result } = renderHook(() => useExactTaskDetailDeleteDismissal("00000000-0000-4000-8000-000000000001", dismiss));
 
   expect(result.current()).resolves.toEqual({ kind: "accepted" });
   expect(dismiss).toHaveBeenCalledTimes(1);
@@ -27,11 +27,11 @@ it("returns stale after the native Task host is replaced or released", async () 
   const dismiss = vi.fn(async () => undefined);
   const { result, rerender, unmount } = renderHook(
     ({ taskID }) => useExactTaskDetailDeleteDismissal(taskID, dismiss),
-    { initialProps: { taskID: "task-1" } },
+    { initialProps: { taskID: "00000000-0000-4000-8000-000000000001" } },
   );
   const replacedHostDismissal = result.current;
 
-  rerender({ taskID: "task-2" });
+  rerender({ taskID: "00000000-0000-4000-8000-000000000002" });
   expect(replacedHostDismissal()).resolves.toEqual({ kind: "stale" });
   expect(dismiss).not.toHaveBeenCalled();
 
@@ -62,11 +62,11 @@ it("returns stale when the exact host changes while dismissal is pending", async
     );
   const { result, rerender, unmount } = renderHook(
     ({ taskID }) => useExactTaskDetailDeleteDismissal(taskID, dismiss),
-    { initialProps: { taskID: "task-1" } },
+    { initialProps: { taskID: "00000000-0000-4000-8000-000000000001" } },
   );
 
   const replacedResult = result.current();
-  rerender({ taskID: "task-2" });
+  rerender({ taskID: "00000000-0000-4000-8000-000000000002" });
   resolveDismiss?.();
   expect(replacedResult).resolves.toEqual({ kind: "stale" });
 

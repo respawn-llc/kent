@@ -72,7 +72,7 @@ it.each(["true", "false"])(
       message: "Invariant failure.",
       recover: vi.fn(),
     });
-    if (debug === "true") expect(pending).rejects.toBeInstanceOf(Error);
+    if (debug === "true") await expect(pending).rejects.toBeInstanceOf(Error);
     else await pending;
     const context = logger.append.mock.calls[0]?.[2];
     if (debug === "true") {
@@ -100,7 +100,7 @@ it("records large debug evidence in bounded local log entries", async () => {
       }
     }),
   };
-  expect(
+  await expect(
     recoverOrThrowDebugFailure({
       context: { sessionID: "session" },
       error: new Error("payload conflict", { cause: evidence }),

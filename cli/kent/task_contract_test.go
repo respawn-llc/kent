@@ -518,7 +518,7 @@ func TestTaskSetupGuidanceContracts(t *testing.T) {
 			},
 		},
 	}
-	start, err := projectTaskSetupGuidance(taskSetupObservedActionStart, "task-1", nil, failed, nil)
+	start, err := projectTaskSetupGuidance(taskSetupObservedActionStart, "00000000-0000-4000-8000-000000000001", failed, nil)
 	if err != nil ||
 		start.Outcome != taskSetupOutcomeObservedSetupFailure ||
 		start.RetainedRoot == nil ||
@@ -530,12 +530,12 @@ func TestTaskSetupGuidanceContracts(t *testing.T) {
 		start.Actions[0].Args[len(start.Actions[0].Args)-1] != "head" {
 		t.Fatalf("start setup guidance=%+v err=%v", start, err)
 	}
-	resume, err := projectTaskSetupGuidance(taskSetupObservedActionResume, "task-1", nil, failed, nil)
+	resume, err := projectTaskSetupGuidance(taskSetupObservedActionResume, "00000000-0000-4000-8000-000000000001", failed, nil)
 	if err != nil || resume.Outcome != taskSetupOutcomeObservedSetupFailure ||
 		resume.Actions[0].Args[2] != "resume" {
 		t.Fatalf("resume setup guidance=%+v err=%v", resume, err)
 	}
-	completed, err := projectTaskSetupGuidance(taskSetupObservedActionStart, "task-1", nil, &worktreepb.SetupEvent{
+	completed, err := projectTaskSetupGuidance(taskSetupObservedActionStart, "00000000-0000-4000-8000-000000000001", &worktreepb.SetupEvent{
 		Phase: &worktreepb.SetupEvent_NotRequired{
 			NotRequired: &worktreepb.SetupNotRequired{
 				Reason:                   worktreepb.SetupNotRequiredReason_WORKTREE_SETUP_NOT_REQUIRED_REASON_NO_CONFIGURED_SCRIPT,
@@ -552,8 +552,7 @@ func TestTaskSetupGuidanceContracts(t *testing.T) {
 	}
 	observation, err := projectTaskSetupGuidance(
 		taskSetupObservedActionStart,
-		"task-1",
-		nil,
+		"00000000-0000-4000-8000-000000000001",
 		nil,
 		context.DeadlineExceeded,
 	)
@@ -565,11 +564,10 @@ func TestTaskSetupGuidanceContracts(t *testing.T) {
 }
 
 func TestTaskMoveSetupRecoveryPreservesStructuredInput(t *testing.T) {
-	project, commentary, transition := "project-1", "note", "next"
+	commentary, transition := "note", "next"
 	base, err := taskMoveRecoveryArgs(
-		"task-1",
+		"00000000-0000-4000-8000-000000000001",
 		"done",
-		&project,
 		&commentary,
 		&transition,
 		map[string]map[string]string{"plan": {"summary": "done"}},

@@ -2,11 +2,13 @@ package workflowsvc
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
 	"slices"
 	"testing"
 
 	"core/internal/testharness/workflowfixture"
-	"core/server/workflow"
+
 	"core/server/workflowstore"
 	protoapi "core/shared/protoapi"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
@@ -164,7 +166,7 @@ func TestServiceWorkflowGraphSaveRetargetsPendingApprovalAfterTargetDeletion(t *
 		ProjectId: binding.ProjectID, WorkflowId: proto.String(workflowID.String()), Title: "Pending Approval reference", LabelIds: []string{},
 	})
 	started := startWorkflowServiceTask(t, ctx, service, task.Task.Id)
-	source := workflowServiceCurrentNodeReference(t, workflow.TaskID(task.Task.Id), started.CurrentNodes[0])
+	source := workflowServiceCurrentNodeReference(t, idfixture.ParseTaskID(task.Task.Id), started.CurrentNodes[0])
 	completed, err := workflowfixture.CompleteCurrentNode(t, ctx, metadataStore, service.store, workflowstore.CurrentNodeCompletionRequest{
 		Source: source, TransitionID: "next", OutputValues: map[string]string{"prior_summary": "approved"},
 	})
@@ -201,7 +203,7 @@ func TestServiceWorkflowGraphSaveAllowsCompletedSessionProvenanceDeletion(t *tes
 	started := startWorkflowServiceTask(t, ctx, service, task.Task.Id)
 	beforeCompletion := getWorkflowGraphAtomicDefinition(t, ctx, service, workflowID)
 	removedNodeID := started.CurrentNodes[0].NodeId
-	taskID := workflow.TaskID(task.Task.Id)
+	taskID := idfixture.ParseTaskID(task.Task.Id)
 	reference := workflowServiceCurrentNodeReference(t, taskID, started.CurrentNodes[0])
 	sessionID := bindWorkflowServiceSessionToTask(t, service, metadataStore, binding, taskID, started.CurrentNodes[0])
 	service.currentNodeExecution = newManualMoveExecutionStub(service)

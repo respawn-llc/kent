@@ -73,7 +73,7 @@ const taskActions = create(taskRead.TaskActionsSchema, { canInterrupt: true });
 export const taskDetailResponse = {
   task: create(taskRead.TaskDetailSchema, {
     summary: {
-      id: "task-1",
+      id: "00000000-0000-4000-8000-000000000001",
       projectId: "project-1",
       workflowId: "11111111-1111-4111-8111-111111111111",
       shortId: "T-1",
@@ -207,7 +207,7 @@ export async function createTaskDetailFixture(): Promise<TaskDetail> {
     ]),
     unexpectedProjectOverflow,
   );
-  return client.getTask("task-1");
+  return client.getTask("00000000-0000-4000-8000-000000000001");
 }
 
 export const taskDetailResponseWithAdditionalLiveSession = {
@@ -327,7 +327,7 @@ export const taskQuestionWaitingEvent = create(workflow.ProjectEventSchema, {
   resource: workflow.ProjectEventResource.WORKFLOW_PROJECT_EVENT_RESOURCE_TASK,
   action: workflow.ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_QUESTION_WAITING,
   occurredAt: { seconds: 0n, nanos: 1_000_000 },
-  primaryEntityId: "task-1",
+  primaryEntityId: "00000000-0000-4000-8000-000000000001",
   projectId: "project-1",
   relatedIds: ["33333333-3333-4333-8333-333333333333", "ask-1"],
   workflowId: "11111111-1111-4111-8111-111111111111",
@@ -343,7 +343,7 @@ export const activityResponse = create(taskLifecycle.ActivityListSuccessSchema, 
   items: [
     {
       activityId: "activity-1",
-      taskId: "task-1",
+      taskId: "00000000-0000-4000-8000-000000000001",
       occurredAt: { seconds: 0n, nanos: 2_000_000 },
       activity: {
         case: "comment",
@@ -480,7 +480,7 @@ export function createTaskDetailTestServices(
     attention = taskAttentionFixture(task),
     comments = create(taskLifecycle.CommentListSuccessSchema),
     nativeBridge,
-    path = "/tasks/task-1",
+    path = "/tasks/00000000-0000-4000-8000-000000000001",
     routes = [],
   }: TaskDetailFixtureOptions = {},
 ): TestAppServices {
@@ -586,7 +586,7 @@ export function mountTaskDetailSurface(
 ): MountedTaskDetailServices {
   const services = createTaskDetailTestServices(task, options);
   const router = createRouter({
-    history: createMemoryHistory({ initialEntries: [options.path ?? "/tasks/task-1"] }),
+    history: createMemoryHistory({ initialEntries: [options.path ?? "/tasks/00000000-0000-4000-8000-000000000001"] }),
     routeTree: createRootRoute(),
   });
   const renderSurface = (taskID: string, retainedState: unknown) =>
@@ -631,7 +631,7 @@ export function mountTaskDetailSurface(
         }),
       }),
     });
-  const mounted = render(renderSurface("task-1", options.retainedState));
+  const mounted = render(renderSurface("00000000-0000-4000-8000-000000000001", options.retainedState));
   return {
     ...services,
     rerenderTaskDetail: (taskID, retainedState) => {

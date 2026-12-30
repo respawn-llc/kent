@@ -142,7 +142,7 @@ const childResult = {
   kind: "newTaskCreated",
   direction: "blocked-by",
   task: {
-    id: "task-child",
+    id: "00000000-0000-4000-8000-000000002003",
     shortID: "KENT-2",
     status: { kind: "backlog", nodeIDs: [], attentionTypes: [] },
     title: "Child",
@@ -190,7 +190,7 @@ function installAttentionTargetScrollSpy() {
 }
 
 function mountSidebarTaskDetail(initialFocus: TaskDetailInitialFocus | undefined, strictMode = false) {
-  const otherTask = taskIdentityFixture(taskDetailResponse, "task-2", "Dependency target", "T-2");
+  const otherTask = taskIdentityFixture(taskDetailResponse, "00000000-0000-4000-8000-000000000002", "Dependency target", "T-2");
   const comments = taskCommentPage(
     Array.from({ length: 20 }, (_value, index) => ({
       id: `comment-${String(index)}`,
@@ -202,11 +202,11 @@ function mountSidebarTaskDetail(initialFocus: TaskDetailInitialFocus | undefined
     attention: taskAttentionResponse,
     comments,
     routes: [
-      taskGetRoute((taskID) => (taskID === "task-2" ? otherTask : taskDetailResponse)),
+      taskGetRoute((taskID) => (taskID === "00000000-0000-4000-8000-000000000002" ? otherTask : taskDetailResponse)),
       taskAttentionRoute((taskID) =>
-        taskID === "task-2" ? emptyTaskAttentionResponse : taskAttentionResponse,
+        taskID === "00000000-0000-4000-8000-000000000002" ? emptyTaskAttentionResponse : taskAttentionResponse,
       ),
-      taskCommentRoute((taskID) => (taskID === "task-2" ? taskCommentPage([]) : comments)),
+      taskCommentRoute((taskID) => (taskID === "00000000-0000-4000-8000-000000000002" ? taskCommentPage([]) : comments)),
     ],
   });
   const router = createRouter({
@@ -215,7 +215,7 @@ function mountSidebarTaskDetail(initialFocus: TaskDetailInitialFocus | undefined
   });
   const destination = {
     kind: "taskDetail",
-    taskID: "task-1",
+    taskID: "00000000-0000-4000-8000-000000000001",
     ...(initialFocus === undefined ? {} : { initialFocus }),
   } satisfies SidebarDestination;
   let rootController: SidebarRootController | undefined;
@@ -232,14 +232,14 @@ function mountSidebarTaskDetail(initialFocus: TaskDetailInitialFocus | undefined
         <button
           data-testid="open-other-task"
           onClick={() => {
-            page?.navigator.push({ kind: "taskDetail", taskID: "task-2" });
+            page?.navigator.push({ kind: "taskDetail", taskID: "00000000-0000-4000-8000-000000000002" });
           }}
           type="button"
         />
         <button
           data-testid="open-task-ordinarily"
           onClick={() => {
-            roots.open({ kind: "taskDetail", taskID: "task-1" });
+            roots.open({ kind: "taskDetail", taskID: "00000000-0000-4000-8000-000000000001" });
           }}
           type="button"
         />
@@ -249,7 +249,7 @@ function mountSidebarTaskDetail(initialFocus: TaskDetailInitialFocus | undefined
             page?.navigator.replace({
               kind: "taskDetail",
               initialFocus: { kind: "question", askIDs: ["ask-1"] },
-              taskID: "task-1",
+              taskID: "00000000-0000-4000-8000-000000000001",
             });
           }}
           type="button"
@@ -260,7 +260,7 @@ function mountSidebarTaskDetail(initialFocus: TaskDetailInitialFocus | undefined
             page?.navigator.replace({
               kind: "taskDetail",
               initialFocus: { kind: "dependencies" },
-              taskID: "task-1",
+              taskID: "00000000-0000-4000-8000-000000000001",
             });
           }}
           type="button"
@@ -271,7 +271,7 @@ function mountSidebarTaskDetail(initialFocus: TaskDetailInitialFocus | undefined
             roots.open({
               kind: "taskDetail",
               initialFocus: { kind: "question", askIDs: ["ask-1"] },
-              taskID: "task-1",
+              taskID: "00000000-0000-4000-8000-000000000001",
             });
           }}
           type="button"
@@ -282,7 +282,7 @@ function mountSidebarTaskDetail(initialFocus: TaskDetailInitialFocus | undefined
             roots.open({
               kind: "taskDetail",
               initialFocus: { kind: "approval", approvalID: "approval-1" },
-              taskID: "task-1",
+              taskID: "00000000-0000-4000-8000-000000000001",
             });
           }}
           type="button"
@@ -290,7 +290,7 @@ function mountSidebarTaskDetail(initialFocus: TaskDetailInitialFocus | undefined
         <button
           data-testid="open-original-task"
           onClick={() => {
-            page?.navigator.push({ kind: "taskDetail", taskID: "task-1" });
+            page?.navigator.push({ kind: "taskDetail", taskID: "00000000-0000-4000-8000-000000000001" });
           }}
           type="button"
         />
@@ -385,10 +385,10 @@ describe("SidebarProvider stack", () => {
     let reopened: ReturnType<typeof result.current.roots.open> | undefined;
 
     act(() => {
-      original = result.current.roots.open({ kind: "taskDetail", taskID: "task-1" });
-      reopened = result.current.roots.open({ kind: "taskDetail", taskID: "task-1" });
+      original = result.current.roots.open({ kind: "taskDetail", taskID: "00000000-0000-4000-8000-000000000001" });
+      reopened = result.current.roots.open({ kind: "taskDetail", taskID: "00000000-0000-4000-8000-000000000001" });
     });
-    expect(result.current.shell.activeDestination).toMatchObject({ kind: "taskDetail", taskID: "task-1" });
+    expect(result.current.shell.activeDestination).toMatchObject({ kind: "taskDetail", taskID: "00000000-0000-4000-8000-000000000001" });
     const originalHandle = original;
     const reopenedHandle = reopened;
     if (originalHandle === undefined || reopenedHandle === undefined)
@@ -398,7 +398,7 @@ describe("SidebarProvider stack", () => {
     act(() => {
       originalHandle.release();
     });
-    expect(result.current.shell.activeDestination).toMatchObject({ kind: "taskDetail", taskID: "task-1" });
+    expect(result.current.shell.activeDestination).toMatchObject({ kind: "taskDetail", taskID: "00000000-0000-4000-8000-000000000001" });
 
     act(() => {
       reopenedHandle.release();
@@ -1000,7 +1000,7 @@ describe("SidebarProvider stack", () => {
   it("integrates child results and retained Task branches through the production policy", () => {
     const { result } = renderHook(useHarness, { wrapper: productionWrapper });
     act(() => {
-      result.current.roots.open({ kind: "taskDetail", taskID: "task-origin" });
+      result.current.roots.open({ kind: "taskDetail", taskID: "00000000-0000-4000-8000-000000002006" });
     });
     const origin = requireNavigator(result.current);
     act(() => {
@@ -1019,7 +1019,7 @@ describe("SidebarProvider stack", () => {
       preparedDependencies: [
         {
           direction: "blocked-by",
-          taskID: "task-child",
+          taskID: "00000000-0000-4000-8000-000000002003",
           shortID: "KENT-2",
           status: childResult.task.status,
           title: "Child",
@@ -1045,14 +1045,14 @@ describe("SidebarProvider stack", () => {
     const discardedCapture = vi.fn(() => newTaskDraft);
     act(() => {
       requireNavigator(result.current).registerCapture(discardedCapture);
-      expect(requireNavigator(result.current).push({ kind: "taskDetail", taskID: "task-origin" })).toBe(
+      expect(requireNavigator(result.current).push({ kind: "taskDetail", taskID: "00000000-0000-4000-8000-000000002006" })).toBe(
         "accepted",
       );
     });
     expect(discardedCapture).not.toHaveBeenCalled();
     expect(result.current.shell.activeDestination).toMatchObject({
       kind: "taskDetail",
-      taskID: "task-origin",
+      taskID: "00000000-0000-4000-8000-000000002006",
     });
     expect(result.current.shell.canGoBack).toBe(false);
   });

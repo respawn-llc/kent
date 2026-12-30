@@ -58,7 +58,7 @@ type questionCommand struct {
 type questionCommandSelector struct {
 	SessionID  runtimeids.SessionSelector
 	TaskRef    *string
-	ProjectRef string
+	ProjectRef *string
 	Command    string
 }
 
@@ -112,7 +112,8 @@ func (c questionCommand) showSubcommand(args []string, stdout io.Writer, stderr 
 	registerOptionalStringFlag(fs, "session", "session to inspect", &sessionFlag)
 	var taskFlag *string
 	registerOptionalStringFlag(fs, "task", "workflow task whose pending question to inspect", &taskFlag)
-	projectFlag := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
+	var projectFlag *string
+	registerOptionalStringFlag(fs, "project", taskProjectFlagHelp, &projectFlag)
 	if ok, exitCode := parseCommandFlags(fs, args); !ok {
 		return exitCode
 	}
@@ -120,7 +121,7 @@ func (c questionCommand) showSubcommand(args []string, stdout io.Writer, stderr 
 		fmt.Fprintln(stderr, "question does not accept positional arguments")
 		return 2
 	}
-	selector, err := resolveQuestionCommandSelector(sessionFlag, taskFlag, *projectFlag, config.Command+" question")
+	selector, err := resolveQuestionCommandSelector(sessionFlag, taskFlag, projectFlag, config.Command+" question")
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
@@ -155,7 +156,8 @@ func (c questionCommand) answerSubcommand(args []string, stdout io.Writer, stder
 	registerOptionalStringFlag(fs, "question-id", "exact pending question or access request to answer", &questionID)
 	var taskFlag *string
 	registerOptionalStringFlag(fs, "task", "workflow task whose pending question to answer", &taskFlag)
-	projectFlag := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
+	var projectFlag *string
+	registerOptionalStringFlag(fs, "project", taskProjectFlagHelp, &projectFlag)
 	var option *int
 	registerOptionalPositiveIntFlag(fs, "option", "one-based suggestion number", &option)
 	var commentary *string
@@ -189,7 +191,7 @@ func (c questionCommand) answerSubcommand(args []string, stdout io.Writer, stder
 			return 2
 		}
 	}
-	selector, err := resolveQuestionCommandSelector(sessionFlag, taskFlag, *projectFlag, config.Command+" question answer")
+	selector, err := resolveQuestionCommandSelector(sessionFlag, taskFlag, projectFlag, config.Command+" question answer")
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
@@ -782,7 +784,7 @@ func registerOptionalStringFlag(fs *flag.FlagSet, name string, usage string, tar
 func resolveQuestionCommandSelector(
 	rawSessionID *string,
 	rawTaskRef *string,
-	projectRef string,
+	projectRef *string,
 	command string,
 ) (questionCommandSelector, error) {
 	sessionPresent := rawSessionID != nil
@@ -791,11 +793,8 @@ func resolveQuestionCommandSelector(
 		return questionCommandSelector{}, errors.New("question command requires exactly one of --session or --task")
 	}
 	selector := questionCommandSelector{
-		ProjectRef: strings.TrimSpace(projectRef),
+		ProjectRef: projectRef,
 		Command:    strings.TrimSpace(command),
-	}
-	if selector.ProjectRef == "" {
-		return questionCommandSelector{}, errors.New("--project requires a non-blank project selector")
 	}
 	if sessionPresent {
 		sessionID, err := runtimeids.ParseSessionSelector(*rawSessionID)
@@ -805,11 +804,10 @@ func resolveQuestionCommandSelector(
 		selector.SessionID = sessionID
 		return selector, nil
 	}
-	taskRef := strings.TrimSpace(*rawTaskRef)
-	if taskRef == "" {
+	if strings.TrimSpace(*rawTaskRef) == "" {
 		return questionCommandSelector{}, errors.New("--task requires a non-blank task selector")
 	}
-	selector.TaskRef = &taskRef
+	selector.TaskRef = rawTaskRef
 	return selector, nil
 }
 

@@ -84,7 +84,7 @@ it("retains 1,000 queued observations and reports each incoming overflow without
   expect(logger.entries()).toHaveLength(2);
   expect(logger.entries()[0]?.context).toMatchObject({
     projectID: "project-1",
-    primaryEntityID: "task-1000",
+    primaryEntityID: "00000000-0000-4000-8000-000000001000",
   });
   await act(async () => {
     transport.emitDescriptor(
@@ -93,7 +93,7 @@ it("retains 1,000 queued observations and reports each incoming overflow without
       wireEvent(1002),
     );
   });
-  expect(received.at(-1)).toMatchObject({ kind: "event", event: { primaryEntityID: "task-1002" } });
+  expect(received.at(-1)).toMatchObject({ kind: "event", event: { primaryEntityID: "00000000-0000-4000-8000-000000001002" } });
 });
 
 function wireEvent(index: number) {
@@ -101,7 +101,7 @@ function wireEvent(index: number) {
     resource: ProjectEventResource.WORKFLOW_PROJECT_EVENT_RESOURCE_TASK,
     action: ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_UPDATED,
     occurredAt: { seconds: 0n, nanos: 1_000_000 },
-    primaryEntityId: `task-${String(index)}`,
+    primaryEntityId: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
     projectId: "project-1",
     workflowId: "11111111-1111-4111-8111-111111111111",
   });

@@ -15,8 +15,8 @@ function TaskDependenciesArea(
   return (
     <DependenciesArea
       {...props}
-      interaction={{ kind: "persisted", taskID: "task-1" }}
-      excludedTaskIDs={() => new Set(["task-1", ...dependencyRelatedTaskIDs(props.dependencies)])}
+      interaction={{ kind: "persisted", taskID: "00000000-0000-4000-8000-000000000001" }}
+      excludedTaskIDs={() => new Set(["00000000-0000-4000-8000-000000000001", ...dependencyRelatedTaskIDs(props.dependencies)])}
     />
   );
 }
@@ -68,7 +68,7 @@ const dependencies: TaskDependencies = {
       addAvailability: { kind: "available", remainingCapacity: 4 },
       items: [
         {
-          taskID: "task-2",
+          taskID: "00000000-0000-4000-8000-000000000002",
           shortID: "KENT-2",
           title: "Prepare release",
           workflowID: "workflow-2",
@@ -88,7 +88,7 @@ const dependencies: TaskDependencies = {
       addAvailability: { kind: "available", remainingCapacity: 3 },
       items: [
         {
-          taskID: "task-3",
+          taskID: "00000000-0000-4000-8000-000000000003",
           shortID: "KENT-3",
           title: "Publish release",
           workflowID: "workflow-3",
@@ -179,7 +179,7 @@ describe("TaskDependenciesArea", () => {
     );
 
     expect(screen.getByTestId("dependency-add-blocked-by")).toBeDisabled();
-    expect(screen.getByTestId("dependency-remove-task-2")).toBeEnabled();
+    expect(screen.getByTestId("dependency-remove-00000000-0000-4000-8000-000000000002")).toBeEnabled();
   });
 
   it("renders both typed directions and delegates relationship actions", async () => {
@@ -225,24 +225,24 @@ describe("TaskDependenciesArea", () => {
       vi.useRealTimers();
     }
 
-    await user.click(screen.getByTestId("dependency-row-task-2"));
+    await user.click(screen.getByTestId("dependency-row-00000000-0000-4000-8000-000000000002"));
     await user.click(screen.getByTestId("dependency-add-blocked-by"));
     await user.click(screen.getByRole("button", { name: "task.dependenciesCreateTask" }));
-    await user.click(screen.getByTestId("dependency-remove-task-2"));
-    await user.click(screen.getByTestId("dependency-row-task-3"));
+    await user.click(screen.getByTestId("dependency-remove-00000000-0000-4000-8000-000000000002"));
+    await user.click(screen.getByTestId("dependency-row-00000000-0000-4000-8000-000000000003"));
     await user.click(screen.getByTestId("dependency-add-blocks"));
     await user.click(screen.getByRole("button", { name: "task.dependenciesCreateTask" }));
-    await user.click(screen.getByTestId("dependency-remove-task-3"));
+    await user.click(screen.getByTestId("dependency-remove-00000000-0000-4000-8000-000000000003"));
 
     expect(onSelectTask).toHaveBeenCalledTimes(2);
-    expect(onSelectTask).toHaveBeenCalledWith("task-2");
-    expect(onSelectTask).toHaveBeenCalledWith("task-3");
+    expect(onSelectTask).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000002");
+    expect(onSelectTask).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000003");
     expect(onAdd).toHaveBeenCalledTimes(2);
     expect(onAdd).toHaveBeenCalledWith("blocked-by");
     expect(onAdd).toHaveBeenCalledWith("blocks");
     expect(onRemove).toHaveBeenCalledTimes(2);
-    expect(onRemove).toHaveBeenCalledWith("task-2", "task-1");
-    expect(onRemove).toHaveBeenCalledWith("task-1", "task-3");
+    expect(onRemove).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000001");
+    expect(onRemove).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000003");
   });
 
   it("adds an existing searched Task and resets accepted IDs after close", async () => {
@@ -252,7 +252,7 @@ describe("TaskDependenciesArea", () => {
       {
         key: "candidate",
         group: {
-          taskID: "task-9",
+          taskID: "00000000-0000-4000-8000-000000000009",
           shortID: "KENT-9",
           workflowID: "workflow-1",
           title: "Existing candidate",
@@ -301,13 +301,13 @@ describe("TaskDependenciesArea", () => {
     );
 
     await user.click(screen.getByTestId("dependency-add-blocked-by"));
-    await user.click(screen.getByTestId("dependency-candidate-task-9"));
+    await user.click(screen.getByTestId("dependency-candidate-00000000-0000-4000-8000-000000000009"));
 
-    expect(onAddExisting).toHaveBeenCalledWith("task-9", "task-1");
-    expect(screen.queryByTestId("dependency-candidate-task-9")).not.toBeInTheDocument();
+    expect(onAddExisting).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000009", "00000000-0000-4000-8000-000000000001");
+    expect(screen.queryByTestId("dependency-candidate-00000000-0000-4000-8000-000000000009")).not.toBeInTheDocument();
     await user.click(screen.getByTestId("dependency-add-blocked-by"));
     await user.click(screen.getByTestId("dependency-add-blocked-by"));
-    expect(screen.getByTestId("dependency-candidate-task-9")).toBeInTheDocument();
+    expect(screen.getByTestId("dependency-candidate-00000000-0000-4000-8000-000000000009")).toBeInTheDocument();
   });
 
   it("blocks relationship navigation while keeping Remove independently available", async () => {
@@ -330,12 +330,12 @@ describe("TaskDependenciesArea", () => {
     expect(screen.getByTestId("dependency-add-blocked-by")).toBeDisabled();
     const dependencyButton = screen
       .getAllByRole("button")
-      .find((button) => within(button).queryByTestId("dependency-row-task-2") !== null);
+      .find((button) => within(button).queryByTestId("dependency-row-00000000-0000-4000-8000-000000000002") !== null);
     if (dependencyButton === undefined) throw new Error("Expected the dependency row button.");
     expect(dependencyButton).toBeDisabled();
-    expect(screen.getByTestId("dependency-remove-task-2")).toBeEnabled();
+    expect(screen.getByTestId("dependency-remove-00000000-0000-4000-8000-000000000002")).toBeEnabled();
 
-    await user.click(screen.getByTestId("dependency-remove-task-2"));
+    await user.click(screen.getByTestId("dependency-remove-00000000-0000-4000-8000-000000000002"));
     expect(onRemove).toHaveBeenCalledTimes(1);
     expect(onAdd).not.toHaveBeenCalled();
     expect(onSelectTask).not.toHaveBeenCalled();

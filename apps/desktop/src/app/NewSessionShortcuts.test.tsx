@@ -205,7 +205,7 @@ it("resolves a Task sidebar's Project instead of using the page behind it", asyn
   render(
     <TestAppProviders services={services}>
       <SidebarShellContext
-        value={{ ...createTestSidebarShell(), activeDestination: { kind: "taskDetail", taskID: "task-1" } }}
+        value={{ ...createTestSidebarShell(), activeDestination: { kind: "taskDetail", taskID: "00000000-0000-4000-8000-000000000001" } }}
       >
         <NewSessionShortcuts
           source={{ kind: "project", projectID: "behind-project" }}

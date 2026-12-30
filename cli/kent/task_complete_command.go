@@ -27,8 +27,8 @@ import (
 
 type taskCompleteArgs struct {
 	SessionID      string
-	TaskRef        string
-	ProjectRef     string
+	TaskRef        *string
+	ProjectRef     *string
 	TransitionID   string
 	Commentary     string
 	Force          bool
@@ -80,16 +80,11 @@ func taskCompleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 			return 1
 		}
 		if moved := resp.GetForcedMove(); moved != nil {
-			taskRef := parsed.TaskRef
-			if strings.TrimSpace(taskRef) == "" {
-				taskRef = moved.TaskId
-			}
 			return writeTaskMoveOutcome(
 				stdout,
 				stderr,
 				remote,
 				moved.TaskId,
-				taskRef,
 				moved.Outcome,
 				parsed.JSONPayloadSet || parsed.JSONFileSet,
 				fmt.Sprintf("%s task move %s %s", config.Command, moved.TaskId, moved.TargetNodeId),
@@ -110,10 +105,11 @@ func taskCompleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 
 func (a taskCompleteArgs) selectorCount() int {
 	count := 0
-	for _, value := range []string{a.SessionID, a.TaskRef} {
-		if strings.TrimSpace(value) != "" {
-			count++
-		}
+	if strings.TrimSpace(a.SessionID) != "" {
+		count++
+	}
+	if a.TaskRef != nil {
+		count++
 	}
 	return count
 }
@@ -153,11 +149,10 @@ func (a taskCompleteArgs) request(
 		req.ActorKind = taskpb.CompleteActorKind_COMPLETE_ACTOR_KIND_USER
 		req.Force = a.Force
 	}
-	taskRef := strings.TrimSpace(a.TaskRef)
-	if taskRef == "" {
+	if a.TaskRef == nil {
 		return req, nil
 	}
-	taskID, err := resolveWorkflowTaskID(ctx, cfg, projects, workflows, a.ProjectRef, taskRef)
+	taskID, err := resolveWorkflowTaskID(ctx, cfg, projects, workflows, a.ProjectRef, *a.TaskRef)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +165,7 @@ func parseTaskCompleteArgs(
 	stderr io.Writer,
 	jsonContract taskCompleteJSONContract,
 ) (taskCompleteArgs, bool, int) {
-	parsed := taskCompleteArgs{ProjectRef: ".", OutputValues: map[string]string{}}
+	parsed := taskCompleteArgs{OutputValues: map[string]string{}}
 	for index := 0; index < len(args); index++ {
 		raw := args[index]
 		name, inlineValue, hasInlineValue, ok := taskCompleteFlag(raw)
@@ -204,7 +199,7 @@ func parseTaskCompleteArgs(
 				return taskCompleteArgs{}, false, 2
 			}
 			index = next
-			parsed.TaskRef = strings.TrimSpace(value)
+			parsed.TaskRef = &value
 		case "project":
 			value, next, err := taskCompleteStringFlagValue(args, index, inlineValue, hasInlineValue, name)
 			if err != nil {
@@ -212,7 +207,7 @@ func parseTaskCompleteArgs(
 				return taskCompleteArgs{}, false, 2
 			}
 			index = next
-			parsed.ProjectRef = strings.TrimSpace(value)
+			parsed.ProjectRef = &value
 		case "transition":
 			value, next, err := taskCompleteStringFlagValue(args, index, inlineValue, hasInlineValue, name)
 			if err != nil {
@@ -498,7 +493,8 @@ func writeTaskCompleteUsage(stderr io.Writer) {
 	fs := newCommandFlagSet(config.Command+" task complete", stderr, taskCompleteUsage)
 	fs.String("session", "", "Session whose idle workflow node should be completed")
 	fs.String("task", "", "Task ID or short ID whose unambiguous idle workflow node should be completed")
-	fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
+	var projectRef *string
+	registerOptionalStringFlag(fs, "project", taskProjectFlagHelp, &projectRef)
 	fs.String("transition", "", "selected transition key; required when the node has multiple transitions")
 	fs.String("commentary", "", "note recorded with the transition result")
 	fs.String("param", "", "transition value as name=value; repeatable")

@@ -1,6 +1,7 @@
 package protoapi_test
 
 import (
+	"core/internal/testharness/idfixture"
 	"testing"
 	"time"
 
@@ -36,7 +37,7 @@ func TestWorkflowQuestionNotificationRequiresQuestionFocus(t *testing.T) {
 			State: &taskpb.AttentionNotification_Question{Question: &attentionpb.QuestionState{DisplayCount: 2}},
 			Target: &taskpb.AttentionNotificationTarget{
 				Target: &taskpb.AttentionNotificationTarget_WorkflowTask{WorkflowTask: &taskpb.WorkflowTaskAttentionTarget{
-					TaskId: "task-1", WorkflowId: "22222222-2222-4222-8222-222222222222", Focus: focus,
+					TaskId: idfixture.UUID("task-1"), WorkflowId: "22222222-2222-4222-8222-222222222222", Focus: focus,
 				}},
 			},
 		}
@@ -66,7 +67,7 @@ func TestAttentionNotificationStateRequiresMatchingIdentityAndTarget(t *testing.
 	workflowTarget := func(focus *taskpb.AttentionNotificationTaskFocus) *taskpb.AttentionNotificationTarget {
 		return &taskpb.AttentionNotificationTarget{
 			Target: &taskpb.AttentionNotificationTarget_WorkflowTask{WorkflowTask: &taskpb.WorkflowTaskAttentionTarget{
-				TaskId: "task-1", WorkflowId: "22222222-2222-4222-8222-222222222222",
+				TaskId: idfixture.UUID("task-1"), WorkflowId: "22222222-2222-4222-8222-222222222222",
 				CurrentNodeId: proto.String("node-1"), Focus: focus,
 			}},
 		}
@@ -152,7 +153,7 @@ func TestAttentionNotificationRejectsGoZeroOccurrenceTime(t *testing.T) {
 				}},
 				Target: &taskpb.AttentionNotificationTarget{
 					Target: &taskpb.AttentionNotificationTarget_WorkflowTask{WorkflowTask: &taskpb.WorkflowTaskAttentionTarget{
-						TaskId: "task-1", WorkflowId: "22222222-2222-4222-8222-222222222222",
+						TaskId: idfixture.UUID("task-1"), WorkflowId: "22222222-2222-4222-8222-222222222222",
 						Focus: &taskpb.AttentionNotificationTaskFocus{
 							Focus: &taskpb.AttentionNotificationTaskFocus_Approval{Approval: &taskpb.ApprovalFocus{ApprovalId: "approval-key"}},
 						},
@@ -193,7 +194,7 @@ func TestQuestionAttentionOccurrenceMustBeAfterEpoch(t *testing.T) {
 		message := &taskpb.AttentionItem{
 			Id:        "attention-key",
 			ProjectId: "project-1", WorkflowId: "22222222-2222-4222-8222-222222222222",
-			TaskId: "task-1", TaskShortId: "T-1", TaskTitle: "Task", OccurredAt: timestamppb.New(occurredAt),
+			TaskId: idfixture.UUID("task-1"), TaskShortId: "T-1", TaskTitle: "Task", OccurredAt: timestamppb.New(occurredAt),
 			Detail: &taskpb.AttentionItem_Question{Question: &taskpb.QuestionAttention{
 				CurrentNode: &taskpb.AttentionCurrentNode{NodeId: "node-1"},
 				Question: &promptpb.ObservationQuestion{Question: &promptpb.ObservationQuestion_Ask{Ask: &promptpb.Question{

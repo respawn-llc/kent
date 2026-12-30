@@ -53,7 +53,7 @@ describe("Task description checklist", () => {
 
     await waitFor(() => {
       expect(updateTask).toHaveBeenCalledWith({
-        taskID: "task-1",
+        taskID: "00000000-0000-4000-8000-000000000001",
         title: "Resolve blocker",
         body: "New context\n\n- [x] Keep the Markdown source",
       });
@@ -90,7 +90,7 @@ describe("Task description checklist", () => {
       expect(updateTask).toHaveBeenCalledTimes(1);
     });
     expect(updateTask).toHaveBeenCalledWith({
-      taskID: "task-1",
+      taskID: "00000000-0000-4000-8000-000000000001",
       title: "Resolve blocker",
       body: "Completion criteria:\n\n- [x] Keep the Markdown source",
     });

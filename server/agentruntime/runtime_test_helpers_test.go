@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -797,8 +799,8 @@ func publishTestWorkflowExecution(t *testing.T, engine *Engine, workflowCfg *wor
 		workflowCfg.ScopeID = runtimeids.NewExecutionScopeID()
 	}
 	instructions := &workflowCfg.Instructions
-	if instructions.CurrentNode.TaskID == "" && instructions.CurrentNode.NodeID == "" {
-		reference, err := workflow.NewCurrentNodeReference("test-task", "test-current-node", nil)
+	if instructions.CurrentNode.TaskID.IsZero() && instructions.CurrentNode.NodeID == "" {
+		reference, err := workflow.NewCurrentNodeReference(idfixture.TaskID("test-task"), "test-current-node", nil)
 		if err != nil {
 			t.Fatalf("create test current node reference: %v", err)
 		}
@@ -824,7 +826,7 @@ func publishTestWorkflowAgentAssociation(t *testing.T, engine *Engine, workflowC
 
 func mustTestCurrentNodeReference(t *testing.T, taskID string, nodeID string, branchKey *workflow.TransitionBranchKey) workflow.CurrentNodeReference {
 	t.Helper()
-	reference, err := workflow.NewCurrentNodeReference(workflow.TaskID(taskID), workflow.NodeID(nodeID), branchKey)
+	reference, err := workflow.NewCurrentNodeReference(idfixture.TaskID(taskID), workflow.NodeID(nodeID), branchKey)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference: %v", err)
 	}

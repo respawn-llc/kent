@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"database/sql"
 	"errors"
 	"net/http/httptest"
@@ -274,7 +275,7 @@ func TestTaskDeleteBranchCleanupRoundTrip(t *testing.T) {
 				}
 				facts := created.Worktree.Topology.GetRegistered().Kent
 				updated, err := store.Queries().BindInitialTaskManagedWorktree(t.Context(), sqlitegen.BindInitialTaskManagedWorktreeParams{
-					TaskID: task.Id, ManagedWorktreeID: sql.NullString{String: facts.WorktreeId, Valid: true},
+					TaskID: idfixture.ParseTaskID(task.Id), ManagedWorktreeID: sql.NullString{String: facts.WorktreeId, Valid: true},
 					UpdatedAtUnixMs: time.Now().UnixMilli(),
 				})
 				if err != nil || updated != 1 {
@@ -346,7 +347,7 @@ func TestTaskDeleteBlockedWorktreeRoundTrip(t *testing.T) {
 	}
 	for _, taskID := range []string{first.Id, second.Task.Id} {
 		updated, err := store.Queries().BindInitialTaskManagedWorktree(t.Context(), sqlitegen.BindInitialTaskManagedWorktreeParams{
-			TaskID: taskID, ManagedWorktreeID: sql.NullString{String: worktreeID, Valid: true},
+			TaskID: idfixture.ParseTaskID(taskID), ManagedWorktreeID: sql.NullString{String: worktreeID, Valid: true},
 			UpdatedAtUnixMs: time.Now().UnixMilli(),
 		})
 		if err != nil || updated != 1 {
@@ -602,7 +603,7 @@ func TestWorkflowBinaryAuthenticationAndReadiness(t *testing.T) {
 			if !errors.Is(err, test.want) {
 				t.Fatalf("Create failure = %v, want %v", err, test.want)
 			}
-			_, err = remote.UpdateWorkflowTaskLabels(t.Context(), &taskpb.LabelsUpdateRequest{TaskId: "task-1"})
+			_, err = remote.UpdateWorkflowTaskLabels(t.Context(), &taskpb.LabelsUpdateRequest{TaskId: idfixture.UUID("task-1")})
 			if !errors.Is(err, test.want) {
 				t.Fatalf("Task label update failure = %v, want %v", err, test.want)
 			}

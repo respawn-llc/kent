@@ -7,7 +7,7 @@ import { ApiClient } from "./client";
 import { FakeRpcTransport, unexpectedProjectOverflow } from "@/test-support/api";
 
 const item = create(read.DependencyItemSchema, {
-  taskId: "task-2",
+  taskId: "00000000-0000-4000-8000-000000000002",
   shortId: "KENT-2",
   title: "Prepare release",
   workflowId: "11111111-1111-4111-8111-111111111111",
@@ -55,9 +55,9 @@ describe("task dependency client contract", () => {
     ]) {
       const success = create(lifecycle.DependencyMutationSuccessSchema, {
         outcome,
-        blockerTaskId: "task-1",
+        blockerTaskId: "00000000-0000-4000-8000-000000000001",
         blockerShortId: "KENT-1",
-        blockedTaskId: "task-2",
+        blockedTaskId: "00000000-0000-4000-8000-000000000002",
         blockedShortId: "KENT-2",
       });
       const transport = new FakeRpcTransport(
@@ -81,7 +81,7 @@ describe("task dependency client contract", () => {
       );
       const client = new ApiClient(transport, unexpectedProjectOverflow);
       await expectRejected(
-        add ? client.addTaskDependency("task-1", "task-2") : client.removeTaskDependency("task-1", "task-2"),
+        add ? client.addTaskDependency("00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002") : client.removeTaskDependency("00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"),
       );
     }
   });
@@ -106,7 +106,7 @@ describe("task dependency client contract", () => {
         ],
       }),
     );
-    expect(client.getTask("task-1")).resolves.toMatchObject({
+    expect(client.getTask("00000000-0000-4000-8000-000000000001")).resolves.toMatchObject({
       dependencies: {
         blockerCount: 1,
         unsatisfiedBlockerCount: 1,
@@ -145,7 +145,7 @@ describe("task dependency client contract", () => {
       ],
     ]) {
       expect(
-        detailClient(create(read.TaskDependenciesSchema, { directions })).getTask("task-1"),
+        detailClient(create(read.TaskDependenciesSchema, { directions })).getTask("00000000-0000-4000-8000-000000000001"),
       ).rejects.toThrow();
     }
   });
@@ -153,9 +153,9 @@ describe("task dependency client contract", () => {
   it("sends relationship identities and keeps list output free of mutation availability", async () => {
     const mutation = create(lifecycle.DependencyMutationSuccessSchema, {
       outcome: lifecycle.DependencyMutationOutcome.ADDED,
-      blockerTaskId: "task-1",
+      blockerTaskId: "00000000-0000-4000-8000-000000000001",
       blockerShortId: "KENT-1",
-      blockedTaskId: "task-2",
+      blockedTaskId: "00000000-0000-4000-8000-000000000002",
       blockedShortId: "KENT-2",
     });
     const transport = new FakeRpcTransport([
@@ -183,7 +183,7 @@ describe("task dependency client contract", () => {
           outcome: {
             case: "success",
             value: {
-              taskId: "task-2",
+              taskId: "00000000-0000-4000-8000-000000000002",
               shortId: "KENT-2",
               directions: [
                 {
@@ -200,14 +200,14 @@ describe("task dependency client contract", () => {
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
     const [added, removed, dependencies] = await Promise.all([
-      client.addTaskDependency("task-1", "task-2"),
-      client.removeTaskDependency("task-1", "task-2"),
-      client.listTaskDependencies("task-2", "blocked-by"),
+      client.addTaskDependency("00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"),
+      client.removeTaskDependency("00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"),
+      client.listTaskDependencies("00000000-0000-4000-8000-000000000002", "blocked-by"),
     ]);
     expect(added).toBeUndefined();
     expect(removed).toBeUndefined();
     expect(dependencies).toMatchObject({
-      taskID: "task-2",
+      taskID: "00000000-0000-4000-8000-000000000002",
       shortID: "KENT-2",
       directions: [
         {
@@ -219,10 +219,10 @@ describe("task dependency client contract", () => {
       ],
     });
     expect(transport.descriptorCalls.map(({ request }) => request)).toEqual([
-      create(lifecycle.DependencyAddRequestSchema, { blockerTaskId: "task-1", blockedTaskId: "task-2" }),
-      create(lifecycle.DependencyRemoveRequestSchema, { blockerTaskId: "task-1", blockedTaskId: "task-2" }),
+      create(lifecycle.DependencyAddRequestSchema, { blockerTaskId: "00000000-0000-4000-8000-000000000001", blockedTaskId: "00000000-0000-4000-8000-000000000002" }),
+      create(lifecycle.DependencyRemoveRequestSchema, { blockerTaskId: "00000000-0000-4000-8000-000000000001", blockedTaskId: "00000000-0000-4000-8000-000000000002" }),
       create(lifecycle.DependencyListRequestSchema, {
-        taskId: "task-2",
+        taskId: "00000000-0000-4000-8000-000000000002",
         direction: read.DependencyDirection.BLOCKED_BY,
       }),
     ]);

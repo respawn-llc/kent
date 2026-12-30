@@ -1,6 +1,7 @@
 package session
 
 import (
+	"core/shared/runtimeids"
 	"errors"
 	"fmt"
 	"slices"
@@ -48,7 +49,7 @@ type PreservedInstruction struct {
 }
 
 type CompactionCurrentNode struct {
-	TaskID              workflow.TaskID               `json:"task_id"`
+	TaskID              runtimeids.TaskID             `json:"task_id"`
 	NodeID              workflow.NodeID               `json:"node_id"`
 	TransitionBranchKey *workflow.TransitionBranchKey `json:"transition_branch_key,omitempty"`
 }

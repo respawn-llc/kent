@@ -226,9 +226,9 @@ func questionCommandWithTaskRemote(remote *stubQuestionTaskRemote) questionComma
 
 func questionTaskSelector(taskRef string) questionCommandSelector {
 	return questionCommandSelector{
-		TaskRef:    &taskRef,
-		ProjectRef: ".",
-		Command:    config.Command + " question",
+		TaskRef: &taskRef,
+
+		Command: config.Command + " question",
 	}
 }
 
@@ -1150,7 +1150,7 @@ func TestTaskQuestionCandidatesIgnoreNonQuestionAttention(t *testing.T) {
 	}
 }
 
-func TestQuestionByTaskResolvesProjectScopedShortID(t *testing.T) {
+func TestQuestionByTaskResolvesGlobalShortID(t *testing.T) {
 	unsetSessionIDEnvironmentForTest(t)
 	remote := &stubQuestionTaskRemote{
 		stubQuestionCommandRemote: &stubQuestionCommandRemote{},
@@ -1185,7 +1185,7 @@ func TestQuestionByTaskResolvesProjectScopedShortID(t *testing.T) {
 		t.Fatalf("exit=%d task requests=%+v", exitCode, remote.taskRequests)
 	}
 	request := remote.taskRequests[0]
-	if request.GetProjectId() != "project-1" || request.GetShortId() != "KENT-335" {
+	if request.ProjectId != nil || request.GetShortId() != "KENT-335" {
 		t.Fatalf("task request = %+v", request)
 	}
 }

@@ -40,7 +40,7 @@ interface TestState {
 const state: TestState = {
   select: undefined,
   create: vi.fn(async () => ({
-    id: "task-created",
+    id: "00000000-0000-4000-8000-000000002002",
     shortID: "KENT-42",
     title: "Task",
     workflowID: "workflow-1",
@@ -416,14 +416,14 @@ describe("New Task Workspace catalog integration", () => {
     render(
       <NewTaskForm
         {...props}
-        initialPreparedDependency={preparedDependency("blocks", "task-origin")}
+        initialPreparedDependency={preparedDependency("blocks", "00000000-0000-4000-8000-000000002006")}
         navigator={navigator}
       />,
     );
-    fireEvent.click(screen.getByTestId("dependency-row-task-origin"));
-    expect(navigator.push).toHaveBeenCalledWith({ kind: "taskDetail", taskID: "task-origin" });
-    fireEvent.click(screen.getByTestId("dependency-remove-task-origin"));
-    expect(screen.queryByTestId("dependency-row-task-origin")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("dependency-row-00000000-0000-4000-8000-000000002006"));
+    expect(navigator.push).toHaveBeenCalledWith({ kind: "taskDetail", taskID: "00000000-0000-4000-8000-000000002006" });
+    fireEvent.click(screen.getByTestId("dependency-remove-00000000-0000-4000-8000-000000002006"));
+    expect(screen.queryByTestId("dependency-row-00000000-0000-4000-8000-000000002006")).not.toBeInTheDocument();
   });
 
   it("pushes a stacked child without an unsaved-parent relationship and captures the complete Draft", () => {
@@ -511,8 +511,8 @@ describe("New Task Workspace catalog integration", () => {
         retainedState={{
           formValues: { body: "", sourceURL: "", sourceWorkspaceID: "source", title: "" },
           preparedDependencies: [
-            preparedDependency("blocks", "task-origin"),
-            preparedDependency("blocked-by", "task-blocked"),
+            preparedDependency("blocks", "00000000-0000-4000-8000-000000002006"),
+            preparedDependency("blocked-by", "00000000-0000-4000-8000-000000002008"),
           ],
           selectedLabelIDs: [],
         }}
@@ -526,8 +526,8 @@ describe("New Task Workspace catalog integration", () => {
       expect(state.create).toHaveBeenCalledWith(
         expect.objectContaining({
           dependencyIntents: [
-            { relatedTaskID: "task-origin", newTaskRole: "blocker" },
-            { relatedTaskID: "task-blocked", newTaskRole: "blocked" },
+            { relatedTaskID: "00000000-0000-4000-8000-000000002006", newTaskRole: "blocker" },
+            { relatedTaskID: "00000000-0000-4000-8000-000000002008", newTaskRole: "blocked" },
           ],
         }),
       );
@@ -539,7 +539,7 @@ describe("New Task Workspace catalog integration", () => {
 
   it("stages searched dependencies through the 49→50 limit and cannot select a 51st", async () => {
     loadAttachedCatalog();
-    state.searchResults = [candidate("task-49"), candidate("task-50"), candidate("task-51")];
+    state.searchResults = [candidate("00000000-0000-4000-8000-000000000049"), candidate("00000000-0000-4000-8000-000000000050"), candidate("00000000-0000-4000-8000-000000000051")];
     const user = userEvent.setup({ delay: null });
     render(
       <NewTaskForm
@@ -547,19 +547,19 @@ describe("New Task Workspace catalog integration", () => {
         retainedState={{
           formValues: { body: "", sourceURL: "", sourceWorkspaceID: "source", title: "" },
           preparedDependencies: Array.from({ length: 48 }, (_, index) =>
-            preparedDependency("blocked-by", `task-${String(index)}`),
+            preparedDependency("blocked-by", `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`),
           ),
           selectedLabelIDs: [],
         }}
       />,
     );
     await user.click(screen.getByTestId("dependency-add-blocked-by"));
-    await user.click(screen.getByTestId("dependency-candidate-task-49"));
-    expect(screen.getByTestId("dependency-candidate-task-50")).toBeInTheDocument();
-    await user.click(screen.getByTestId("dependency-candidate-task-50"));
-    expect(screen.getByTestId("dependency-row-task-49")).toBeInTheDocument();
-    expect(screen.getByTestId("dependency-row-task-50")).toBeInTheDocument();
-    expect(screen.queryByTestId("dependency-candidate-task-51")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("dependency-candidate-00000000-0000-4000-8000-000000000049"));
+    expect(screen.getByTestId("dependency-candidate-00000000-0000-4000-8000-000000000050")).toBeInTheDocument();
+    await user.click(screen.getByTestId("dependency-candidate-00000000-0000-4000-8000-000000000050"));
+    expect(screen.getByTestId("dependency-row-00000000-0000-4000-8000-000000000049")).toBeInTheDocument();
+    expect(screen.getByTestId("dependency-row-00000000-0000-4000-8000-000000000050")).toBeInTheDocument();
+    expect(screen.queryByTestId("dependency-candidate-00000000-0000-4000-8000-000000000051")).not.toBeInTheDocument();
     expect(screen.getByTestId("dependency-add-blocked-by")).toBeDisabled();
   });
 
@@ -576,7 +576,7 @@ describe("New Task Workspace catalog integration", () => {
         kind: "newTaskCreated",
         direction: "blocked-by",
         task: {
-          id: "task-created",
+          id: "00000000-0000-4000-8000-000000002002",
           shortID: "KENT-42",
           status: {
             kind: "backlog",
@@ -613,7 +613,7 @@ describe("New Task Workspace catalog integration", () => {
     view.unmount();
     back.mockReturnValue("stale");
     await act(async () => {
-      response.resolve({ id: "task-created", shortID: "KENT-42", title: "Child", workflowID: "workflow-1" });
+      response.resolve({ id: "00000000-0000-4000-8000-000000002002", shortID: "KENT-42", title: "Child", workflowID: "workflow-1" });
     });
     await waitFor(() => {
       expect(navigator.back).toHaveBeenCalledTimes(1);
@@ -623,7 +623,7 @@ describe("New Task Workspace catalog integration", () => {
 
   it("presents reciprocal rejection as product copy and preserves authored dependencies", async () => {
     loadAttachedCatalog();
-    state.searchResults = [candidate("task-related")];
+    state.searchResults = [candidate("00000000-0000-4000-8000-000000002010")];
     state.create.mockRejectedValueOnce(
       new WorkflowTaskDependencyError(
         new RpcError({
@@ -633,8 +633,8 @@ describe("New Task Workspace catalog integration", () => {
         }),
         {
           reason: "reciprocal_dependency",
-          blockerTaskID: "task-created",
-          blockedTaskID: "task-related",
+          blockerTaskID: "00000000-0000-4000-8000-000000002002",
+          blockedTaskID: "00000000-0000-4000-8000-000000002010",
           missingTaskID: null,
           currentCount: null,
           limit: null,
@@ -647,22 +647,22 @@ describe("New Task Workspace catalog integration", () => {
         {...props}
         retainedState={{
           formValues: { body: "Keep body", sourceURL: "", sourceWorkspaceID: "source", title: "Keep title" },
-          preparedDependencies: [preparedDependency("blocks", "task-related")],
+          preparedDependencies: [preparedDependency("blocks", "00000000-0000-4000-8000-000000002010")],
           selectedLabelIDs: [],
         }}
       />,
     );
     const addDependency = screen.getByTestId("dependency-add-blocked-by");
     await user.click(addDependency);
-    await user.click(screen.getByTestId("dependency-candidate-task-related"));
+    await user.click(screen.getByTestId("dependency-candidate-00000000-0000-4000-8000-000000002010"));
     fireEvent.submit(addDependency);
     await waitFor(() => {
       expect(state.statusPush).toHaveBeenCalledTimes(1);
     });
     expect(state.loggerAppend.mock.lastCall?.[2]).toHaveProperty("error");
     expect(state.loggerAppend.mock.lastCall?.[2]).toHaveProperty("reason", "reciprocal_dependency");
-    expect(screen.getAllByTestId("dependency-row-task-related")).toHaveLength(2);
-    const [removeDependency] = screen.getAllByTestId("dependency-remove-task-related");
+    expect(screen.getAllByTestId("dependency-row-00000000-0000-4000-8000-000000002010")).toHaveLength(2);
+    const [removeDependency] = screen.getAllByTestId("dependency-remove-00000000-0000-4000-8000-000000002010");
     if (removeDependency === undefined) throw new Error("Expected a removable prepared dependency.");
     await user.click(removeDependency);
     fireEvent.submit(addDependency);

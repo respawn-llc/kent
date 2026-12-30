@@ -261,7 +261,7 @@ describe("Home global attention data", () => {
         return attentionResponse([]);
       }
       return attentionResponse(
-        callIndex === 0 ? [attentionItem("task-1")] : [attentionItem("task-1"), attentionItem("task-2")],
+        callIndex === 0 ? [attentionItem("00000000-0000-4000-8000-000000000001")] : [attentionItem("00000000-0000-4000-8000-000000000001"), attentionItem("00000000-0000-4000-8000-000000000002")],
       );
     });
     const openedDestinations: SidebarDestination[] = [];
@@ -287,7 +287,7 @@ describe("Home global attention data", () => {
 
     await expectAttentionCalls(services.transport, 1);
     await waitFor(() => {
-      expect(homeAttention?.data?.pages[0]?.items[0]?.taskID).toBe("task-1");
+      expect(homeAttention?.data?.pages[0]?.items[0]?.taskID).toBe("00000000-0000-4000-8000-000000000001");
     });
     view.rerender(
       <TestAppProviders services={services}>
@@ -320,7 +320,7 @@ describe("Home global attention data", () => {
     expect(openedDestinations[0]).toMatchObject({
       inboxNav: true,
       kind: "taskDetail",
-      taskID: "task-2",
+      taskID: "00000000-0000-4000-8000-000000000002",
     });
   });
 
@@ -393,7 +393,7 @@ async function expectAttentionCalls(transport: FakeRpcTransport, count: number):
 const taskDetailDestination = {
   kind: "taskDetail",
   inboxNav: true,
-  taskID: "task-1",
+  taskID: "00000000-0000-4000-8000-000000000001",
 } as const;
 
 const sidebarController = createTestSidebarController();

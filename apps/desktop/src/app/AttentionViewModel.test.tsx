@@ -341,21 +341,21 @@ it("keeps the replacement sidebar when the original notification activation fini
   );
   await act(async () => {
     view.result.current.activate({
-      target: { kind: "task_detail", taskID: "task-a", focus: { kind: "interrupted_current_node" } },
+      target: { kind: "task_detail", taskID: "00000000-0000-4000-8000-000000002000", focus: { kind: "interrupted_current_node" } },
       notification: null,
     });
   });
   await waitFor(() => {
-    expect(view.result.current.shell.activeDestination).toMatchObject({ taskID: "task-a" });
+    expect(view.result.current.shell.activeDestination).toMatchObject({ taskID: "00000000-0000-4000-8000-000000002000" });
   });
   await act(async () => {
     view.result.current.activate({
-      target: { kind: "task_detail", taskID: "task-b", focus: { kind: "interrupted_current_node" } },
+      target: { kind: "task_detail", taskID: "00000000-0000-4000-8000-000000002001", focus: { kind: "interrupted_current_node" } },
       notification: null,
     });
   });
   await waitFor(() => {
-    expect(view.result.current.shell.activeDestination).toMatchObject({ taskID: "task-b" });
+    expect(view.result.current.shell.activeDestination).toMatchObject({ taskID: "00000000-0000-4000-8000-000000002001" });
   });
   expect(focus).toHaveBeenCalledTimes(2);
   view.unmount();

@@ -58,7 +58,7 @@ const card: KanbanCardVM = {
   borderTone: "default",
   dependencyProgress: null,
   prURL: null,
-  id: "task-1",
+  id: "00000000-0000-4000-8000-000000000001",
   labels: [],
   preview: { markdown: "", truncated: false },
   shortID: "KNT-1",
@@ -409,7 +409,7 @@ describe("KanbanColumn retained replacement boundary", () => {
     expect(onCardDragStart).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "board.resume" }));
-    expect(onResumeTask).toHaveBeenCalledWith("task-1");
+    expect(onResumeTask).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000001");
   });
 
   it("uses the queued warning control to force Resume", () => {
@@ -437,12 +437,12 @@ describe("KanbanColumn retained replacement boundary", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "board.waitingDueToConcurrencyLimits" }));
-    expect(onResumeTask).toHaveBeenCalledWith("task-1");
+    expect(onResumeTask).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000001");
     expect(screen.queryByRole("button", { name: "board.resume" })).not.toBeInTheDocument();
   });
 
   it("shows loading only for the pending Task action", () => {
-    const secondCard = { ...card, id: "task-2", shortID: "KNT-2", title: "Second Task" };
+    const secondCard = { ...card, id: "00000000-0000-4000-8000-000000000002", shortID: "KNT-2", title: "Second Task" };
     renderColumn(
       <KanbanColumn
         cards={[card, secondCard]}
@@ -461,7 +461,7 @@ describe("KanbanColumn retained replacement boundary", () => {
         onLoadMoreCards={vi.fn()}
         onResumeTask={vi.fn()}
         onColumnDisclosure={vi.fn()}
-        pendingResumeTaskIDs={new Set(["task-1"])}
+        pendingResumeTaskIDs={new Set(["00000000-0000-4000-8000-000000000001"])}
         replacementBoundary={undefined}
       />,
     );

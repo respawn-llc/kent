@@ -25,14 +25,14 @@ describe("Task Detail retained sidebar state", () => {
   it("restores the selected Activity feed but opens back at the top after visiting another Task", async () => {
     const geometry = installVirtualizedScrollGeometry(600);
     const pageNavigator = createTestSidebarNavigator();
-    const taskB = taskIdentityFixture(taskDetailResponse, "task-2", "Dependency target", "T-2");
+    const taskB = taskIdentityFixture(taskDetailResponse, "00000000-0000-4000-8000-000000000002", "Dependency target", "T-2");
     const services = mountTaskDetailSurface(taskDetailResponse, {
       attention: emptyTaskAttentionResponse,
       comments: commentListResponse,
       navigator: pageNavigator,
       routes: [
-        taskGetRoute((taskID) => (taskID === "task-2" ? taskB : taskDetailResponse)),
-        taskCommentRoute((taskID) => (taskID === "task-2" ? taskCommentPage([]) : commentListResponse)),
+        taskGetRoute((taskID) => (taskID === "00000000-0000-4000-8000-000000000002" ? taskB : taskDetailResponse)),
+        taskCommentRoute((taskID) => (taskID === "00000000-0000-4000-8000-000000000002" ? taskCommentPage([]) : commentListResponse)),
         taskActivityRoute((taskID) => taskActivityPage(taskID, 50)),
       ],
     });
@@ -62,10 +62,10 @@ describe("Task Detail retained sidebar state", () => {
       );
       expect(retainedState).not.toHaveProperty("scrollOffsetPx");
 
-      services.rerenderTaskDetail("task-2");
+      services.rerenderTaskDetail("00000000-0000-4000-8000-000000000002");
       await screen.findByDisplayValue("Dependency target");
 
-      services.rerenderTaskDetail("task-1", retainedState);
+      services.rerenderTaskDetail("00000000-0000-4000-8000-000000000001", retainedState);
       const restoredActivityTab = await screen.findByRole("tab", {
         name: appI18n.t("task.activity"),
       });
@@ -175,11 +175,11 @@ describe("Task Detail retained sidebar state", () => {
     });
     const user = userEvent.setup({ delay: null });
 
-    await user.click(await screen.findByTestId("dependency-row-task-2"));
+    await user.click(await screen.findByTestId("dependency-row-00000000-0000-4000-8000-000000000002"));
     expect(pageNavigator.push).toHaveBeenCalledWith({
       kind: "taskDetail",
       mode: "overlay",
-      taskID: "task-2",
+      taskID: "00000000-0000-4000-8000-000000000002",
     });
   });
 
@@ -225,7 +225,7 @@ describe("Task Detail retained sidebar state", () => {
           direction: "blocks",
           shortID: "T-1",
           status: { kind: "running" },
-          taskID: "task-1",
+          taskID: "00000000-0000-4000-8000-000000000001",
           title: "Resolve blocker",
           workflowID: "11111111-1111-4111-8111-111111111111",
         },

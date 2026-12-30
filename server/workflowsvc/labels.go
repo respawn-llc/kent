@@ -2,8 +2,8 @@ package workflowsvc
 
 import (
 	"context"
+	"core/shared/runtimeids"
 
-	"core/server/workflow"
 	"core/server/workflow/label"
 	"core/server/workflowstore"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
@@ -102,7 +102,11 @@ func (s *Service) ReorderWorkflowProjectLabels(ctx context.Context, req *pb.Proj
 }
 
 func (s *Service) GetWorkflowTaskLabels(ctx context.Context, req *taskpb.LabelsGetRequest) (*taskpb.LabelsGetSuccess, error) {
-	ids, err := s.store.GetTaskLabelIDs(ctx, workflow.TaskID(req.TaskId))
+	taskID, err := runtimeids.TaskIDFromProto(req.TaskId)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := s.store.GetTaskLabelIDs(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -115,12 +119,16 @@ func (s *Service) GetWorkflowTaskLabels(ctx context.Context, req *taskpb.LabelsG
 }
 
 func (s *Service) UpdateWorkflowTaskLabels(ctx context.Context, req *taskpb.LabelsUpdateRequest) (*taskpb.LabelsUpdateSuccess, error) {
-	scope, err := s.store.GetTaskLabelScope(ctx, workflow.TaskID(req.TaskId))
+	taskID, err := runtimeids.TaskIDFromProto(req.TaskId)
+	if err != nil {
+		return nil, err
+	}
+	scope, err := s.store.GetTaskLabelScope(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
 	ids, err := s.store.UpdateTaskLabels(ctx, workflowstore.TaskLabelUpdateRequest{
-		TaskID:         workflow.TaskID(req.TaskId),
+		TaskID:         taskID,
 		AddLabelIDs:    req.AddLabelIds,
 		RemoveLabelIDs: req.RemoveLabelIds,
 	})
