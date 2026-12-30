@@ -1,6 +1,7 @@
 package workflowview
 
 import (
+	"core/shared/runtimeids"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -51,7 +52,7 @@ func TestTaskDetailDependenciesUseOneStatusObservation(t *testing.T) {
 		t.Fatalf("AddTaskDependency: %v", err)
 	}
 
-	projected, err := detail.GetTask(fixture.ctx, string(blocked.ID))
+	projected, err := detail.GetTask(fixture.ctx, blocked.ID)
 	if err != nil {
 		t.Fatalf("TaskDetail.GetTask: %v", err)
 	}
@@ -71,11 +72,11 @@ func TestTaskDetailProjectsCurrentNodeAndDirectRetainedSession(t *testing.T) {
 	sessionID := fixture.bindCurrentNodeSession(t, started)
 	fixture.quiescence.blocked[started.task.ID] = true
 
-	detail, err := fixture.detail.GetTask(fixture.ctx, string(started.task.ID))
+	detail, err := fixture.detail.GetTask(fixture.ctx, started.task.ID)
 	if err != nil {
 		t.Fatalf("TaskDetail.GetTask: %v", err)
 	}
-	if detail.Summary.Id != string(started.task.ID) ||
+	if detail.Summary.Id != started.task.ID.String() ||
 		len(detail.CurrentNodes) != 1 ||
 		detail.CurrentNodes[0].NodeId != string(fixture.agentNodeID) ||
 		detail.CurrentNodes[0].SessionId == nil ||
@@ -87,7 +88,7 @@ func TestTaskDetailProjectsCurrentNodeAndDirectRetainedSession(t *testing.T) {
 		t.Fatalf("task detail = %+v, want Current Node and directly retained Session", detail)
 	}
 	delete(fixture.quiescence.blocked, started.task.ID)
-	quiescent, err := fixture.detail.GetTask(fixture.ctx, string(started.task.ID))
+	quiescent, err := fixture.detail.GetTask(fixture.ctx, started.task.ID)
 	if err != nil {
 		t.Fatalf("TaskDetail.GetTask quiescent: %v", err)
 	}
@@ -117,9 +118,9 @@ func TestTaskDetailProjectsPausedSessionPresentation(t *testing.T) {
 				t.Fatal(err)
 			}
 			detail := taskDetailWithObservation(t, fixture, workflowexecution.WorkflowTaskExecutionObservation{
-				Quiescence: map[workflow.TaskID]bool{started.task.ID: true},
+				Quiescence: map[runtimeids.TaskID]bool{started.task.ID: true},
 			})
-			projected, err := detail.GetTask(fixture.ctx, string(started.task.ID))
+			projected, err := detail.GetTask(fixture.ctx, started.task.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -176,7 +177,7 @@ func TestTaskDetailMaterializesAndOrdersLiveScripts(t *testing.T) {
 		workflow.TransitionGroupID(uuid.NewString()),
 		workflow.TransitionGroupID(uuid.NewString()),
 	}
-	groups := []workflowstore.TransitionGroupRecord{
+	groups := []workflow.TransitionGroup{
 		{ID: groupIDs[0], WorkflowID: fixture.workflowID, SourceNodeID: fixture.agentNodeID, TransitionID: "split", DisplayName: "Split"},
 		{ID: groupIDs[1], WorkflowID: fixture.workflowID, SourceNodeID: scriptNodeIDs[0], TransitionID: "join_a", DisplayName: "Join"},
 		{ID: groupIDs[2], WorkflowID: fixture.workflowID, SourceNodeID: scriptNodeIDs[1], TransitionID: "join_b", DisplayName: "Join"},
@@ -187,11 +188,11 @@ func TestTaskDetailMaterializesAndOrdersLiveScripts(t *testing.T) {
 		request.Nodes = append(request.Nodes, nodes...)
 		request.TransitionGroups = append(request.TransitionGroups, groups...)
 		request.Edges = append(request.Edges,
-			workflowstore.EdgeRecord{ID: splitAEdgeID, WorkflowID: fixture.workflowID, TransitionGroupID: groupIDs[0], Key: "split_a", TargetNodeID: scriptNodeIDs[0], AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession},
-			workflowstore.EdgeRecord{ID: splitBEdgeID, WorkflowID: fixture.workflowID, TransitionGroupID: groupIDs[0], Key: "split_b", TargetNodeID: scriptNodeIDs[1], AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession},
-			workflowstore.EdgeRecord{ID: joinAEdgeID, WorkflowID: fixture.workflowID, TransitionGroupID: groupIDs[1], Key: "join_a", TargetNodeID: joinNodeID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession, Parameters: []workflow.Parameter{{Key: "joined", Description: "Joined output.", Purpose: workflow.ParameterPurposeOrdinary}}},
-			workflowstore.EdgeRecord{ID: joinBEdgeID, WorkflowID: fixture.workflowID, TransitionGroupID: groupIDs[2], Key: "join_b", TargetNodeID: joinNodeID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession},
-			workflowstore.EdgeRecord{ID: finishEdgeID, WorkflowID: fixture.workflowID, TransitionGroupID: groupIDs[3], Key: "finish", TargetNodeID: terminalNodeID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession},
+			workflow.Edge{ID: splitAEdgeID, WorkflowID: fixture.workflowID, TransitionGroupID: groupIDs[0], Key: "split_a", TargetNodeID: scriptNodeIDs[0], AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession},
+			workflow.Edge{ID: splitBEdgeID, WorkflowID: fixture.workflowID, TransitionGroupID: groupIDs[0], Key: "split_b", TargetNodeID: scriptNodeIDs[1], AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession},
+			workflow.Edge{ID: joinAEdgeID, WorkflowID: fixture.workflowID, TransitionGroupID: groupIDs[1], Key: "join_a", TargetNodeID: joinNodeID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession, Parameters: []workflow.Parameter{{Key: "joined", Description: "Joined output.", Purpose: workflow.ParameterPurposeOrdinary}}},
+			workflow.Edge{ID: joinBEdgeID, WorkflowID: fixture.workflowID, TransitionGroupID: groupIDs[2], Key: "join_b", TargetNodeID: joinNodeID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession},
+			workflow.Edge{ID: finishEdgeID, WorkflowID: fixture.workflowID, TransitionGroupID: groupIDs[3], Key: "finish", TargetNodeID: terminalNodeID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession},
 		)
 	})
 	split, err := workflowfixture.CompleteCurrentNode(t, fixture.ctx, fixture.metadata, fixture.store, workflowstore.CurrentNodeCompletionRequest{
@@ -219,12 +220,12 @@ func TestTaskDetailMaterializesAndOrdersLiveScripts(t *testing.T) {
 	slices.Reverse(executions)
 
 	detail := taskDetailWithObservation(t, fixture, workflowexecution.WorkflowTaskExecutionObservation{
-		Executions: map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot{
+		Executions: map[runtimeids.TaskID]sessionruntime.TaskExecutionSnapshot{
 			started.task.ID: {Executions: executions},
 		},
-		Quiescence: map[workflow.TaskID]bool{started.task.ID: false},
+		Quiescence: map[runtimeids.TaskID]bool{started.task.ID: false},
 	})
-	projected, err := detail.GetTask(fixture.ctx, string(started.task.ID))
+	projected, err := detail.GetTask(fixture.ctx, started.task.ID)
 	if err != nil {
 		t.Fatalf("TaskDetail.GetTask: %v", err)
 	}
@@ -278,12 +279,12 @@ func TestTaskDetailProjectsLiveAgentStates(t *testing.T) {
 				execution.PendingPrompts = sessionruntime.PendingPromptReferences{"question": {Kind: sessionruntime.PendingPromptKindQuestion}}
 			}
 			detail := taskDetailWithObservation(t, fixture, workflowexecution.WorkflowTaskExecutionObservation{
-				Executions: map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot{
+				Executions: map[runtimeids.TaskID]sessionruntime.TaskExecutionSnapshot{
 					started.task.ID: {Executions: []sessionruntime.TaskExecution{execution}},
 				},
-				Quiescence: map[workflow.TaskID]bool{started.task.ID: false},
+				Quiescence: map[runtimeids.TaskID]bool{started.task.ID: false},
 			})
-			projected, err := detail.GetTask(fixture.ctx, string(started.task.ID))
+			projected, err := detail.GetTask(fixture.ctx, started.task.ID)
 			if err != nil {
 				t.Fatalf("TaskDetail.GetTask: %v", err)
 			}
@@ -373,9 +374,9 @@ func TestTaskListPaginatesStableSortAndEvaluatesOffsetAgainstEachRequest(t *test
 		request.Offset = page.NextOffset
 	}
 	want := []string{
-		string(started[0].task.ID),
-		string(started[1].task.ID),
-		string(started[2].task.ID),
+		started[0].task.ID.String(),
+		started[1].task.ID.String(),
+		started[2].task.ID.String(),
 	}
 	sort.Strings(want)
 	if !slices.Equal(got, want) {
@@ -398,7 +399,7 @@ func TestTaskListPaginatesStableSortAndEvaluatesOffsetAgainstEachRequest(t *test
 	if err != nil {
 		t.Fatalf("TaskList.List changed filter: %v", err)
 	}
-	if len(filtered.Tasks) != 1 || filtered.Tasks[0].TaskId != string(started[2].task.ID) {
+	if len(filtered.Tasks) != 1 || filtered.Tasks[0].TaskId != started[2].task.ID.String() {
 		t.Fatalf("changed-filter offset page = %+v, want second interrupted Task", filtered.Tasks)
 	}
 }
@@ -414,7 +415,7 @@ func TestTaskListSortsNumericShortIDAsSeventhSelector(t *testing.T) {
 			`UPDATE tasks SET created_at_unix_ms = ?, updated_at_unix_ms = ? WHERE id = ?`,
 			int64(1_000),
 			int64(1_000),
-			string(task.task.ID),
+			task.task.ID,
 		); err != nil {
 			t.Fatalf("tie Task timestamps: %v", err)
 		}
@@ -445,9 +446,9 @@ func TestTaskListSortsNumericShortIDAsSeventhSelector(t *testing.T) {
 		t.Fatalf("TaskList.List ascending: %v", err)
 	}
 	if !slices.Equal(workflowTaskListItemIDs(ascending.Tasks), []string{
-		string(tasks[8].task.ID),
-		string(tasks[9].task.ID),
-		string(tasks[10].task.ID),
+		tasks[8].task.ID.String(),
+		tasks[9].task.ID.String(),
+		tasks[10].task.ID.String(),
 	}) {
 		t.Fatalf("ascending Short ID page = %+v, want 9/10/11", ascending.Tasks)
 	}
@@ -459,9 +460,9 @@ func TestTaskListSortsNumericShortIDAsSeventhSelector(t *testing.T) {
 		t.Fatalf("TaskList.List descending: %v", err)
 	}
 	if !slices.Equal(workflowTaskListItemIDs(descending.Tasks), []string{
-		string(tasks[10].task.ID),
-		string(tasks[9].task.ID),
-		string(tasks[8].task.ID),
+		tasks[10].task.ID.String(),
+		tasks[9].task.ID.String(),
+		tasks[8].task.ID.String(),
 	}) {
 		t.Fatalf("descending Short ID page = %+v, want 11/10/9", descending.Tasks)
 	}
@@ -501,7 +502,7 @@ func TestProjectWideTaskListPreservesCardinalityOwnedRowVisibility(t *testing.T)
 	task := fixture.createBacklogTask(t, "Only workflow task")
 	one := list(nil, 20)
 	if len(one.Tasks) != 1 ||
-		one.Tasks[0].TaskId != string(task.ID) ||
+		one.Tasks[0].TaskId != task.ID.String() ||
 		one.Tasks[0].WorkflowId != fixture.workflowID.String() ||
 		one.Tasks[0].WorkflowName == nil ||
 		one.Tasks[0].ColumnKeys != nil ||
@@ -636,7 +637,7 @@ func TestTaskListPreservesAllLiveAttentionThroughCanonicalStatus(t *testing.T) {
 		fixture.store,
 		staticTaskStatusLiveObservationSource{
 			observation: workflowexecution.WorkflowTaskExecutionObservation{
-				Executions: map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot{
+				Executions: map[runtimeids.TaskID]sessionruntime.TaskExecutionSnapshot{
 					started.task.ID: {
 						Executions: []sessionruntime.TaskExecution{{
 							Ref: sessionruntime.WorkflowExecutionRef{
@@ -675,18 +676,23 @@ func TestTaskListPreservesAllLiveAttentionThroughCanonicalStatus(t *testing.T) {
 		t.Fatalf("TaskList.List: %v", err)
 	}
 	if len(page.Tasks) != 1 ||
-		page.Tasks[0].TaskId != string(started.task.ID) ||
+		page.Tasks[0].TaskId != started.task.ID.String() ||
 		page.Tasks[0].Status.Kind != taskpb.TaskStatusKind_TASK_STATUS_KIND_WAITING_QUESTION ||
 		!slices.Equal(page.Tasks[0].Status.AttentionTypes, []taskpb.TaskAttentionKind{taskpb.TaskAttentionKind_TASK_ATTENTION_KIND_APPROVAL, taskpb.TaskAttentionKind_TASK_ATTENTION_KIND_QUESTION}) {
 		t.Fatalf("live question-and-approval Task List page = %+v", page)
 	}
 }
 
-func TestTaskListProjectsDurableDoneRunningAndQueued(t *testing.T) {
+func TestTaskListPagesFollowStatusPrecedence(t *testing.T) {
 	fixture := newCurrentNodeViewFixture(t, false)
 	done := fixture.startTask(t, "Done")
 	running := fixture.startTask(t, "Running")
 	queued := fixture.startTask(t, "Queued")
+	interrupted := fixture.startTask(t, "Interrupted")
+	if err := fixture.store.InterruptCurrentNode(fixture.ctx, interrupted.currentNode,
+		workflow.CurrentNodeInterruptionReason("server_restart"), workflow.CurrentNodeInterruptionDetail{Code: "restart"}); err != nil {
+		t.Fatal(err)
+	}
 	liveAgent := func(task startedCurrentNodeViewTask, queued bool) sessionruntime.TaskExecution {
 		return sessionruntime.TaskExecution{
 			Ref: sessionruntime.WorkflowExecutionRef{
@@ -711,7 +717,7 @@ func TestTaskListProjectsDurableDoneRunningAndQueued(t *testing.T) {
 		fixture.store,
 		staticTaskStatusLiveObservationSource{
 			observation: workflowexecution.WorkflowTaskExecutionObservation{
-				Executions: map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot{
+				Executions: map[runtimeids.TaskID]sessionruntime.TaskExecutionSnapshot{
 					done.task.ID:    {Executions: []sessionruntime.TaskExecution{doneExecution}},
 					running.task.ID: {Executions: []sessionruntime.TaskExecution{runningExecution}},
 					queued.task.ID:  {Executions: []sessionruntime.TaskExecution{queuedExecution}},
@@ -729,10 +735,16 @@ func TestTaskListProjectsDurableDoneRunningAndQueued(t *testing.T) {
 	projectID := fixture.binding.ProjectID
 	workflowID := fixture.workflowID
 	limit := int32(1)
+	wantKinds := []taskpb.TaskStatusKind{
+		taskpb.TaskStatusKind_TASK_STATUS_KIND_DONE,
+		taskpb.TaskStatusKind_TASK_STATUS_KIND_RUNNING,
+		taskpb.TaskStatusKind_TASK_STATUS_KIND_QUEUED,
+		taskpb.TaskStatusKind_TASK_STATUS_KIND_INTERRUPTED,
+	}
 	request := &taskpb.ListRequest{
 		ProjectId:   &projectID,
 		WorkflowId:  proto.String(workflowID.String()),
-		StatusKinds: []taskpb.TaskStatusKind{taskpb.TaskStatusKind_TASK_STATUS_KIND_DONE, taskpb.TaskStatusKind_TASK_STATUS_KIND_RUNNING, taskpb.TaskStatusKind_TASK_STATUS_KIND_QUEUED},
+		StatusKinds: slices.Clone(wantKinds),
 		LabelFilter: noLabelFilter(),
 		Sort: []*taskpb.ListSort{{
 			Field:     taskpb.ListSortField_LIST_SORT_FIELD_STATUS,
@@ -740,8 +752,7 @@ func TestTaskListProjectsDurableDoneRunningAndQueued(t *testing.T) {
 		}},
 		Limit: &limit,
 	}
-	wantIDs := []string{string(done.task.ID), string(running.task.ID), string(queued.task.ID)}
-	wantKinds := []taskpb.TaskStatusKind{taskpb.TaskStatusKind_TASK_STATUS_KIND_DONE, taskpb.TaskStatusKind_TASK_STATUS_KIND_RUNNING, taskpb.TaskStatusKind_TASK_STATUS_KIND_QUEUED}
+	wantIDs := []string{done.task.ID.String(), running.task.ID.String(), queued.task.ID.String(), interrupted.task.ID.String()}
 	for index := range wantIDs {
 		page, err := taskList.List(fixture.ctx, request)
 		if err != nil {
@@ -775,7 +786,7 @@ func TestTaskDetailProjectsDurableCurrentStateMatrix(t *testing.T) {
 		); err != nil {
 			t.Fatalf("InterruptCurrentNode: %v", err)
 		}
-		detail, err := fixture.detail.GetTask(fixture.ctx, string(started.task.ID))
+		detail, err := fixture.detail.GetTask(fixture.ctx, started.task.ID)
 		if err != nil {
 			t.Fatalf("TaskDetail.GetTask: %v", err)
 		}
@@ -799,7 +810,7 @@ func TestTaskDetailProjectsDurableCurrentStateMatrix(t *testing.T) {
 		if completed.PendingApproval == nil {
 			t.Fatal("pending Approval is missing")
 		}
-		detail, err := fixture.detail.GetTask(fixture.ctx, string(started.task.ID))
+		detail, err := fixture.detail.GetTask(fixture.ctx, started.task.ID)
 		if err != nil {
 			t.Fatalf("TaskDetail.GetTask: %v", err)
 		}
@@ -820,7 +831,7 @@ func TestTaskDetailProjectsDurableCurrentStateMatrix(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("CompleteCurrentNode: %v", err)
 		}
-		detail, err := fixture.detail.GetTask(fixture.ctx, string(started.task.ID))
+		detail, err := fixture.detail.GetTask(fixture.ctx, started.task.ID)
 		if err != nil {
 			t.Fatalf("TaskDetail.GetTask: %v", err)
 		}

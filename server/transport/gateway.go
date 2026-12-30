@@ -154,9 +154,6 @@ func newGatewayHost(deps GatewayBootstrap, identity protocol.ServerIdentity) (*g
 	if err != nil {
 		return nil, fmt.Errorf("build Gateway registration: %w", err)
 	}
-	if err := registration.Validate(); err != nil {
-		return nil, fmt.Errorf("validate Gateway registration: %w", err)
-	}
 	connectionLifecycle, closeConnections := context.WithCancel(context.Background())
 	return &gatewayHost{
 		bootstrap:           deps,

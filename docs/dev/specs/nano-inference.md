@@ -14,7 +14,7 @@
 - Nano must expose `timeout_seconds`, defaulting to 120 seconds, and `concurrency`, defaulting to five simultaneous invocations.
 - Nano connection, model, context, timeout, and feature settings must use the normal configuration layers. `nano.concurrency` must be global server configuration only and bound nano invocations across all workspaces.
 - Explicit incomplete or invalid nano settings must fail configuration validation.
-- Nano feature switches must use `[nano.features]`. `session_naming` must default to true when nano is configured. Setting it false must disable automatic Session naming.
+- Nano feature switches must use `[nano.features]`. `session_naming` must default to true when nano is configured. Setting it false must disable Nano title generation for Sessions.
 
 ## Invocation
 
@@ -23,7 +23,8 @@
 - Nano must support the existing provider request and result features allowed by the selected connection's capabilities, including text, structured output, and tool selection.
 - Consumers must receive the completed result without incremental UI streaming. Streaming provider transport is permitted.
 - Nano must reject oversized input without truncating it. A consumer may prepare a bounded input for its own task.
-- Nano must reuse the main Session retry policy for retryable provider errors, including overload and rate limits.
+- Nano must reuse the main Session's ordinary retry policy for retryable provider errors, including rate limits.
+- The Agent Step-specific provider-overload retry does not apply to Nano.
 - Invocations must wait for an available concurrency slot. The configured timeout must start when inference begins and include inference retries, not queue waiting.
 - The server must allow at most 100 waiting nano invocations. Excess invocations must return a typed busy failure. This limit must not add a configuration setting.
 - Consumers must own their server-work lifetimes and failure presentation. Client connection lifecycle must not control server-owned nano work.

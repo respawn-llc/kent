@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"core/server/metadata/sqlitegen"
@@ -16,11 +17,17 @@ type WorkflowLocation struct {
 	WorkspaceID *string
 	Path        string
 }
+
+func (l WorkflowLocation) Save(ctx context.Context, q *sqlitegen.Queries, id runtimeids.WorkflowID, hash []byte) error {
+	return q.PutWorkflowSource(ctx, sqlitegen.PutWorkflowSourceParams{WorkflowID: id, WorkspaceID: NullableString(l.WorkspaceID), Path: l.Path, AppliedHash: hash})
+}
+
 type WorkflowSourceResolution struct {
 	Applied        *sqlitegen.Workflow
 	Location       WorkflowLocation
 	ValidationRoot *string
 	AppliedHash    []byte
+	Relocated      bool
 }
 type SourceConflictReason string
 
@@ -62,7 +69,7 @@ func (e WorkflowSourceConflict) Error() string {
 }
 
 func (s *Store) ResolveWorkflowSource(ctx context.Context, id runtimeids.WorkflowID, resolvedPath string, selectedWorkspace *string) (WorkflowSourceResolution, error) {
-	return ResolveWorkflowSource(ctx, s.queries, id, resolvedPath, selectedWorkspace, PrepareWorkflowSource)
+	return ResolveWorkflowSource(ctx, s.queries, id, resolvedPath, selectedWorkspace, nil, PrepareWorkflowSource)
 }
 
 type WorkflowSourcePhase uint8
@@ -70,65 +77,88 @@ type WorkflowSourcePhase uint8
 const (
 	PrepareWorkflowSource WorkflowSourcePhase = iota
 	PublishWorkflowSource
+	LocateWorkflowSource
 )
 
-// ResolveWorkflowSource accepts the already resolved physical path, allowing
-// publication to repeat both ownership checks without touching the filesystem.
-func ResolveWorkflowSource(ctx context.Context, q *sqlitegen.Queries, id runtimeids.WorkflowID, path string, selectedWorkspace *string, phase WorkflowSourcePhase) (result WorkflowSourceResolution, err error) {
+func workflowSourcesAtPath(ctx context.Context, q *sqlitegen.Queries, path string) ([]sqlitegen.WorkflowSourcesAtPathRow, []string, error) {
 	roots, err := ancestorPaths(path)
 	if err != nil {
-		return result, err
+		return nil, nil, err
 	}
-	type suffix struct {
-		Root string `json:"root"`
-		Path string `json:"path"`
-	}
-	locations := make([]suffix, 0, len(roots))
+	locations, relative := make(map[string]string, len(roots)), "."
 	for _, root := range roots {
-		p, err := filepath.Rel(root, path)
-		if err != nil {
-			return result, err
-		}
-		locations = append(locations, suffix{root, p})
+		locations[root] = relative
+		relative = filepath.Join(filepath.Base(root), relative)
 	}
 	encoded, err := json.Marshal(locations)
 	if err != nil {
-		return result, err
+		return nil, nil, err
 	}
-	matches, err := q.WorkflowSourcesAtPath(ctx, sqlitegen.WorkflowSourcesAtPathParams{Path: path, LocationsJson: string(encoded)})
+	matches, err := q.WorkflowSourcesAtPath(ctx, sqlitegen.WorkflowSourcesAtPathParams{
+		Path: path, LocationsJson: string(encoded),
+	})
+	return matches, roots, err
+}
+
+func checkWorkflowSourceClaims(id runtimeids.WorkflowID, path string, claims []runtimeids.WorkflowID) error {
+	if len(claims) > 1 {
+		return WorkflowSourceConflict{ID: id, Path: path, Claims: claims, Reason: SourceMultipleClaims}
+	}
+	if len(claims) == 1 && claims[0] != id {
+		return WorkflowSourceConflict{ID: id, Path: path, Claims: claims, Reason: SourceUUIDChanged}
+	}
+	return nil
+}
+
+// ResolveWorkflowSource accepts the already resolved physical path, allowing
+// publication to repeat both ownership checks without touching the filesystem.
+func ResolveWorkflowSource(ctx context.Context, q *sqlitegen.Queries, id runtimeids.WorkflowID, path string, selectedWorkspace, project *string, phase WorkflowSourcePhase) (result WorkflowSourceResolution, err error) {
+	matches, roots, err := workflowSourcesAtPath(ctx, q, path)
 	if err != nil {
 		return result, err
 	}
-	if len(matches) > 1 || len(matches) == 1 && matches[0].WorkflowID != id {
-		conflict := WorkflowSourceConflict{ID: id, Path: path, Reason: SourceUUIDChanged}
-		if len(matches) > 1 {
-			conflict.Reason = SourceMultipleClaims
-		}
-		for _, m := range matches {
-			conflict.Claims = append(conflict.Claims, m.WorkflowID)
-		}
-		return result, conflict
+	var claims []runtimeids.WorkflowID
+	for _, m := range matches {
+		claims = append(claims, m.WorkflowID)
+	}
+	if err := checkWorkflowSourceClaims(id, path, claims); err != nil {
+		return result, err
 	}
 	if len(matches) == 0 {
 		known, err := q.GetWorkflowSource(ctx, id)
 		switch {
 		case err == nil:
-			p := known.Path
-			if known.WorkspaceID.Valid {
-				w, err := q.GetWorkspaceByID(ctx, known.WorkspaceID.String)
-				if err != nil {
-					return result, err
-				}
-				p = filepath.Join(w.CanonicalRootPath, p)
+			if phase == LocateWorkflowSource {
+				result.AppliedHash, result.Relocated = known.AppliedHash, true
+				break
+			}
+			p, err := absoluteWorkflowSourcePath(ctx, q, known)
+			if err != nil {
+				return result, err
 			}
 			return result, WorkflowSourceConflict{ID: id, Path: path, KnownPath: &p, Reason: SourceUUIDAtOtherPath}
 		case !errors.Is(err, sql.ErrNoRows):
 			return result, err
 		}
 	}
+	needAnchor := len(matches) == 0
+	if phase == LocateWorkflowSource && !needAnchor {
+		m := matches[0]
+		if m.StoredLocation != m.SelectedLocation {
+			selected, err := os.Stat(m.SelectedLocation)
+			if err != nil {
+				return result, err
+			}
+			stored, err := os.Stat(m.StoredLocation)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return result, err
+			}
+			needAnchor = stored == nil || !os.SameFile(stored, selected)
+		}
+	}
 	var anchor *sqlitegen.Workspace
-	if phase == PrepareWorkflowSource || len(matches) == 0 {
-		result.ValidationRoot, anchor, err = workflowContext(ctx, q, roots, selectedWorkspace, len(matches) == 0)
+	if phase == PrepareWorkflowSource || needAnchor {
+		result.ValidationRoot, anchor, err = workflowContext(ctx, q, roots, selectedWorkspace, project, needAnchor)
 		if err != nil {
 			return result, err
 		}
@@ -142,16 +172,46 @@ func ResolveWorkflowSource(ctx context.Context, q *sqlitegen.Queries, id runtime
 	}
 	if len(matches) == 1 {
 		m := matches[0]
-		result.Location.Path = m.Path
 		result.AppliedHash = m.AppliedHash
-		if m.WorkspaceID.Valid {
-			result.Location.WorkspaceID = &m.WorkspaceID.String
+		if !needAnchor {
+			result.Location = WorkflowLocation{Path: m.Path, WorkspaceID: OptionalString(m.WorkspaceID)}
+			if phase == LocateWorkflowSource {
+				result.Location.Path = m.SelectedPath
+				result.Relocated = m.SelectedPath != m.Path
+			}
+			return result, nil
 		}
-	} else if anchor != nil {
+		result.Relocated = true
+	}
+	if anchor != nil {
 		result.Location.WorkspaceID = &anchor.ID
 		result.Location.Path, err = filepath.Rel(anchor.CanonicalRootPath, path)
 	}
 	return result, err
+}
+
+func (s *Store) WorkflowSourcePath(ctx context.Context, id runtimeids.WorkflowID) (string, error) {
+	source, err := s.queries.GetWorkflowSource(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	return absoluteWorkflowSourcePath(ctx, s.queries, source)
+}
+
+func absoluteWorkflowSourcePath(ctx context.Context, q *sqlitegen.Queries, source sqlitegen.WorkflowSource) (string, error) {
+	if !source.WorkspaceID.Valid {
+		return source.Path, nil
+	}
+	w, err := q.GetWorkspaceByID(ctx, source.WorkspaceID.String)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(w.CanonicalRootPath, source.Path), nil
+}
+
+func (s *Store) WorkflowSourcePathClaimed(ctx context.Context, path string) (bool, error) {
+	matches, _, err := workflowSourcesAtPath(ctx, s.queries, path)
+	return len(matches) != 0, err
 }
 
 func (s *Store) WorkflowValidationRoot(ctx context.Context, path string, selectedWorkspace *string) (*string, error) {
@@ -159,35 +219,41 @@ func (s *Store) WorkflowValidationRoot(ctx context.Context, path string, selecte
 	if err != nil {
 		return nil, err
 	}
-	root, _, err := workflowContext(ctx, s.queries, roots, selectedWorkspace, false)
+	root, _, err := workflowContext(ctx, s.queries, roots, selectedWorkspace, nil, false)
 	return root, err
 }
-func workflowContext(ctx context.Context, q *sqlitegen.Queries, roots []string, selectedWorkspace *string, needAnchor bool) (*string, *sqlitegen.Workspace, error) {
+func workflowContext(ctx context.Context, q *sqlitegen.Queries, roots []string, selectedWorkspace, project *string, needAnchor bool) (*string, *sqlitegen.Workspace, error) {
 	if selectedWorkspace != nil {
 		w, err := q.GetWorkspaceByID(ctx, *selectedWorkspace)
 		if err != nil {
 			return nil, nil, err
 		}
 		if needAnchor {
-			anchor, err := containingProjectWorkspace(ctx, q, w.ProjectID, roots)
+			if project == nil {
+				project = &w.ProjectID
+			}
+			anchor, err := containingProjectWorkspace(ctx, q, *project, roots)
 			return &w.CanonicalRootPath, anchor, err
 		}
 		return &w.CanonicalRootPath, nil, nil
-	} else {
-		raw, err := json.Marshal(roots)
-		if err != nil {
-			return nil, nil, err
-		}
-		ws, err := q.NearestWorkflowWorkspaces(ctx, string(raw))
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(ws) == 1 {
-			return &ws[0].CanonicalRootPath, &ws[0], nil
-		}
-		if len(ws) > 0 {
-			return &ws[0].CanonicalRootPath, nil, nil
-		}
+	}
+	if needAnchor && project != nil {
+		anchor, err := containingProjectWorkspace(ctx, q, *project, roots)
+		return nil, anchor, err
+	}
+	raw, err := json.Marshal(roots)
+	if err != nil {
+		return nil, nil, err
+	}
+	ws, err := q.NearestWorkflowWorkspaces(ctx, string(raw))
+	if err != nil {
+		return nil, nil, err
+	}
+	if needAnchor && len(ws) == 1 {
+		return &ws[0].CanonicalRootPath, &ws[0], nil
+	}
+	if len(ws) > 0 {
+		return &ws[0].CanonicalRootPath, nil, nil
 	}
 	return nil, nil, nil
 }

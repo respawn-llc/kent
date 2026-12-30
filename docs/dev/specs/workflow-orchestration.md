@@ -240,7 +240,10 @@
 - Completion modes are `structured_output`, dynamic `complete_node` tool, `shell_command`, and `unstructured_output`. Global `[workflow].completion_mode` selects `auto`, `structured_output`, `tool`, `shell_command`, or `unstructured_output`. Agent nodes can override it with the same values or inherit the global default.
 - Start, join, and terminal nodes reject non-empty completion-mode overrides.
 - A completion-mode override belongs to the source Agent Node, not to a Transition Branch. Transitions define the possible branches and Parameter Requirements.
-- `auto` resolves when an Agent Node prepares its first model request without a saved Workflow Snapshot, after Session planning and tool availability are known. Shell-unavailable agent execution uses `unstructured_output`. Workflows with any literal `continue_session` branch use `shell_command`. All other agent execution uses structured output when provider capabilities support it and dynamic tool mode otherwise. `compact_and_continue_session` must not trigger shell fallback. A Node-level `auto` override applies this policy even when the global config is a fixed mode.
+- `auto` must resolve before the first model request of a Session Contract generation. A Node-level `auto` override applies this policy even when the configured default is a fixed mode.
+- Kent must prioritize prompt-cache continuity, then completion safety, then submission token cost. Kent must compare the schemas that the current Workflow can present to the same Session through `continue_session`, including indirect reuse and cycles. `compact_and_continue_session` starts a fresh comparison at the target.
+- If the schema can change within the generation, `auto` must select `shell_command` when the shell is available and `unstructured_output` otherwise. If the schema is stable, `auto` must select `structured_output` when the provider supports it and `tool` otherwise.
+- Each assignment must use the current Node's Runtime Parameter Contract. Workflow edits and Kent upgrades may invalidate the cached prefix. A restart on the same version, a connection change or a failed compaction must preserve the selected completion mode.
 - Kent must store the selected effective completion mode in the Session's Workflow Snapshot before dispatching its first model request.
 - Resume and `continue_session` that reuse the same Session ID must reuse the Workflow Snapshot's effective completion mode even when the latest global setting or Agent Node override would select another mode. Full-history fan-out copies must have distinct new Session IDs and select fresh settings and snapshots for their target assignments, including their effective completion modes.
 - Manual, automatic, handoff, and Workflow Pre-Compaction must leave the Workflow Snapshot unchanged. A later `continue_session` must use that snapshot even when pre-compaction ran speculatively before the target Node was known.
@@ -332,6 +335,8 @@
 - Abrupt process death may occur before startup finishes.
 - Server startup must leave saved Current Nodes untouched. Explicit Resume owns reconciliation of saved executable work that has no live execution or queued start.
 - A direct Transition that uses the same Session without an Approval, pause, Session change, or intervening Node uses that Active Session Runtime and Steers exactly one next assignment. Kent must not close and reopen the Runtime for that continuation.
+- After the source Agent Turn ends in a direct same-Session Transition, Kent must start the next Agent Turn with the successor's assignment. A background shell completion must not start an intervening Agent Turn or restart an Agent Turn that the Workflow has advanced from. If the same Session is still working on the successor Node, Kent must deliver the completion to that Session as usual.
+- When a background shell completion arrives during compaction for a same-Session Workflow handoff, the successor's first Agent request must include the completion notice with the prepared Workflow summary. The transcript must show one completion row at the completion's chronological position.
 - Context-Preservation Mode selects the target Session and assignment template. It must not change the Transition's ownership of assignment delivery.
 - When a Node Transition reuses a Session during an active model or tool turn, the target assignment must follow the source turn's durable tool result.
 - Authorized Workflow activation, including ordinary Task Resume, must establish the authoritative Current Node assignment before accepting selected model-visible input or starting a provider request.
@@ -701,6 +706,9 @@
 
 ## Project Keys And Task IDs
 
+- Every Task must keep its UUIDv4 identity. Kent must accept and present full Task IDs only as bare canonical UUIDv4 text.
+- For an invalid full Task ID, Kent must report the standard UUID validation error.
+- Kent must not resolve prefixed Task IDs in saved Session history.
 - Project keys are uppercase, globally unique within a persistence root, 2-8 chars, and match `^[A-Z][A-Z0-9]{1,7}$`.
 - Project creation chooses a key explicitly. The default suggestion can use the first three letters of the project name.
 - A Project without a Project Key receives one before Kent creates its first Task Short ID. Kent derives the suggestion from the Project name and resolves collisions.

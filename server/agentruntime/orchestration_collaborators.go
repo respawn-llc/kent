@@ -40,21 +40,13 @@ type stepLoopResult struct {
 
 type preparedReviewerRequest struct {
 	originStepID runtimeids.StepID
-	client       *observedModelClient
+	connection   *PreparedConnection
 	source       llm.Request
-	connection   *connectionBundle
-}
-
-type reviewerProviderResult struct {
-	suggestions reviewerSuggestionsResult
-	err         error
 }
 
 type phaseProtocolTurn struct {
 	Assistant             llm.Message
 	EffectivePhase        *llm.ProviderPhase
-	LocalToolCalls        []llm.ToolCall
-	HostedToolExecutions  []hostedToolExecution
 	EnforcePhaseProtocol  bool
 	MissingAssistantPhase bool
 }

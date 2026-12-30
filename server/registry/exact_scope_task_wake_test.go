@@ -2,6 +2,8 @@ package registry
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"errors"
 	"sync"
@@ -9,8 +11,8 @@ import (
 	"time"
 
 	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
-	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
@@ -82,27 +84,9 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 	settings := config.DefaultOnboardingSettings()
 	settings.Model = "gpt-6-sol"
 	settings = testsetup.ProviderSettings(settings)
-	filesystemContext, err := runtimewire.NewFilesystemContext(
-		workspaceRoot,
-		workspaceRoot,
-		"exact-scope-test",
-	)
-	if err != nil {
-		t.Fatalf("new filesystem context: %v", err)
-	}
-	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot:     filesystemContext.Access.ExecutionTargetRoot.LexicalPath,
-			Settings:              settings,
-			FilesystemContext:     filesystemContext,
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
-			Client:                exactScopeTaskWakeClient{},
-		},
+	plan := sessionfixture.WorkspacePlan(t, workspaceRoot, "exact-scope-test", exactScopeTaskWakeClient{}, launch.RuntimeSettings{
+		ActiveSettings: settings, QuestionsEnabled: true, AutoCompactionEnabled: true,
 	})
-	if err != nil {
-		t.Fatalf("new runtime plan: %v", err)
-	}
 	events := &exactScopeTaskWakeEvents{}
 	wakeFailure := errors.New("Workflow notification failed")
 	registry := NewRuntimeRegistry(nil).WithWorkflowEventPublisher(func(ctx context.Context, event workflowcontract.Event) error {
@@ -112,16 +96,11 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 		return events.publish(ctx, event)
 	})
 	loaders := testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(persistenceRoot, workspaceRoot, settings, testsetup.OmitReviewerContextWindow))
-	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+	authority := sessionfixture.Authority(t, sessionruntime.AuthorityOptions{
 		ConnectionResolver: authservice.NewConnectionResolver(persistenceRoot, nil, nil, loaders),
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
 		ResourceLifecycle:  registry,
 		StoreOptions:       persistence.Options(),
-	})
-	t.Cleanup(func() {
-		if err := authority.Close(context.Background()); err != nil {
-			t.Errorf("close authority: %v", err)
-		}
 	})
 	_, err = authority.OpenRuntime(context.Background(), sessionruntime.RuntimeOpenRequest{
 		SessionID: sessionID,
@@ -135,7 +114,7 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 	if err != nil {
 		t.Fatalf("new session descriptor: %v", err)
 	}
-	node, err := workflow.NewCurrentNodeReference("task-exact-scope", "node-exact-scope", nil)
+	node, err := workflow.NewCurrentNodeReference(idfixture.TaskID("task-exact-scope"), "node-exact-scope", nil)
 	if err != nil {
 		t.Fatalf("new current node: %v", err)
 	}
@@ -154,7 +133,7 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 		Kind:       clientui.AttentionNotificationTargetWorkflowTask,
 		ProjectID:  workflowRef.ProjectID,
 		WorkflowID: &workflowID,
-		TaskID:     string(workflowRef.CurrentNode.TaskID),
+		TaskID:     workflowRef.CurrentNode.TaskID.String(),
 		SessionID:  sessionID.String(),
 	}
 	workflowPromptDone := make(chan error, 1)
@@ -164,9 +143,11 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 		Workflow: &sessionruntime.WorkflowAgentExecution{
 			Reference: workflowRef,
 			Config: &workflowruntime.CurrentNodeExecutionConfig{
-				Instructions: workflowruntime.TaskInstructions{
-					CurrentNode: workflowRef.CurrentNode,
-					WorkflowID:  workflowRef.WorkflowID,
+				PromptContract: workflowruntime.PromptContract{
+					Instructions: workflowruntime.TaskInstructions{
+						CurrentNode: workflowRef.CurrentNode,
+						WorkflowID:  workflowRef.WorkflowID,
+					},
 				},
 			},
 		},
@@ -193,7 +174,7 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 		event.WorkflowID == nil || *event.WorkflowID != workflowRef.WorkflowID ||
 		event.Resource != workflowcontract.EventResourceTask ||
 		event.Action != workflowcontract.EventActionQuestionWaiting ||
-		event.PrimaryEntityID != string(workflowRef.CurrentNode.TaskID) ||
+		event.PrimaryEntityID != workflowRef.CurrentNode.TaskID.String() ||
 		len(event.RelatedIDs) != 2 ||
 		event.RelatedIDs[0] != sessionID.String() ||
 		event.RelatedIDs[1] != string(request.ToolCallID) {
@@ -211,7 +192,7 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 		cleared.WorkflowID == nil || *cleared.WorkflowID != workflowRef.WorkflowID ||
 		cleared.Resource != workflowcontract.EventResourceTask ||
 		cleared.Action != workflowcontract.EventActionQuestionCleared ||
-		cleared.PrimaryEntityID != string(workflowRef.CurrentNode.TaskID) ||
+		cleared.PrimaryEntityID != workflowRef.CurrentNode.TaskID.String() ||
 		len(cleared.RelatedIDs) != 2 ||
 		cleared.RelatedIDs[0] != sessionID.String() ||
 		cleared.RelatedIDs[1] != string(request.ToolCallID) {

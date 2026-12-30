@@ -110,7 +110,7 @@ Git's non-linked worktree prepared by `git init` or `git clone`. A repository ha
 
 ### Workflow Draft
 
-A Workflow definition that users can save while validation reports graph or Project errors. A Workflow Draft must have valid identifiers, valid references, unique keys, supported values, and exactly one Start Node.
+A Workflow definition that users can save while validation reports graph or Project errors. A saved Workflow Draft must have valid identifiers, valid references, unique keys, supported values, and exactly one Start Node.
 
 ### Validation Context
 
@@ -350,7 +350,7 @@ A model that evaluates named questions against shared input and returns typed an
 
 ### User message carried across compaction
 
-A user message carried across a compaction boundary in the model working set. Kent projects each such message into the transcript in provider order with detail-only visibility.
+A user message carried across a compaction boundary in the model working set. See [User instructions across compaction](core-runtime-tools.md#user-instructions-across-compaction) for transcript presentation.
 
 ### Transcript Mode
 

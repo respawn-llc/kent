@@ -211,11 +211,7 @@ func registerGatewayBinaryUnary[
 		if !ok {
 			return nil, fmt.Errorf("%s request type is invalid", operation.Name)
 		}
-		response, err := invoke(g, ctx, state, request)
-		if err != nil {
-			return nil, err
-		}
-		return protoapi.SuccessResult(method, response)
+		return invoke(g, ctx, state, request)
 	}
 	if len(validationFailure) > 1 {
 		return fmt.Errorf("generated %s.%s unary binding has multiple validation failure classifiers", service.Name(), methodName)
@@ -236,8 +232,27 @@ func registerGatewayBinaryUnary[
 			return gatewayBinaryFailureResult(method, detail)
 		}
 	}
-	bindings[operation.Name] = binding
-	return nil
+	return gatewayRegistration(bindings).register(binding)
+}
+
+func registerGatewayProgress[Request gatewayRequest[Payload], Payload any](
+	bindings map[string]gatewayBinaryBinding, method protoreflect.MethodDescriptor,
+	failure func(Request, error) proto.Message,
+	invoke func(*Gateway, context.Context, *connectionState, Request, func(proto.Message) error) (proto.Message, error),
+) error {
+	operation, event, err := protoapi.ResolveProgressOperations(method)
+	if err != nil {
+		return err
+	}
+	binding := newGatewayBinding(operation, gatewayBinaryCoreActiveOrdinary, nil,
+		func(_ *Gateway, _ *connectionState, request Request, err error) proto.Message {
+			return failure(request, err)
+		})
+	binding.progressEvent = &event
+	binding.invoke = func(g *Gateway, ctx context.Context, state *connectionState, message proto.Message, emit func(proto.Message) error) (proto.Message, error) {
+		return invoke(g, ctx, state, message.(Request), emit)
+	}
+	return gatewayRegistration(bindings).register(binding)
 }
 
 func gatewayBinaryFailureResult(method protoreflect.MethodDescriptor, detail proto.Message) proto.Message {
@@ -550,27 +565,20 @@ func (g *Gateway) resolveBinaryRequest(
 			Correlation: envelopeCorrelation(envelope),
 		}
 	}
-	if binding, exists := g.registration.BinaryBinding(call.Operation); exists {
-		if binding.operation.Options.Direction != sharedpb.Direction_DIRECTION_CLIENT_TO_SERVER {
-			return nil, &sharedpb.TransportFailure{
-				Code:        sharedpb.TransportFailureCode_TRANSPORT_FAILURE_CODE_WRONG_DIRECTION,
-				Correlation: call.Correlation,
-			}
-		}
-		return &gatewayBinaryRequest{binding: binding, call: call}, nil
-	}
-	if operation, exists := g.registration.operations[call.Operation]; exists {
-		if operation.Options.Direction == sharedpb.Direction_DIRECTION_SERVER_TO_CLIENT {
-			return nil, &sharedpb.TransportFailure{
-				Code:        sharedpb.TransportFailureCode_TRANSPORT_FAILURE_CODE_WRONG_DIRECTION,
-				Correlation: call.Correlation,
-			}
+	binding, exists := g.registration[call.Operation]
+	if !exists {
+		return nil, &sharedpb.TransportFailure{
+			Code:        sharedpb.TransportFailureCode_TRANSPORT_FAILURE_CODE_UNKNOWN_OPERATION,
+			Correlation: call.Correlation,
 		}
 	}
-	return nil, &sharedpb.TransportFailure{
-		Code:        sharedpb.TransportFailureCode_TRANSPORT_FAILURE_CODE_UNKNOWN_OPERATION,
-		Correlation: call.Correlation,
+	if binding.operation.Options.Direction != sharedpb.Direction_DIRECTION_CLIENT_TO_SERVER {
+		return nil, &sharedpb.TransportFailure{
+			Code:        sharedpb.TransportFailureCode_TRANSPORT_FAILURE_CODE_WRONG_DIRECTION,
+			Correlation: call.Correlation,
+		}
 	}
+	return &gatewayBinaryRequest{binding: binding, call: call}, nil
 }
 
 func envelopeCorrelation(envelope *sharedpb.Envelope) *string {
@@ -719,7 +727,11 @@ func (g *Gateway) dispatchBinary(
 		}
 		return subscription, binding.start, nil
 	}
-	result, err := binding.invoke(g, ctx, state, message, progress)
+	response, err := binding.invoke(g, ctx, state, message, progress)
+	if err != nil {
+		return fail(err)
+	}
+	result, err := protoapi.SuccessResult(binding.operation.Descriptor, response)
 	if err != nil {
 		return fail(err)
 	}

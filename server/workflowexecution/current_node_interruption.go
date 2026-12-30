@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
+
 	"time"
 
 	"core/server/sessionruntime"
@@ -16,7 +16,7 @@ import (
 const interruptCleanupTimeout = 300 * time.Second
 
 type currentNodeInterruptCleanupState struct {
-	taskID      workflow.TaskID
+	taskID      runtimeids.TaskID
 	stopHandles []sessionruntime.ExecutionHandle
 	waitHandles []sessionruntime.ExecutionHandle
 	references  []workflow.CurrentNodeReference
@@ -192,13 +192,13 @@ func interruptSelectorAlreadyInterrupted(
 // scopes; queued work remains conflicting.
 func (c *CurrentNodeController) InterruptForManualMove(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	beforeSelection func() error,
 ) error {
 	if c == nil {
 		return errors.New("current node workflow controller is required")
 	}
-	if strings.TrimSpace(string(taskID)) == "" {
+	if taskID.IsZero() {
 		return errors.New("workflow task id is required")
 	}
 	var (
@@ -274,7 +274,7 @@ func (c *CurrentNodeController) InterruptForManualMove(
 }
 
 func (c *CurrentNodeController) drainQueuedAdmissionsLocked(
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	fence *currentNodeInterruptFence,
 	references *[]workflow.CurrentNodeReference,
 ) []workflow.CurrentNodeReferenceKey {
@@ -282,18 +282,18 @@ func (c *CurrentNodeController) drainQueuedAdmissionsLocked(
 	drain := func(admission *currentNodeAdmission) {
 		delete(c.admissions, admission.key)
 		c.interrupts.addCurrentNode(fence, admission.key)
-		*references = append(*references, admission.start.reference)
-		admission.start.completion.resolve(nil, ErrTaskExecutionNotQuiescent)
+		*references = append(*references, admission.reference)
+		admission.completion.resolve(nil, ErrTaskExecutionNotQuiescent)
 		drained = append(drained, admission.key)
 	}
 	for _, admission := range c.admissions {
-		if admission.stage == currentNodeAdmissionAssigning && admission.start.reference.TaskID == taskID {
+		if admission.stage == currentNodeAdmissionAssigning && admission.reference.TaskID == taskID {
 			drain(admission)
 		}
 	}
 	queued := c.explicitQueue[:0]
 	for _, admission := range c.explicitQueue {
-		if admission.start.reference.TaskID == taskID {
+		if admission.reference.TaskID == taskID {
 			drain(admission)
 		} else {
 			queued = append(queued, admission)

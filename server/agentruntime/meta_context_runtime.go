@@ -10,7 +10,6 @@ import (
 	"core/prompts"
 	"core/server/llm"
 	"core/server/sessionstore"
-	"core/server/workflow"
 	"core/server/workflowruntime"
 	"core/shared/clientui"
 	"core/shared/config"
@@ -246,7 +245,7 @@ func (e *Engine) resolveWorkflowMetaContext(
 	}
 	kind, shouldInject, err := selectWorkflowTaskPrompt(
 		workflowAssignmentIdentityFromItems(e.transcriptRuntimeState().SnapshotItems()),
-		prompt.Identity,
+		prompt.Identity(),
 		trigger,
 	)
 	if err != nil {
@@ -255,7 +254,7 @@ func (e *Engine) resolveWorkflowMetaContext(
 	if !shouldInject {
 		return metaContextBuildOptions{}, false, nil
 	}
-	mode, err := e.workflowCompletionMode(ctx)
+	mode, err := e.workflowCompletionMode(prompt)
 	if err != nil {
 		return metaContextBuildOptions{}, false, err
 	}
@@ -266,12 +265,7 @@ func (e *Engine) resolveWorkflowMetaContext(
 	promptCopy := *prompt
 	promptCopy.CompletionMode = mode
 	promptCopy.TaskAwareness = awareness
-	assignment := WorkflowAssignment{
-		ContextMode:    workflow.ContextMode(promptCopy.Instructions.ContextMode),
-		CompletionMode: mode,
-		Prompt:         promptCopy,
-	}
-	message, err := buildWorkflowAssignmentMessageForKind(assignment, kind)
+	message, err := buildWorkflowAssignmentMessageForKind(promptCopy, kind)
 	if err != nil {
 		return metaContextBuildOptions{}, false, err
 	}
@@ -579,7 +573,7 @@ func (e *Engine) currentWorkflowTaskAwareness(ctx context.Context) (workflowrunt
 		return workflowruntime.TaskAwareness{}, nil
 	}
 	taskID := execution.Instructions.CurrentNode.TaskID
-	if taskID == "" {
+	if taskID.IsZero() {
 		return workflowruntime.TaskAwareness{}, nil
 	}
 	return execution.TaskAwarenessSource.TaskAwareness(ctx, taskID)

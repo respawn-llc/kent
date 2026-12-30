@@ -2,6 +2,7 @@ package startup
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/httpclient"
 	"core/internal/testharness/testsetup"
 	"core/internal/testharness/workflowfixture"
 	"core/prompts"
@@ -42,6 +44,7 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
+	"core/shared/workflowcontract"
 
 	proto "google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -334,7 +337,7 @@ func TestServeShutdownDisconnectsEstablishedClients(t *testing.T) {
 	}()
 	response := waitForServeResponse(t, http.DefaultClient, config.ServerHTTPBaseURL(cfg)+protocol.HealthPath)
 	_ = response.Body.Close()
-	remote, err := client.DialRemoteURL(t.Context(), config.ServerRPCURL(cfg))
+	remote, err := client.DialRemote(t.Context(), client.WebSocketTarget(config.ServerRPCURL(cfg)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +374,7 @@ func TestAdmittedCurrentNodeSurvivesCoreReopen(t *testing.T) {
 	}
 
 	restarted := newMemoryServeTestServer(t, request, open())
-	detail, err := restarted.WorkflowClient().GetWorkflowTask(context.Background(), &taskpb.GetRequest{TaskId: proto.String(string(taskID))})
+	detail, err := restarted.WorkflowClient().GetWorkflowTask(context.Background(), &taskpb.GetRequest{TaskId: proto.String(taskID.String())})
 	if err != nil {
 		t.Fatalf("GetWorkflowTask after restart: %v", err)
 	}
@@ -395,7 +398,7 @@ func TestAdmittedCurrentNodeSurvivesCoreReopen(t *testing.T) {
 	}
 }
 
-func createAdmittedCurrentNodeForRecovery(t *testing.T, server *ServeServer) (workflow.TaskID, workflow.CurrentNodeReference) {
+func createAdmittedCurrentNodeForRecovery(t *testing.T, server *ServeServer) (runtimeids.TaskID, workflow.CurrentNodeReference) {
 	t.Helper()
 	ctx := context.Background()
 	client := server.WorkflowClient()
@@ -454,12 +457,12 @@ func createAdmittedCurrentNodeForRecovery(t *testing.T, server *ServeServer) (wo
 	if err != nil {
 		t.Fatalf("workflowstore.New: %v", err)
 	}
-	target, err := store.GetTaskExecutionTargetContext(ctx, workflow.TaskID(task.Task.Id))
+	target, err := store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Task.Id))
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := store.PlanTaskStart(ctx, workflow.TaskID(task.Task.Id), &workflowstore.ExecutionTargetCandidate{
-		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+	plan, err := store.PlanTaskStart(ctx, idfixture.ParseTaskID(task.Task.Id), &workflowstore.ExecutionTargetCandidate{
+		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: target.SourceWorkspaceID, SourceWorkspaceRoot: target.SourceWorkspaceRoot},
 	})
 	if err != nil {
@@ -473,7 +476,7 @@ func createAdmittedCurrentNodeForRecovery(t *testing.T, server *ServeServer) (wo
 		t.Fatalf("StartTask created current nodes = %+v, want one", started.Mutation.Created)
 	}
 	currentNode := started.Mutation.Created[0].Reference
-	return workflow.TaskID(task.Task.Id), currentNode
+	return idfixture.ParseTaskID(task.Task.Id), currentNode
 }
 
 func TestServeRequiresContext(t *testing.T) {
@@ -545,9 +548,9 @@ func TestServerMuxStreamsViewedImageOriginal(t *testing.T) {
 		t.Fatalf("unrelated listener path status = %d, want %d", unrelatedResponse.StatusCode, http.StatusNotFound)
 	}
 
-	remote, err := client.DialRemoteURLForProject(
+	remote, err := client.DialRemoteForProject(
 		context.Background(),
-		"ws"+imageServer.URL[len("http"):]+protocol.RPCPath,
+		client.WebSocketTarget(httpclient.WebSocketURL(t, imageServer.URL+protocol.RPCPath)),
 		server.ProjectID(),
 	)
 	if err != nil {
@@ -698,10 +701,10 @@ func TestServeExposesDerivedLocalUnixSocketAndCleansStalePath(t *testing.T) {
 
 	var localRemote *client.Remote
 	if !testsetup.Until(deadline, 10*time.Millisecond, func() bool {
-		localRemote, err = client.DialConfiguredRemote(context.Background(), cfg.Connection())
+		localRemote, err = client.DialRemote(context.Background(), client.ConfiguredTarget(cfg.Connection()))
 		return err == nil
 	}) {
-		t.Fatalf("DialConfiguredRemote: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	if localRemote.Identity().ServerID == "" {
 		t.Fatal("expected configured remote identity")
@@ -725,9 +728,9 @@ func TestServeDegradesToTCPWhenDerivedLocalSocketFails(t *testing.T) {
 	healthURL := config.ServerHTTPBaseURL(cfg) + protocol.HealthPath
 	_ = requireServeResponse(t, http.DefaultClient, healthURL, http.StatusOK).Body.Close()
 
-	tcpRemote, err := client.DialRemoteURL(context.Background(), config.ServerRPCURL(cfg))
+	tcpRemote, err := client.DialRemote(context.Background(), client.WebSocketTarget(config.ServerRPCURL(cfg)))
 	if err != nil {
-		t.Fatalf("DialRemoteURL TCP: %v", err)
+		t.Fatalf("DialRemote TCP: %v", err)
 	}
 	_ = tcpRemote.Close()
 }
@@ -809,9 +812,9 @@ func TestMissingConfigServeStartsBootstrapSurfaceBeforeAuthReady(t *testing.T) {
 	startServingTestServer(t, server, cfg)
 	healthResp := waitForServeResponse(t, http.DefaultClient, config.ServerHTTPBaseURL(cfg)+protocol.HealthPath)
 	_ = healthResp.Body.Close()
-	remote, err := client.DialConfiguredRemote(context.Background(), cfg.Connection())
+	remote, err := client.DialRemote(context.Background(), client.ConfiguredTarget(cfg.Connection()))
 	if err != nil {
-		t.Fatalf("DialConfiguredRemote: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 	if _, err := remote.GetFacts(context.Background(), &capabilitypb.GetFactsRequest{}); err == nil {
@@ -890,9 +893,9 @@ model = "blocked-model"
 	healthResp := waitForServeResponse(t, http.DefaultClient, healthURL)
 	_ = healthResp.Body.Close()
 
-	remote, err := client.DialConfiguredRemote(context.Background(), cfg.Connection())
+	remote, err := client.DialRemote(context.Background(), client.ConfiguredTarget(cfg.Connection()))
 	if err != nil {
-		t.Fatalf("DialConfiguredRemote: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
@@ -935,7 +938,7 @@ func dialDeferredOnboarding(t *testing.T, server *ServeServer) *client.Remote {
 	t.Helper()
 	startServingTestServer(t, server, server.listenConfig())
 	_ = requireServeResponse(t, http.DefaultClient, config.ServerHTTPBaseURL(server.listenConfig())+protocol.HealthPath, http.StatusOK).Body.Close()
-	remote, err := client.DialConfiguredRemote(t.Context(), server.listenConfig().Connection())
+	remote, err := client.DialRemote(t.Context(), client.ConfiguredTarget(server.listenConfig().Connection()))
 	if err != nil {
 		t.Fatal(err)
 	}

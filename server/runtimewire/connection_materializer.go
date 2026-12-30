@@ -6,83 +6,60 @@ import (
 
 	"core/server/agentruntime"
 	"core/server/launch"
-	"core/server/llm"
-	"core/server/sessionstore"
 	"core/server/workflowruntime"
 	"core/shared/config"
 )
 
-func materializeConnection(
-	store *session.Store,
-	opts RuntimeInputs,
-	purpose RuntimeClientPurpose,
-	newClient func(config.Settings, RuntimeClientPurpose, RuntimeClientFactory, llm.ProviderCapabilities) (llm.Client, error),
-) (*runtime.PreparedConnection, error) {
-	settings := opts.Settings
-	definition, err := settings.SelectedConnection()
+func (deps *RuntimeDependencies) materializeConnection(opts RuntimeInputs, purpose RuntimeClientPurpose) (*runtime.PreparedConnection, error) {
+	meta := deps.Store.Meta()
+	request, provider, err := resolveSessionClient(deps.ConnectionResolver, opts.RuntimeSettings, meta.SessionID, purpose, meta.Locked, opts.ProviderCapabilitiesOverride)
 	if err != nil {
 		return nil, err
 	}
-	id, err := settings.Connection.ConcreteID()
-	if err != nil {
-		return nil, err
-	}
-	provider, err := llm.ResolveProviderConnection(definition)
-	if err != nil {
-		return nil, err
-	}
-	meta := store.Meta()
+	connection := request.Connection
 	if snapshot := meta.WorkflowSnapshot; purpose == RuntimeClientPurposeWorkflow && snapshot != nil &&
 		snapshot.CompletionMode == workflowruntime.CompletionModeStructuredOutput && !workflowruntime.ProviderSupportsStructuredOutput(provider.Capabilities) {
 		return nil, workflowruntime.ErrStructuredOutputUnsupported
 	}
-	capabilities := provider.RequestCapabilities(meta.Locked, opts.ProviderCapabilitiesOverride)
 	client := opts.Client
 	if opts.PreparedClient != nil {
-		client, err = opts.PreparedClient.takeIfBound(*id, definition)
+		client, err = opts.PreparedClient.takeIfBound(connection.ID, connection.Definition)
 		if err != nil {
 			return nil, fmt.Errorf("close superseded provider client: %w", err)
 		}
 	}
 	if client == nil {
-		client, err = newClient(settings, purpose, opts.ClientFactory, capabilities)
+		client, err = NewRuntimeClient(deps.Context, opts.ClientFactory, deps.ConnectionRotation, request)
 		if err != nil {
 			return nil, err
 		}
 	}
 	return &runtime.PreparedConnection{
-		ID: id, Client: client, TokenEstimator: provider.TokenEstimator,
-		RequestCapabilities: capabilities, TransportCapabilities: provider.Capabilities,
+		ID: &connection.ID, Client: client, TokenEstimator: provider.TokenEstimator,
+		RequestCapabilities: request.RequestCapabilities, TransportCapabilities: provider.Capabilities,
 		RawImageOriginalDetail: provider.Registration.Variant.Capabilities.IsOpenAIFirstParty,
 	}, nil
 }
 
-func connectionMaterializer(
-	store *session.Store,
-	opts RuntimeInputs,
-	purpose RuntimeClientPurpose,
-	rotation *launch.ConnectionRotation,
-	loadWorkspace config.WorkspaceLoader,
-	newClient func(config.Settings, RuntimeClientPurpose, RuntimeClientFactory, llm.ProviderCapabilities) (llm.Client, error),
-) runtime.ConnectionResolver {
-	active := opts.Settings
+func (deps *RuntimeDependencies) connectionMaterializer(opts RuntimeInputs, purpose RuntimeClientPurpose) runtime.ConnectionResolver {
+	rotation := deps.ConnectionRotation
+	opts.Client, opts.PreparedClient = nil, nil
+	active := opts.ActiveSettings
 	prepare := func(selection *config.ConnectionSelection, definitions map[config.ConnectionID]config.ProviderConnection) (*runtime.PreparedConnection, error) {
 		replacement := opts
-		replacement.Client = nil
-		replacement.PreparedClient = nil
-		replacement.Settings.Connection, replacement.Settings.Connections = selection, definitions
-		return materializeConnection(store, replacement, purpose, newClient)
+		replacement.ActiveSettings.Connection, replacement.ActiveSettings.Connections = selection, definitions
+		return deps.materializeConnection(replacement, purpose)
 	}
 	return func(ctx context.Context, request runtime.ConnectionSelectionRequest) (*runtime.PreparedConnection, error) {
 		if request.Reason == runtime.ConnectionRemoved {
 			if request.Failed == nil || *request.Failed != request.Current {
 				return nil, nil
 			}
-			app, err := loadWorkspace(opts.FilesystemContext.Access.WorkingDirectory.LexicalPath, opts.MainWorkspaceRoot, config.LoadOptions{})
+			app, err := deps.ConnectionResolver.LoadWorkspace(opts.FilesystemContext.Access.WorkingDirectory.LexicalPath, opts.MainWorkspaceRoot, config.LoadOptions{})
 			if err != nil {
 				return nil, err
 			}
-			target, err := (launch.Planner{Config: app, Rotation: rotation}).SelectedSessionPromptFacingTargetFromMeta(ctx, store.Meta(), true)
+			target, err := (launch.Planner{Config: app, Rotation: rotation}).SelectedSessionPromptFacingTargetFromMeta(ctx, deps.Store.Meta(), true)
 			if err != nil {
 				return nil, err
 			}

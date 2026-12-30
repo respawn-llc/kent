@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 
 	"core/shared/apicontract"
-	"core/shared/config"
 	"core/shared/protoapi"
 	authpb "core/shared/protoapi/gen/kent/api/auth"
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
@@ -18,9 +17,9 @@ import (
 	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/protocol"
-	"core/shared/rpcwire"
 	"core/shared/serverapi"
 
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -49,7 +48,6 @@ func validateRuntimeLiveResponseSession(operation string, requestedSessionID str
 
 type Remote struct {
 	plan           remoteDialPlan
-	transport      rpcwire.ClientTransport
 	mu             sync.Mutex
 	control        *remoteControlConn
 	draftHandoff   *remoteSessionControl
@@ -59,60 +57,40 @@ type Remote struct {
 	closed         atomic.Bool
 }
 
-func DialRemoteURL(ctx context.Context, rpcURL string) (*Remote, error) {
-	return dialRemoteURL(ctx, rpcURL, nil)
+func DialRemote(ctx context.Context, target RemoteTarget) (*Remote, error) {
+	return dialRemote(ctx, target, nil)
 }
 
-func DialRemoteURLForProject(ctx context.Context, rpcURL string, projectID string) (*Remote, error) {
+func DialRemoteForProject(ctx context.Context, target RemoteTarget, projectID string) (*Remote, error) {
 	intent, err := newRemoteDefaultProjectAttachmentIntent(projectID)
 	if err != nil {
 		return nil, err
 	}
-	return dialRemoteURL(ctx, rpcURL, intent)
+	return dialRemote(ctx, target, intent)
 }
 
-func DialRemoteURLForProjectWorkspace(ctx context.Context, rpcURL string, projectID string, workspaceRoot string) (*Remote, error) {
+func DialRemoteForProjectWorkspace(ctx context.Context, target RemoteTarget, projectID string, workspaceRoot string) (*Remote, error) {
 	intent, err := newRemoteProjectWorkspaceRootAttachmentIntent(projectID, workspaceRoot)
 	if err != nil {
 		return nil, err
 	}
-	return dialRemoteURL(ctx, rpcURL, intent)
+	return dialRemote(ctx, target, intent)
 }
 
-func DialRemoteURLForSession(ctx context.Context, rpcURL string, sessionID string) (*Remote, error) {
-	intent, err := newRemoteSessionAttachmentIntent(sessionID)
-	if err != nil {
-		return nil, err
-	}
-	return dialRemoteURL(ctx, rpcURL, intent)
-}
-
-func DialConfiguredRemote(ctx context.Context, cfg config.Connection) (*Remote, error) {
-	return dialConfiguredRemote(ctx, cfg, nil)
-}
-
-func DialConfiguredRemoteForProjectWorkspace(ctx context.Context, cfg config.Connection, projectID string, workspaceRoot string) (*Remote, error) {
-	intent, err := newRemoteProjectWorkspaceRootAttachmentIntent(projectID, workspaceRoot)
-	if err != nil {
-		return nil, err
-	}
-	return dialConfiguredRemote(ctx, cfg, intent)
-}
-
-func DialConfiguredRemoteForProjectWorkspaceID(ctx context.Context, cfg config.Connection, projectID string, workspaceID string) (*Remote, error) {
+func DialRemoteForProjectWorkspaceID(ctx context.Context, target RemoteTarget, projectID string, workspaceID string) (*Remote, error) {
 	intent, err := newRemoteProjectWorkspaceIDAttachmentIntent(projectID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
-	return dialConfiguredRemote(ctx, cfg, intent)
+	return dialRemote(ctx, target, intent)
 }
 
-func DialConfiguredRemoteForSession(ctx context.Context, cfg config.Connection, sessionID string) (*Remote, error) {
+func DialRemoteForSession(ctx context.Context, target RemoteTarget, sessionID string) (*Remote, error) {
 	intent, err := newRemoteSessionAttachmentIntent(sessionID)
 	if err != nil {
 		return nil, err
 	}
-	return dialConfiguredRemote(ctx, cfg, intent)
+	return dialRemote(ctx, target, intent)
 }
 
 func (c *Remote) Close() error {
@@ -253,13 +231,13 @@ func (c *Remote) CreateWorkflow(ctx context.Context, req *workflowpb.CreateReque
 }
 
 func (c *Remote) CreateAndLinkWorkflowToProject(ctx context.Context, req *workflowpb.CreateAndLinkProjectRequest) (*workflowpb.CreateAndLinkProjectSuccess, error) {
-	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "CreateAndLinkProject"), req, &workflowpb.CreateAndLinkProjectResult{},
-		projectNotFoundGeneratedError)
+	return callDetailedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "CreateAndLinkProject"), req, &workflowpb.CreateAndLinkProjectResult{},
+		projectGeneratedError)
 }
 
 func (c *Remote) UpdateWorkflow(ctx context.Context, req *workflowpb.UpdateRequest) (*workflowpb.GetSuccess, error) {
-	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "Update"), req, &workflowpb.UpdateResult{},
-		workflowEntityGeneratedError)
+	return callDetailedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "Update"), req, &workflowpb.UpdateResult{},
+		workflowGeneratedError)
 }
 
 func (c *Remote) ListWorkflows(ctx context.Context, req *workflowpb.ListRequest) (*workflowpb.ListSuccess, error) {
@@ -268,73 +246,68 @@ func (c *Remote) ListWorkflows(ctx context.Context, req *workflowpb.ListRequest)
 }
 
 func (c *Remote) GetWorkflow(ctx context.Context, req *workflowpb.GetRequest) (*workflowpb.GetSuccess, error) {
-	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "Get"), req, &workflowpb.GetResult{},
-		workflowEntityGeneratedError)
+	return callDetailedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "Get"), req, &workflowpb.GetResult{},
+		workflowGeneratedError)
 }
 
 func (c *Remote) LinkWorkflowToProject(ctx context.Context, req *workflowpb.LinkProjectRequest) (*workflowpb.LinkProjectSuccess, error) {
-	return callGeneratedBinary(c, ctx, workflowMethod("ProjectLinkService", "Link"), req, &workflowpb.LinkProjectResult{},
-		workflowProjectLinkGeneratedError)
+	return callDetailedBinary(c, ctx, workflowMethod("ProjectLinkService", "Link"), req, &workflowpb.LinkProjectResult{},
+		workflowGeneratedError)
 }
 
 func (c *Remote) ListProjectWorkflowLinks(ctx context.Context, req *workflowpb.ListProjectLinksRequest) (*workflowpb.ListProjectLinksSuccess, error) {
-	return callGeneratedBinary(c, ctx, workflowMethod("ProjectLinkService", "List"), req, &workflowpb.ListProjectLinksResult{},
-		projectNotFoundGeneratedError)
+	return callDetailedBinary(c, ctx, workflowMethod("ProjectLinkService", "List"), req, &workflowpb.ListProjectLinksResult{},
+		projectGeneratedError)
 }
 
 func (c *Remote) SetDefaultProjectWorkflowLink(ctx context.Context, req *workflowpb.SetDefaultProjectLinkRequest) (*workflowpb.SetDefaultProjectLinkSuccess, error) {
-	return callGeneratedBinary(c, ctx, workflowMethod("ProjectLinkService", "SetDefault"), req, &workflowpb.SetDefaultProjectLinkResult{},
-		workflowProjectLinkGeneratedError)
+	return callDetailedBinary(c, ctx, workflowMethod("ProjectLinkService", "SetDefault"), req, &workflowpb.SetDefaultProjectLinkResult{},
+		workflowGeneratedError)
 }
 
 func (c *Remote) UnlinkWorkflowFromProject(ctx context.Context, req *workflowpb.UnlinkProjectRequest) (*workflowpb.UnlinkProjectSuccess, error) {
-	return callGeneratedBinary(c, ctx, workflowMethod("ProjectLinkService", "Unlink"), req, &workflowpb.UnlinkProjectResult{},
-		func(failure *workflowpb.UnlinkProjectError) error {
-			if detail := failure.GetReplacementDefaultInvalid(); detail != nil {
-				return fmt.Errorf("replacement default workflow link is invalid for link %q", detail.LinkId)
-			}
-			return operationCodeError(failure)
-		})
+	return callDetailedBinary(c, ctx, workflowMethod("ProjectLinkService", "Unlink"), req, &workflowpb.UnlinkProjectResult{},
+		workflowGeneratedError)
 }
 
 func (c *Remote) PreviewWorkflowDelete(ctx context.Context, req *workflowpb.DeletePreviewRequest) (*workflowpb.DeletePreviewSuccess, error) {
-	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "DeletePreview"), req, &workflowpb.DeletePreviewResult{},
-		workflowEntityGeneratedError)
+	return callDetailedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "DeletePreview"), req, &workflowpb.DeletePreviewResult{},
+		workflowGeneratedError)
 }
 
 func (c *Remote) DeleteWorkflow(ctx context.Context, req *workflowpb.DeleteRequest) (*workflowpb.DeleteSuccess, error) {
-	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "Delete"), req, &workflowpb.DeleteResult{},
-		workflowEntityGeneratedError)
+	return callDetailedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "Delete"), req, &workflowpb.DeleteResult{},
+		workflowGeneratedError)
 }
 
 func (c *Remote) ValidateWorkflow(ctx context.Context, req *workflowpb.ValidateRequest) (*workflowpb.ValidateResponse, error) {
-	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "Validate"), req, &workflowpb.ValidateResult{},
-		workflowEntityGeneratedError)
+	return callDetailedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "Validate"), req, &workflowpb.ValidateResult{},
+		workflowGeneratedError)
 }
 
 func (c *Remote) ValidateWorkflowScriptPath(ctx context.Context, req *workflowpb.ScriptPathValidateRequest) (*workflowpb.ValidateResponse, error) {
-	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "ValidateScriptPath"), req, &workflowpb.ValidateScriptPathResult{},
-		workflowEntityGeneratedError)
+	return callDetailedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "ValidateScriptPath"), req, &workflowpb.ValidateScriptPathResult{},
+		workflowGeneratedError)
 }
 
 func (c *Remote) ValidateWorkflowGraphDraft(ctx context.Context, req *workflowpb.GraphValidateDraftRequest) (*workflowpb.GraphValidateDraftSuccess, error) {
-	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowGraphService", "ValidateDraft"), req, &workflowpb.GraphValidateDraftResult{},
-		workflowEntityGeneratedError)
+	return callDetailedBinary(c, ctx, workflowMethod("WorkflowGraphService", "ValidateDraft"), req, &workflowpb.GraphValidateDraftResult{},
+		workflowGeneratedError)
 }
 
 func (c *Remote) DeriveWorkflowGraphWiring(ctx context.Context, req *workflowpb.GraphDeriveWiringRequest) (*workflowpb.GraphDeriveWiringSuccess, error) {
-	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowGraphService", "DeriveWiring"), req, &workflowpb.GraphDeriveWiringResult{},
-		workflowEntityGeneratedError)
+	return callDetailedBinary(c, ctx, workflowMethod("WorkflowGraphService", "DeriveWiring"), req, &workflowpb.GraphDeriveWiringResult{},
+		workflowGeneratedError)
 }
 
 func (c *Remote) PreviewWorkflowGraphSave(ctx context.Context, req *workflowpb.GraphSavePreviewRequest) (*workflowpb.GraphSavePreviewSuccess, error) {
-	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowGraphService", "SavePreview"), req, &workflowpb.GraphSavePreviewResult{},
-		workflowEntityGeneratedError)
+	return callDetailedBinary(c, ctx, workflowMethod("WorkflowGraphService", "SavePreview"), req, &workflowpb.GraphSavePreviewResult{},
+		workflowGeneratedError)
 }
 
 func (c *Remote) SaveWorkflowGraph(ctx context.Context, req *workflowpb.GraphSaveRequest) (*workflowpb.GraphSaveSuccess, error) {
-	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowGraphService", "Save"), req, &workflowpb.GraphSaveResult{},
-		workflowEntityGeneratedError)
+	return callDetailedBinary(c, ctx, workflowMethod("WorkflowGraphService", "Save"), req, &workflowpb.GraphSaveResult{},
+		workflowGeneratedError)
 }
 
 func (c *Remote) CreateWorkflowTask(ctx context.Context, req *taskpb.CreateRequest) (*taskpb.CreateSuccess, error) {
@@ -342,7 +315,7 @@ func (c *Remote) CreateWorkflowTask(ctx context.Context, req *taskpb.CreateReque
 	return callGeneratedBinary(c, ctx, method, req, &taskpb.CreateResult{},
 		func(failure *taskpb.CreateError) error {
 			if failure.GetLabel() != nil {
-				return &WorkflowLabelError{Detail: failure.GetLabel()}
+				return workflowLabelError(failure.Code, failure.GetLabel())
 			}
 			return &TaskCreateError{Failure: failure}
 		})
@@ -459,19 +432,19 @@ func (c *Remote) ListWorkflowTaskSessions(ctx context.Context, req *taskpb.TaskO
 
 func (c *Remote) ListWorkflowTasks(ctx context.Context, req *taskpb.ListRequest) (*taskpb.ListSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_read_proto.Services().ByName("TaskReadService").Methods().ByName("List")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.ListResult{},
-		func(failure *taskpb.ListError) error {
+	return callUnary(c, ctx, method, req, &taskpb.ListResult{},
+		func(failure *taskpb.ListError, code string, detail proto.Message) error {
 			if failure.GetScopeError() != nil {
 				return &TaskListError{Failure: failure}
 			}
-			return taskReadGeneratedError(failure)
+			return taskReadGeneratedError(code, detail)
 		})
 }
 
 func (c *Remote) GetWorkflowProjectTaskGroupCounts(ctx context.Context, req *taskpb.ProjectTaskGroupCountsRequest) (*taskpb.ProjectTaskGroupCountsSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_read_proto.Services().ByName("TaskReadService").Methods().ByName("GetProjectGroupCounts")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.ProjectTaskGroupCountsResult{},
-		projectNotFoundGeneratedError)
+	return callDetailedBinary(c, ctx, method, req, &taskpb.ProjectTaskGroupCountsResult{},
+		projectGeneratedError)
 }
 
 func (c *Remote) SearchWorkflowTasks(ctx context.Context, req *taskpb.SearchRequest) (*taskpb.SearchSuccess, error) {
@@ -498,12 +471,12 @@ func (c *Remote) SearchWorkflowTasks(ctx context.Context, req *taskpb.SearchRequ
 
 func (c *Remote) GetWorkflowBoard(ctx context.Context, req *taskpb.BoardGetRequest) (*taskpb.BoardGetSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_read_proto.Services().ByName("BoardReadService").Methods().ByName("Get")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.BoardGetResult{}, taskReadGeneratedError)
+	return callDetailedBinary(c, ctx, method, req, &taskpb.BoardGetResult{}, taskReadGeneratedError)
 }
 
 func (c *Remote) ListWorkflowBoardNodeCards(ctx context.Context, req *taskpb.BoardNodeCardsListRequest) (*taskpb.BoardNodeCardsListSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_read_proto.Services().ByName("BoardReadService").Methods().ByName("ListNodeCards")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.BoardNodeCardsListResult{}, taskReadGeneratedError)
+	return callDetailedBinary(c, ctx, method, req, &taskpb.BoardNodeCardsListResult{}, taskReadGeneratedError)
 }
 
 func (c *Remote) GetWorkflowTask(ctx context.Context, req *taskpb.GetRequest) (*taskpb.GetSuccess, error) {
@@ -598,22 +571,6 @@ func (c *Remote) ensureControl(ctx context.Context) (*remoteControlConn, error) 
 	c.identity = state.identity
 	c.attachment = state.attachment
 	return control, nil
-}
-
-func dialRemoteURL(ctx context.Context, rpcURL string, intent *remoteAttachmentIntent) (*Remote, error) {
-	endpoint, err := rpcwire.ParseWebSocketEndpoint(strings.TrimSpace(rpcURL))
-	if err != nil {
-		return nil, err
-	}
-	return dialRemoteWithTransport(ctx, remoteDialPlan{endpoints: []rpcwire.Endpoint{endpoint}}, rpcwire.NewWebSocketTransport(), intent)
-}
-
-func dialConfiguredRemote(ctx context.Context, cfg config.Connection, intent *remoteAttachmentIntent) (*Remote, error) {
-	plan, err := configuredRemoteDialPlan(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return dialRemoteWithTransport(ctx, plan, rpcwire.NewWebSocketTransport(), intent)
 }
 
 var _ apicontract.ProjectViewService = (*Remote)(nil)

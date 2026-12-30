@@ -2,7 +2,11 @@ package workflowsvc
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
 	"core/server/worktreeservice"
+	"core/shared/runtimeids"
+	"core/shared/workflowcontract"
 	"database/sql"
 	"errors"
 	"path/filepath"
@@ -13,7 +17,7 @@ import (
 	"time"
 
 	"core/server/sessionruntime"
-	"core/server/workflow"
+
 	"core/server/workflowexecution"
 	"core/server/workflowstore"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
@@ -31,7 +35,7 @@ type blockingTaskDetail struct {
 	exited  chan error
 }
 
-func (r blockingTaskDetail) GetTask(ctx context.Context, taskID string) (*taskpb.TaskDetail, error) {
+func (r blockingTaskDetail) GetTask(ctx context.Context, taskID runtimeids.TaskID) (*taskpb.TaskDetail, error) {
 	r.entered <- ctx
 	<-r.release
 	result, err := r.WorkflowTaskDetailReadModel.GetTask(ctx, taskID)
@@ -44,11 +48,11 @@ type blockingTaskCleanup struct {
 	release <-chan struct{}
 }
 
-func (blockingTaskCleanup) EnsureTaskWorktreeDeletable(context.Context, string) error {
+func (blockingTaskCleanup) EnsureTaskWorktreeDeletable(context.Context, runtimeids.TaskID) error {
 	return nil
 }
 
-func (c blockingTaskCleanup) DeleteTaskWorktree(ctx context.Context, _ string) (*worktreepb.BranchCleanupOutcome, error) {
+func (c blockingTaskCleanup) DeleteTaskWorktree(ctx context.Context, _ runtimeids.TaskID) (*worktreepb.BranchCleanupOutcome, error) {
 	c.entered <- ctx
 	<-c.release
 	return nil, ctx.Err()
@@ -138,13 +142,13 @@ func TestTaskUpdateAndDeleteDetachObservationWithoutCancelingAcceptedWork(t *tes
 				case <-time.After(3 * time.Second):
 					t.Fatal("accepted Update did not project its committed result")
 				}
-				after, err := detail.GetTask(ctx, task.Task.Id)
+				after, err := detail.GetTask(ctx, idfixture.ParseTaskID(task.Task.Id))
 				if err != nil || after.Summary.Title != "Updated" {
 					t.Fatalf("accepted update = %+v, %v", after, err)
 				}
 			} else {
-				err := service.taskMutations.Run(ctx, workflow.TaskID(task.Task.Id), func(ctx context.Context) error {
-					_, err := detail.GetTask(ctx, task.Task.Id)
+				err := service.taskMutations.Run(ctx, idfixture.ParseTaskID(task.Task.Id), func(ctx context.Context) error {
+					_, err := detail.GetTask(ctx, idfixture.ParseTaskID(task.Task.Id))
 					return err
 				})
 				if !errors.Is(err, sql.ErrNoRows) {
@@ -155,13 +159,13 @@ func TestTaskUpdateAndDeleteDetachObservationWithoutCancelingAcceptedWork(t *tes
 	}
 }
 
-func admitWorkflowServiceTask(ctx context.Context, service *Service, taskID workflow.TaskID) (workflowstore.StartTaskResult, error) {
+func admitWorkflowServiceTask(ctx context.Context, service *Service, taskID runtimeids.TaskID) (workflowstore.StartTaskResult, error) {
 	target, err := service.store.GetTaskExecutionTargetContext(ctx, taskID)
 	if err != nil {
 		return workflowstore.StartTaskResult{}, err
 	}
 	return service.currentNodeExecution.StartTask(ctx, taskID, &workflowstore.ExecutionTargetCandidate{
-		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: target.SourceWorkspaceID, SourceWorkspaceRoot: target.SourceWorkspaceRoot},
 	})
 }
@@ -172,7 +176,7 @@ func TestServiceAcceptedStartPreparesBeforeCutoverAndSurvivesClientCancellation(
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	other := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	taskID := workflow.TaskID(task.Task.Id)
+	taskID := idfixture.ParseTaskID(task.Task.Id)
 	before, err := service.store.ListCurrentNodes(ctx, taskID)
 	if err != nil {
 		t.Fatal(err)
@@ -203,8 +207,8 @@ func TestServiceAcceptedStartPreparesBeforeCutoverAndSurvivesClientCancellation(
 	ref, oid := "HEAD", strings.Repeat("a", 40)
 	root, worktreeID := filepath.Join(t.TempDir(), "managed"), "worktree-"+task.Task.Id
 	targets := &recordingExecutionTargetInfrastructure{
-		resolution: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeHead, RequestedRef: &ref, CommitOID: &oid, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
-		materialize: func(id workflow.TaskID) (worktree.TaskWorktreeMaterialization, error) {
+		resolution: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeHead, RequestedRef: &ref, CommitOID: &oid, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		materialize: func(id runtimeids.TaskID) (worktree.TaskWorktreeMaterialization, error) {
 			close(entered)
 			<-release
 			bindWorkflowServiceManagedWorktree(t, ctx, metadataStore, binding.WorkspaceID, id, worktreeID, root, false)

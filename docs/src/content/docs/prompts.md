@@ -14,6 +14,8 @@ Models will follow the instructions by role: `system -> developer -> user`, from
 
 These files are `developer`-level instructions.
 
+Mention a text file in `AGENTS.md` with `@./CONTRIBUTING.md` to include its contents in the instructions. For paths with spaces, use `@<./docs/Release checklist.md>`.
+
 ## System Prompt
 
 Kent selects one configured custom prompt through [configuration precedence](../config/#precedence): global, shared workspace, then Main Workspace private settings. A selected role uses its own `system_prompt_file` when configured and inherits the agent selection when omitted.

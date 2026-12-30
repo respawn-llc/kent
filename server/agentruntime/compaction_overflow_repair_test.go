@@ -256,6 +256,7 @@ func TestLocalCompactionFailsFastWhenOverflowHasNoCollapsibleToolPayload(t *test
 	eng.cfg.OnEvent = func(event Event) {
 		events = append(events, event)
 	}
+	completeManualEligibilityAgentStep(t, eng)
 	scheduleManualCompactionAndWait(t, eng)
 	if !hasEventKind(events, EventCompactionFailed) {
 		t.Fatalf("ordinary-history overflow events = %+v, want failed event", events)
@@ -309,6 +310,7 @@ func TestLocalCompactionUsesTenTwentyFortyPercentRepairScheduleFromConfiguredCon
 		}
 	}
 
+	completeManualEligibilityAgentStep(t, eng)
 	scheduleManualCompactionAndWait(t, eng)
 	if len(client.calls) != 4 {
 		t.Fatalf("local compaction model calls = %d, want 4", len(client.calls))
@@ -347,7 +349,7 @@ func TestGenerateWithRetryDoesNotRetryContextOverflow(t *testing.T) {
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol"})
 	req := llm.Request{ToolChoiceMode: llm.ToolChoiceModeAutomatic, Model: "gpt-6-sol", Items: llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("hello")}}), ReasoningEffort: "high"}
 
-	_, err := eng.generateWithRetryClient(context.Background(), "step-context-overflow", newObservedModelClient(client), req, llm.StreamCallbacks{}, nil)
+	_, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("step-context-overflow"), client, req, llm.StreamCallbacks{}, nil)
 	if err == nil {
 		t.Fatal("expected context overflow error")
 	}

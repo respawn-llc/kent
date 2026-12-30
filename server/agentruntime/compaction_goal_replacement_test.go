@@ -59,9 +59,11 @@ func TestCompactionOmitsActiveGoalContinuationWhenGoalIsNotActive(t *testing.T) 
 			mustCreateTestSession(t),
 			workflowClient,
 			&workflowruntime.CurrentNodeExecutionConfig{
-				ScopeID:        runtimeids.NewExecutionScopeID(),
-				CompletionMode: workflowruntime.CompletionModeTool,
-				Controller:     &externallyCompletedWorkflowController{},
+				PromptContract: workflowruntime.PromptContract{
+					CompletionMode: workflowruntime.CompletionModeTool,
+				},
+				ScopeID:    runtimeids.NewExecutionScopeID(),
+				Controller: &externallyCompletedWorkflowController{},
 			},
 			Config{Model: "gpt-6-sol"},
 		)
@@ -84,7 +86,7 @@ func assertInactiveGoalCompaction(t *testing.T, engine *Engine, name string) {
 		stepID,
 		compactionModeManual,
 		compactionInstructionsInput{},
-		modelRequestRetriesAllowed,
+		llm.RetryOrdinary,
 	)
 	if err != nil || !receipt.Committed {
 		t.Fatalf("compact inactive goal context: receipt=%+v error=%v", receipt, err)

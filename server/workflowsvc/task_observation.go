@@ -20,14 +20,16 @@ import (
 )
 
 func (s *Service) ObserveWorkflowTask(ctx context.Context, req *taskpb.ObserveRequest) (*taskpb.ObserveSuccess, error) {
-	sub, err := s.events.subscribe(&req.ProjectId, nil)
+	taskID, err := runtimeids.TaskIDFromProto(req.TaskId)
 	if err != nil {
 		return nil, err
 	}
+	eventTaskID := taskID.String()
+	sub := s.events.subscribe(&req.ProjectId, nil)
 	defer func() { _ = sub.Close() }()
 
 	for {
-		response, ready, err := s.observeWorkflowTask(ctx, req)
+		response, ready, err := s.observeWorkflowTask(ctx, taskID, req)
 		if err != nil || ready {
 			return response, err
 		}
@@ -37,7 +39,7 @@ func (s *Service) ObserveWorkflowTask(ctx context.Context, req *taskpb.ObserveRe
 				return nil, normalizeTaskObservationError(err)
 			}
 			if event.Resource == pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_TASK &&
-				(event.PrimaryEntityId == req.TaskId || slices.Contains(event.RelatedIds, req.TaskId)) {
+				(event.PrimaryEntityId == eventTaskID || slices.Contains(event.RelatedIds, eventTaskID)) {
 				break
 			}
 		}
@@ -54,8 +56,8 @@ func normalizeTaskObservationError(err error) error {
 	return serverapi.NormalizeStreamError(err)
 }
 
-func (s *Service) observeWorkflowTask(ctx context.Context, req *taskpb.ObserveRequest) (*taskpb.ObserveSuccess, bool, error) {
-	detail, err := s.readModels.TaskDetail.GetTask(ctx, req.TaskId)
+func (s *Service) observeWorkflowTask(ctx context.Context, taskID runtimeids.TaskID, req *taskpb.ObserveRequest) (*taskpb.ObserveSuccess, bool, error) {
+	detail, err := s.readModels.TaskDetail.GetTask(ctx, taskID)
 	if err != nil {
 		return nil, false, normalizeTaskObservationError(err)
 	}
@@ -82,7 +84,7 @@ func (s *Service) observeWorkflowTask(ctx context.Context, req *taskpb.ObserveRe
 		nodeKeys[node.Id] = node.Key
 		nodes[node.Id] = node
 	}
-	currentNodes, err := s.readModels.TaskDetail.ListCurrentNodes(ctx, req.TaskId)
+	currentNodes, err := s.readModels.TaskDetail.ListCurrentNodes(ctx, taskID)
 	if err != nil {
 		return nil, false, normalizeTaskObservationError(err)
 	}
@@ -113,7 +115,7 @@ func (s *Service) observeWorkflowTask(ctx context.Context, req *taskpb.ObserveRe
 	}
 
 	if req.Mode == taskpb.ObservationMode_OBSERVATION_MODE_WATCH {
-		attention, err := s.readModels.Attention.ListTask(ctx, &taskpb.TaskAttentionListRequest{TaskId: req.TaskId})
+		attention, err := s.readModels.Attention.ListTask(ctx, taskID)
 		if err != nil {
 			return nil, false, normalizeTaskObservationError(err)
 		}

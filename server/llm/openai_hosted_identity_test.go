@@ -18,7 +18,7 @@ func TestGenerateHostedSearchIdentityDoesNotDependOnJSONFieldOrder(t *testing.T)
 		`[DONE]`,
 	)
 
-	response, err := transport.Generate(context.Background(), ResponsesRequest{
+	response, err := transport.Generate(context.Background(), Request{
 		SessionID:      textutil.Value("test-session"),
 		ToolChoiceMode: ToolChoiceModeAutomatic,
 		Model:          "gpt-6-sol", ReasoningEffort: "high",
@@ -74,7 +74,7 @@ func TestGenerateHostedSearchKeepsCompletedPayloadAndDistinctCalls(t *testing.T)
 				fmt.Sprintf(`{"type":"response.completed","response":{"output":[%s]}}`, completed),
 				`[DONE]`,
 			)
-			response, err := transport.Generate(context.Background(), ResponsesRequest{
+			response, err := transport.Generate(context.Background(), Request{
 				SessionID:      textutil.Value("test-session"),
 				ToolChoiceMode: ToolChoiceModeAutomatic,
 				Model:          "gpt-6-sol", ReasoningEffort: "high",

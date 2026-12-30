@@ -152,7 +152,7 @@ type Event struct {
 	UserMessageBatchQueuedItems  []QueuedUserMessageIdentity
 	Message                      llm.Message
 	ModelResponse                *ModelResponseTrace
-	ToolCall                     *llm.ToolCall
+	ToolCall                     *TranscriptLiveToolStart
 	PreparedQuestionBatch        *tools.AskQuestionBatchMetadata
 	FinishedQuestionCandidate    *runtimeids.ToolCallID
 	ToolResult                   *tools.Result

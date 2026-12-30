@@ -84,13 +84,9 @@ func StatusFromRuntime(engine *runtime.Engine) (*runtimepb.Status, error) {
 		}
 		status.ContextUsage.CacheHitPercent = &percentage
 	}
-	if workflowState, err := engine.WorkflowSessionState(); err != nil {
+	status.WorkflowSession, err = workflowSessionStatus(engine)
+	if err != nil {
 		return &runtimepb.Status{}, err
-	} else if workflowState != nil && !engine.WorkflowTerminalState().Completed {
-		status.WorkflowSession = &runtimepb.WorkflowSessionStatus{
-			TaskId:     string(workflowState.TaskID),
-			WorkflowId: workflowState.WorkflowID.String(),
-		}
 	}
 	return status, nil
 }
@@ -118,17 +114,22 @@ func TranscriptSessionStatusFromRuntime(engine *runtime.Engine) (*transcriptpb.S
 		ParentAgentSessionId:      protoapi.OptionalSessionIDToProto(engine.ParentAgentSessionID()),
 		NavigationTargetSessionId: protoapi.OptionalSessionIDToProto(engine.NavigationTargetSessionID()),
 	}
-	workflowState, err := engine.WorkflowSessionState()
+	status.Workflow, err = workflowSessionStatus(engine)
 	if err != nil {
 		return &transcriptpb.SessionStatus{}, err
 	}
-	if workflowState != nil && !engine.WorkflowTerminalState().Completed {
-		status.Workflow = &runtimepb.WorkflowSessionStatus{
-			TaskId:     string(workflowState.TaskID),
-			WorkflowId: workflowState.WorkflowID.String(),
-		}
-	}
 	return status, nil
+}
+
+func workflowSessionStatus(engine *runtime.Engine) (*runtimepb.WorkflowSessionStatus, error) {
+	state, err := engine.WorkflowSessionState()
+	if err != nil || state == nil || state.Completed {
+		return nil, err
+	}
+	return &runtimepb.WorkflowSessionStatus{
+		TaskId:     state.CurrentNode.TaskID.String(),
+		WorkflowId: state.WorkflowID.String(),
+	}, nil
 }
 
 func SessionViewFromRuntime(engine *runtime.Engine) (*runtimepb.SessionView, error) {

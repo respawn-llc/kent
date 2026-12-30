@@ -15,6 +15,221 @@ import (
 	patchformat "core/shared/transcriptmodel/patchformat"
 )
 
+func TestPersistedNativeShellInputRowsRecoverOriginalAliasAndSurviveInterruption(t *testing.T) {
+	t.Parallel()
+	const inputText = "  first line\nsecond line  "
+	arguments, err := json.Marshal(struct {
+		SessionID int    `json:"session_id"`
+		Stdin     string `json:"stdin"`
+	}{SessionID: 12, Stdin: inputText})
+	if err != nil {
+		t.Fatalf("encode saved Shell input arguments: %v", err)
+	}
+	providerItem, err := json.Marshal(struct {
+		Type      string `json:"type"`
+		ID        string `json:"id"`
+		CallID    string `json:"call_id"`
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	}{
+		Type: "function_call", ID: "call-stdin", CallID: "call-stdin",
+		Name: string(toolspec.ToolWriteStdin), Arguments: string(arguments),
+	})
+	if err != nil {
+		t.Fatalf("encode saved Shell input provider item: %v", err)
+	}
+	message, err := llm.MessageFromNativeResponse(session.NativeResponseBody{
+		Format: session.NativeResponseOpenAI,
+		Items:  [][]byte{providerItem},
+	})
+	if err != nil {
+		t.Fatalf("restore saved Shell input call: %v", err)
+	}
+	summary := tools.BuildCallTranscriptMeta(
+		string(toolspec.ToolWriteStdin),
+		tools.ToolCallContext{},
+		json.RawMessage(`{"session_id":12,"chars":"supplied input"}`),
+	).CompactText
+	oldPresentation := transcript.NormalizeToolCallMeta(transcript.ToolCallMeta{
+		ToolName:       string(toolspec.ToolWriteStdin),
+		Presentation:   transcript.ToolPresentationShell,
+		RenderBehavior: transcript.ToolCallRenderBehaviorShell,
+		IsShell:        true,
+		Command:        summary,
+		CompactText:    summary,
+	})
+	message.ToolCalls[0].Presentation = transcript.EncodeToolCallMeta(oldPresentation)
+
+	scan := newStreamingTranscriptScan("")
+	for _, event := range []session.EventRecord{
+		mustPersistedScanEvent(t, "message", message),
+		mustPersistedScanEvent(t, "tool_completed", tools.Result{
+			CallID: "call-stdin", Name: toolspec.ToolWriteStdin,
+			Output:       json.RawMessage(`{"output":"terminal result"}`),
+			Presentation: &oldPresentation,
+		}),
+	} {
+		if err := scan.ApplyPersistedEvent(event); err != nil {
+			t.Fatalf("apply saved Shell input event %q: %v", mustSessionEventKind(event), err)
+		}
+	}
+
+	page := scan.PageSnapshot()
+	if len(page.Entries) != 2 {
+		t.Fatalf("saved Shell input entries = %+v, want call and result", page.Entries)
+	}
+	for _, entry := range page.Entries {
+		if entry.ToolCall == nil || entry.ToolCall.ShellInput == nil || *entry.ToolCall.ShellInput != inputText {
+			t.Fatalf("saved Shell input entry = %+v, want exact input %q", entry, inputText)
+		}
+	}
+
+	selectedField := "stdin"
+	acceptedPresentation, err := transcript.TryEncodeAcceptedToolCallMeta(oldPresentation, &transcript.ShellArgumentFields{ShellInputField: &selectedField})
+	if err != nil {
+		t.Fatalf("encode accepted Shell input field reference: %v", err)
+	}
+	interruptedMessage := message
+	interruptedMessage.ToolCalls = append([]llm.ToolCall(nil), message.ToolCalls...)
+	interruptedMessage.ToolCalls[0].Presentation = acceptedPresentation
+	interruptedOutput, err := json.Marshal("interrupted")
+	if err != nil {
+		t.Fatalf("encode interrupted Shell output: %v", err)
+	}
+	interruptedScan := newStreamingTranscriptScan("")
+	interruptedEvents := []session.EventRecord{
+		mustPersistedScanEvent(t, "message", interruptedMessage),
+		mustPersistedScanEvent(t, "message", llm.Message{
+			Role:        llm.RoleDeveloper,
+			MessageType: textutil.Value(llm.MessageTypeInterruption),
+			Content:     textutil.Value(interruptMessage),
+		}),
+		mustPersistedScanEvent(t, "tool_completed", tools.Result{
+			CallID: "call-stdin", Name: toolspec.ToolWriteStdin,
+			IsError: true, Output: interruptedOutput, Presentation: &oldPresentation,
+		}),
+		mustPersistedScanEvent(t, "message", llm.Message{
+			Role: llm.RoleTool, ToolCallID: textutil.Value(runtimeids.ToolCallID("call-stdin")),
+			Name: textutil.Value(string(toolspec.ToolWriteStdin)), Content: textutil.Value(string(interruptedOutput)),
+		}),
+	}
+	for _, event := range interruptedEvents {
+		if err := interruptedScan.ApplyPersistedEvent(event); err != nil {
+			t.Fatalf("apply interrupted Shell input event %q: %v", mustSessionEventKind(event), err)
+		}
+	}
+	interruptedPage := interruptedScan.PageSnapshot()
+	foundInterruptedResult := false
+	for _, entry := range interruptedPage.Entries {
+		if entry.ToolCallID != "call-stdin" || entry.Role != "tool_result_error" {
+			continue
+		}
+		foundInterruptedResult = true
+		if entry.ToolCall == nil || entry.ToolCall.ShellInput == nil ||
+			*entry.ToolCall.ShellInput != inputText {
+			t.Fatalf("reopened interrupted Shell result = %+v, want exact input %q",
+				entry, inputText)
+		}
+	}
+	if !foundInterruptedResult {
+		t.Fatalf("reopened interrupted Shell result is missing: %+v", interruptedPage.Entries)
+	}
+}
+
+func TestPersistedNativeShellInputPollsOmitUnknownInputAndKeepSummary(t *testing.T) {
+	for _, fixture := range []struct {
+		name      string
+		arguments map[string]any
+		poll      bool
+	}{
+		{
+			name: "equal-ranked aliases disagree",
+			arguments: map[string]any{
+				"session_id": 12, "input": "hello", "stdin": "",
+			},
+		},
+		{
+			name: "canonical empty input wins",
+			poll: true,
+			arguments: map[string]any{
+				"session_id": 12, "chars": "", "stdin": "ignored",
+			},
+		},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			t.Parallel()
+			summary := tools.BuildCallTranscriptMeta(
+				string(toolspec.ToolWriteStdin),
+				tools.ToolCallContext{},
+				json.RawMessage(`{"session_id":12,"yield_time_ms":1000}`),
+			).CompactText
+			arguments, err := json.Marshal(fixture.arguments)
+			if err != nil {
+				t.Fatalf("encode saved Shell input poll arguments: %v", err)
+			}
+			providerItem, err := json.Marshal(struct {
+				Type      string `json:"type"`
+				ID        string `json:"id"`
+				CallID    string `json:"call_id"`
+				Name      string `json:"name"`
+				Arguments string `json:"arguments"`
+			}{
+				Type: "function_call", ID: "call-poll", CallID: "call-poll",
+				Name: string(toolspec.ToolWriteStdin), Arguments: string(arguments),
+			})
+			if err != nil {
+				t.Fatalf("encode saved Shell input poll provider item: %v", err)
+			}
+			message, err := llm.MessageFromNativeResponse(session.NativeResponseBody{
+				Format: session.NativeResponseOpenAI,
+				Items:  [][]byte{providerItem},
+			})
+			if err != nil {
+				t.Fatalf("restore saved Shell input poll: %v", err)
+			}
+			oldPresentation := transcript.NormalizeToolCallMeta(transcript.ToolCallMeta{
+				ToolName:       string(toolspec.ToolWriteStdin),
+				Presentation:   transcript.ToolPresentationShell,
+				RenderBehavior: transcript.ToolCallRenderBehaviorShell,
+				IsShell:        true,
+				Command:        summary,
+				CompactText:    summary,
+			})
+			message.ToolCalls[0].Presentation = transcript.EncodeToolCallMeta(oldPresentation)
+
+			scan := newStreamingTranscriptScan("")
+			for _, event := range []session.EventRecord{
+				mustPersistedScanEvent(t, "message", message),
+				mustPersistedScanEvent(t, "tool_completed", tools.Result{
+					CallID: "call-poll", Name: toolspec.ToolWriteStdin,
+					Output:       json.RawMessage(`{"output":"terminal result"}`),
+					Presentation: &oldPresentation,
+				}),
+			} {
+				if err := scan.ApplyPersistedEvent(event); err != nil {
+					t.Fatalf("apply saved Shell input poll event %q: %v", mustSessionEventKind(event), err)
+				}
+			}
+
+			page := scan.PageSnapshot()
+			if len(page.Entries) != 2 {
+				t.Fatalf("saved Shell input poll entries = %+v, want call and result", page.Entries)
+			}
+			for _, entry := range page.Entries {
+				if entry.ToolCall == nil || entry.ToolCall.ShellInput != nil || entry.ToolCall.CompactText != summary {
+					t.Fatalf("saved Shell input poll entry = %+v, want no input and summary %q", entry, summary)
+				}
+				if id := entry.ToolCall.ShellSessionID; id == nil || *id != 12 {
+					t.Fatalf("saved Shell interaction lost its target: %+v", entry.ToolCall)
+				}
+				if ms := entry.ToolCall.ShellPollMs; (ms != nil) != fixture.poll || (ms != nil && *ms != 0) {
+					t.Fatalf("saved Shell poll classification = %+v, want poll %t", entry.ToolCall, fixture.poll)
+				}
+			}
+		})
+	}
+}
+
 func TestPersistedTranscriptScanEnrichesToolResultFromCompletion(t *testing.T) {
 	t.Parallel()
 	scan := newStreamingTranscriptScan("")
@@ -98,13 +313,23 @@ func TestPersistedTranscriptScanSynthesizesCompletedToolResultWithoutToolMessage
 	}
 }
 
-func TestFormatPersistedToolCallBuildsFallbackMetadata(t *testing.T) {
+func TestPersistedTranscriptScanBuildsFallbackToolCallMetadata(t *testing.T) {
 	t.Parallel()
-	entry := formatPersistedToolCall(llm.ToolCall{
-		ID:    "call-1",
-		Name:  string(toolspec.ToolExecCommand),
-		Input: json.RawMessage(`{"command":"pwd"}`),
-	})
+	scan := newStreamingTranscriptScan("")
+	if err := scan.ApplyPersistedEvent(mustPersistedScanEvent(t, "message", llm.Message{
+		Role: llm.RoleAssistant,
+		ToolCalls: []llm.ToolCall{{
+			ID: "call-1", Name: string(toolspec.ToolExecCommand),
+			Input: json.RawMessage(`{"command":"pwd"}`),
+		}},
+	})); err != nil {
+		t.Fatalf("apply persisted tool call: %v", err)
+	}
+	page := scan.PageSnapshot()
+	if len(page.Entries) != 1 {
+		t.Fatalf("persisted tool call entries = %+v, want one call", page.Entries)
+	}
+	entry := page.Entries[0]
 	if entry.Role != "tool_call" {
 		t.Fatalf("entry role = %q, want tool_call", entry.Role)
 	}

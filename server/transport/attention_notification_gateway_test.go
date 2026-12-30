@@ -2,10 +2,12 @@ package transport
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"core/internal/testharness/httpclient"
 	testharness "core/internal/testharness/testsetup"
 	"core/server/attentionnotify"
 	"core/server/core"
@@ -25,7 +27,7 @@ func TestGatewayAttentionSubscriptionAllowsMissingProviderCredentials(t *testing
 	app, server, _ := newGatewayTestServerWithAuth(t, false)
 	defer func() { _ = app.Close() }()
 	defer server.Close()
-	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +44,7 @@ func TestGatewayAttentionReadsAllowMissingProviderCredentials(t *testing.T) {
 	defer func() { _ = appCore.Close() }()
 	defer server.Close()
 	task := createGatewaySearchableTask(t, appCore)
-	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,10 +72,10 @@ func TestGatewayRemoteAttentionDesktopRouteIsRootGlobalAndKeepsQuestionsLiveOnly
 	sessionTwo := createGatewayAuthoritativeSession(t, appCore)
 	activateGatewayController(t, appCore, sessionTwo.Meta().SessionID)
 
-	beginGatewayPendingPrompt(t, broker, sessionOne.Meta().SessionID, gatewayTaskBatchAskRequest("old-ask", "project-old", "task-old", sessionOne.Meta().SessionID))
-	remote, err := remoteclient.DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	beginGatewayPendingPrompt(t, broker, sessionOne.Meta().SessionID, gatewayTaskBatchAskRequest("old-ask", "project-old", idfixture.UUID("task-old"), sessionOne.Meta().SessionID))
+	remote, err := remoteclient.DialRemote(context.Background(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 	desktop, err := remote.SubscribeAttentionNotifications(context.Background(), &emptypb.Empty{})
@@ -84,8 +86,8 @@ func TestGatewayRemoteAttentionDesktopRouteIsRootGlobalAndKeepsQuestionsLiveOnly
 		t.Fatalf("desktop subscription replayed old pending attention: %+v", event)
 	}
 
-	beginGatewayPendingPrompt(t, broker, sessionOne.Meta().SessionID, gatewayTaskBatchAskRequest("ask-a", "project-a", "task-a", sessionOne.Meta().SessionID))
-	beginGatewayPendingPrompt(t, broker, sessionTwo.Meta().SessionID, gatewayTaskBatchAskRequest("ask-b", "project-b", "task-b", sessionTwo.Meta().SessionID))
+	beginGatewayPendingPrompt(t, broker, sessionOne.Meta().SessionID, gatewayTaskBatchAskRequest("ask-a", "project-a", idfixture.UUID("task-a"), sessionOne.Meta().SessionID))
+	beginGatewayPendingPrompt(t, broker, sessionTwo.Meta().SessionID, gatewayTaskBatchAskRequest("ask-b", "project-b", idfixture.UUID("task-b"), sessionTwo.Meta().SessionID))
 	first := nextGatewayAttentionEvent(t, desktop)
 	second := nextGatewayAttentionEvent(t, desktop)
 	if first.GetPending().GetTarget().GetWorkflowTask().GetSessionShortId() != sessionOne.Identity().ShortID.Int64() ||
@@ -142,9 +144,9 @@ func TestGatewayRemoteSessionAttentionReceivesAuthorizedGenericPrompt(t *testing
 	sessionStore := createGatewayAuthoritativeSession(t, appCore)
 	activateGatewayController(t, appCore, sessionStore.Meta().SessionID)
 
-	remote, err := remoteclient.DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(context.Background(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 	sub, err := remote.SubscribeSessionAttentionNotifications(context.Background(), &attentionpb.SubscribeRequest{SessionId: sessionStore.Meta().SessionID})
@@ -234,12 +236,11 @@ func gatewayTaskBatchAskRequest(askID string, projectID string, taskID string, s
 		StepID:     gatewayAttentionStepID,
 		Question:   "Task question?",
 		QuestionBatch: &askquestion.AskQuestionBatchMetadata{
-			Origin:              askquestion.AskQuestionOriginModelTool,
-			StepID:              gatewayAttentionStepID,
-			ToolCallID:          runtimeids.ToolCallID(askID),
-			BatchToolCallIDs:    []string{askID},
-			CandidateOrdinal:    0,
-			PreparedPromptCount: 1,
+			Origin:           askquestion.AskQuestionOriginModelTool,
+			StepID:           gatewayAttentionStepID,
+			ToolCallID:       runtimeids.ToolCallID(askID),
+			BatchToolCallIDs: []string{askID},
+			CandidateOrdinal: 0,
 		},
 		AttentionTarget: &clientui.AttentionNotificationTarget{
 			Kind:          clientui.AttentionNotificationTargetWorkflowTask,

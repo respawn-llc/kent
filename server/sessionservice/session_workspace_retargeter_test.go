@@ -15,6 +15,7 @@ import (
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
 	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/runtimewire"
@@ -48,7 +49,7 @@ func TestSessionWorkspaceRetargeterRejectsInvalidDestinationBeforeScheduling(t *
 			client := &selfRetargetRuntimeClient{}
 			engine := f.openRuntimeWithClient(t, client)
 			workflowID := uuid.New()
-			linkID, taskID := uuid.NewString(), uuid.NewString()
+			linkID, taskID := uuid.NewString(), runtimeids.NewTaskID()
 			for _, seed := range []struct {
 				query string
 				args  []any
@@ -130,7 +131,11 @@ func (o *blockingSessionMetadataObserver) Arm() {
 	o.block = true
 }
 
-func (o *blockingSessionMetadataObserver) ObservePersistedStore(ctx context.Context, snapshot session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
+func (o *blockingSessionMetadataObserver) ObservePersistedStore(
+	ctx context.Context,
+	publication session.PersistedStorePublication,
+) (session.CommitReceipt, error) {
+	snapshot := publication.Snapshot
 	o.mu.Lock()
 	block := o.block
 	o.block = false
@@ -295,14 +300,6 @@ func (f realSessionRetargetFixture) runtimePlan(t *testing.T, client llm.Client,
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
 		RuntimeInputs: runtimewire.RuntimeInputs{
 			MainWorkspaceRoot: f.sourceBinding.CanonicalRoot,
-			EnabledTools:      enabled,
-			Settings: testsetup.WriteProviderSettings(t, f.metadata.PersistenceRoot(), config.Settings{
-				Model:    "gpt-6-sol",
-				Reviewer: config.ReviewerSettings{Frequency: "off"},
-				Shell:    config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
-			}),
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
 			FilesystemContext: func() tools.FilesystemContext {
 				context, err := runtimewire.NewFilesystemContext(f.sourceBinding.CanonicalRoot, f.sourceBinding.CanonicalRoot, f.sourceBinding.ProjectID)
 				if err != nil {
@@ -315,6 +312,16 @@ func (f realSessionRetargetFixture) runtimePlan(t *testing.T, client llm.Client,
 				return context
 			}(),
 			Client: client,
+			RuntimeSettings: launch.RuntimeSettings{
+				EnabledTools: enabled,
+				ActiveSettings: testsetup.WriteProviderSettings(t, f.metadata.PersistenceRoot(), config.Settings{
+					Model:    "gpt-6-sol",
+					Reviewer: config.ReviewerSettings{Frequency: "off"},
+					Shell:    config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
+				}),
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
 		},
 	})
 	if err != nil {

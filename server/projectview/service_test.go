@@ -2,6 +2,7 @@ package projectview
 
 import (
 	"context"
+	"core/internal/testharness/sessionfixture"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,16 +12,15 @@ import (
 
 	"core/internal/testharness/testsetup"
 	"core/server/authservice"
+	"core/server/launch"
 	"core/server/leases"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
 	"core/server/operation"
-	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
-	"core/server/tools"
-	"core/server/workflow"
+
 	"core/server/workflowexecution"
 	"core/server/workflowstore"
 	"core/shared/config"
@@ -28,7 +28,6 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
-	"core/shared/textutil"
 )
 
 func TestServiceUpdateProjectPersistsMetadataForSubsequentReads(t *testing.T) {
@@ -1174,7 +1173,7 @@ type projectViewQuiescentExecution struct {
 	err error
 }
 
-func (e projectViewQuiescentExecution) EnsureTaskQuiescent(workflow.TaskID) error {
+func (e projectViewQuiescentExecution) EnsureTaskQuiescent(runtimeids.TaskID) error {
 	return e.err
 }
 
@@ -1239,42 +1238,21 @@ func newProjectViewRuntimeAuthority(
 	t.Helper()
 	sessionID := projectViewSessionID(t, sessionStore)
 	loaders := testsetup.StaticConfigLoaders(cfg)
-	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+	authority := sessionfixture.Authority(t, sessionruntime.AuthorityOptions{
 		Leases:                        leases.New(),
 		ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, loaders),
 		ProjectWorkspaceContextReader: store,
 		StoreOptions:                  store.AuthoritativeSessionStoreOptions(),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 	})
-	t.Cleanup(func() {
-		if err := authority.Close(context.Background()); err != nil {
-			t.Errorf("close runtime authority: %v", err)
-		}
-	})
 
 	settings := cfg.Settings
 	settings.Model = "gpt-6-sol"
 	settings.ModelContextWindow = 200000
 	settings.Reviewer.Frequency = "off"
-	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot:     sessionStore.Meta().WorkspaceRoot,
-			Settings:              settings,
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
-			FilesystemContext: func() tools.FilesystemContext {
-				context, contextErr := runtimewire.NewFilesystemContext(sessionStore.Meta().WorkspaceRoot, sessionStore.Meta().WorkspaceRoot, "test")
-				if contextErr != nil {
-					t.Fatalf("NewFilesystemContext: %v", contextErr)
-				}
-				return context
-			}(),
-			Client: projectViewTestLLMClient{},
-		},
+	plan := sessionfixture.WorkspacePlan(t, sessionStore.Meta().WorkspaceRoot, "test", projectViewTestLLMClient{}, launch.RuntimeSettings{
+		ActiveSettings: settings, QuestionsEnabled: true, AutoCompactionEnabled: true,
 	})
-	if err != nil {
-		t.Fatalf("new runtime plan: %v", err)
-	}
 	return authority, sessionID, plan
 }
 

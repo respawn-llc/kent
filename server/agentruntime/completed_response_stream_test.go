@@ -477,14 +477,16 @@ func TestCompletedResponseWorkflowPreflightAbortsBeforeContinuation(t *testing.T
 		mustCreateTestSession(t),
 		scriptedllm.NewClient(scriptedllm.Script{Steps: []scriptedllm.Step{rejected, accepted}}),
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID: scopeID,
-			Contract: workflowruntime.CompletionContract{
-				Transitions: []workflowruntime.CompletionTransition{{
-					ID:         "done",
-					Parameters: []workflow.Parameter{{Key: "summary"}},
-				}},
+			PromptContract: workflowruntime.PromptContract{
+				Contract: workflowruntime.CompletionContract{
+					Transitions: []workflow.CompletionTransition{{
+						ID:         "done",
+						Parameters: []workflow.Parameter{{Key: "summary"}},
+					}},
+				},
+				CompletionMode: workflowruntime.CompletionModeUnstructuredOutput,
 			},
-			CompletionMode:               workflowruntime.CompletionModeUnstructuredOutput,
+			ScopeID:                      scopeID,
 			MaxInvalidCompletionAttempts: 2,
 			Controller:                   controller,
 		},
@@ -773,7 +775,7 @@ func TestCompletedResponseFinalAnswerWithToolsFinalizesAfterToolPersistence(t *t
 			delta = event
 			deltaIndex = index
 		case EventToolCallStarted:
-			if event.ToolCall == nil || event.ToolCall.ID != callID {
+			if event.ToolCall == nil || event.ToolCall.ToolCallID != callID {
 				continue
 			}
 			if toolStart != nil {
@@ -939,7 +941,7 @@ func TestSubmitUserMessageFinalAnswerWithMixedToolCallsMaterializesAllToolsBefor
 		switch event.Kind {
 		case EventToolCallStarted:
 			if event.ToolCall != nil {
-				starts[string(event.ToolCall.ID)] = index
+				starts[string(event.ToolCall.ToolCallID)] = index
 			}
 		case EventToolCallCompleted:
 			if event.ToolResult != nil {
@@ -1092,11 +1094,12 @@ func TestWorkflowInvalidCompletionFailClosedWhenConfiguredCapInvalid(t *testing.
 		mustCreateTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode:         workflowruntime.CompletionModeTool,
+				UseAutomaticToolChoice: true,
+			},
 			ScopeID:                      scopeID,
-			Contract:                     workflowruntime.CompletionContract{},
-			CompletionMode:               workflowruntime.CompletionModeTool,
 			MaxInvalidCompletionAttempts: 0,
-			UseAutomaticToolChoice:       true,
 			Controller:                   controller,
 		},
 		Config{
@@ -1114,10 +1117,7 @@ func TestWorkflowInvalidCompletionFailClosedWhenConfiguredCapInvalid(t *testing.
 		t.Fatalf("workflow protocol violations = %+v", controller.violations)
 	}
 	violation := controller.violations[0]
-	if violation.Kind != workflowruntime.ViolationKindInvalidCompletion ||
-		violation.MaxCount != 1 ||
-		violation.SessionID == nil ||
-		violation.SessionID.String() != engine.SessionID() {
+	if violation.MaxCount != 1 || violation.ScopeID != scopeID {
 		t.Fatalf("workflow protocol violation = %+v", violation)
 	}
 	if controller.result.Count != 1 || !controller.result.Interrupted {
@@ -1139,14 +1139,16 @@ func TestWorkflowCompletionControllerFailureEndsTurnWithoutProtocolViolation(t *
 		mustCreateTestSession(t),
 		&fakeClient{responses: []llm.Response{completionResponse}},
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID: scopeID,
-			Contract: workflowruntime.CompletionContract{
-				Transitions: []workflowruntime.CompletionTransition{{
-					ID:         "done",
-					Parameters: []workflow.Parameter{{Key: "summary"}},
-				}},
+			PromptContract: workflowruntime.PromptContract{
+				Contract: workflowruntime.CompletionContract{
+					Transitions: []workflow.CompletionTransition{{
+						ID:         "done",
+						Parameters: []workflow.Parameter{{Key: "summary"}},
+					}},
+				},
+				CompletionMode: workflowruntime.CompletionModeUnstructuredOutput,
 			},
-			CompletionMode:               workflowruntime.CompletionModeUnstructuredOutput,
+			ScopeID:                      scopeID,
 			MaxInvalidCompletionAttempts: 2,
 			Controller:                   controller,
 		},
@@ -1165,7 +1167,7 @@ func TestWorkflowCompletionControllerFailureEndsTurnWithoutProtocolViolation(t *
 			controller.violationResults,
 		)
 	}
-	if terminal := engine.WorkflowTerminalState(); terminal.Completed {
+	if terminal := engine.workflowCompletion(); terminal != nil {
 		t.Fatalf("workflow terminal state after controller failures = %+v", terminal)
 	}
 }
@@ -1293,16 +1295,8 @@ func (c *externallyCompletedWorkflowController) CompleteAgentCurrentNode(
 	req workflowruntime.AgentCompletionRequest,
 ) (workflowruntime.CompletionResult, error) {
 	return applyWorkflowCompletionForTest(c.engine, req, func() (workflowruntime.CompletionResult, error) {
-		return workflowruntime.CompletionResult{State: workflowruntime.CompletionStateApplied}, nil
+		return workflowruntime.CompletionResult{}, nil
 	})
-}
-
-func (c *externallyCompletedWorkflowController) CompleteScriptCurrentNode(
-	context.Context,
-	workflowruntime.ScriptCompletionRequest,
-) (workflowruntime.CompletionResult, error) {
-	err := errors.New("unexpected Script completion")
-	return workflowruntime.CompletionResult{}, err
 }
 
 func (c *externallyCompletedWorkflowController) RecordProtocolViolation(
@@ -1312,9 +1306,6 @@ func (c *externallyCompletedWorkflowController) RecordProtocolViolation(
 	return workflowruntime.ViolationResult{}, nil
 }
 
-func (c *externallyCompletedWorkflowController) ResetProtocolViolationBudget(
-	context.Context,
-	workflowruntime.ViolationResetRequest,
-) error {
+func (c *externallyCompletedWorkflowController) ResetProtocolViolationBudget(runtimeids.ExecutionScopeID) error {
 	return nil
 }

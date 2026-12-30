@@ -10,6 +10,7 @@ import (
 	"core/internal/testharness/testsetup"
 	"core/internal/testharness/workflowfixture"
 	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/runtimeview"
@@ -24,6 +25,7 @@ import (
 	"core/shared/config"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
+	"core/shared/workflowcontract"
 
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
@@ -54,15 +56,15 @@ type currentNodeViewFixture struct {
 
 type currentNodeViewStatusObservationSource struct {
 	authority *sessionruntime.Authority
-	blocked   map[workflow.TaskID]bool
+	blocked   map[runtimeids.TaskID]bool
 }
 
-func (s currentNodeViewStatusObservationSource) ObserveWorkflowTaskExecutions(taskIDs []workflow.TaskID) (workflowexecution.WorkflowTaskExecutionObservation, error) {
+func (s currentNodeViewStatusObservationSource) ObserveWorkflowTaskExecutions(taskIDs []runtimeids.TaskID) (workflowexecution.WorkflowTaskExecutionObservation, error) {
 	executions, err := s.authority.CurrentWorkflowTaskExecutionSnapshots()
 	if err != nil {
 		return workflowexecution.WorkflowTaskExecutionObservation{}, err
 	}
-	quiescence := make(map[workflow.TaskID]bool, len(taskIDs))
+	quiescence := make(map[runtimeids.TaskID]bool, len(taskIDs))
 	for _, taskID := range taskIDs {
 		quiescence[taskID] = !s.blocked[taskID]
 	}
@@ -77,9 +79,9 @@ type startedCurrentNodeViewTask struct {
 	currentNode workflow.CurrentNodeReference
 }
 
-func (f currentNodeViewFixture) makeCurrentNodeReady(t *testing.T, taskID workflow.TaskID) {
+func (f currentNodeViewFixture) makeCurrentNodeReady(t *testing.T, taskID runtimeids.TaskID) {
 	t.Helper()
-	if _, err := f.metadata.DB().ExecContext(f.ctx, `UPDATE task_current_nodes SET scheduling_state = 'ready' WHERE task_id = ?`, string(taskID)); err != nil {
+	if _, err := f.metadata.DB().ExecContext(f.ctx, `UPDATE task_current_nodes SET scheduling_state = 'ready' WHERE task_id = ?`, taskID); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -148,7 +150,7 @@ func newCurrentNodeViewFixture(t *testing.T, requiresApproval bool) currentNodeV
 	})
 	quiescence := &currentNodeViewStatusObservationSource{
 		authority: authority,
-		blocked:   map[workflow.TaskID]bool{},
+		blocked:   map[runtimeids.TaskID]bool{},
 	}
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -232,7 +234,7 @@ func (f currentNodeViewFixture) startExistingTask(t *testing.T, task workflowsto
 		t.Fatal(err)
 	}
 	plan, err := f.store.PlanTaskStart(f.ctx, task.ID, &workflowstore.ExecutionTargetCandidate{
-		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: target.SourceWorkspaceID, SourceWorkspaceRoot: target.SourceWorkspaceRoot},
 	})
 	if err != nil {
@@ -313,13 +315,13 @@ func (f currentNodeViewFixture) newCurrentNodeViewSession(t *testing.T) runtimei
 	return sessionID
 }
 
-func (f currentNodeViewFixture) setTaskUpdatedAt(t *testing.T, taskID workflow.TaskID, unixMs int64) {
+func (f currentNodeViewFixture) setTaskUpdatedAt(t *testing.T, taskID runtimeids.TaskID, unixMs int64) {
 	t.Helper()
 	if _, err := f.metadata.DB().ExecContext(
 		f.ctx,
 		`UPDATE tasks SET updated_at_unix_ms = ? WHERE id = ?`,
 		unixMs,
-		string(taskID),
+		taskID,
 	); err != nil {
 		t.Fatalf("set task updated at: %v", err)
 	}
@@ -379,7 +381,7 @@ func (f currentNodeViewFixture) setCurrentNodeInterruptedAt(
 SET interrupted_at_unix_ms = ?
 WHERE task_id = ? AND node_id = ? AND transition_branch_key = ?`,
 			unixMs,
-			string(reference.TaskID),
+			reference.TaskID,
 			nodeID,
 			string(branchKey),
 		)
@@ -390,7 +392,7 @@ WHERE task_id = ? AND node_id = ? AND transition_branch_key = ?`,
 SET interrupted_at_unix_ms = ?
 WHERE task_id = ? AND node_id = ? AND transition_branch_key IS NULL`,
 			unixMs,
-			string(reference.TaskID),
+			reference.TaskID,
 			nodeID,
 		)
 	}
@@ -446,9 +448,11 @@ func (f currentNodeViewFixture) startCurrentNodePrompt(
 		Workflow: &sessionruntime.WorkflowAgentExecution{
 			Reference: workflowRef,
 			Config: &workflowruntime.CurrentNodeExecutionConfig{
-				Instructions: workflowruntime.TaskInstructions{
-					CurrentNode: workflowRef.CurrentNode,
-					WorkflowID:  workflowRef.WorkflowID,
+				PromptContract: workflowruntime.PromptContract{
+					Instructions: workflowruntime.TaskInstructions{
+						CurrentNode: workflowRef.CurrentNode,
+						WorkflowID:  workflowRef.WorkflowID,
+					},
 				},
 			},
 		},
@@ -535,10 +539,7 @@ func (f currentNodeViewFixture) newAgentRuntimePlan(t *testing.T) sessionruntime
 	settings.Reviewer.Frequency = "off"
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
 		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot:     f.cfg.WorkspaceRoot,
-			Settings:              settings,
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
+			MainWorkspaceRoot: f.cfg.WorkspaceRoot,
 			FilesystemContext: func() tools.FilesystemContext {
 				context, err := runtimewire.NewFilesystemContext(f.cfg.WorkspaceRoot, f.cfg.WorkspaceRoot, "test")
 				if err != nil {
@@ -547,6 +548,11 @@ func (f currentNodeViewFixture) newAgentRuntimePlan(t *testing.T) sessionruntime
 				return context
 			}(),
 			Client: currentNodeViewLLMClient{},
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        settings,
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
 		},
 	})
 	if err != nil {
@@ -583,18 +589,18 @@ func currentNodeViewWorkflow(t *testing.T, store *workflowstore.Store, requiresA
 			Kind: workflow.NodeKindAgent, DisplayName: "Agent", SubagentRole: "coder",
 		})
 		request.TransitionGroups = append(request.TransitionGroups,
-			workflowstore.TransitionGroupRecord{ID: startGroupID, WorkflowID: created.ID, SourceNodeID: startNodeID, TransitionID: "start", DisplayName: "Start"},
-			workflowstore.TransitionGroupRecord{ID: doneGroupID, WorkflowID: created.ID, SourceNodeID: agentNodeID, TransitionID: "done", DisplayName: "Done"},
+			workflow.TransitionGroup{ID: startGroupID, WorkflowID: created.ID, SourceNodeID: startNodeID, TransitionID: "start", DisplayName: "Start"},
+			workflow.TransitionGroup{ID: doneGroupID, WorkflowID: created.ID, SourceNodeID: agentNodeID, TransitionID: "done", DisplayName: "Done"},
 		)
 		request.Edges = append(request.Edges,
-			workflowstore.EdgeRecord{
+			workflow.Edge{
 				ID: startEdgeID, WorkflowID: created.ID,
 				TransitionGroupID: startGroupID, Key: "start", TargetNodeID: agentNodeID,
 				AssigneeSelection: workflow.AssigneeSelectionConfigured,
 				ThinkingSelection: workflow.ThinkingSelectionConfigured,
 				ContextMode:       workflow.ContextModeNewSession, PromptTemplate: "Do work.",
 			},
-			workflowstore.EdgeRecord{
+			workflow.Edge{
 				ID: doneEdgeID, WorkflowID: created.ID,
 				TransitionGroupID: doneGroupID, Key: "done", TargetNodeID: terminalNodeID,
 				AssigneeSelection: workflow.AssigneeSelectionConfigured,

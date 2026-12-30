@@ -162,7 +162,7 @@ it("treats typed Task-not-found as deletion and lets the user retry an ordinary 
         if (attempts === 1) {
           throw new Error("temporary failure");
         }
-        return taskAlreadyDeleted("task-1");
+        return taskAlreadyDeleted("00000000-0000-4000-8000-000000000001");
       }),
     ],
   });

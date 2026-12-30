@@ -2,6 +2,8 @@ package workflowexecution
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
 	"errors"
 	"os/exec"
 	"sync"
@@ -57,7 +59,7 @@ func TestCurrentNodeControllerTaskInterruptClosesWaitingQuestionAndRunningScope(
 		_ = pending.handle.Wait(context.Background())
 	})
 
-	runningHandle := startLiveTestWorkflowScript(t, fixture.controller, fixture.authority, running, sessionruntime.DetachedScriptExecutionRequest{
+	runningHandle := startLiveTestWorkflowScript(t, fixture.authority, running, sessionruntime.DetachedScriptExecutionRequest{
 		Command: sessionruntime.ScriptCommand{
 			Path: shellPath,
 			Args: []string{"-c", "trap 'exit 0' TERM; while :; do sleep 1; done"},
@@ -216,7 +218,7 @@ func TestCurrentNodeControllerArbitratesPendingApproval(t *testing.T) {
 					t.Skipf("sh executable unavailable: %v", lookupErr)
 				}
 				siblingReference := currentNodeReferenceForControllerTest(t, test.id, "node-running-sibling")
-				sibling = startLiveTestWorkflowScript(t, fixture.controller, fixture.authority, siblingReference, sessionruntime.DetachedScriptExecutionRequest{
+				sibling = startLiveTestWorkflowScript(t, fixture.authority, siblingReference, sessionruntime.DetachedScriptExecutionRequest{
 					Command: sessionruntime.ScriptCommand{Path: shellPath, Args: []string{"-c", "trap 'exit 0' TERM; while :; do sleep 1; done"}},
 				})
 				waitForRunningCurrentNode(t, fixture.authority, siblingReference)
@@ -366,7 +368,7 @@ func TestCurrentNodeControllerManualMoveCancelsWaitingQuestionAndStopsSibling(t 
 		pending.handle.RequestStop()
 		_ = pending.handle.Wait(context.Background())
 	})
-	runningHandle := startLiveTestWorkflowScript(t, fixture.controller, fixture.authority, running, sessionruntime.DetachedScriptExecutionRequest{
+	runningHandle := startLiveTestWorkflowScript(t, fixture.authority, running, sessionruntime.DetachedScriptExecutionRequest{
 		Command: sessionruntime.ScriptCommand{
 			Path: shellPath,
 			Args: []string{"-c", "trap 'exit 0' TERM; while :; do sleep 1; done"},
@@ -508,24 +510,22 @@ func TestCurrentNodeControllerReleasesTaskMutationLaneAfterAcceptingAnswer(t *te
 		Origin:     askquestion.AskQuestionOriginModelTool,
 		Question:   "First?",
 		QuestionBatch: &askquestion.AskQuestionBatchMetadata{
-			Origin:              askquestion.AskQuestionOriginModelTool,
-			StepID:              stepID,
-			ToolCallID:          runtimeids.ToolCallID(firstID),
-			BatchToolCallIDs:    []string{firstID, secondID},
-			CandidateOrdinal:    0,
-			PreparedPromptCount: 2,
+			Origin:           askquestion.AskQuestionOriginModelTool,
+			StepID:           stepID,
+			ToolCallID:       runtimeids.ToolCallID(firstID),
+			BatchToolCallIDs: []string{firstID, secondID},
+			CandidateOrdinal: 0,
 		},
 	}
 	second := first
 	second.ToolCallID = runtimeids.ToolCallID(secondID)
 	second.Question = "Second?"
 	second.QuestionBatch = &askquestion.AskQuestionBatchMetadata{
-		Origin:              first.QuestionBatch.Origin,
-		StepID:              stepID,
-		ToolCallID:          runtimeids.ToolCallID(secondID),
-		BatchToolCallIDs:    []string{firstID, secondID},
-		CandidateOrdinal:    1,
-		PreparedPromptCount: 2,
+		Origin:           first.QuestionBatch.Origin,
+		StepID:           stepID,
+		ToolCallID:       runtimeids.ToolCallID(secondID),
+		BatchToolCallIDs: []string{firstID, secondID},
+		CandidateOrdinal: 1,
 	}
 	firstResult := make(chan currentNodePromptResult, 1)
 	secondResult := make(chan currentNodePromptResult, 1)
@@ -650,12 +650,11 @@ func TestCurrentNodeControllerMalformedPreparedBatchResolvesAwaiterWithInvariant
 		Origin:     askquestion.AskQuestionOriginModelTool,
 		Question:   "Proceed?",
 		QuestionBatch: &askquestion.AskQuestionBatchMetadata{
-			Origin:              askquestion.AskQuestionOriginModelTool,
-			StepID:              uuid.NewString(),
-			ToolCallID:          runtimeids.ToolCallID(uuid.NewString()),
-			BatchToolCallIDs:    []string{uuid.NewString()},
-			CandidateOrdinal:    0,
-			PreparedPromptCount: 1,
+			Origin:           askquestion.AskQuestionOriginModelTool,
+			StepID:           uuid.NewString(),
+			ToolCallID:       runtimeids.ToolCallID(uuid.NewString()),
+			BatchToolCallIDs: []string{uuid.NewString()},
+			CandidateOrdinal: 0,
 		},
 	}
 	pending := fixture.startPendingPrompt(t, reference, request)
@@ -733,15 +732,15 @@ func TestCurrentNodeControllerRejectsOwnershipMismatchWithoutPromptDelivery(t *t
 
 func TestCurrentNodeControllerRejectsAmbiguousPromptScope(t *testing.T) {
 	fixture := newCurrentNodeQuestionFixture(t)
-	taskID := workflow.TaskID("task-question-ambiguous")
+	taskID := idfixture.TaskID("task-question-ambiguous")
 	request := askquestion.AskQuestionRequest{
 		ToolCallID: runtimeids.ToolCallID(uuid.NewString()),
 		StepID:     uuid.NewString(),
 		Question:   "Proceed?",
 	}
-	first := fixture.startPendingPrompt(t, currentNodeReferenceForControllerTest(t, string(taskID), "node-question-a"), request)
+	first := fixture.startPendingPrompt(t, workflow.CurrentNodeReference{TaskID: taskID, NodeID: "node-question-a"}, request)
 	fixture.waitForPendingPrompt(t, taskID, string(request.ToolCallID))
-	second := fixture.startPendingPrompt(t, currentNodeReferenceForControllerTest(t, string(taskID), "node-question-b"), request)
+	second := fixture.startPendingPrompt(t, workflow.CurrentNodeReference{TaskID: taskID, NodeID: "node-question-b"}, request)
 	fixture.waitForAmbiguousPendingPrompt(t, taskID, string(request.ToolCallID))
 
 	if count := fixture.pendingPromptCount(taskID, string(request.ToolCallID)); count != 2 {

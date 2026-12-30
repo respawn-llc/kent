@@ -32,16 +32,19 @@ desktop mode="":
             exit 2
         }
         bun run --bun --cwd apps prettier --check .
-        bun run --bun --cwd apps/desktop eslint .
     elif [ -z "{{mode}}" ]; then
         just _gen-typescript
         bun run --bun --cwd apps prettier --write .
-        bun run --bun --cwd apps/desktop eslint . --fix
     else
         echo "Usage: just lint desktop [--dry-run]" >&2
         exit 2
     fi
     just build _desktop-compiler
+    if [ "{{mode}}" = "--dry-run" ]; then
+        bun run --bun --cwd apps/desktop eslint .
+    else
+        bun run --bun --cwd apps/desktop eslint . --fix
+    fi
 
 mobile mode="":
     #!/usr/bin/env bash
@@ -52,7 +55,7 @@ mobile mode="":
         *) echo "Usage: just lint mobile [--dry-run]" >&2; exit 2 ;;
     esac
     cd apps/mobile
-    exec ./gradlew :detekt :androidApp:lintDebug :shared:lint "-Pkent.detektAutoCorrect=$auto_correct"
+    exec ./gradlew :detekt lint "-Pkent.detektAutoCorrect=$auto_correct"
 
 tui mode="":
     #!/usr/bin/env bash

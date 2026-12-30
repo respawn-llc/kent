@@ -6,7 +6,26 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"testing"
 )
+
+// WebSocketURL converts an HTTP fixture URL, preserving its path and query.
+func WebSocketURL(t testing.TB, raw string) string {
+	t.Helper()
+	endpoint, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("parse HTTP fixture URL: %v", err)
+	}
+	switch endpoint.Scheme {
+	case "http":
+		endpoint.Scheme = "ws"
+	case "https":
+		endpoint.Scheme = "wss"
+	default:
+		t.Fatalf("unexpected HTTP fixture scheme %q", endpoint.Scheme)
+	}
+	return endpoint.String()
+}
 
 type RoundTripFunc func(*http.Request) (*http.Response, error)
 

@@ -6,7 +6,7 @@ import (
 )
 
 type currentNodeInterruptFence struct {
-	taskID workflow.TaskID
+	taskID runtimeids.TaskID
 	done   chan struct{}
 	closed bool
 }
@@ -26,18 +26,18 @@ func newCurrentNodeInterruptState() currentNodeInterruptState {
 	}
 }
 
-func (s *currentNodeInterruptState) beginTask(taskID workflow.TaskID) (*currentNodeInterruptFence, error) {
+func (s *currentNodeInterruptState) beginTask(taskID runtimeids.TaskID) (*currentNodeInterruptFence, error) {
 	if s.taskActive(taskID) {
 		return nil, ErrTaskExecutionNotQuiescent
 	}
 	return &currentNodeInterruptFence{taskID: taskID, done: make(chan struct{})}, nil
 }
 
-func (s *currentNodeInterruptState) taskActive(taskID workflow.TaskID) bool {
+func (s *currentNodeInterruptState) taskActive(taskID runtimeids.TaskID) bool {
 	return s.taskFence(taskID) != nil
 }
 
-func (s *currentNodeInterruptState) taskFence(taskID workflow.TaskID) *currentNodeInterruptFence {
+func (s *currentNodeInterruptState) taskFence(taskID runtimeids.TaskID) *currentNodeInterruptFence {
 	for _, fence := range s.byScope {
 		if fence.taskID == taskID {
 			return fence

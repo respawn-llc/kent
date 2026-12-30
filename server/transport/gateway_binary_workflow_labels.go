@@ -60,7 +60,7 @@ func binaryWorkflowTaskLabelFailureDetail(taskID *string, err error) proto.Messa
 	var mutation workflowstore.TaskLabelMutationError
 	switch {
 	case errors.As(err, &task):
-		return &taskpb.TaskNotFoundDetails{TaskId: &task.TaskID}
+		return &taskpb.TaskNotFoundDetails{TaskId: new(task.TaskID.String())}
 	case errors.As(err, &missing):
 		return &taskpb.LabelErrorDetails{
 			Reason: taskpb.LabelErrorReason_LABEL_ERROR_REASON_LABEL_NOT_FOUND, LabelId: &missing.LabelID,
@@ -68,7 +68,7 @@ func binaryWorkflowTaskLabelFailureDetail(taskID *string, err error) proto.Messa
 	case errors.As(err, &foreign):
 		return &taskpb.LabelErrorDetails{
 			Reason:    taskpb.LabelErrorReason_LABEL_ERROR_REASON_WRONG_PROJECT,
-			ProjectId: &foreign.TaskProjectID, TaskId: &foreign.TaskID, LabelId: &foreign.LabelID,
+			ProjectId: &foreign.ProjectID, TaskId: new(foreign.TaskID.String()), LabelId: &foreign.LabelID,
 		}
 	case errors.As(err, &mutation):
 		field := mutation.Field

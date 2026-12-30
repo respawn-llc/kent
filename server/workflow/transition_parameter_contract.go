@@ -19,6 +19,30 @@ type TransitionParameterContractRequest struct {
 	Materialization              *TransitionSelectionMaterializationRequest
 }
 
+func NewTransitionParameterContractRequest(edge Edge, source, target Node, fanOut bool, catalog TargetAgentCatalog) TransitionParameterContractRequest {
+	return TransitionParameterContractRequest{Edge: edge, SourceKind: source.Kind(), TargetKind: target.Kind(), TargetRole: NodeSubagentRole(target), FanOut: fanOut, Catalog: catalog}
+}
+
+func (request TransitionParameterContractRequest) NeedsSessionSelection() bool {
+	edge := request.Edge
+	if edge.ContextMode != ContextModeContinueSession {
+		return false
+	}
+	for _, parameter := range edge.Parameters {
+		switch CanonicalParameterPurpose(parameter.Purpose) {
+		case ParameterPurposeTargetAssignee:
+			if CanonicalAssigneeSelection(edge.AssigneeSelection) == AssigneeSelectionPreviousNode {
+				return true
+			}
+		case ParameterPurposeTargetThinking:
+			if CanonicalThinkingSelection(edge.ThinkingSelection) == ThinkingSelectionPreviousNode {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 type TransitionSelectionMaterializationRequest struct {
 	SubmittedRole       string
 	SubmittedThinking   string
@@ -61,12 +85,6 @@ func PlanTransitionParameterContract(request TransitionParameterContractRequest)
 		return TransitionParameterContract{}, err
 	}
 	return plan.Contract, nil
-}
-
-// PlanTransitionProtectedParameterConsumption derives the protected-parameter
-// consumption policy without validating the Edge's ordinary parameter shape.
-func PlanTransitionProtectedParameterConsumption(request TransitionParameterContractRequest) ProtectedParameterConsumption {
-	return resolveTransitionSelectionPolicy(request).consumption
 }
 
 func (p transitionSelectionPolicy) parameterContract(request TransitionParameterContractRequest) (TransitionParameterContract, error) {

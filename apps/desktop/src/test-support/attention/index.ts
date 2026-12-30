@@ -83,7 +83,7 @@ const pendingQuestion = create(pb.AttentionNotificationSchema, {
       value: {
         projectId: "project-1",
         workflowId: workflowID,
-        taskId: "task-1",
+        taskId: "00000000-0000-4000-8000-000000000001",
         taskShortId: "KT-1",
         taskTitle: "Needs answer",
         sessionId: "11111111-1111-4111-8111-111111111111",
@@ -105,7 +105,7 @@ export const questionAttentionItem = create(pb.AttentionItemSchema, {
   id: "question:node-1:ask-1",
   projectId: "project-1",
   workflowId: workflowID,
-  taskId: "task-1",
+  taskId: "00000000-0000-4000-8000-000000000001",
   taskShortId: "KT-1",
   taskTitle: "Needs answer",
   detail: {

@@ -2,6 +2,7 @@ package workflowview
 
 import (
 	"core/internal/testharness/workflowfixture"
+	"core/shared/runtimeids"
 	"errors"
 	"testing"
 
@@ -113,7 +114,7 @@ func TestBoardProjectsExecutionIssuesForInvalidWorkflowAndNoneForValidWorkflow(t
 		if err != nil {
 			t.Fatalf("Board.ListNodeCards: %v", err)
 		}
-		if len(cards.Cards) != 1 || cards.Cards[0].TaskId != string(task.ID) || cards.Cards[0].Actions == nil {
+		if len(cards.Cards) != 1 || cards.Cards[0].TaskId != task.ID.String() || cards.Cards[0].Actions == nil {
 			t.Fatalf("Backlog cards = %+v, want actions for Task %s", cards.Cards, task.ID)
 		}
 		return cards.Cards[0].Actions.CanStart
@@ -214,7 +215,7 @@ func TestBoardProjectsQuiescentCurrentNodeAsDeletable(t *testing.T) {
 		t.Fatalf("board cards = %+v, want one Current Node card", cards.Cards)
 	}
 	card := cards.Cards[0]
-	if card.TaskId != string(started.task.ID) ||
+	if card.TaskId != started.task.ID.String() ||
 		len(card.ActiveNodeIds) != 1 ||
 		card.ActiveNodeIds[0] != string(fixture.agentNodeID) ||
 		card.Status.Kind != taskpb.TaskStatusKind_TASK_STATUS_KIND_INTERRUPTED ||
@@ -230,7 +231,7 @@ func TestBoardDoesNotResolveLiveSessionLabelsForMultipleCards(t *testing.T) {
 		fixture.startTask(t, "Board live A"),
 		fixture.startTask(t, "Board live B"),
 	}
-	executions := make(map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot, len(started))
+	executions := make(map[runtimeids.TaskID]sessionruntime.TaskExecutionSnapshot, len(started))
 	for _, task := range started {
 		sessionID := fixture.bindCurrentNodeSession(t, task)
 		if _, err := fixture.metadata.DB().ExecContext(
@@ -303,9 +304,9 @@ func TestBoardListNodeCardsPaginatesDeterministically(t *testing.T) {
 		fixture.setTaskUpdatedAt(t, task.task.ID, 1_000)
 	}
 	want := []string{
-		string(started[2].task.ID),
-		string(started[1].task.ID),
-		string(started[0].task.ID),
+		started[2].task.ID.String(),
+		started[1].task.ID.String(),
+		started[0].task.ID.String(),
 	}
 
 	request := &taskpb.BoardNodeCardsListRequest{
@@ -347,14 +348,14 @@ func TestBoardListNodeCardsPaginatesDeterministically(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Board.ListNodeCards created sort: %v", err)
 	}
-	if page.Cards[0].TaskId != string(started[0].task.ID) {
+	if page.Cards[0].TaskId != started[0].task.ID.String() {
 		t.Fatalf("created ascending first card = %q, want %q", page.Cards[0].TaskId, started[0].task.ID)
 	}
 }
 
-type taskStatusLiveObservationSourceFunc func([]workflow.TaskID) (workflowexecution.WorkflowTaskExecutionObservation, error)
+type taskStatusLiveObservationSourceFunc func([]runtimeids.TaskID) (workflowexecution.WorkflowTaskExecutionObservation, error)
 
-func (f taskStatusLiveObservationSourceFunc) ObserveWorkflowTaskExecutions(taskIDs []workflow.TaskID) (workflowexecution.WorkflowTaskExecutionObservation, error) {
+func (f taskStatusLiveObservationSourceFunc) ObserveWorkflowTaskExecutions(taskIDs []runtimeids.TaskID) (workflowexecution.WorkflowTaskExecutionObservation, error) {
 	return f(taskIDs)
 }
 
@@ -363,7 +364,7 @@ func TestBoardListNodeCardsFailsWhenTaskIsDeletedBeforeProjection(t *testing.T) 
 	started := fixture.startTask(t, "Deleted during board read")
 	projection, err := NewTaskStatusProjection(
 		fixture.store,
-		taskStatusLiveObservationSourceFunc(func(taskIDs []workflow.TaskID) (workflowexecution.WorkflowTaskExecutionObservation, error) {
+		taskStatusLiveObservationSourceFunc(func(taskIDs []runtimeids.TaskID) (workflowexecution.WorkflowTaskExecutionObservation, error) {
 			observation, err := fixture.quiescence.ObserveWorkflowTaskExecutions(taskIDs)
 			if err != nil {
 				return workflowexecution.WorkflowTaskExecutionObservation{}, err
@@ -508,7 +509,7 @@ func TestBoardListNodeCardsDependencyFilterRunsBeforePagination(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListNodeCards unblocked first page: %v", err)
 	}
-	if unblockedPage.Cards[0].TaskId != string(noDependencies.task.ID) {
+	if unblockedPage.Cards[0].TaskId != noDependencies.task.ID.String() {
 		t.Fatalf("unblocked first page card = %q, want no-dependency task %q", unblockedPage.Cards[0].TaskId, noDependencies.task.ID)
 	}
 	unblockedRequest := requestFor(filterValue(true))
@@ -517,7 +518,7 @@ func TestBoardListNodeCardsDependencyFilterRunsBeforePagination(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListNodeCards unblocked second page: %v", err)
 	}
-	if len(unblockedPage.Cards) != 1 || unblockedPage.Cards[0].TaskId != string(satisfied.task.ID) {
+	if len(unblockedPage.Cards) != 1 || unblockedPage.Cards[0].TaskId != satisfied.task.ID.String() {
 		t.Fatalf("unblocked second page = %+v, want satisfied task %q", unblockedPage.Cards, satisfied.task.ID)
 	}
 }

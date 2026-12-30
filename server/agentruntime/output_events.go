@@ -31,7 +31,7 @@ func (out *outputReducer) publishToolStart(call llm.ToolCall, event Event) error
 	if err != nil {
 		return err
 	}
-	change, err := out.transcriptRuntimeState().RecordLiveToolStart(stepID, call)
+	start, change, err := out.transcriptRuntimeState().RecordLiveToolStart(stepID, call)
 	if err != nil || change == liveToolStartUnchanged {
 		return err
 	}
@@ -40,7 +40,7 @@ func (out *outputReducer) publishToolStart(call llm.ToolCall, event Event) error
 	}
 	event.Kind = EventToolCallStarted
 	event.StepID = &stepID
-	event.ToolCall = &call
+	event.ToolCall = &start
 	return out.emitRaw(event)
 }
 

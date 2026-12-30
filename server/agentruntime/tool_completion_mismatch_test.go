@@ -212,7 +212,10 @@ func prepareMismatchedDeletionCompletion(t *testing.T, engine *Engine, stepID st
 		Custom:      true,
 		CustomInput: textutil.Value("*** Begin Patch\n*** Delete File: target.txt\n*** End Patch\n"),
 	}
-	normalized := normalizeToolCallForTranscript(call, engine.transcriptWorkingDir())
+	normalized, err := normalizeToolCallForTranscriptChecked(call, engine.transcriptWorkingDir(), nil)
+	if err != nil {
+		t.Fatalf("normalize deletion call: %v", err)
+	}
 	if err := seedMessages(engine, &stepID, steeringMessageEventNone, llm.Message{
 		Role:      llm.RoleAssistant,
 		ToolCalls: []llm.ToolCall{normalized},
@@ -258,10 +261,7 @@ func assertDeletionMismatchFallback(t *testing.T, engine *Engine, store *session
 				completion = &value
 			}
 		case session.LocalEntryRecord:
-			value, restoreErr := storedLocalEntryFromSessionRecord(payload)
-			if restoreErr != nil {
-				t.Fatalf("restore local entry: %v", restoreErr)
-			}
+			value := storedLocalEntryFromSessionRecord(payload)
 			if value.AfterToolCallID != nil && *value.AfterToolCallID == result.CallID {
 				feedback = &value
 			}

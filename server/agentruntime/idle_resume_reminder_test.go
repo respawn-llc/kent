@@ -8,6 +8,7 @@ import (
 
 	"core/server/llm"
 	"core/server/sessionstore"
+	"core/server/workflow"
 	"core/shared/config"
 	"core/shared/textutil"
 	"core/shared/toolspec"
@@ -334,7 +335,7 @@ func TestFreshWorkflowPromptExcludesIdleReminder(t *testing.T) {
 	}}
 	engine := mustNewWorkflowTestEngine(t, store, client, testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeTool),
 		Config{Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}, IdleResumeReminderSeconds: textutil.Value(3600)})
-	steer, err := engine.SteerWorkflowAssignment(workflowAssignmentForCompactionTest())
+	steer, err := engine.SteerWorkflowAssignment(workflowAssignmentForCompactionTest(), workflow.KeepThinking())
 	if err != nil {
 		t.Fatal(err)
 	}

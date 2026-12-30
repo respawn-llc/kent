@@ -16,6 +16,7 @@ import (
 	"core/server/workflowstore"
 	"core/shared/runtimeids"
 	"core/shared/sessioncontract"
+	"core/shared/workflowcontract"
 )
 
 type controllerTaskFixture struct {
@@ -96,7 +97,7 @@ func controllerTaskFixtureInStoreWithGraph(
 	}
 	addGroup := func(source workflow.NodeID, key string) workflow.TransitionGroupID {
 		id := workflow.TransitionGroupID(runtimeids.NewGraphEntityID())
-		req.TransitionGroups = append(req.TransitionGroups, workflowstore.TransitionGroupRecord{ID: id, WorkflowID: record.ID, SourceNodeID: source, TransitionID: workflow.TransitionID(key), DisplayName: key})
+		req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{ID: id, WorkflowID: record.ID, SourceNodeID: source, TransitionID: workflow.TransitionID(key), DisplayName: key})
 		return id
 	}
 	join := done
@@ -109,7 +110,7 @@ func controllerTaskFixtureInStoreWithGraph(
 		if target != done && target != join {
 			prompt = "Perform the work."
 		}
-		req.Edges = append(req.Edges, workflowstore.EdgeRecord{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: record.ID, TransitionGroupID: group, Key: workflow.ModelKey(key), TargetNodeID: target,
+		req.Edges = append(req.Edges, workflow.Edge{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: record.ID, TransitionGroupID: group, Key: workflow.ModelKey(key), TargetNodeID: target,
 			AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession, PromptTemplate: prompt})
 	}
 	startGroup := addGroup(start, "start")
@@ -143,7 +144,7 @@ func controllerTaskFixtureInStoreWithGraph(
 	return controllerTaskFixture{
 		store: store, metadata: meta, binding: binding, task: task, branches: ids, creations: make(map[runtimeids.SessionID]session.CreationPlan), mutations: NewTaskMutationCoordinator(),
 		candidate: &workflowstore.ExecutionTargetCandidate{
-			Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+			Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 			Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: binding.WorkspaceID, SourceWorkspaceRoot: binding.CanonicalRoot},
 		},
 	}
@@ -225,7 +226,7 @@ func (f *controllerQueueFixture) prepareSession(ctx context.Context, input workf
 	return nil, errors.New("queue fixture has no matching Task")
 }
 
-func (f *controllerQueueFixture) seed(ctx context.Context, controller *CurrentNodeController, taskID workflow.TaskID, approval bool) (workflow.CurrentNodeReference, error) {
+func (f *controllerQueueFixture) seed(ctx context.Context, controller *CurrentNodeController, taskID runtimeids.TaskID, approval bool) (workflow.CurrentNodeReference, error) {
 	var task controllerTaskFixture
 	for _, candidate := range f.tasks {
 		if candidate.task.ID == taskID {
@@ -301,7 +302,7 @@ func (f *controllerQueueFixture) automaticIntents(controller *CurrentNodeControl
 	f.automatic(controller, references...)
 }
 
-func (f *controllerQueueFixture) approve(ctx context.Context, controller *CurrentNodeController, taskID workflow.TaskID) error {
+func (f *controllerQueueFixture) approve(ctx context.Context, controller *CurrentNodeController, taskID runtimeids.TaskID) error {
 	source, err := f.seed(ctx, controller, taskID, true)
 	if err != nil {
 		return err
@@ -323,7 +324,7 @@ func (f *controllerQueueFixture) approve(ctx context.Context, controller *Curren
 
 func (f *controllerQueueFixture) automatic(controller *CurrentNodeController, references ...workflow.CurrentNodeReference) {
 	f.t.Helper()
-	seen := make(map[workflow.TaskID]bool)
+	seen := make(map[runtimeids.TaskID]bool)
 	for _, reference := range references {
 		if seen[reference.TaskID] {
 			continue
@@ -335,7 +336,7 @@ func (f *controllerQueueFixture) automatic(controller *CurrentNodeController, re
 	}
 }
 
-func (f *controllerQueueFixture) completeAutomatic(controller *CurrentNodeController, taskID workflow.TaskID) error {
+func (f *controllerQueueFixture) completeAutomatic(controller *CurrentNodeController, taskID runtimeids.TaskID) error {
 	handle, err := f.startAutomaticCompletion(controller, taskID)
 	if err != nil {
 		return err
@@ -343,12 +344,12 @@ func (f *controllerQueueFixture) completeAutomatic(controller *CurrentNodeContro
 	return handle.Wait(context.Background())
 }
 
-func (f *controllerQueueFixture) startAutomaticCompletion(controller *CurrentNodeController, taskID workflow.TaskID) (sessionruntime.ExecutionHandle, error) {
+func (f *controllerQueueFixture) startAutomaticCompletion(controller *CurrentNodeController, taskID runtimeids.TaskID) (sessionruntime.ExecutionHandle, error) {
 	source, err := f.seed(context.Background(), controller, taskID, false)
 	if err != nil {
 		return nil, err
 	}
-	return startLiveTestWorkflowScript(f.t, controller, controller.authority, source, sessionruntime.DetachedScriptExecutionRequest{
+	return startLiveTestWorkflowScript(f.t, controller.authority, source, sessionruntime.DetachedScriptExecutionRequest{
 		Command: sessionruntime.ScriptCommand{Path: "/bin/sh", Args: []string{"-c", "true"}},
 		Finalize: func(ctx context.Context, scope sessionruntime.ExecutionScope, _ sessionruntime.ScriptResult, runErr error) error {
 			if runErr != nil {
@@ -429,7 +430,7 @@ func (r controllerTaskRunner) PrepareCurrentNode(ctx context.Context, input work
 		return CurrentNodePreparation{}, err
 	}
 	reference := input.CurrentNode.Reference
-	start := func(ctx context.Context, delivery workflowruntime.TaskPromptDelivery, _ func(), _ workflowruntime.Controller) (sessionruntime.ExecutionHandle, error) {
+	start := func(ctx context.Context, delivery workflowruntime.TaskPromptDelivery, _ func(), _ *CurrentNodeController) (sessionruntime.ExecutionHandle, error) {
 		if r.start != nil {
 			return r.start(ctx, reference, delivery)
 		}
@@ -438,7 +439,7 @@ func (r controllerTaskRunner) PrepareCurrentNode(ctx context.Context, input work
 	}
 	return NewAgentPreparation(planned, func(context.Context) (AgentStart, error) { return start, nil }), nil
 }
-func (r controllerTaskRunner) PrepareScriptPublication(context.Context, workflow.CurrentNodeReference, workflowruntime.Controller) (CurrentNodeScriptPublication, error) {
+func (r controllerTaskRunner) PrepareScriptPublication(context.Context, workflow.CurrentNodeReference, *CurrentNodeController) (CurrentNodeScriptPublication, error) {
 	return nil, nil
 }
 

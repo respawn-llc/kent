@@ -202,12 +202,11 @@ func batchedPromptRequest(id string, ordinal int) tools.AskQuestionRequest {
 		Origin:     tools.AskQuestionOriginModelTool,
 		StepID:     "step-1",
 		QuestionBatch: &tools.AskQuestionBatchMetadata{
-			Origin:              tools.AskQuestionOriginModelTool,
-			StepID:              "step-1",
-			ToolCallID:          runtimeids.ToolCallID(id),
-			BatchToolCallIDs:    []string{"ask-1", "ask-2"},
-			CandidateOrdinal:    ordinal,
-			PreparedPromptCount: 2,
+			Origin:           tools.AskQuestionOriginModelTool,
+			StepID:           "step-1",
+			ToolCallID:       runtimeids.ToolCallID(id),
+			BatchToolCallIDs: []string{"ask-1", "ask-2"},
+			CandidateOrdinal: ordinal,
 		},
 	}
 }

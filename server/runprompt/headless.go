@@ -10,6 +10,7 @@ import (
 	"core/server/agentruntime"
 	"core/server/launch"
 	"core/server/metadata"
+	"core/server/operation"
 	"core/server/runtimecontrol"
 	"core/server/sessionlaunch"
 	"core/server/sessionruntime"
@@ -35,6 +36,7 @@ type LiveRunObserver interface {
 }
 
 type HeadlessBootstrap struct {
+	Operations       *operation.OperationOwner
 	Metadata         *metadata.Store
 	SessionLaunch    *sessionlaunch.Service
 	PromptHistory    promptHistoryStore

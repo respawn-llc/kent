@@ -17,14 +17,14 @@ type consumptionTransport struct {
 	cancelRequest context.CancelFunc
 }
 
-func (transport consumptionTransport) Generate(context.Context, llm.ResponsesRequest, llm.StreamCallbacks) (llm.ResponsesResponse, error) {
+func (transport consumptionTransport) Generate(context.Context, llm.Request, llm.StreamCallbacks) (llm.ResponsesResponse, error) {
 	transport.cancelRequest()
 	return llm.ResponsesResponse{Usage: llm.Usage{InputTokens: textutil.Value(100), CachedInputTokens: textutil.Value(80), OutputTokens: textutil.Value(3)},
 		ProviderEvidence: modelcontract.ProviderUsageEvidence{ServedModel: textutil.Value("gpt-5.6-luna")}, ProviderPhase: llm.AbsentProviderPhase()}, nil
 }
 
-func (consumptionTransport) Compact(context.Context, llm.ResponsesRequest) (llm.ResponsesCompactionResponse, error) {
-	return llm.ResponsesCompactionResponse{
+func (consumptionTransport) Compact(context.Context, llm.Request) (llm.CompactionResponse, error) {
+	return llm.CompactionResponse{
 		Usage:            llm.Usage{InputTokens: textutil.Value(20), OutputTokens: textutil.Value(1)},
 		ProviderEvidence: modelcontract.ProviderUsageEvidence{ServedModel: textutil.Value("gpt-5.6-luna")},
 	}, nil
@@ -49,15 +49,15 @@ func TestConsumptionFollowsServingConnection(t *testing.T) {
 	requestContext, cancelRequest := context.WithCancel(t.Context())
 	defer cancelRequest()
 	clients := make(map[config.ConnectionID]llm.Client)
-	factory := RuntimeClientFactoryFunc(func(_ context.Context, request RuntimeClientRequest) (llm.Client, error) {
+	factory := func(_ context.Context, request RuntimeClientRequest) (llm.Client, error) {
 		client := llm.NewResponsesClient(consumptionTransport{cancelRequest: cancelRequest}, request.UsageObserver)
 		clients[request.Connection.ID] = client
 		return client, nil
-	})
+	}
 	wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
-		Settings:          settings,
 		FilesystemContext: runtimeWireFilesystemContext(t, root),
 		ClientFactory:     factory,
+		RuntimeSettings:   runtimeWireSettings(settings),
 	}, RuntimeDependencies{
 		Store:              sessionStore,
 		Context:            t.Context(),

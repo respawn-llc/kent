@@ -195,20 +195,11 @@ func TestPersistedSessionCrashWithBlockedPrefixRepairsWholeUncommittedGroup(t *t
 			CustomInput: &customInput,
 		},
 	}
-	accepted := acceptedResponseCalls{
-		local: calls,
-		order: []acceptedResponseCallRef{
-			{source: acceptedResponseCallLocal, index: 0},
-			{source: acceptedResponseCallLocal, index: 1},
-		},
-	}
+	accepted := acceptedResponseCalls{ordered: calls}
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	persistAcceptedToolCallIntents(t, engine, stepID, accepted)
-	collector, err := newResultGroupCollector([]resultGroupCallIdentity{
-		resultGroupIdentityFromToolCall(calls[0]),
-		resultGroupIdentityFromToolCall(calls[1]),
-	})
+	collector, err := newResultGroupCollector(calls)
 	if err != nil {
 		t.Fatalf("new crash collector: %v", err)
 	}
@@ -217,15 +208,12 @@ func TestPersistedSessionCrashWithBlockedPrefixRepairsWholeUncommittedGroup(t *t
 		Name:   toolspec.ToolPatch,
 		Output: json.RawMessage(`{"ok":"completed only in memory"}`),
 	}
-	var outcome *resultGroupReportOutcome
 	if err := engine.steer(runtimeTestStepID(stepID), steerResultGroupReportIntent(
 		collector,
-		calls[1].ID,
-		resultGroupUnit{result: laterResult},
-		&outcome,
+		laterResult,
 	),
-	); err != nil || outcome == nil || *outcome != resultGroupReportAccepted {
-		t.Fatalf("report later crash result = outcome:%v error:%v", outcome, err)
+	); err != nil {
+		t.Fatalf("report later crash result: %v", err)
 	}
 	if collector.cursor != 0 || len(collector.readyPrefix()) != 0 {
 		t.Fatalf(
@@ -450,8 +438,7 @@ func runPersistedEffectRecoveryCase(
 	)
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	calls := questionBarrierAcceptedCalls()
-	calls.local[0] = fixture.call
+	calls := barrierAcceptedCalls(t, engine, fixture.call)
 	persistAcceptedToolCallIntents(t, engine, stepID, calls)
 	cause := errors.New("persisted effect barrier failure")
 	switch failure {

@@ -100,7 +100,7 @@ func TestMetadataServiceSortsProjectHomeByTaskChildActivitySources(t *testing.T)
 			touch: func(t *testing.T, ctx context.Context, fixture projectHomeActivityFixture) {
 				t.Helper()
 				if _, err := fixture.store.DB().ExecContext(ctx, homeSortTaskCommentSQL,
-					"comment-home-sort", string(fixture.task.ID), fixture.highUnixMs, fixture.highUnixMs,
+					"comment-home-sort", fixture.task.ID, fixture.highUnixMs, fixture.highUnixMs,
 				); err != nil {
 					t.Fatalf("insert comment activity: %v", err)
 				}
@@ -130,7 +130,7 @@ func TestProjectHomeOrderingAdvancesOnCurrentNodeMutation(t *testing.T) {
 	fixture.setNow(fixture.highUnixMs)
 	if _, err := fixture.store.DB().ExecContext(ctx,
 		`UPDATE tasks SET updated_at_unix_ms = ? WHERE id = ?`,
-		fixture.highUnixMs, string(fixture.task.ID),
+		fixture.highUnixMs, fixture.task.ID,
 	); err != nil {
 		t.Fatalf("touch task activity: %v", err)
 	}

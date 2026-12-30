@@ -10,6 +10,7 @@ import (
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
 	"core/server/workflow"
+	"core/server/workflowruntime"
 	"core/shared/config"
 	"core/shared/textutil"
 )
@@ -35,13 +36,9 @@ func TestWorkflowAssignmentAppliesThinkingInItsRuntimeFIFOPosition(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewThinkingValue: %v", err)
 	}
-	snapshot, err := NewWorkflowAssignmentSnapshot(workflowAssignmentForCompactionTest())
+	steer, err := engine.SteerWorkflowAssignment(workflowAssignmentForCompactionTest(), workflow.SetThinking(thinking))
 	if err != nil {
-		t.Fatalf("NewWorkflowAssignmentSnapshot: %v", err)
-	}
-	steer, err := engine.SteerWorkflowAssignmentSnapshot(snapshot.WithThinkingMutation(workflow.SetThinking(thinking)))
-	if err != nil {
-		t.Fatalf("SteerWorkflowAssignmentSnapshot: %v", err)
+		t.Fatalf("SteerWorkflowAssignment: %v", err)
 	}
 
 	if err := engine.drainRuntimeOperations(t.Context()); err != nil {
@@ -73,18 +70,14 @@ func TestWorkflowAssignmentResumeWaitsBehindEarlierRuntimeMutation(t *testing.T)
 	}
 
 	previous := workflowAssignmentForCompactionTest()
-	previous.Prompt.Identity = "workflow-current-node/previous"
-	previousSnapshot, err := NewWorkflowAssignmentSnapshot(previous)
-	if err != nil {
-		t.Fatalf("build previous assignment snapshot: %v", err)
-	}
-	previousSteer, err := engine.SteerWorkflowAssignmentSnapshot(previousSnapshot)
+	previous.Instructions.CurrentNode.NodeID = "previous"
+	previousSteer, err := engine.SteerWorkflowAssignment(previous, workflow.KeepThinking())
 	if err != nil {
 		t.Fatalf("queue previous assignment: %v", err)
 	}
 
 	current := workflowAssignmentForCompactionTest()
-	current.Prompt.Identity = "workflow-current-node/current"
+	current.Instructions.CurrentNode.NodeID = "current"
 	currentSteer, err := engine.SteerWorkflowAssignmentResume(t.Context(), current)
 	if err != nil {
 		t.Fatalf("queue Resume assignment: %v", err)
@@ -103,8 +96,8 @@ func TestWorkflowAssignmentResumeWaitsBehindEarlierRuntimeMutation(t *testing.T)
 	if err != nil {
 		t.Fatalf("load final assignment projection: %v", err)
 	}
-	if projection == nil || projection.SourcePath == nil || *projection.SourcePath != current.Prompt.Identity {
-		t.Fatalf("final assignment projection = %+v, want queued Resume assignment %q", projection, current.Prompt.Identity)
+	if projection == nil || projection.SourcePath == nil || *projection.SourcePath != current.Identity() {
+		t.Fatalf("final assignment projection = %+v, want queued Resume assignment %q", projection, current.Identity())
 	}
 	if got := workflowModeRecordCount(t, store); got != 2 {
 		t.Fatalf("Workflow assignment records = %d, want earlier mutation followed by Resume", got)
@@ -119,11 +112,7 @@ func TestWorkflowAssignmentClearsThinkingOverride(t *testing.T) {
 	if err := engine.SetThinkingLevel(t.Context(), "low"); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := NewWorkflowAssignmentSnapshot(workflowAssignmentForCompactionTest())
-	if err != nil {
-		t.Fatal(err)
-	}
-	steer, err := engine.SteerWorkflowAssignmentSnapshot(snapshot.WithThinkingMutation(workflow.ClearThinking()))
+	steer, err := engine.SteerWorkflowAssignment(workflowAssignmentForCompactionTest(), workflow.ClearThinking())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,15 +143,15 @@ func TestDormantWorkflowAssignmentPersistsThinkingMutation(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		steer, err := SteerPersistedWorkflowAssignment(t.Context(), store, workflowAssignmentForCompactionTest(), PersistedWorkflowAssignmentContext{
+		receipt, err := SteerPersistedWorkflowAssignment(t.Context(), store, workflowAssignmentForCompactionTest(), PersistedWorkflowAssignmentContext{
 			ThinkingMutation:              mutation,
 			ProjectWorkspaceContextReader: newRuntimeTestProjectWorkspaceContextReader(t, store),
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := steer.Wait(t.Context()); err != nil {
-			t.Fatal(err)
+		if !receipt.Committed {
+			t.Fatal("dormant assignment was not committed")
 		}
 		settings := mustOpenFileTestSession(t, store.Dir()).Meta().ChatSettings
 		if mutation.Kind() == workflow.ThinkingMutationClear {
@@ -177,6 +166,7 @@ func TestDormantWorkflowAssignmentPersistsThinkingMutation(t *testing.T) {
 
 func TestDormantWorkflowAssignmentResumeUsesPersistedAssignmentIdentity(t *testing.T) {
 	t.Parallel()
+	assignment := workflowAssignmentForCompactionTest()
 	for _, test := range []struct {
 		name          string
 		seedIdentity  *string
@@ -184,7 +174,7 @@ func TestDormantWorkflowAssignmentResumeUsesPersistedAssignmentIdentity(t *testi
 	}{
 		{name: "missing assignment", seedIdentity: nil, wantRecordAdd: 1},
 		{name: "different assignment", seedIdentity: textutil.Value("run-previous"), wantRecordAdd: 1},
-		{name: "exact assignment", seedIdentity: textutil.Value("run-current"), wantRecordAdd: 0},
+		{name: "exact assignment", seedIdentity: textutil.Value(assignment.Identity()), wantRecordAdd: 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			store := mustCreateFileTestSession(t)
@@ -198,25 +188,20 @@ func TestDormantWorkflowAssignmentResumeUsesPersistedAssignmentIdentity(t *testi
 					t.Fatalf("seed assignment: %v", err)
 				}
 			}
-			assignment := workflowAssignmentForCompactionTest()
-			assignment.Prompt.Identity = "run-current"
 			before := workflowModeRecordCount(t, store)
 
-			steer, err := SteerPersistedWorkflowAssignmentForResume(
+			receipt, err := SteerPersistedWorkflowAssignment(
 				t.Context(),
 				store,
 				assignment,
 				PersistedWorkflowAssignmentContext{
+					Delivery:                      workflowruntime.TaskPromptDeliveryResume,
 					Model:                         "workflow-thinking-model",
 					ProjectWorkspaceContextReader: newRuntimeTestProjectWorkspaceContextReader(t, store),
 				},
 			)
 			if err != nil {
 				t.Fatalf("prepare dormant Resume assignment: %v", err)
-			}
-			receipt, err := steer.Wait(t.Context())
-			if err != nil {
-				t.Fatalf("wait dormant Resume assignment: %v", err)
 			}
 			if !receipt.Committed {
 				t.Fatal("dormant Resume assignment was not committed")
@@ -230,8 +215,8 @@ func TestDormantWorkflowAssignmentResumeUsesPersistedAssignmentIdentity(t *testi
 				t.Fatalf("load active assignment projection: %v", err)
 			}
 			if projection == nil || projection.SourcePath == nil ||
-				(test.wantRecordAdd == 1 && *projection.SourcePath != assignment.Prompt.Identity) {
-				t.Fatalf("active assignment projection = %+v, want restored identity %q", projection, assignment.Prompt.Identity)
+				(test.wantRecordAdd == 1 && *projection.SourcePath != assignment.Identity()) {
+				t.Fatalf("active assignment projection = %+v, want restored identity %q", projection, assignment.Identity())
 			}
 		})
 	}
@@ -263,11 +248,7 @@ func workflowModeRecordCount(t *testing.T, store *session.Store) int {
 
 func applyAssignmentThinking(t *testing.T, engine *Engine, mutation workflow.ThinkingMutation) error {
 	t.Helper()
-	snapshot, err := NewWorkflowAssignmentSnapshot(workflowAssignmentForCompactionTest())
-	if err != nil {
-		return err
-	}
-	steer, err := engine.SteerWorkflowAssignmentSnapshot(snapshot.WithThinkingMutation(mutation))
+	steer, err := engine.SteerWorkflowAssignment(workflowAssignmentForCompactionTest(), mutation)
 	if err != nil {
 		return err
 	}
@@ -297,20 +278,17 @@ func TestWorkflowAssignmentAcceptsStandardMaxAndCustomThinking(t *testing.T) {
 	}
 }
 
-func TestRestoringWorkflowAssignmentKeepsDesiredThinking(t *testing.T) {
+func TestWorkflowAssignmentKeepsDesiredThinking(t *testing.T) {
 	store := mustCreateFileTestSession(t)
 	engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{ThinkingLevel: "medium"})
 	if err := engine.SetThinkingLevel(t.Context(), "medium"); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, _, err := CapturePersistedWorkflowAssignment(store)
-	if err != nil {
-		t.Fatal(err)
-	}
+	assignment := workflowAssignmentForCompactionTest()
 	if err := engine.SetThinkingLevel(t.Context(), "high"); err != nil {
 		t.Fatal(err)
 	}
-	steer, err := engine.SteerWorkflowAssignmentSnapshot(snapshot)
+	steer, err := engine.SteerWorkflowAssignment(assignment, workflow.KeepThinking())
 	if err != nil {
 		t.Fatal(err)
 	}
