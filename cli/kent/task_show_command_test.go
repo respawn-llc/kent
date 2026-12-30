@@ -19,6 +19,10 @@ func TestTaskShowFromWorkspaceSharedByProjects(t *testing.T) {
 	f := newWorktreeCommandFixture(t)
 	ctx := t.Context()
 	store := f.core.MetadataStore()
+	f.a.ProjectKey = "REVIEW"
+	if err := store.SetProjectKey(ctx, f.a.ProjectID, f.a.ProjectKey); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.AttachWorkspaceToProject(ctx, f.other.ProjectID, f.a.CanonicalRoot); err != nil {
 		t.Fatal(err)
 	}
@@ -38,12 +42,13 @@ func TestTaskShowFromWorkspaceSharedByProjects(t *testing.T) {
 	if code := taskEditSubcommand([]string{created.Task.Id, "--source-workspace", f.a.CanonicalRoot}, &edited, &editErr); code != 0 {
 		t.Fatalf("task edit with shared source workspace exited %d: %s", code, &editErr)
 	}
-	if code := taskEditSubcommand([]string{strings.ToLower(created.Task.ShortId), "--title", "Edited by Short ID"}, &edited, &editErr); code != 0 {
-		t.Fatalf("task edit by lowercase Short ID exited %d: %s", code, &editErr)
+	mixedCaseShortID := "ReView" + strings.TrimPrefix(created.Task.ShortId, f.a.ProjectKey)
+	if code := taskEditSubcommand([]string{mixedCaseShortID, "--title", "Edited by Short ID"}, &edited, &editErr); code != 0 {
+		t.Fatalf("task edit by mixed-case Short ID exited %d: %s", code, &editErr)
 	}
 	detail, err := f.core.WorkflowClient().GetWorkflowTask(ctx, &taskpb.GetRequest{TaskId: &created.Task.Id})
 	if err != nil || detail.GetTask().GetSummary().GetTitle() != "Edited by Short ID" {
-		t.Fatalf("Task after lowercase edit = %v, %v", detail, err)
+		t.Fatalf("Task after mixed-case edit = %v, %v", detail, err)
 	}
 	for _, project := range []string{f.other.ProjectKey, "ZZ", "."} {
 		if code := taskEditSubcommand([]string{created.Task.ShortId, "--project", project, "--title", "Edited by Short ID"}, &edited, &editErr); code != 0 {

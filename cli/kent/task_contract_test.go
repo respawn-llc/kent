@@ -457,13 +457,14 @@ func TestTaskMoveStructuredValuesSelectionAndDependencyGuidance(t *testing.T) {
 
 	count := 2
 	var stderr bytes.Buffer
-	writeTaskDependencyConfirmationRequired(&stderr, "KENT-2", &count)
+	const taskID = "11111111-1111-4111-8111-111111111111"
+	writeTaskDependencyConfirmationRequired(&stderr, "KENT-2", taskID, &count, "")
 	if stderr.Len() == 0 {
 		t.Fatalf("guidance=%q", stderr.String())
 	}
 	const recoveryCommand = "kent task move 11111111-1111-4111-8111-111111111111 22222222-2222-4222-8222-222222222222"
 	stderr.Reset()
-	writeTaskDependencyConfirmationRequiredForCommand(&stderr, "KENT-2", &count, recoveryCommand)
+	writeTaskDependencyConfirmationRequired(&stderr, "KENT-2", taskID, &count, recoveryCommand)
 	if !strings.Contains(stderr.String(), recoveryCommand+" --ignore-dependencies") {
 		t.Fatalf("forced-completion dependency guidance=%q", stderr.String())
 	}

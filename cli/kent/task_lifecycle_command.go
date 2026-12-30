@@ -386,7 +386,7 @@ func taskStartSubcommand(args []string, stdout io.Writer, stderr io.Writer) int 
 				renderTaskSetupGuidance(stderr, taskAlreadyStartedGuidance(taskID))
 				return 1
 			}
-			if !writeWorkflowTaskTargetOrBranchError(stderr, taskID, err) &&
+			if !writeWorkflowTaskTargetOrBranchError(stderr, task.Summary, err) &&
 				!writeWorkflowTaskMutationSelfTargetError(stderr, err) {
 				fmt.Fprintln(stderr, err)
 			}
@@ -402,7 +402,7 @@ func taskStartSubcommand(args []string, stdout io.Writer, stderr io.Writer) int 
 				_ = writeCommandJSON(stdout, stderr, output)
 			} else {
 				count := int(confirmation.UnsatisfiedDependencyCount)
-				writeTaskDependencyConfirmationRequired(stderr, taskID, &count)
+				writeTaskDependencyConfirmationRequired(stderr, task.Summary.ShortId, taskID, &count, "")
 			}
 			return 1
 		}
@@ -484,7 +484,7 @@ func workflowConfiguredExecutionTargetSelector(target taskConfiguredTargetJSON) 
 	return workflowExecutionTargetPolicySelector(workflowExecutionTargetPolicyJSON{Mode: workflowcontract.ExecutionTargetMode(target.Mode)})
 }
 
-func writeWorkflowExecutionTargetError(stderr io.Writer, taskSelector string, err error) bool {
+func writeWorkflowExecutionTargetError(stderr io.Writer, task *taskpb.TaskSummary, err error) bool {
 	var resolutionErr *serverapi.WorkflowExecutionTargetResolutionError
 	if errors.As(err, &resolutionErr) {
 		switch target := resolutionErr.Target.(type) {
@@ -495,7 +495,7 @@ func writeWorkflowExecutionTargetError(stderr io.Writer, taskSelector string, er
 			fmt.Fprintf(
 				stderr,
 				"Task %q could not start with execution target %q: %s\n",
-				taskSelector,
+				task.ShortId,
 				"default-branch",
 				workflowDefaultBranchResolutionFailureMessage(resolutionErr.Code),
 			)
@@ -503,10 +503,10 @@ func writeWorkflowExecutionTargetError(stderr io.Writer, taskSelector string, er
 			if resolutionErr.Diagnostic != nil {
 				fmt.Fprintf(stderr, "Git diagnostic: %s\n", *resolutionErr.Diagnostic)
 			}
-			fmt.Fprintf(stderr, "Retry Task Start for %s with one of these execution targets:\n", taskSelector)
+			fmt.Fprintf(stderr, "Retry Task Start for %s with one of these execution targets:\n", task.ShortId)
 			for _, selector := range []string{"none", "head", "default-branch", "ref:<revision>"} {
 				command := []string{
-					config.Command, "task", "start", taskSelector, "--execution-target", selector,
+					config.Command, "task", "start", task.Id, "--execution-target", selector,
 				}
 				fmt.Fprintf(stderr, "  %s\n", commandString(command))
 			}
@@ -642,7 +642,7 @@ func taskResumeSubcommand(args []string, stdout io.Writer, stderr io.Writer) int
 			if writeTaskSetupFailure(stderr, taskSetupObservedActionResume, taskID, executionTarget, err) {
 				return 1
 			}
-			if writeWorkflowTaskTargetOrBranchError(stderr, taskID, err) ||
+			if writeWorkflowTaskTargetOrBranchError(stderr, task.Summary, err) ||
 				writeWorkflowTaskContextSelectionError(stderr, err) ||
 				writeWorkflowTaskMutationSelfTargetError(stderr, err) {
 				return 1
@@ -922,13 +922,13 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 				}
 				return 1
 			}
-			if !writeWorkflowTaskTargetOrBranchError(stderr, taskID, err) &&
+			if !writeWorkflowTaskTargetOrBranchError(stderr, task.Summary, err) &&
 				!writeWorkflowTaskMutationSelfTargetError(stderr, err) {
 				fmt.Fprintln(stderr, err)
 			}
 			return 1
 		}
-		return writeTaskMoveOutcome(stdout, stderr, remote, taskID, resp, *jsonOut, "")
+		return writeTaskMoveOutcome(stdout, stderr, remote, taskID, &task.Summary.ShortId, resp, *jsonOut, "")
 	})
 }
 
@@ -937,6 +937,7 @@ func writeTaskMoveOutcome(
 	stderr io.Writer,
 	remote *client.Remote,
 	taskID string,
+	shortID *string,
 	resp *taskpb.MoveSuccess,
 	jsonOut bool,
 	recoveryCommand string,
@@ -958,8 +959,16 @@ func writeTaskMoveOutcome(
 		if jsonOut {
 			_ = writeCommandJSON(stdout, stderr, output)
 		} else {
+			if shortID == nil {
+				detail, err := getWorkflowTaskByID(context.Background(), remote, taskID)
+				if err != nil {
+					fmt.Fprintf(stderr, "could not load Task %s for dependency confirmation: %v\n", taskID, err)
+					return 1
+				}
+				shortID = &detail.Summary.ShortId
+			}
 			count := int(confirmation.UnsatisfiedDependencyCount)
-			writeTaskDependencyConfirmationRequiredForCommand(stderr, taskID, &count, recoveryCommand)
+			writeTaskDependencyConfirmationRequired(stderr, *shortID, taskID, &count, recoveryCommand)
 		}
 		return 1
 	}
@@ -1070,16 +1079,12 @@ func readManualMoveValues(inline, file string, inlineProvided, fileProvided bool
 	return values, nil
 }
 
-func writeTaskDependencyConfirmationRequired(stderr io.Writer, taskRef string, count *int) {
-	writeTaskDependencyConfirmationRequiredForCommand(stderr, taskRef, count, "")
-}
-
-func writeTaskDependencyConfirmationRequiredForCommand(stderr io.Writer, taskRef string, count *int, command string) {
+func writeTaskDependencyConfirmationRequired(stderr io.Writer, taskShortID, taskID string, count *int, command string) {
 	if count == nil {
 		panic("dependency confirmation outcome requires an unsatisfied dependency count")
 	}
-	fmt.Fprintf(stderr, "Task %s has %d unsatisfied dependencies.\n", taskRef, *count)
-	fmt.Fprintf(stderr, "Review them with `%s task show %s`.\n", config.Command, taskRef)
+	fmt.Fprintf(stderr, "Task %s has %d unsatisfied dependencies.\n", taskShortID, *count)
+	fmt.Fprintf(stderr, "Review them with `%s task show %s`.\n", config.Command, taskID)
 	if command = strings.TrimSpace(command); command != "" {
 		fmt.Fprintf(stderr, "Rerun with `%s --ignore-dependencies` to proceed.\n", command)
 		return

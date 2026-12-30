@@ -753,9 +753,9 @@ func TestQuestionAnswerByTaskSelectsUniqueSession(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	exitCode := command.answerResolvedTaskQuestion(
-		questionTaskSelector(taskID),
+		config.Command+" question",
 		remote,
-		taskID,
+		&taskpb.TaskSummary{Id: taskID, ShortId: "KENT-335"},
 		nil,
 		&commentary,
 		&stdout,
@@ -844,7 +844,7 @@ func TestQuestionByTaskApprovalReadsSuccessorQuestion(t *testing.T) {
 	selector := questionTaskSelector(taskID)
 
 	var stdout, stderr bytes.Buffer
-	if exitCode := command.showResolvedTaskQuestion(selector, remote, taskID, &stdout, &stderr); exitCode != 0 ||
+	if exitCode := command.showResolvedTaskQuestion(selector.Command, remote, remote.task.Summary, &stdout, &stderr); exitCode != 0 ||
 		stderr.Len() != 0 {
 		t.Fatalf("show exit=%d stdout=%q stderr=%q", exitCode, stdout.String(), stderr.String())
 	}
@@ -860,9 +860,9 @@ func TestQuestionByTaskApprovalReadsSuccessorQuestion(t *testing.T) {
 	stdout.Reset()
 	option := 2
 	exitCode := command.answerResolvedTaskQuestion(
-		selector,
+		selector.Command,
 		remote,
-		taskID,
+		remote.task.Summary,
 		&option,
 		nil,
 		&stdout,
@@ -916,9 +916,9 @@ func TestQuestionByTaskRejectsAmbiguousSessionsWithoutAnswering(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	exitCode := command.answerResolvedTaskQuestion(
-		questionTaskSelector(taskID),
+		config.Command+" question",
 		remote,
-		taskID,
+		&taskpb.TaskSummary{Id: taskID, ShortId: "KENT-335"},
 		&option,
 		nil,
 		&stdout,
@@ -961,9 +961,9 @@ func TestQuestionByTaskRejectsCurrentAgentSession(t *testing.T) {
 	command := questionCommandWithTaskRemote(remote)
 
 	exitCode := command.showResolvedTaskQuestion(
-		questionTaskSelector(taskID),
+		config.Command+" question",
 		remote,
-		taskID,
+		&taskpb.TaskSummary{Id: taskID, ShortId: "KENT-335"},
 		io.Discard,
 		io.Discard,
 	)
@@ -978,7 +978,7 @@ func TestQuestionByTaskRejectsCurrentAgentSession(t *testing.T) {
 	}}
 	commentary := "Proceed"
 	exitCode = command.answerResolvedTaskQuestion(
-		questionTaskSelector(taskID), remote, taskID, nil, &commentary, io.Discard, io.Discard,
+		config.Command+" question", remote, &taskpb.TaskSummary{Id: taskID, ShortId: "KENT-335"}, nil, &commentary, io.Discard, io.Discard,
 	)
 	if exitCode != 2 || len(remote.answerRequests) != 0 || len(remote.watchRequests) != 0 ||
 		len(remote.listRequests) != 0 || len(remote.approvalRequests) != 0 {
@@ -1009,9 +1009,9 @@ func TestQuestionByTaskUsesOldestQuestionInSelectedSession(t *testing.T) {
 	commentary := "Answer"
 
 	exitCode := command.answerResolvedTaskQuestion(
-		questionTaskSelector(taskID),
+		config.Command+" question",
 		remote,
-		taskID,
+		&taskpb.TaskSummary{Id: taskID, ShortId: "KENT-335"},
 		nil,
 		&commentary,
 		io.Discard,
@@ -1123,7 +1123,7 @@ func TestQuestionByTaskRejectsRetiredPromptWithoutSuccess(t *testing.T) {
 	commentary := "Proceed"
 	var stdout, stderr bytes.Buffer
 	exitCode := questionCommandWithTaskRemote(remote).answerResolvedTaskQuestion(
-		questionTaskSelector(taskID), remote, taskID, nil, &commentary, &stdout, &stderr,
+		config.Command+" question", remote, &taskpb.TaskSummary{Id: taskID, ShortId: "KENT-335"}, nil, &commentary, &stdout, &stderr,
 	)
 	if exitCode != 1 || stdout.Len() != 0 || stderr.Len() == 0 ||
 		len(remote.answerRequests) != 1 || len(remote.attentionRequests) != 1 ||
@@ -1161,7 +1161,7 @@ func TestQuestionByTaskResolvesGlobalShortID(t *testing.T) {
 	}
 	command := questionCommandWithTaskRemote(remote)
 	selector := questionTaskSelector("KENT-335")
-	resolvedTaskID, err := resolveWorkflowTaskID(
+	resolvedTask, err := resolveWorkflowTask(
 		context.Background(),
 		config.Connection{WorkspaceRoot: "."},
 		remote,
@@ -1174,9 +1174,9 @@ func TestQuestionByTaskResolvesGlobalShortID(t *testing.T) {
 	}
 
 	exitCode := command.showResolvedTaskQuestion(
-		selector,
+		selector.Command,
 		remote,
-		resolvedTaskID,
+		resolvedTask.Summary,
 		io.Discard,
 		io.Discard,
 	)

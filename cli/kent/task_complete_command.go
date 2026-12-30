@@ -85,6 +85,7 @@ func taskCompleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 				stderr,
 				remote,
 				moved.TaskId,
+				nil,
 				moved.Outcome,
 				parsed.JSONPayloadSet || parsed.JSONFileSet,
 				fmt.Sprintf("%s task move %s %s", config.Command, moved.TaskId, moved.TargetNodeId),

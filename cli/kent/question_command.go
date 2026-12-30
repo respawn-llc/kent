@@ -251,24 +251,24 @@ func (c questionCommand) answerSessionQuestion(
 }
 
 func (c questionCommand) showTaskQuestion(selector questionCommandSelector, stdout io.Writer, stderr io.Writer) int {
-	return withQuestionTaskRemote(selector, stderr, func(remote *client.Remote, taskID string) int {
-		return c.showResolvedTaskQuestion(selector, remote, taskID, stdout, stderr)
+	return withQuestionTaskRemote(selector, stderr, func(remote *client.Remote, task *taskpb.TaskSummary) int {
+		return c.showResolvedTaskQuestion(selector.Command, remote, task, stdout, stderr)
 	})
 }
 
 func (c questionCommand) showResolvedTaskQuestion(
-	selector questionCommandSelector,
+	command string,
 	workflows apicontract.WorkflowService,
-	taskID string,
+	task *taskpb.TaskSummary,
 	stdout io.Writer,
 	stderr io.Writer,
 ) int {
-	candidates, err := listTaskQuestionCandidates(context.Background(), workflows, taskID)
+	candidates, err := listTaskQuestionCandidates(context.Background(), workflows, task.Id)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	candidate, exitCode := selectTaskQuestionCandidate(selector, candidates, stderr)
+	candidate, exitCode := selectTaskQuestionCandidate(command, task.ShortId, candidates, stderr)
 	if exitCode != 0 {
 		return exitCode
 	}
@@ -287,11 +287,11 @@ func (c questionCommand) answerTaskQuestion(
 	stdout io.Writer,
 	stderr io.Writer,
 ) int {
-	return withQuestionTaskRemote(selector, stderr, func(remote *client.Remote, taskID string) int {
+	return withQuestionTaskRemote(selector, stderr, func(remote *client.Remote, task *taskpb.TaskSummary) int {
 		return c.answerResolvedTaskQuestion(
-			selector,
+			selector.Command,
 			remote,
-			taskID,
+			task,
 			option,
 			commentary,
 			stdout,
@@ -301,20 +301,20 @@ func (c questionCommand) answerTaskQuestion(
 }
 
 func (c questionCommand) answerResolvedTaskQuestion(
-	selector questionCommandSelector,
+	command string,
 	workflows apicontract.WorkflowService,
-	taskID string,
+	task *taskpb.TaskSummary,
 	option *int,
 	commentary *string,
 	stdout io.Writer,
 	stderr io.Writer,
 ) int {
-	candidates, err := listTaskQuestionCandidates(context.Background(), workflows, taskID)
+	candidates, err := listTaskQuestionCandidates(context.Background(), workflows, task.Id)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	candidate, exitCode := selectTaskQuestionCandidate(selector, candidates, stderr)
+	candidate, exitCode := selectTaskQuestionCandidate(command, task.ShortId, candidates, stderr)
 	if exitCode != 0 {
 		return exitCode
 	}
@@ -329,7 +329,7 @@ func (c questionCommand) answerResolvedTaskQuestion(
 			option,
 			commentary,
 			func(ctx context.Context) (questionCommandPendingQuestion, bool, error) {
-				return readTaskQuestionFollowUp(ctx, workflows, taskID, candidate.SessionID)
+				return readTaskQuestionFollowUp(ctx, workflows, task.Id, candidate.SessionID)
 			},
 			stdout,
 			stderr,
@@ -627,14 +627,14 @@ func optionalQuestionCommentary(commentary *string) *string {
 func withQuestionTaskRemote(
 	selector questionCommandSelector,
 	stderr io.Writer,
-	run func(*client.Remote, string) int,
+	run func(*client.Remote, *taskpb.TaskSummary) int,
 ) int {
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
 		if selector.TaskRef == nil {
 			fmt.Fprintln(stderr, "question task selector is required")
 			return 2
 		}
-		taskID, err := resolveWorkflowTaskID(
+		task, err := resolveWorkflowTask(
 			context.Background(),
 			cfg,
 			remote,
@@ -646,7 +646,7 @@ func withQuestionTaskRemote(
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		return run(remote, taskID)
+		return run(remote, task.Summary)
 	})
 }
 
@@ -720,7 +720,7 @@ func normalizedOptionalQuestionSessionName(raw *string) *string {
 }
 
 func selectTaskQuestionCandidate(
-	selector questionCommandSelector,
+	command, taskShortID string,
 	candidates []taskQuestionSessionCandidate,
 	stderr io.Writer,
 ) (*taskQuestionSessionCandidate, int) {
@@ -728,7 +728,7 @@ func selectTaskQuestionCandidate(
 		return nil, 0
 	}
 	if len(candidates) > 1 {
-		writeTaskQuestionAmbiguity(stderr, selector, candidates)
+		writeTaskQuestionAmbiguity(stderr, taskShortID, candidates)
 		return nil, 1
 	}
 	caller, err := app.LiveSteerCallerSessionID()
@@ -737,7 +737,7 @@ func selectTaskQuestionCandidate(
 		return nil, 1
 	}
 	if caller != nil && *caller == candidates[0].SessionID.String() {
-		return nil, questionOperationFailure(stderr, selector.Command, &serverapi.SessionSelfTargetError{
+		return nil, questionOperationFailure(stderr, command, &serverapi.SessionSelfTargetError{
 			SessionID: candidates[0].SessionID,
 		})
 	}
@@ -746,14 +746,10 @@ func selectTaskQuestionCandidate(
 
 func writeTaskQuestionAmbiguity(
 	stderr io.Writer,
-	selector questionCommandSelector,
+	taskShortID string,
 	candidates []taskQuestionSessionCandidate,
 ) {
-	taskRef := ""
-	if selector.TaskRef != nil {
-		taskRef = *selector.TaskRef
-	}
-	fmt.Fprintf(stderr, "Multiple sessions have pending questions for task %s:\n", taskRef)
+	fmt.Fprintf(stderr, "Multiple sessions have pending questions for task %s:\n", taskShortID)
 	for _, candidate := range candidates {
 		name := "Unnamed session"
 		if candidate.SessionName != nil {

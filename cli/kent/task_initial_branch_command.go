@@ -35,8 +35,8 @@ func parseInitialBranchExecutionOptions(
 	return executionTarget, branchName, true
 }
 
-func writeWorkflowTaskTargetOrBranchError(stderr io.Writer, taskSelector string, err error) bool {
-	return writeWorkflowExecutionTargetError(stderr, taskSelector, err) ||
+func writeWorkflowTaskTargetOrBranchError(stderr io.Writer, task *taskpb.TaskSummary, err error) bool {
+	return writeWorkflowExecutionTargetError(stderr, task, err) ||
 		writeWorkflowTaskInitialBranchError(stderr, err)
 }
 
