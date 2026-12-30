@@ -959,16 +959,12 @@ func writeTaskMoveOutcome(
 		if jsonOut {
 			_ = writeCommandJSON(stdout, stderr, output)
 		} else {
-			if shortID == nil {
-				detail, err := getWorkflowTaskByID(context.Background(), remote, taskID)
-				if err != nil {
-					fmt.Fprintf(stderr, "could not load Task %s for dependency confirmation: %v\n", taskID, err)
-					return 1
-				}
-				shortID = &detail.Summary.ShortId
+			displayID := taskID
+			if shortID != nil {
+				displayID = *shortID
 			}
 			count := int(confirmation.UnsatisfiedDependencyCount)
-			writeTaskDependencyConfirmationRequired(stderr, *shortID, taskID, &count, recoveryCommand)
+			writeTaskDependencyConfirmationRequired(stderr, displayID, taskID, &count, recoveryCommand)
 		}
 		return 1
 	}
@@ -1079,11 +1075,11 @@ func readManualMoveValues(inline, file string, inlineProvided, fileProvided bool
 	return values, nil
 }
 
-func writeTaskDependencyConfirmationRequired(stderr io.Writer, taskShortID, taskID string, count *int, command string) {
+func writeTaskDependencyConfirmationRequired(stderr io.Writer, displayID, taskID string, count *int, command string) {
 	if count == nil {
 		panic("dependency confirmation outcome requires an unsatisfied dependency count")
 	}
-	fmt.Fprintf(stderr, "Task %s has %d unsatisfied dependencies.\n", taskShortID, *count)
+	fmt.Fprintf(stderr, "Task %s has %d unsatisfied dependencies.\n", displayID, *count)
 	fmt.Fprintf(stderr, "Review them with `%s task show %s`.\n", config.Command, taskID)
 	if command = strings.TrimSpace(command); command != "" {
 		fmt.Fprintf(stderr, "Rerun with `%s --ignore-dependencies` to proceed.\n", command)
