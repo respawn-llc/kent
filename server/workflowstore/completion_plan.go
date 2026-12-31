@@ -33,7 +33,7 @@ func (s *Store) PlanCurrentNodeCompletion(ctx context.Context, request CurrentNo
 	if err != nil {
 		return plan, err
 	}
-	task, err := s.queries.GetTask(ctx, string(req.Source.TaskID))
+	task, err := s.queries.GetTask(ctx, req.Source.TaskID)
 	if err != nil {
 		return plan, err
 	}
@@ -102,7 +102,7 @@ func (s *Store) planTransition(
 	var arrival *sqlitegen.UpdateTaskActiveFanoutBranchArrivalParams
 	var before []sqlitegen.TaskActiveFanoutBranch
 	if len(targets) == 1 && targets[0].Node.Kind() == workflow.NodeKindJoin {
-		before, err = s.queries.ListTaskActiveFanoutBranches(ctx, string(current.Reference.TaskID))
+		before, err = s.queries.ListTaskActiveFanoutBranches(ctx, current.Reference.TaskID)
 		if err != nil {
 			return plan, result, err
 		}
@@ -229,7 +229,7 @@ func (s *Store) CommitCurrentNodeCompletion(ctx context.Context, prepared Curren
 		event := workflowcontract.Event{
 			ProjectID: &prepared.task.ProjectID, WorkflowID: &prepared.task.WorkflowID,
 			Resource: workflowcontract.EventResourceTask, Action: workflowcontract.EventActionCompleted,
-			PrimaryEntityID: prepared.task.ID,
+			PrimaryEntityID: prepared.task.ID.String(),
 		}
 		if err := s.PublishWorkflowEvent(ctx, event); err != nil {
 			outcome.PostCommitDiagnostic = fmt.Errorf("publish current node task event: %w", err)
@@ -253,7 +253,7 @@ func (s *Store) PlanPendingApproval(ctx context.Context, id workflow.ApprovalID)
 	if err := s.requireTaskContextSelectionResolved(ctx, s.queries, facts.Source.TaskID); err != nil {
 		return PendingApprovalPlan{}, err
 	}
-	task, err := s.queries.GetTask(ctx, string(facts.Source.TaskID))
+	task, err := s.queries.GetTask(ctx, facts.Source.TaskID)
 	if err != nil {
 		return PendingApprovalPlan{}, err
 	}

@@ -424,11 +424,11 @@ func (a *Authority) routeBackgroundEvent(event shelltool.Event) bool {
 	if resource == nil || resource.ref.Generation() != correlation.ResourceGeneration() {
 		return false
 	}
-	delivered, routeErr := a.deliverBackgroundEvent(resource, event)
-	if routeErr != nil && !errors.Is(routeErr, serverapi.ErrRuntimeUnavailable) && resource.logger != nil {
-		resource.logger.Logf("runtime.background.route.failed process_id=%s error=%q", event.Snapshot.ID, routeErr.Error())
+	deliveryErr := a.deliverBackgroundEvent(resource, event)
+	if deliveryErr != nil && !errors.Is(deliveryErr, serverapi.ErrRuntimeUnavailable) && resource.logger != nil {
+		resource.logger.Logf("runtime.background.route.failed process_id=%s error=%q", event.Snapshot.ID, deliveryErr.Error())
 	}
-	return delivered
+	return deliveryErr == nil
 }
 
 func (a *Authority) routeTerminalBackgroundEvent(sessionID runtimeids.SessionID, event shelltool.Event) bool {
@@ -445,16 +445,13 @@ func (a *Authority) routeTerminalBackgroundEvent(sessionID runtimeids.SessionID,
 		}
 		a.mu.Unlock()
 
-		delivered, routeErr := a.deliverBackgroundEvent(resource, event)
-		if delivered {
-			if routeErr != nil && resource.logger != nil {
-				resource.logger.Logf("runtime.background.route.failed process_id=%s error=%q", event.Snapshot.ID, routeErr.Error())
-			}
+		deliveryErr := a.deliverBackgroundEvent(resource, event)
+		if deliveryErr == nil {
 			return true
 		}
-		if !errors.Is(routeErr, serverapi.ErrRuntimeUnavailable) {
+		if !errors.Is(deliveryErr, serverapi.ErrRuntimeUnavailable) {
 			if resource.logger != nil {
-				resource.logger.Logf("runtime.background.route.failed process_id=%s error=%q", event.Snapshot.ID, routeErr.Error())
+				resource.logger.Logf("runtime.background.route.failed process_id=%s error=%q", event.Snapshot.ID, deliveryErr.Error())
 			}
 			return false
 		}
@@ -473,39 +470,38 @@ func (a *Authority) routeTerminalBackgroundEvent(sessionID runtimeids.SessionID,
 	}
 }
 
-func (a *Authority) deliverBackgroundEvent(resource *agentResource, event shelltool.Event) (bool, error) {
+func (a *Authority) deliverBackgroundEvent(resource *agentResource, event shelltool.Event) error {
 	backgroundEvent := runtimeBackgroundShellEvent(resource, event)
 	terminal := event.Type == shelltool.EventCompleted || event.Type == shelltool.EventKilled
 	queueNotice := terminal && !event.NoticeSuppressed
 	resource.mu.Lock()
 	current := resource.current
 	resource.mu.Unlock()
-	if queueNotice && current == nil {
-		delivered := false
-		err := resource.withEngine(context.Background(), func(_ context.Context, engine *runtime.Engine) error {
-			if recordErr := engine.RecordBackgroundShellUpdate(backgroundEvent); recordErr != nil {
-				return recordErr
-			}
-			delivered = true
-			return nil
-		})
-		if err != nil || !delivered {
-			return delivered, err
-		}
-		if resourceSessionHasWorkflowContract(resource) {
-			return true, nil
-		} else {
-			a.startBackgroundContinuation(resource, backgroundEvent)
-			return true, nil
-		}
+	var workflowExecution bool
+	if current != nil {
+		_, workflowExecution = current.scope.Workflow()
+	} else if queueNotice {
+		workflowExecution = resourceSessionHasWorkflowContract(resource)
 	}
-	delivered := false
+	workflowNoticeOnly := queueNotice && workflowExecution
+	startChatTurn := queueNotice && current == nil && !workflowNoticeOnly
 	err := resource.withEngine(context.Background(), func(_ context.Context, engine *runtime.Engine) error {
-		engine.HandleBackgroundShellUpdate(backgroundEvent, queueNotice)
-		delivered = true
-		return nil
+		switch {
+		case workflowNoticeOnly:
+			return engine.HandleBackgroundShellUpdateNoticeOnly(backgroundEvent)
+		case startChatTurn:
+			return engine.RecordBackgroundShellUpdate(backgroundEvent)
+		default:
+			return engine.HandleBackgroundShellUpdate(backgroundEvent, queueNotice)
+		}
 	})
-	return delivered, err
+	if errors.Is(err, runtime.ErrEngineClosed) {
+		return errors.Join(serverapi.ErrRuntimeUnavailable, err)
+	}
+	if err == nil && startChatTurn {
+		a.startBackgroundContinuation(resource, backgroundEvent)
+	}
+	return err
 }
 
 func (a *Authority) startBackgroundContinuation(resource *agentResource, event runtime.BackgroundShellEvent) {
@@ -706,7 +702,7 @@ func (a *Authority) withMaintenanceResourceAdmission(
 		gate.lock.Unlock()
 	}
 	if retire {
-		err = errors.Join(err, a.retireExactResource(context.WithoutCancel(ctx), resource, runtime.QueuedUserMessageFailureRuntimeUnavailable))
+		err = errors.Join(err, a.retireExactResource(context.WithoutCancel(ctx), resource, runtime.QueuedUserMessageFailureRuntimeUnavailable, nil))
 	}
 	return err
 }

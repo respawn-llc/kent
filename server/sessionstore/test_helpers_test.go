@@ -20,7 +20,11 @@ type testSessionMetadata struct {
 
 var sessionTestPersistence = &testSessionMetadata{records: map[string]PersistedSessionRecord{}}
 
-func (p *testSessionMetadata) ObservePersistedStore(_ context.Context, snapshot PersistedStoreSnapshot) (CommitReceipt, error) {
+func (p *testSessionMetadata) ObservePersistedStore(
+	_ context.Context,
+	publication PersistedStorePublication,
+) (CommitReceipt, error) {
+	snapshot := publication.Snapshot
 	contextFacts := snapshot.ContextFacts.Clone()
 	if existing, ok := p.sharedStore().Get(snapshot.Meta.SessionID); ok {
 		contextFacts = existing.ContextFacts.Clone()

@@ -85,7 +85,7 @@ function taskTarget(focus: pb.AttentionNotificationTaskFocus) {
       value: {
         projectId: "project-1",
         workflowId: "11111111-1111-4111-8111-111111111111",
-        taskId: "task-1",
+        taskId: "00000000-0000-4000-8000-000000000001",
         taskShortId: "T-1",
         currentNodeId: "node-1",
         focus,

@@ -40,8 +40,17 @@ type PersistedStoreSnapshot struct {
 	PriorCommittedMeta *Meta
 }
 
+type CreationNameCandidate struct {
+	AgentRole string
+}
+
+type PersistedStorePublication struct {
+	Snapshot     PersistedStoreSnapshot
+	CreationName *CreationNameCandidate
+}
+
 type PersistenceObserver interface {
-	ObservePersistedStore(ctx context.Context, snapshot PersistedStoreSnapshot) (CommitReceipt, error)
+	ObservePersistedStore(ctx context.Context, publication PersistedStorePublication) (CommitReceipt, error)
 }
 
 type AppendState struct {

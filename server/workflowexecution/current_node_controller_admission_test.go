@@ -713,7 +713,7 @@ func TestCurrentNodeControllerPromotesConcurrencyQueuedTaskToExplicitAdmission(t
 	case <-time.After(100 * time.Millisecond):
 	}
 
-	observation, err := controller.ObserveWorkflowTaskExecutions([]workflow.TaskID{queued.TaskID})
+	observation, err := controller.ObserveWorkflowTaskExecutions([]runtimeids.TaskID{queued.TaskID})
 	if err != nil {
 		t.Fatalf("ObserveWorkflowTaskExecutions: %v", err)
 	}

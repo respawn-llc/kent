@@ -14,7 +14,7 @@ import (
 
 func TestSessionFactsCutoverPreservesReopenedSessionAcrossUsageWrite(t *testing.T) {
 	root := t.TempDir()
-	db, err := openDatabaseAtVersionForTest(t, 114)
+	db, err := openDatabaseAtVersionForTest(t, 115)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ SET usage_state_json = '{"total_input_tokens":42,"total_cached_input_tokens":43}
 
 func TestSessionFactsCutoverPreservesEntryReminderAcrossLeave(t *testing.T) {
 	root := t.TempDir()
-	db, err := openDatabaseAtVersionForTest(t, 114)
+	db, err := openDatabaseAtVersionForTest(t, 115)
 	if err != nil {
 		t.Fatal(err)
 	}

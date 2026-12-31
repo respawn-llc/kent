@@ -162,6 +162,13 @@ func (p PreparedRunPromptOverrides) NamedRole() *string {
 	return textutil.Value(p.agentRole.Role)
 }
 
+func retainedAgentRole(meta session.Meta, prepared *PreparedRunPromptOverrides) *string {
+	if meta.Locked != nil || prepared == nil || !prepared.agentRole.Present {
+		return session.ContinuationAgentRole(meta)
+	}
+	return prepared.NamedRole()
+}
+
 type PreparedBaseTarget struct {
 	ConnectionScope config.ConnectionScope
 	Settings        config.Settings
@@ -914,7 +921,9 @@ func (p Planner) applyPreparedRunPromptTarget(plan SessionPlan, meta session.Met
 	if plan.Locked == nil {
 		plan.ConfiguredModelName = plan.ActiveSettings.Model
 		if prepared.agentRole.Present && !options.AgentSelectionPersisted {
-			continuation := session.ContinuationContext{AgentRole: role}
+			continuation := session.ContinuationContext{
+				AgentRole: retainedAgentRole(meta, &prepared),
+			}
 			normalized, err := session.NormalizeContinuationContext(continuation)
 			if err != nil {
 				return SessionPlan{}, nil, err
@@ -973,7 +982,7 @@ func (p Planner) openStore(ctx context.Context, req SessionRequest) (*session.St
 		if !ok {
 			return nil, errors.New("create-new session launch intent requires origin")
 		}
-		return p.createSession(ctx, origin, req.Mode, req.InitialChat)
+		return p.createSession(ctx, origin, req.Mode, req.InitialChat, req.PreparedOverrides)
 	default:
 		return nil, errSessionLaunchIntentRequired
 	}
@@ -997,10 +1006,19 @@ func (p Planner) createSession(
 	origin serverapi.SessionCreateOrigin,
 	mode Mode,
 	initialChat *session.ChatDraftState,
+	prepared *PreparedRunPromptOverrides,
 ) (*session.Store, error) {
-	plan, err := p.prepareCreation(ctx, origin, mode, runtimeids.NewSessionID(), initialChat)
+	plan, err := p.prepareCreation(
+		ctx, origin, mode, runtimeids.NewSessionID(), initialChat,
+	)
 	if err != nil {
 		return nil, err
+	}
+	if role := p.creationNameAgentRole(origin, prepared, plan.Snapshot().Meta); role != nil {
+		plan, err = plan.WithAutomaticNameAgentRole(*role)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var target *worktreepb.SessionExecutionTarget
 	if sourceID, present := origin.SessionID(); present && origin.Kind() != serverapi.SessionCreateOriginNavigationOnly {
@@ -1022,6 +1040,31 @@ func (p Planner) createSession(
 		}
 	}
 	return created, nil
+}
+
+func (p Planner) creationNameAgentRole(
+	origin serverapi.SessionCreateOrigin,
+	prepared *PreparedRunPromptOverrides,
+	meta session.Meta,
+) *string {
+	if meta.Name != nil || p.Config.Settings.Nano != nil && p.Config.Settings.Nano.SessionNaming {
+		return nil
+	}
+	if meta.IsModelSpawnedSubagent() {
+		return nil
+	}
+	switch origin.Kind() {
+	case serverapi.SessionCreateOriginIndependent,
+		serverapi.SessionCreateOriginPreviousSession,
+		serverapi.SessionCreateOriginNavigationOnly:
+	default:
+		return nil
+	}
+	role := config.DefaultSubagentRole
+	if selected := retainedAgentRole(meta, prepared); selected != nil {
+		role = *selected
+	}
+	return &role
 }
 
 func (p Planner) resolveParentExecutionTarget(ctx context.Context, parentSessionID string) (*worktreepb.SessionExecutionTarget, bool, error) {

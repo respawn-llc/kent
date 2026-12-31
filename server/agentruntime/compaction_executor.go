@@ -140,7 +140,7 @@ func (e *Engine) compactWithRetry(ctx context.Context, stepID string, client llm
 			}
 			return resp, nil
 		}
-		if errors.Is(err, llm.ErrProviderObservation) || llm.IsNonRetriableModelError(err) || llm.IsContextLengthOverflowError(err) {
+		if errors.Is(err, ErrEngineClosed) || errors.Is(err, llm.ErrProviderObservation) || llm.IsNonRetriableModelError(err) || llm.IsContextLengthOverflowError(err) {
 			return llm.CompactionResponse{}, err
 		}
 		lastErr = err

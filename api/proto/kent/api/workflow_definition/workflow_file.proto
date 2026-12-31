@@ -4,6 +4,7 @@ package kent.api.workflow_definition;
 
 import "buf/validate/validate.proto";
 import "kent/api/project/project.proto";
+import "kent/api/shared/validation.proto";
 import "kent/api/workflow_definition/workflow_definition.proto";
 
 option go_package = "core/shared/protoapi/gen/kent/api/workflow_definition;workflowdefinitionpb";
@@ -285,7 +286,10 @@ message FileApplyResult {
     FileReferenceReason reason = 1;
     optional string transition = 2;
     optional string destination = 3;
-    string task_id = 4;
+    string task_id = 4 [
+      (buf.validate.field).string.uuid = true,
+      (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+    ];
     optional string session_id = 5;
     optional string node_id = 6;
     FileBranchKey branch = 7;

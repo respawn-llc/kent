@@ -559,7 +559,10 @@ func (s *Store) commitMetadataLocked(next Meta, publishLog func()) (CommitReceip
 		snapshot.PriorCommittedMeta = &prior
 	}
 	s.mu.Unlock()
-	receipt, err := s.options.observer.ObservePersistedStore(context.Background(), snapshot)
+	receipt, err := s.options.observer.ObservePersistedStore(
+		context.Background(),
+		PersistedStorePublication{Snapshot: snapshot},
+	)
 	if !receipt.Committed {
 		if err == nil {
 			err = errors.New("metadata persistence returned without committing")

@@ -94,8 +94,8 @@ func (s *Store) prepareSessionInsert(
 	return sessionInsert{params: params, facts: facts}, nil
 }
 
-func (i sessionInsert) write(ctx context.Context, q *sqlitegen.Queries) error {
-	if err := insertSessionWithShortID(ctx, q, i.params); err != nil {
+func (i *sessionInsert) write(ctx context.Context, q *sqlitegen.Queries, creationName *session.CreationNameCandidate) error {
+	if err := i.insertWithShortID(ctx, q, creationName); err != nil {
 		return fmt.Errorf("insert Session: %w", err)
 	}
 	return changedSessionFacts(sessionFacts{}, i.facts).writeRelated(ctx, q, i.facts, true)

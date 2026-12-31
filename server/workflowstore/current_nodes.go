@@ -43,15 +43,15 @@ func (s *Store) PublishCurrentNodeInterruption(ctx context.Context, reference wo
 	)
 }
 
-func (s *Store) ListCurrentNodes(ctx context.Context, taskID workflow.TaskID) ([]workflow.CurrentNode, error) {
-	if strings.TrimSpace(string(taskID)) == "" {
+func (s *Store) ListCurrentNodes(ctx context.Context, taskID runtimeids.TaskID) ([]workflow.CurrentNode, error) {
+	if taskID.IsZero() {
 		return nil, fmt.Errorf("task id is required")
 	}
 	return s.listTaskCurrentNodes(ctx, s.queries, taskID)
 }
 
-func (s *Store) publishCurrentNodeTaskEvent(ctx context.Context, taskID workflow.TaskID, action workflowcontract.EventAction) error {
-	task, err := s.queries.GetTask(ctx, string(taskID))
+func (s *Store) publishCurrentNodeTaskEvent(ctx context.Context, taskID runtimeids.TaskID, action workflowcontract.EventAction) error {
+	task, err := s.queries.GetTask(ctx, taskID)
 	if err != nil {
 		return fmt.Errorf("read task for current node event: %w", err)
 	}
@@ -61,7 +61,7 @@ func (s *Store) publishCurrentNodeTaskEvent(ctx context.Context, taskID workflow
 		WorkflowID:      &workflowID,
 		Resource:        workflowcontract.EventResourceTask,
 		Action:          action,
-		PrimaryEntityID: string(taskID),
+		PrimaryEntityID: taskID.String(),
 	}); err != nil {
 		return fmt.Errorf("publish current node task event: %w", err)
 	}
@@ -71,7 +71,7 @@ func (s *Store) publishCurrentNodeTaskEvent(ctx context.Context, taskID workflow
 // ListCurrentNodesByTask returns the exact durable Current Nodes for each
 // requested Task. It preserves the store's canonical Current Node decoding so
 // read models never infer workflow state from SQL row shapes.
-func (s *Store) ListCurrentNodesByTask(ctx context.Context, taskIDs []workflow.TaskID) (map[workflow.TaskID][]workflow.CurrentNode, error) {
+func (s *Store) ListCurrentNodesByTask(ctx context.Context, taskIDs []runtimeids.TaskID) (map[runtimeids.TaskID][]workflow.CurrentNode, error) {
 	if s == nil {
 		return nil, errors.New("workflow store is required")
 	}
@@ -92,7 +92,7 @@ func interruptCurrentNodeQuery(
 	}
 	if branchKey, branchScoped := reference.TransitionBranchKey(); branchScoped {
 		return q.InterruptBranchCurrentNode(ctx, sqlitegen.InterruptBranchCurrentNodeParams{
-			TaskID:                 string(reference.TaskID),
+			TaskID:                 reference.TaskID,
 			NodeID:                 nodeID,
 			TransitionBranchKey:    sql.NullString{String: string(branchKey), Valid: true},
 			InterruptionReason:     sql.NullString{String: string(reason), Valid: true},
@@ -101,7 +101,7 @@ func interruptCurrentNodeQuery(
 		})
 	}
 	return q.InterruptSerialCurrentNode(ctx, sqlitegen.InterruptSerialCurrentNodeParams{
-		TaskID:                 string(reference.TaskID),
+		TaskID:                 reference.TaskID,
 		NodeID:                 nodeID,
 		InterruptionReason:     sql.NullString{String: string(reason), Valid: true},
 		InterruptionDetailJson: sql.NullString{String: detailJSON, Valid: true},
@@ -112,7 +112,7 @@ func interruptCurrentNodeQuery(
 // ListCurrentNodesByTaskWithQueries decodes Current Nodes through the supplied
 // generated queries. A read-only transaction can therefore own the query
 // generation without duplicating the canonical Current Node decoder.
-func (s *Store) ListCurrentNodesByTaskWithQueries(ctx context.Context, q *sqlitegen.Queries, taskIDs []workflow.TaskID) (map[workflow.TaskID][]workflow.CurrentNode, error) {
+func (s *Store) ListCurrentNodesByTaskWithQueries(ctx context.Context, q *sqlitegen.Queries, taskIDs []runtimeids.TaskID) (map[runtimeids.TaskID][]workflow.CurrentNode, error) {
 	if s == nil {
 		return nil, errors.New("workflow store is required")
 	}
@@ -120,21 +120,19 @@ func (s *Store) ListCurrentNodesByTaskWithQueries(ctx context.Context, q *sqlite
 		return nil, errors.New("workflow queries are required")
 	}
 	if len(taskIDs) == 0 {
-		return map[workflow.TaskID][]workflow.CurrentNode{}, nil
+		return map[runtimeids.TaskID][]workflow.CurrentNode{}, nil
 	}
-	ids := make([]string, 0, len(taskIDs))
-	nodesByTask := make(map[workflow.TaskID][]workflow.CurrentNode, len(taskIDs))
+	nodesByTask := make(map[runtimeids.TaskID][]workflow.CurrentNode, len(taskIDs))
 	for _, taskID := range taskIDs {
-		if strings.TrimSpace(string(taskID)) == "" {
+		if taskID.IsZero() {
 			return nil, errors.New("task id is required")
 		}
 		if _, exists := nodesByTask[taskID]; exists {
 			return nil, errors.New("task id is duplicated")
 		}
-		ids = append(ids, string(taskID))
 		nodesByTask[taskID] = []workflow.CurrentNode{}
 	}
-	rows, err := q.ListTaskCurrentNodesByTasks(ctx, ids)
+	rows, err := q.ListTaskCurrentNodesByTasks(ctx, taskIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -165,8 +163,8 @@ func (s *Store) currentNodeForReference(ctx context.Context, q *sqlitegen.Querie
 	return workflow.CurrentNode{}, sql.ErrNoRows
 }
 
-func (s *Store) listTaskCurrentNodes(ctx context.Context, q *sqlitegen.Queries, taskID workflow.TaskID) ([]workflow.CurrentNode, error) {
-	rows, err := q.ListTaskCurrentNodes(ctx, string(taskID))
+func (s *Store) listTaskCurrentNodes(ctx context.Context, q *sqlitegen.Queries, taskID runtimeids.TaskID) ([]workflow.CurrentNode, error) {
+	rows, err := q.ListTaskCurrentNodes(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -181,16 +179,16 @@ func (s *Store) listTaskCurrentNodes(ctx context.Context, q *sqlitegen.Queries, 
 	return currentNodes, nil
 }
 
-func newBacklogCurrentNode(taskID workflow.TaskID, nodeID workflow.NodeID) (workflow.CurrentNode, error) {
+func newBacklogCurrentNode(taskID runtimeids.TaskID, nodeID workflow.NodeID) (workflow.CurrentNode, error) {
 	return newNonExecutableCurrentNode(taskID, nodeID)
 }
 
-func newNonExecutableCurrentNode(taskID workflow.TaskID, nodeID workflow.NodeID) (workflow.CurrentNode, error) {
+func newNonExecutableCurrentNode(taskID runtimeids.TaskID, nodeID workflow.NodeID) (workflow.CurrentNode, error) {
 	return newNonExecutableCurrentNodeWithPriorValues(taskID, nodeID, workflow.MaterializedPriorValues{})
 }
 
 func newNonExecutableCurrentNodeWithPriorValues(
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	nodeID workflow.NodeID,
 	priorValues workflow.MaterializedPriorValues,
 ) (workflow.CurrentNode, error) {
@@ -220,7 +218,7 @@ func (s *Store) currentNodeFromRow(row sqlitegen.ListTaskCurrentNodesRow) (workf
 	if err != nil {
 		return workflow.CurrentNode{}, fmt.Errorf("decode current node identity: %w", err)
 	}
-	reference, err := workflow.NewCurrentNodeReference(workflow.TaskID(row.TaskID), workflow.NodeID(nodeID), branchKey)
+	reference, err := workflow.NewCurrentNodeReference(row.TaskID, workflow.NodeID(nodeID), branchKey)
 	if err != nil {
 		return workflow.CurrentNode{}, fmt.Errorf("decode current node reference: %w", err)
 	}
@@ -431,7 +429,7 @@ func deleteTaskCurrentNode(ctx context.Context, q *sqlitegen.Queries, reference 
 		branchKey = sql.NullString{String: string(value), Valid: true}
 	}
 	return q.DeleteTaskCurrentNode(ctx, sqlitegen.DeleteTaskCurrentNodeParams{
-		TaskID:              string(reference.TaskID),
+		TaskID:              reference.TaskID,
 		NodeID:              nodeID,
 		TransitionBranchKey: branchKey,
 	})
@@ -457,13 +455,13 @@ func (s *Store) AdmitCurrentNode(ctx context.Context, reference workflow.Current
 	var admitted int64
 	if branchKey, branchScoped := reference.TransitionBranchKey(); branchScoped {
 		admitted, err = q.AdmitBranchCurrentNode(ctx, sqlitegen.AdmitBranchCurrentNodeParams{
-			TaskID:              string(reference.TaskID),
+			TaskID:              reference.TaskID,
 			NodeID:              nodeID,
 			TransitionBranchKey: sql.NullString{String: string(branchKey), Valid: true},
 		})
 	} else {
 		admitted, err = q.AdmitSerialCurrentNode(ctx, sqlitegen.AdmitSerialCurrentNodeParams{
-			TaskID: string(reference.TaskID),
+			TaskID: reference.TaskID,
 			NodeID: nodeID,
 		})
 	}
@@ -507,7 +505,7 @@ func (s *Store) InterruptAdmittedCurrentNode(
 	var interrupted int64
 	if branchKey, branchScoped := reference.TransitionBranchKey(); branchScoped {
 		interrupted, err = s.queries.InterruptBranchAdmittedCurrentNode(ctx, sqlitegen.InterruptBranchAdmittedCurrentNodeParams{
-			TaskID:                 string(reference.TaskID),
+			TaskID:                 reference.TaskID,
 			NodeID:                 nodeID,
 			TransitionBranchKey:    sql.NullString{String: string(branchKey), Valid: true},
 			InterruptionReason:     sql.NullString{String: string(reason), Valid: true},
@@ -516,7 +514,7 @@ func (s *Store) InterruptAdmittedCurrentNode(
 		})
 	} else {
 		interrupted, err = s.queries.InterruptSerialAdmittedCurrentNode(ctx, sqlitegen.InterruptSerialAdmittedCurrentNodeParams{
-			TaskID:                 string(reference.TaskID),
+			TaskID:                 reference.TaskID,
 			NodeID:                 nodeID,
 			InterruptionReason:     sql.NullString{String: string(reason), Valid: true},
 			InterruptionDetailJson: sql.NullString{String: string(detailJSON), Valid: true},
@@ -586,7 +584,7 @@ func (s *Store) ReplaceUserInterruptionWithAssignmentFailure(
 		sqlitegen.ReplaceUserInterruptionWithAssignmentFailureParams{
 			InterruptionDetailJson: sql.NullString{String: string(detailJSON), Valid: true},
 			InterruptedAtUnixMs:    sql.NullInt64{Int64: now, Valid: true},
-			TaskID:                 string(reference.TaskID),
+			TaskID:                 reference.TaskID,
 			NodeID:                 nodeID,
 			TransitionBranchKey:    sql.NullString{String: string(branchKey), Valid: branchScoped},
 		},
@@ -603,8 +601,8 @@ func (s *Store) ReplaceUserInterruptionWithAssignmentFailure(
 // ReconcileTaskResume is called only by explicit Resume while Workflow
 // Execution owns the Task mutation and has verified that no work remains live
 // or queued. Pending Approval sources stay frozen.
-func (s *Store) ReconcileTaskResume(ctx context.Context, taskID workflow.TaskID) error {
-	if strings.TrimSpace(string(taskID)) == "" {
+func (s *Store) ReconcileTaskResume(ctx context.Context, taskID runtimeids.TaskID) error {
+	if taskID.IsZero() {
 		return errors.New("task id is required")
 	}
 	reason := workflow.CurrentNodeInterruptionReason("workflow_execution_interrupted")
@@ -613,7 +611,7 @@ func (s *Store) ReconcileTaskResume(ctx context.Context, taskID workflow.TaskID)
 		return fmt.Errorf("encode current node interruption detail: %w", err)
 	}
 	changed, err := s.queries.ReconcileTaskResume(ctx, sqlitegen.ReconcileTaskResumeParams{
-		TaskID:                 string(taskID),
+		TaskID:                 taskID,
 		InterruptionReason:     sql.NullString{String: string(reason), Valid: true},
 		InterruptionDetailJson: sql.NullString{String: string(detailJSON), Valid: true},
 		InterruptedAtUnixMs:    sql.NullInt64{Int64: s.now().UTC().UnixMilli(), Valid: true},
@@ -641,7 +639,7 @@ func taskCurrentNodeInsertParams(currentNode workflow.CurrentNode) (sqlitegen.In
 		return sqlitegen.InsertTaskCurrentNodeParams{}, fmt.Errorf("encode current node prior values: %w", err)
 	}
 	params := sqlitegen.InsertTaskCurrentNodeParams{
-		TaskID:                 string(currentNode.Reference.TaskID),
+		TaskID:                 currentNode.Reference.TaskID,
 		NodeID:                 nodeID,
 		TransitionBranchKey:    sql.NullString{},
 		EnteredByEdgeID:        nil,

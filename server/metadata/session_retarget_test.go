@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/idfixture"
 	"core/server/sessionstore"
 	"core/shared/config"
 	"core/shared/serverapi"
@@ -114,8 +115,8 @@ func TestWorkflowSessionCannotMoveAcrossProjects(t *testing.T) {
 	seedWorkflowGraph(t, f.store.db, f.source.ProjectID, now)
 	execSeed(t, f.store.db, "Workflow Task", `INSERT INTO tasks
 		(id, project_workflow_link_id, workflow_revision_seen, task_seq, short_id, title, body, created_at_unix_ms, updated_at_unix_ms, metadata_json)
-		VALUES ('task-move', 'link-1', 1, 1, 'BLD-1', 'Move', '', ?, ?, '{}')`, now, now)
-	execSeed(t, f.store.db, "Workflow Session", "UPDATE sessions SET task_id = ? WHERE id = ?", "task-move", f.session.Meta().SessionID)
+		VALUES (X'87179091cf9b4c21960f8201269978d6', 'link-1', 1, 1, 'BLD-1', 'Move', '', ?, ?, '{}')`, now, now)
+	execSeed(t, f.store.db, "Workflow Session", "UPDATE sessions SET task_id = ? WHERE id = ?", idfixture.TaskID("task-move"), f.session.Meta().SessionID)
 	_, err := f.store.PlanSessionWorkspaceRetarget(t.Context(), SessionWorkspaceRetargetRequest{
 		SessionID: f.session.Meta().SessionID, WorkspaceRoot: f.targetProject.CanonicalRoot, ProjectID: &f.targetProject.ProjectID,
 	})

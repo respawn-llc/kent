@@ -7,7 +7,7 @@ import (
 	"fmt"
 
 	"core/server/metadata/sqlitegen"
-	"core/server/sessionstore"
+	session "core/server/sessionstore"
 	"core/shared/protoapi"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	"core/shared/runtimeids"
@@ -57,7 +57,7 @@ func (s *Store) ResolveSessionTarget(ctx context.Context, target *sharedpb.Sessi
 }
 
 // The caller already holds the metadata write lock in its transaction.
-func insertSessionWithShortID(ctx context.Context, q *sqlitegen.Queries, params sqlitegen.InsertSessionParams) error {
+func (i *sessionInsert) insertWithShortID(ctx context.Context, q *sqlitegen.Queries, creationName *session.CreationNameCandidate) error {
 	value, err := q.AllocateSessionShortID(ctx, runtimeids.MaxSessionShortID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errors.New("Session short ID sequence exhausted")
@@ -65,8 +65,21 @@ func insertSessionWithShortID(ctx context.Context, q *sqlitegen.Queries, params 
 	if err != nil {
 		return fmt.Errorf("allocate Session short ID: %w", err)
 	}
-	params.ShortID = sql.NullInt64{Int64: value, Valid: true}
-	return q.InsertSession(ctx, params)
+	i.params.ShortID = sql.NullInt64{Int64: value, Valid: true}
+	if creationName != nil && !i.params.Name.Valid {
+		id, err := runtimeids.ParseSessionID(i.params.ID)
+		if err != nil {
+			return err
+		}
+		shortID, err := runtimeids.NewSessionShortID(value)
+		if err != nil {
+			return err
+		}
+		identity := runtimeids.SessionIdentity{ID: id, ShortID: &shortID}
+		i.params.Name = NullableString(session.FormatAutomaticSessionName(creationName.AgentRole, identity))
+		i.facts.Identity.Name = i.params.Name
+	}
+	return q.InsertSession(ctx, i.params)
 }
 
 func sessionShortID(value sql.NullInt64) (*runtimeids.SessionShortID, error) {

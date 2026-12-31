@@ -40,7 +40,7 @@ func TestCurrentNodeSelectionRoundTripsForAgentAndRejectsNonAgentAssignment(t *t
 		t.Fatalf("NewCurrentNodeWithExecutionSelection: %v", err)
 	}
 	if _, err := store.queries.DeleteSerialTaskCurrentNode(ctx, sqlitegen.DeleteSerialTaskCurrentNodeParams{
-		TaskID: string(task.ID),
+		TaskID: task.ID,
 		NodeID: testGraphEntityIDBlob(t, string(workflow.NodeIDOf(nodeByKind(t, definition, workflow.NodeKindStart)))),
 	}); err != nil {
 		t.Fatalf("delete initial current node: %v", err)
@@ -63,7 +63,7 @@ func TestCurrentNodeSelectionRoundTripsForAgentAndRejectsNonAgentAssignment(t *t
 		t.Fatalf("reloaded agent selection = %#v, want reviewer", reloaded.AgentExecutionSelection)
 	}
 	if _, err := store.queries.DeleteSerialTaskCurrentNode(ctx, sqlitegen.DeleteSerialTaskCurrentNodeParams{
-		TaskID: string(task.ID),
+		TaskID: task.ID,
 		NodeID: testGraphEntityIDBlob(t, string(workflow.NodeIDOf(agent))),
 	}); err != nil {
 		t.Fatalf("delete agent current node: %v", err)

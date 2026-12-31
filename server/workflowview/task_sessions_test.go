@@ -27,7 +27,7 @@ func TestTaskSessionsAfterWorkflowMigrationAndSourceDeletion(t *testing.T) {
 	started := fixture.startTask(t, "Retained migrated Session")
 	sessionID := fixture.bindCurrentNodeSession(t, started)
 	readModel := newTaskSessionsForTest(t, fixture, taskSessionActivitySource{})
-	before := listTaskSessionsForTest(t, readModel, string(started.task.ID), 0, 10)
+	before := listTaskSessionsForTest(t, readModel, started.task.ID.String(), 0, 10)
 	if len(before.Items) != 1 || before.Items[0].NodeName == nil {
 		t.Fatalf("source Session projection=%+v", before.Items)
 	}
@@ -67,7 +67,7 @@ func TestTaskSessionsAfterWorkflowMigrationAndSourceDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	moveToTerminal(destination)
-	migrated := listTaskSessionsForTest(t, readModel, string(started.task.ID), 0, 10)
+	migrated := listTaskSessionsForTest(t, readModel, started.task.ID.String(), 0, 10)
 	if len(migrated.Items) != 1 || !proto.Equal(before.Items[0], migrated.Items[0]) {
 		t.Fatalf("migration changed historical Session projection: %+v", migrated.Items)
 	}
@@ -82,7 +82,7 @@ func TestTaskSessionsAfterWorkflowMigrationAndSourceDeletion(t *testing.T) {
 	if err != nil || !deleted.Deleted {
 		t.Fatalf("deleted=%+v err=%v", deleted, err)
 	}
-	after := listTaskSessionsForTest(t, readModel, string(started.task.ID), 0, 10)
+	after := listTaskSessionsForTest(t, readModel, started.task.ID.String(), 0, 10)
 	if len(after.Items) != 1 || after.Items[0].SessionId != sessionID.String() {
 		t.Fatalf("retained Session=%+v", after.Items)
 	}
@@ -142,7 +142,7 @@ func TestTaskSessionsProjectsActiveParallelOrdinaryAndIdleMetadata(t *testing.T)
 			taskSessionSnapshot(t, ordinaryID, runtimepb.ActivityState_RUNTIME_ACTIVITY_RUNNING),
 		},
 	})
-	response := listTaskSessionsForTest(t, readModel, string(started.task.ID), 0, 10)
+	response := listTaskSessionsForTest(t, readModel, started.task.ID.String(), 0, 10)
 	if len(response.Items) != 6 {
 		t.Fatalf("items = %+v, want six retained Sessions", response.Items)
 	}
@@ -212,7 +212,7 @@ func TestTaskSessionsPaginatesActiveThenLargeIdleHistoryBoundedly(t *testing.T) 
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			response := listTaskSessionsForTest(t, readModel, string(started.task.ID), test.offset, test.limit)
+			response := listTaskSessionsForTest(t, readModel, started.task.ID.String(), test.offset, test.limit)
 			if len(response.Items) != test.wantCount {
 				t.Fatalf("items = %+v, want %d", response.Items, test.wantCount)
 			}

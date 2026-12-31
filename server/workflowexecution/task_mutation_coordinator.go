@@ -2,38 +2,37 @@ package workflowexecution
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 
 	"core/server/mutationlane"
-	"core/server/workflow"
 )
 
 type taskMutationContextKey struct{}
 
 type activeTaskMutation struct {
 	coordinator *TaskMutationCoordinator
-	taskID      workflow.TaskID
+	taskID      runtimeids.TaskID
 	parent      *activeTaskMutation
 }
 
 // TaskMutationCoordinator serializes lifecycle mutations for one Task while
 // allowing unrelated Tasks to proceed independently.
 type TaskMutationCoordinator struct {
-	lanes *mutationlane.MutationLaneRegistry[workflow.TaskID]
+	lanes *mutationlane.MutationLaneRegistry[runtimeids.TaskID]
 }
 
 func NewTaskMutationCoordinator() *TaskMutationCoordinator {
 	return &TaskMutationCoordinator{
-		lanes: mutationlane.NewMutationLaneRegistry[workflow.TaskID](),
+		lanes: mutationlane.NewMutationLaneRegistry[runtimeids.TaskID](),
 	}
 }
 
 func (c *TaskMutationCoordinator) Run(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	operation func(context.Context) error,
 ) error {
 	if c == nil {
@@ -45,7 +44,7 @@ func (c *TaskMutationCoordinator) Run(
 	if operation == nil {
 		return errors.New("task mutation operation is required")
 	}
-	if strings.TrimSpace(string(taskID)) == "" {
+	if taskID.IsZero() {
 		return errors.New("workflow task id is required")
 	}
 	active, _ := ctx.Value(taskMutationContextKey{}).(*activeTaskMutation)
@@ -71,16 +70,16 @@ func (c *TaskMutationCoordinator) Run(
 
 func (c *TaskMutationCoordinator) RunMany(
 	ctx context.Context,
-	taskIDs []workflow.TaskID,
+	taskIDs []runtimeids.TaskID,
 	operation func(context.Context) error,
 ) error {
 	if operation == nil {
 		return errors.New("task mutation operation is required")
 	}
-	ordered := append([]workflow.TaskID(nil), taskIDs...)
-	sort.Slice(ordered, func(i, j int) bool { return ordered[i] < ordered[j] })
+	ordered := append([]runtimeids.TaskID(nil), taskIDs...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].String() < ordered[j].String() })
 	for index, taskID := range ordered {
-		if strings.TrimSpace(string(taskID)) == "" {
+		if taskID.IsZero() {
 			return fmt.Errorf("workflow task id at index %d is required", index)
 		}
 		if index > 0 && taskID == ordered[index-1] {
@@ -101,7 +100,7 @@ func (c *TaskMutationCoordinator) RunMany(
 func RunTaskMutation[T any](
 	ctx context.Context,
 	coordinator *TaskMutationCoordinator,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	operation func(context.Context) (T, error),
 ) (T, error) {
 	var result T

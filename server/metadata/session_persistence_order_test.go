@@ -124,7 +124,11 @@ func (o *blockingOrderedSessionObserver) Arm() {
 	o.blockNext = true
 }
 
-func (o *blockingOrderedSessionObserver) ObservePersistedStore(ctx context.Context, snapshot session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
+func (o *blockingOrderedSessionObserver) ObservePersistedStore(
+	ctx context.Context,
+	publication session.PersistedStorePublication,
+) (session.CommitReceipt, error) {
+	snapshot := publication.Snapshot
 	o.mu.Lock()
 	block := o.blockNext
 	o.blockNext = false

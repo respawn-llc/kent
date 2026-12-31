@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/idfixture"
 	"core/server/workflow"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
@@ -35,9 +36,9 @@ type observationTaskDetailStub struct {
 	getTask func(context.Context, string) (*taskpb.TaskDetail, error)
 }
 
-func (s observationTaskDetailStub) GetTask(ctx context.Context, taskID string) (*taskpb.TaskDetail, error) {
+func (s observationTaskDetailStub) GetTask(ctx context.Context, taskID runtimeids.TaskID) (*taskpb.TaskDetail, error) {
 	if s.getTask != nil {
-		return s.getTask(ctx, taskID)
+		return s.getTask(ctx, taskID.String())
 	}
 	return s.detail, nil
 }
@@ -50,7 +51,7 @@ func (s observationTaskDetailStub) GetTaskByShortID(context.Context, string) (*t
 	return s.detail, nil
 }
 
-func (s observationTaskDetailStub) ListCurrentNodes(context.Context, string) ([]workflow.CurrentNode, error) {
+func (s observationTaskDetailStub) ListCurrentNodes(context.Context, runtimeids.TaskID) ([]workflow.CurrentNode, error) {
 	return s.nodes, nil
 }
 
@@ -74,7 +75,7 @@ func (observationAttentionStub) List(context.Context, *taskpb.AttentionListReque
 	return &taskpb.AttentionListSuccess{}, nil
 }
 
-func (s observationAttentionStub) ListTask(context.Context, *taskpb.TaskAttentionListRequest) (*taskpb.TaskAttentionListSuccess, error) {
+func (s observationAttentionStub) ListTask(context.Context, runtimeids.TaskID) (*taskpb.TaskAttentionListSuccess, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -91,7 +92,7 @@ func (s *sequencedObservationAttention) List(context.Context, *taskpb.AttentionL
 	return &taskpb.AttentionListSuccess{}, nil
 }
 
-func (s *sequencedObservationAttention) ListTask(context.Context, *taskpb.TaskAttentionListRequest) (*taskpb.TaskAttentionListSuccess, error) {
+func (s *sequencedObservationAttention) ListTask(context.Context, runtimeids.TaskID) (*taskpb.TaskAttentionListSuccess, error) {
 	s.mu.RLock()
 	items := s.items
 	s.mu.RUnlock()
@@ -128,7 +129,7 @@ func newTaskObservationWatchFixture(
 ) *taskObservationWatchFixture {
 	t.Helper()
 	const projectID = "project-1"
-	const taskID = "task-1"
+	taskID := idfixture.UUID("task-1")
 	detail := &taskpb.TaskDetail{
 		Summary: &taskpb.TaskSummary{
 			Id: taskID, ProjectId: projectID, WorkflowId: runtimeids.NewWorkflowID().String(), ShortId: "KNT-1",
@@ -216,14 +217,14 @@ func TestObserveWorkflowTaskWaitReturnsCurrentWorkFailuresWhenAttentionUnavailab
 	if err != nil {
 		t.Fatal(err)
 	}
-	taskID := "task-1"
+	taskID := idfixture.UUID("task-1")
 	projectID := "project-1"
 	workflowID := runtimeids.NewWorkflowID()
-	currentNode, err := workflow.NewCurrentNodeReference(workflow.TaskID(taskID), "node-1", nil)
+	currentNode, err := workflow.NewCurrentNodeReference(idfixture.ParseTaskID(taskID), "node-1", nil)
 	if err != nil {
 		t.Fatalf("current node reference: %v", err)
 	}
-	errorNode, err := workflow.NewCurrentNodeReference(workflow.TaskID(taskID), "node-2", nil)
+	errorNode, err := workflow.NewCurrentNodeReference(idfixture.ParseTaskID(taskID), "node-2", nil)
 	if err != nil {
 		t.Fatalf("execution error node reference: %v", err)
 	}
@@ -280,7 +281,7 @@ func TestObserveWorkflowTaskWaitReturnsCurrentWorkFailuresWhenAttentionUnavailab
 }
 
 func TestObserveWorkflowTaskWatchReturnsAttentionFailure(t *testing.T) {
-	taskID := "task-1"
+	taskID := idfixture.UUID("task-1")
 	projectID := "project-1"
 	promptErr := errors.New("prompt source unavailable")
 	service := &Service{readModels: ReadModels{
@@ -305,7 +306,7 @@ func TestObserveWorkflowTaskWatchReturnsAttentionFailure(t *testing.T) {
 
 func TestTaskCurrentNodeFailureUsesDefinitionIdentityAndDiagnostic(t *testing.T) {
 	sessionID := runtimeids.NewSessionID()
-	currentNode, err := workflow.NewCurrentNodeReference("task-1", "node-script", nil)
+	currentNode, err := workflow.NewCurrentNodeReference(idfixture.TaskID("task-1"), "node-script", nil)
 	if err != nil {
 		t.Fatalf("current node reference: %v", err)
 	}
@@ -410,7 +411,7 @@ func TestObserveWorkflowTaskRetainsCompletedQuestionProjection(t *testing.T) {
 		}},
 		TaskDetail: observationTaskDetailStub{detail: &taskpb.TaskDetail{
 			Summary: &taskpb.TaskSummary{
-				Id: "task-1", ProjectId: "project-1", WorkflowId: runtimeids.NewWorkflowID().String(), ShortId: "T-1",
+				Id: idfixture.UUID("task-1"), ProjectId: "project-1", WorkflowId: runtimeids.NewWorkflowID().String(), ShortId: "T-1",
 			},
 			Status: &taskpb.TaskStatus{Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_WAITING_QUESTION},
 		}},
@@ -421,7 +422,7 @@ func TestObserveWorkflowTaskRetainsCompletedQuestionProjection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	response, err := service.ObserveWorkflowTask(ctx, &taskpb.ObserveRequest{
-		TaskId: "task-1", ProjectId: "project-1", Mode: taskpb.ObservationMode_OBSERVATION_MODE_WATCH,
+		TaskId: idfixture.UUID("task-1"), ProjectId: "project-1", Mode: taskpb.ObservationMode_OBSERVATION_MODE_WATCH,
 	})
 	if err != nil || len(response.Outcomes) != len(prompts) {
 		t.Fatalf("observe = %+v, err=%v", response, err)
@@ -472,7 +473,7 @@ func TestObserveWorkflowTaskWatchFiltersMixedPendingPrompts(t *testing.T) {
 				Definitions: observationDefinitionStub{},
 				TaskDetail: observationTaskDetailStub{detail: &taskpb.TaskDetail{
 					Summary: &taskpb.TaskSummary{
-						Id: "task-1", ProjectId: "project-1", WorkflowId: runtimeids.NewWorkflowID().String(),
+						Id: idfixture.UUID("task-1"), ProjectId: "project-1", WorkflowId: runtimeids.NewWorkflowID().String(),
 					},
 					Status: &taskpb.TaskStatus{Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_WAITING_QUESTION},
 				}},
@@ -480,7 +481,7 @@ func TestObserveWorkflowTaskWatchFiltersMixedPendingPrompts(t *testing.T) {
 			}}
 			service.events = newWorkflowProjectEventBroker()
 			response, err := service.ObserveWorkflowTask(t.Context(), &taskpb.ObserveRequest{
-				TaskId: "task-1", ProjectId: "project-1",
+				TaskId: idfixture.UUID("task-1"), ProjectId: "project-1",
 				Mode:                taskpb.ObservationMode_OBSERVATION_MODE_WATCH,
 				ExcludedPromptKinds: []promptpb.ObservationPromptKind{test.excluded},
 			})

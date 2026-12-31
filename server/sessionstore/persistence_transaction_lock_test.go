@@ -33,9 +33,9 @@ func (o *blockingAfterPersistenceObserver) Arm() {
 
 func (o *blockingAfterPersistenceObserver) ObservePersistedStore(
 	ctx context.Context,
-	snapshot PersistedStoreSnapshot,
+	publication PersistedStorePublication,
 ) (CommitReceipt, error) {
-	receipt, err := o.downstream.ObservePersistedStore(ctx, snapshot)
+	receipt, err := o.downstream.ObservePersistedStore(ctx, publication)
 	if err != nil {
 		return receipt, err
 	}

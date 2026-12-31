@@ -156,7 +156,7 @@ func InsertPreparedSession(ctx context.Context, tx *sql.Tx, prepared PreparedSes
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if err := prepared.insert.write(ctx, q); err != nil {
+	if err := prepared.insert.write(ctx, q, nil); err != nil {
 		return fmt.Errorf("insert prepared Session: %w", err)
 	}
 	return nil

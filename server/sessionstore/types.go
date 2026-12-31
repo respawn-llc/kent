@@ -231,6 +231,11 @@ func (m Meta) EffectiveCategory() sessioncontract.SessionCategory {
 	return *m.Category
 }
 
+func (m Meta) IsModelSpawnedSubagent() bool {
+	return m.EffectiveCategory() == sessioncontract.SessionCategorySubagent &&
+		m.ParentAgentSessionID != nil
+}
+
 // A nil state is unknown. An initialized state with no identity records known absence.
 type ActiveWorkflowAssignmentState struct {
 	Identity *string `json:"identity,omitempty"`

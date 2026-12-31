@@ -168,7 +168,7 @@ func (s *Store) DB() *sql.DB {
 	return s.db
 }
 
-func (s *Store) ListProjectTaskIDs(ctx context.Context, projectID string) ([]string, error) {
+func (s *Store) ListProjectTaskIDs(ctx context.Context, projectID string) ([]runtimeids.TaskID, error) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		return nil, errors.New("project id is required")
@@ -1080,7 +1080,7 @@ func (s *Store) UnlinkProjectWorkspaceWithRuntimeBlockers(ctx context.Context, p
 		}
 		return blockers, nil
 	}
-	if !StringSetsEqual(preparedSessionIDs, commitSessionIDs) {
+	if !SetsEqual(preparedSessionIDs, commitSessionIDs) {
 		return nil, &serverapi.WorkspaceDetachConflictError{
 			ProjectID:   trimmedProjectID,
 			WorkspaceID: trimmedWorkspaceID,
@@ -1881,7 +1881,7 @@ func (s *Store) SessionHasWorkflowTask(ctx context.Context, sessionID string) (b
 
 // WorkflowTaskIDForSession resolves the direct workflow Task ownership of a
 // Session. A Session without Task ownership returns nil.
-func (s *Store) WorkflowTaskIDForSession(ctx context.Context, sessionID string) (*string, error) {
+func (s *Store) WorkflowTaskIDForSession(ctx context.Context, sessionID string) (*runtimeids.TaskID, error) {
 	if s == nil || s.queries == nil {
 		return nil, errors.New("metadata store is required")
 	}
@@ -1896,11 +1896,10 @@ func (s *Store) WorkflowTaskIDForSession(ctx context.Context, sessionID string) 
 	if len(taskIDs) == 0 {
 		return nil, nil
 	}
-	if len(taskIDs) != 1 || !taskIDs[0].Valid || strings.TrimSpace(taskIDs[0].String) == "" {
+	if len(taskIDs) != 1 || taskIDs[0] == nil {
 		return nil, fmt.Errorf("session %q has invalid workflow task ownership", id)
 	}
-	taskID := taskIDs[0].String
-	return &taskID, nil
+	return taskIDs[0], nil
 }
 
 func (s *Store) SessionWorkflowStatus(
@@ -1919,7 +1918,7 @@ func (s *Store) SessionWorkflowStatus(
 		return nil, fmt.Errorf("Session workflow Task %q has no Workflow ID", *taskID)
 	}
 	return &runtimepb.WorkflowSessionStatus{
-		TaskId:     *taskID,
+		TaskId:     taskID.String(),
 		WorkflowId: task.WorkflowID.String(),
 	}, nil
 }
@@ -2128,7 +2127,11 @@ func boolToInt64(value bool) int64 {
 
 func (s *Store) ImportSessionSnapshot(ctx context.Context, snapshot session.PersistedStoreSnapshot) error {
 	snapshot.PriorCommittedMeta = nil
-	return s.upsertSessionSnapshot(ctx, snapshot, nil)
+	return s.upsertSessionPublication(
+		ctx,
+		session.PersistedStorePublication{Snapshot: snapshot},
+		nil,
+	)
 }
 
 func (s *Store) reconcileSessionEventLog(ctx context.Context, reconciliation session.PersistedEventLogReconciliation) error {
@@ -2185,7 +2188,11 @@ func (s *Store) reconcileSessionEventLog(ctx context.Context, reconciliation ses
 	return nil
 }
 
-func (s *Store) upsertSessionSnapshot(ctx context.Context, snapshot session.PersistedStoreSnapshot, projectID *string) error {
+func (s *Store) upsertSessionPublication(
+	ctx context.Context,
+	publication session.PersistedStorePublication,
+	projectID *string,
+) error {
 	if s == nil || s.queries == nil {
 		return session.DefinitelyUncommittedMutation(errors.New("metadata store is required"))
 	}
@@ -2197,7 +2204,7 @@ func (s *Store) upsertSessionSnapshot(ctx context.Context, snapshot session.Pers
 	expected, err := s.upsertSessionSnapshotWithQueries(
 		ctx,
 		s.queries.WithTx(tx),
-		snapshot,
+		publication,
 		projectID,
 	)
 	if err != nil {
@@ -2227,9 +2234,10 @@ type sessionWriteIntent struct {
 func (s *Store) upsertSessionSnapshotWithQueries(
 	ctx context.Context,
 	q *sqlitegen.Queries,
-	snapshot session.PersistedStoreSnapshot,
+	publication session.PersistedStorePublication,
 	projectID *string,
 ) (sessionWriteIntent, error) {
+	snapshot := publication.Snapshot
 	if _, err := q.AcquireWorkspaceRegistrationLock(ctx); err != nil {
 		return sessionWriteIntent{}, fmt.Errorf("lock Session snapshot write: %w", err)
 	}
@@ -2303,7 +2311,7 @@ func (s *Store) upsertSessionSnapshotWithQueries(
 	if err != nil {
 		return sessionWriteIntent{}, err
 	}
-	if err := insert.write(ctx, q); err != nil {
+	if err := insert.write(ctx, q, publication.CreationName); err != nil {
 		return sessionWriteIntent{}, err
 	}
 	return sessionWriteIntent{facts: insert.facts, changes: allSessionFacts, insert: true}, nil
@@ -2659,13 +2667,14 @@ type sessionObserver struct {
 	projectID *string
 }
 
-func (o sessionObserver) ObservePersistedStore(ctx context.Context, snapshot session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
-	if o.store == nil {
-		return session.CommitReceipt{}, session.DefinitelyUncommittedMutation(errors.New("metadata store is required"))
-	}
-	if err := o.store.upsertSessionSnapshot(ctx, snapshot, o.projectID); err != nil {
+func (o sessionObserver) ObservePersistedStore(
+	ctx context.Context,
+	publication session.PersistedStorePublication,
+) (session.CommitReceipt, error) {
+	if err := o.store.upsertSessionPublication(ctx, publication, o.projectID); err != nil {
 		return session.CommitReceipt{}, err
 	}
+	snapshot := publication.Snapshot
 	status, err := goalProjection(&snapshot.Meta)
 	if err != nil {
 		log.Printf("publish Goal observation for Session %q: %v", snapshot.Meta.SessionID, err)

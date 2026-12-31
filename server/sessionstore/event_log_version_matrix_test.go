@@ -322,7 +322,9 @@ func TestEventLogVersionMatrixForkCloneAndDiagnosticCopyPreserveSourceVersion(t 
 			writeVersionedEventLog(t, filepath.Join(store.Dir(), eventsFile), version, records)
 			meta := store.Meta()
 			meta.LastSequence = 2
-			if _, err := persistence.ObservePersistedStore(t.Context(), PersistedStoreSnapshot{SessionDir: store.Dir(), Meta: meta}); err != nil {
+			if _, err := persistence.ObservePersistedStore(t.Context(), PersistedStorePublication{
+				Snapshot: PersistedStoreSnapshot{SessionDir: store.Dir(), Meta: meta},
+			}); err != nil {
 				t.Fatal(err)
 			}
 			store, err = Open(store.Dir(), persistence.options()...)
