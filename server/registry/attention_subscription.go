@@ -64,7 +64,7 @@ func attentionNotification(pending *clientui.AttentionNotification) (*taskpb.Att
 		Id: id, OccurredAt: timestamppb.New(pending.OccurredAt), Revision: pending.Revision, Target: target,
 	}
 	switch pending.ID.Kind {
-	case clientui.AttentionNotificationKindQuestion:
+	case clientui.AttentionNotificationKindQuestion, clientui.AttentionNotificationKindSessionQuestionBatch:
 		question, err := attentionQuestionState(pending.Question)
 		if err != nil {
 			return nil, err
@@ -94,7 +94,13 @@ func attentionNotification(pending *clientui.AttentionNotification) (*taskpb.Att
 }
 
 func attentionNotificationID(id clientui.AttentionNotificationID) *taskpb.AttentionNotificationID {
-	result := &taskpb.AttentionNotificationID{Uuid: id.UUID}
+	if id.Kind == clientui.AttentionNotificationKindSessionQuestionBatch {
+		return &taskpb.AttentionNotificationID{
+			Kind:  taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_SESSION_QUESTION_BATCH,
+			Value: &taskpb.AttentionNotificationID_BatchUuid{BatchUuid: id.UUID},
+		}
+	}
+	result := &taskpb.AttentionNotificationID{Value: &taskpb.AttentionNotificationID_Uuid{Uuid: id.UUID}}
 	switch id.Kind {
 	case clientui.AttentionNotificationKindQuestion:
 		result.Kind = taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION

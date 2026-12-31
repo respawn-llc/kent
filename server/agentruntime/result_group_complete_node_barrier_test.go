@@ -58,7 +58,7 @@ func TestCompleteNodeBarrierCommitsReadySiblingBeforeWorkflowMutation(t *testing
 		mutatedBeforeDurability atomic.Bool
 	)
 	controller.beforeComplete = func() {
-		if _, found := engine.transcriptRuntimeState().ToolCompletionSnapshot("hosted"); !found {
+		if _, found := engine.transcriptState.ToolCompletionSnapshot("hosted"); !found {
 			mutatedBeforeDurability.Store(true)
 		}
 	}
@@ -98,7 +98,7 @@ func TestCompleteNodeBarrierCommitsReadySiblingBeforeWorkflowMutation(t *testing
 		!results[0].Terminal {
 		t.Fatalf("complete_node results = %+v, want one terminal success", results)
 	}
-	if _, found := engine.transcriptRuntimeState().ToolCompletionSnapshot("complete-node"); !found {
+	if _, found := engine.transcriptState.ToolCompletionSnapshot("complete-node"); !found {
 		t.Fatal("complete_node result did not commit at Step Boundary")
 	}
 }
@@ -146,7 +146,7 @@ func TestCompleteNodeValidatesBeforeEffectBarrier(t *testing.T) {
 		t.Fatalf("invalid complete_node results = %+v, want one semantic error", results)
 	}
 	for _, callID := range []string{"hosted", "complete-node"} {
-		if _, found := engine.transcriptRuntimeState().ToolCompletionSnapshot(runtimeids.ToolCallID(callID)); !found {
+		if _, found := engine.transcriptState.ToolCompletionSnapshot(runtimeids.ToolCallID(callID)); !found {
 			t.Fatalf("%s result did not commit at Step Boundary", callID)
 		}
 	}

@@ -231,7 +231,7 @@ func TestBoardDoesNotResolveLiveSessionLabelsForMultipleCards(t *testing.T) {
 		fixture.startTask(t, "Board live A"),
 		fixture.startTask(t, "Board live B"),
 	}
-	executions := make(map[runtimeids.TaskID]sessionruntime.TaskExecutionSnapshot, len(started))
+	executions := make(sessionruntime.TaskExecutions, len(started))
 	for _, task := range started {
 		sessionID := fixture.bindCurrentNodeSession(t, task)
 		if _, err := fixture.metadata.DB().ExecContext(
@@ -242,16 +242,14 @@ func TestBoardDoesNotResolveLiveSessionLabelsForMultipleCards(t *testing.T) {
 		); err != nil {
 			t.Fatalf("invalidate Session name: %v", err)
 		}
-		executions[task.task.ID] = sessionruntime.TaskExecutionSnapshot{
-			Executions: []sessionruntime.TaskExecution{{
-				Ref: sessionruntime.WorkflowExecutionRef{
-					ProjectID:   fixture.binding.ProjectID,
-					WorkflowID:  fixture.workflowID,
-					CurrentNode: task.currentNode,
-				},
-				Agent: &sessionruntime.TaskAgentExecutionTarget{SessionID: sessionID},
-			}},
-		}
+		executions[task.task.ID] = []sessionruntime.TaskExecution{{
+			Ref: sessionruntime.WorkflowExecutionRef{
+				ProjectID:   fixture.binding.ProjectID,
+				WorkflowID:  fixture.workflowID,
+				CurrentNode: task.currentNode,
+			},
+			Agent: &sessionruntime.TaskAgentExecutionTarget{SessionID: sessionID},
+		}}
 	}
 	projection, err := NewTaskStatusProjection(
 		fixture.store,

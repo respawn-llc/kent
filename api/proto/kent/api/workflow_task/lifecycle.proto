@@ -971,6 +971,7 @@ message InitialBranchDetails {
   optional string ref = 3 [(buf.validate.field).string.min_len = 1];
   optional string remote = 4 [(buf.validate.field).string.min_len = 1];
   optional string existing_branch_name = 5 [(buf.validate.field).string.min_len = 1];
+  optional string diagnostic = 6 [(buf.validate.field).string.min_len = 1];
 
   option (buf.validate.message).cel = {
     id: "kent.workflow_task.initial_branch_error_facts"

@@ -95,11 +95,6 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 	if err != nil {
 		return nil, fmt.Errorf("compile effective shell postprocessor: %w", err)
 	}
-	filesystemContext := opts.FilesystemContext.Clone()
-	if err := validateFilesystemContext(filesystemContext); err != nil {
-		return nil, err
-	}
-	workingDirectory := filesystemContext.Access.WorkingDirectory.LexicalPath
 	if deps.Context == nil {
 		deps.Context = context.Background()
 	}
@@ -164,7 +159,7 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 	var eng *runtime.Engine
 	localTools, askBroker, background, err := NewLocalToolRegistryBinding(LocalToolRegistryOptions{
 		WorkspaceMembership:    deps.WorkspaceMembership,
-		FilesystemContext:      filesystemContext,
+		FilesystemContext:      opts.FilesystemContext,
 		OwnerSessionID:         store.Meta().SessionID,
 		Enabled:                enabledTools,
 		MinimumExecToBgTime:    time.Duration(active.MinimumExecToBgSeconds) * time.Second,
@@ -270,7 +265,7 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 		WorkflowPrompt:                  deps.WorkflowPrompt,
 		ProjectWorkspaceContextReader:   deps.ProjectWorkspaceContextReader,
 		BackgroundShellManager:          background,
-		TranscriptWorkingDir:            workingDirectory,
+		TranscriptWorkingDir:            opts.FilesystemContext.Access.WorkingDirectory.LexicalPath,
 		GlobalConfigDir:                 resolver.PersistenceRoot(),
 		WorkflowPreCompactionTokenLimit: config.ResolveWorkflowPreCompactionTokens(active),
 		Reviewer: runtime.ReviewerConfig{

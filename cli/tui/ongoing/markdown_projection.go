@@ -1,12 +1,13 @@
 package ongoing
 
 import (
-	"core/cli/tui/transcriptrender"
 	"strings"
 
-	"github.com/yuin/goldmark"
+	"core/cli/tui/transcriptrender"
+	"core/shared/markdown"
+
 	"github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/text"
+	extensionast "github.com/yuin/goldmark/extension/ast"
 )
 
 type markdownProjectionInput struct {
@@ -133,10 +134,10 @@ func longestSafeCandidateBoundary(suffix string) int {
 	if suffix == "" {
 		return 0
 	}
-	root := parseMarkdownSuffix(suffix)
+	root := markdown.Parse([]byte(suffix))
 	boundary := 0
 	for node := root.FirstChild(); node != nil; node = node.NextSibling() {
-		end := blockSourceEnd(node)
+		end := blockSourceEnd(node, suffix)
 		if end <= boundary || end > len(suffix) {
 			continue
 		}
@@ -169,12 +170,18 @@ func firstDifferentRow(fullRows, candidateRows []string) int {
 	return limit
 }
 
-func parseMarkdownSuffix(source string) ast.Node {
-	reader := text.NewReader([]byte(source))
-	return goldmark.New().Parser().Parse(reader)
-}
-
-func blockSourceEnd(node ast.Node) int {
+func blockSourceEnd(node ast.Node, source string) int {
+	if table, ok := node.(*extensionast.Table); ok {
+		// Goldmark stores row starts but omits the delimiter row from the tree.
+		last := table.LastChild()
+		start := last.Pos()
+		if _, headerOnly := last.(*extensionast.TableHeader); headerOnly {
+			_, afterHeader, _ := strings.Cut(source[start:], "\n")
+			start = len(source) - len(afterHeader)
+		}
+		line, _, _ := strings.Cut(source[start:], "\n")
+		return start + len(line)
+	}
 	lines := node.Lines()
 	if lines == nil || lines.Len() == 0 {
 		return node.Pos()

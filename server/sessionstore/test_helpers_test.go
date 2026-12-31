@@ -115,6 +115,10 @@ func (p *testSessionMetadata) ResolvePersistedSession(_ context.Context, session
 	return record, nil
 }
 
+func withTestAppendState(resolver PersistedSessionResolver) StoreOption {
+	return WithAppendStateResolver(recordstore.Project(resolver.ResolvePersistedSession, PersistedSessionRecord.AppendState))
+}
+
 func (p *testSessionMetadata) sharedStore() *recordstore.Store[PersistedSessionRecord] {
 	p.once.Do(func() {
 		p.store = recordstore.NewWithRecords(p.records, cloneTestPersistedSessionRecord)
@@ -144,6 +148,7 @@ func (p *testSessionMetadata) options() []StoreOption {
 	return []StoreOption{
 		WithPersistenceObserver(p),
 		WithPersistedSessionResolver(p),
+		withTestAppendState(p),
 		WithSessionContextFactWriter(p),
 	}
 }

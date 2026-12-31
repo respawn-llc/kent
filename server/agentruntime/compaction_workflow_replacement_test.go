@@ -105,7 +105,7 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 
 	workflowModes := 0
 	compactionReminders := 0
-	for _, item := range engine.transcriptRuntimeState().SnapshotItems() {
+	for _, item := range engine.transcriptState.SnapshotItems() {
 		if item.Type != llm.ResponseItemTypeMessage || item.MessageType == nil {
 			continue
 		}
@@ -481,7 +481,7 @@ func TestWorkflowResumeRestoresAssignmentAfterActualWorkflowCompaction(t *testin
 	if err != nil || !receipt.Committed {
 		t.Fatalf("actual workflow compaction: receipt=%+v error=%v", receipt, err)
 	}
-	if assignment, err := engine.store.ActiveWorkflowAssignmentProjection(); err != nil {
+	if assignment, err := engine.store.ActiveWorkflowAssignmentIdentity(); err != nil {
 		t.Fatalf("load assignment after compaction: %v", err)
 	} else if assignment != nil {
 		t.Fatalf("assignment after post-completion compaction = %+v, want absent", assignment)
@@ -716,7 +716,7 @@ func TestWorkflowPostCompletionBoundarySurvivesLocalDiagnosticUntilGoalNotice(t 
 	if !engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("local diagnostic steering consumed the post-completion boundary")
 	}
-	receipt, err := engine.steerRuntimeWithCommitReceipt(steering.GoalNoticeAndStatus[*outputReducer](GoalNoticeClear, GoalStatusUpdate{Cleared: true}))
+	receipt, err := engine.steerRuntimeWithCommitReceipt(steering.GoalNoticeAndStatus[*outputReducer](GoalNoticeClear, GoalStatusUpdate{}))
 	if err != nil || !receipt.Committed || engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatalf("goal notice should consume the boundary: receipt=%+v err=%v", receipt, err)
 	}
@@ -933,7 +933,7 @@ func TestRemoteCompactionRefreshesWorkflowTaskAwareness(t *testing.T) {
 		mustTestCurrentNodeReference(t, "task", "node", &branchKey),
 	)
 	workflowModes := 0
-	for _, item := range engine.transcriptRuntimeState().SnapshotItems() {
+	for _, item := range engine.transcriptState.SnapshotItems() {
 		if item.Type == llm.ResponseItemTypeMessage &&
 			item.MessageType != nil &&
 			*item.MessageType == llm.MessageTypeWorkflowMode {

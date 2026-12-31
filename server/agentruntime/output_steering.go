@@ -249,11 +249,7 @@ func (out *outputReducer) PreparedModelInput(input steeringPreparedModelInput) e
 }
 
 func (out *outputReducer) GoalNoticeAndStatus(kind GoalNoticeKind, update GoalStatusUpdate) error {
-	var goal *session.GoalState
-	if !update.Cleared {
-		goal = &update.State
-	}
-	err := out.PersistedGoalNotice(kind, goal)
+	err := out.PersistedGoalNotice(kind, update.State)
 	if !out.receipt.Committed {
 		return err
 	}
@@ -307,7 +303,7 @@ func (out *outputReducer) appendReviewerRecord(stepID string, record session.Eve
 		return errors.Join(err, provenanceErr)
 	}
 	entry := project(&provenance)
-	out.transcriptRuntimeState().CountLocalEntry(entry)
+	out.transcriptState.CountLocalEntry(entry)
 	return errors.Join(err, out.emitRaw(Event{
 		Kind: EventLocalEntryAdded, StepID: &stepID, LocalEntry: &entry, LocalEntryProjected: true,
 		CommittedTranscriptChanged: true, CommittedProvenance: &provenance,
@@ -341,7 +337,7 @@ func steerResultGroupReportIntent(collector *resultGroupCollector, unit tools.Re
 	return steering.ResultGroupReport[*outputReducer](collector, unit, nil)
 }
 
-func (out *outputReducer) ResultGroupReport(collector *resultGroupCollector, unit tools.Result, batch *tools.AskQuestionBatchMetadata) error {
+func (out *outputReducer) ResultGroupReport(collector *resultGroupCollector, unit tools.Result, batch tools.QuestionBatch) error {
 	// Candidate readiness advances even when the Result Group rejects this report.
 	if batch != nil {
 		if err := out.emitStepEvent(Event{Kind: EventQuestionCandidateFinished, FinishedQuestionCandidate: &unit.CallID}); err != nil {
@@ -353,7 +349,7 @@ func (out *outputReducer) ResultGroupReport(collector *resultGroupCollector, uni
 	}
 	err := collector.report(unit)
 	if err != nil {
-		if collector.state != resultGroupCollectorActive {
+		if collector.closed {
 			return err
 		}
 		return collector.abortOperational(fmt.Errorf("report result group call %q: %w", unit.CallID, err))
@@ -421,7 +417,7 @@ func (out *outputReducer) AgentActivity(completedAt time.Time) error {
 }
 
 func (out *outputReducer) ConnectionReplacement(replacement config.ConnectionReplacement) error {
-	out.transcriptRuntimeState().SetConnectionReplacement(replacement)
+	out.transcriptState.SetConnectionReplacement(replacement)
 	return nil
 }
 
@@ -461,7 +457,7 @@ func (out *outputReducer) ClearReasoningState() error {
 	if provenanceErr != nil {
 		return provenanceErr
 	}
-	out.transcriptRuntimeState().ClearReasoningState(stepID)
+	out.transcriptState.ClearReasoningState(stepID)
 	return nil
 }
 
@@ -470,7 +466,7 @@ func (out *outputReducer) ResetReasoningState() error {
 	if provenanceErr != nil {
 		return provenanceErr
 	}
-	out.transcriptRuntimeState().ResetReasoningTraces(stepID)
+	out.transcriptState.ResetReasoningTraces(stepID)
 	return out.emitRaw(Event{Kind: EventReasoningDeltaReset, StepID: &stepID})
 }
 
@@ -500,7 +496,7 @@ func (e *outputReducer) AssistantCommit(response steering.AssistantResponse, res
 	visible := VisibleChatEntriesFromMessage(message)
 	finalizes := committedAssistantMessageFinalizesStreaming(message, visible)
 	if finalizes {
-		streams, _ := e.transcriptRuntimeState().StreamingSnapshot()
+		streams, _ := e.transcriptState.StreamingSnapshot()
 		finalText := ""
 		if message.Content != nil {
 			finalText = *message.Content
@@ -545,7 +541,7 @@ func (e *outputReducer) AssistantDelta(delta llm.AssistantDelta) error {
 	if err != nil {
 		return err
 	}
-	appended := e.transcriptRuntimeState().AppendStreamingDelta(stepID, revision, e.CommittedTranscriptEntryCount(), delta)
+	appended := e.transcriptState.AppendStreamingDelta(stepID, revision, e.CommittedTranscriptEntryCount(), delta)
 	for _, superseded := range appended.superseded {
 		reason := AssistantStreamAbortSuperseded
 		if err := e.emitStreamingAssistantCleanupEventsRaw(stepID, superseded, &reason); err != nil {
@@ -571,7 +567,7 @@ func (e *outputReducer) AssistantSourceComplete(input llm.AssistantSource) error
 	if err != nil {
 		return err
 	}
-	source, err := e.transcriptRuntimeState().completeStreamingSource(
+	source, err := e.transcriptState.completeStreamingSource(
 		stepID, revision, e.CommittedTranscriptEntryCount(), input)
 	if err != nil {
 		return err
@@ -584,7 +580,7 @@ func (e *outputReducer) ReasoningDelta(delta llm.ReasoningSummaryDelta) error {
 	if provenanceErr != nil {
 		return provenanceErr
 	}
-	identity, replaced, err := e.transcriptRuntimeState().SetReasoningState(stepID, delta)
+	identity, replaced, err := e.transcriptState.SetReasoningState(stepID, delta)
 	if err != nil {
 		return err
 	}
@@ -594,7 +590,7 @@ func (e *outputReducer) ReasoningDelta(delta llm.ReasoningSummaryDelta) error {
 		if err := e.emitRaw(Event{Kind: EventReasoningDeltaReset, StepID: exactStepIDPointer(stepID)}); err != nil {
 			return err
 		}
-		_, traces := e.transcriptRuntimeState().ReasoningSnapshot()
+		_, traces := e.transcriptState.ReasoningSnapshot()
 		for _, trace := range traces {
 			retained := llm.ReasoningSummaryDelta{SourceCoordinate: &trace.Source, Text: trace.Text}
 			if err := e.emitRaw(Event{
@@ -615,7 +611,7 @@ func (e *outputReducer) ReasoningDelta(delta llm.ReasoningSummaryDelta) error {
 
 func (e *outputReducer) replaceHistoryRaw(stepID string, payload historyReplacementPayload) (session.CommitReceipt, error) {
 	if output := payload.Output; output != nil && output.workflowInputEnd != nil {
-		notices, err := e.transcriptRuntimeState().backgroundNoticesSince(*output.workflowInputEnd)
+		notices, err := e.transcriptState.backgroundNoticesSince(*output.workflowInputEnd)
 		if err != nil {
 			return session.CommitReceipt{}, err
 		}
@@ -624,13 +620,8 @@ func (e *outputReducer) replaceHistoryRaw(stepID string, payload historyReplacem
 	}
 	projectedStart := e.CommittedTranscriptEntryCount()
 	payload.CommittedEntryStart = &projectedStart
-	payload.LatestRollbackCandidate = e.transcriptRuntimeState().LatestRollbackCandidate()
-	if cache := e.modelRequests().RequestCache(); cache != nil {
-		payload.CacheMetadata = cache.SnapshotMetadata(
-			e.conversationPromptCacheKey(e.SessionID()),
-			e.conversationPromptCacheKey(reviewerSessionID(e.SessionID())),
-		)
-	}
+	payload.LatestRollbackCandidate = e.transcriptState.LatestRollbackCandidate()
+	payload.CacheMetadata = e.requestCache.SnapshotMetadata(e.promptCacheKeys()...)
 	record, adaptErr := sessionHistoryReplacementRecordFromRuntime(payload)
 	if adaptErr != nil {
 		return session.CommitReceipt{}, fmt.Errorf("adapt history replacement record: %w", adaptErr)
@@ -642,7 +633,7 @@ func (e *outputReducer) replaceHistoryRaw(stepID string, payload historyReplacem
 	if appendErr != nil && !receipt.Committed {
 		return receipt, appendErr
 	}
-	e.invalidateCompactedRuntime()
+	e.compaction.SetSoonReminderIssued(false)
 	entries, installErr := e.installHistoryReplacement(appended, payload)
 	if installErr != nil {
 		return receipt, errors.Join(appendErr, installErr)

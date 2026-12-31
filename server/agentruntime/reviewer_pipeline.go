@@ -57,7 +57,7 @@ func (e *Engine) runReviewer(
 		return nil, err
 	}
 	if ctx.Err() == nil {
-		e.recordAgentActivity(prepared.originStepID.String(), e.transcriptRuntimeState().now())
+		e.recordAgentActivity(prepared.originStepID.String(), e.transcriptState.now())
 	}
 	if resp.Assistant.Content == nil {
 		return nil, nil
@@ -66,7 +66,7 @@ func (e *Engine) runReviewer(
 }
 
 func (e *Engine) reviewerClientForConnection(bundle *PreparedConnection) (llm.Client, error) {
-	return e.reviewerRuntimeState().clientForConnection(bundle, func() (llm.Client, error) {
+	return e.reviewerState.clientForConnection(bundle, func() (llm.Client, error) {
 		return e.cfg.Reviewer.ConnectionClientFactory(*bundle.ID)
 	})
 }

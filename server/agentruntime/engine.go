@@ -156,7 +156,6 @@ type Engine struct {
 	mu            sync.Mutex
 
 	lifecycleMu             sync.Mutex
-	lifecycleOnce           sync.Once
 	lifecycleCtx            context.Context
 	lifecycleCancel         context.CancelFunc
 	lifecycleWG             sync.WaitGroup
@@ -186,22 +185,19 @@ type Engine struct {
 	goalMutationMu sync.Mutex
 	diagnostics    *diagnosticDedupeStore
 
-	usageState           *usageTrackingState
+	usageState           atomic.Pointer[session.UsageState]
 	goalLoop             *goalLoopState
 	compaction           compactionRuntimeState
 	phaseState           *phaseProtocolState
 	reviewerState        *reviewerRuntimeState
 	transcriptState      *transcriptRuntimeState
-	lockedState          *lockedContractState
-	modelRequestsState   *modelRequestRuntimeState
+	requestCache         *requestCacheTracker
 	currentNodeExecution *currentNodeExecutionState
 	contextPolicy        chatcontext.Policy
 
 	stepLifecycle  *defaultExclusiveStepLifecycle
 	backgroundFlow *defaultBackgroundNoticeScheduler
 	messageFlow    *defaultMessageLifecycle
-	stepFlow       *defaultStepExecutor
-	toolFlow       *defaultToolExecutor
 
 	generationContext generationContext
 }
@@ -305,13 +301,11 @@ func New(
 		cfg:                         cfg,
 		reviewerSuggestionsContract: reviewerSuggestionsContract,
 		diagnostics:                 newDiagnosticDedupeStore(),
-		usageState:                  newUsageTrackingState(),
 		goalLoop:                    newGoalLoopState(),
 		phaseState:                  newPhaseProtocolState(),
 		reviewerState:               reviewerState,
 		transcriptState:             newTranscriptRuntimeState(transcriptWorkingDir(cfg.TranscriptWorkingDir, store.Meta().WorkspaceRoot)),
-		lockedState:                 newLockedContractState(),
-		modelRequestsState:          newModelRequestRuntimeState(),
+		requestCache:                newRequestCacheTracker(),
 		currentNodeExecution:        newCurrentNodeExecutionState(),
 	}
 	if cfg.SessionNaming != nil {
@@ -333,13 +327,11 @@ func New(
 		CompactionMode:                   config.CompactionMode(eng.cfg.CompactionMode),
 	}
 	eng.contextPolicy = chatcontext.ResolvePolicy(policySettings, providerCapabilities, store.Meta().Locked)
-	eng.ensureLifecycle()
+	eng.lifecycleCtx, eng.lifecycleCancel = context.WithCancel(context.Background())
 	eng.stepLifecycle = &defaultExclusiveStepLifecycle{engine: eng}
 	eng.backgroundFlow = &defaultBackgroundNoticeScheduler{engine: eng}
 	eng.messageFlow = newDefaultMessageLifecycle(eng)
 	eng.liveRun = newLiveRunCoordinator(eng)
-	eng.toolFlow = &defaultToolExecutor{engine: eng}
-	eng.stepFlow = &defaultStepExecutor{engine: eng}
 
 	reviewerFrequency, ok := NormalizeReviewerFrequency(eng.cfg.Reviewer.Frequency)
 	if !ok {
@@ -352,20 +344,14 @@ func New(
 		}
 	}
 
-	meta := store.Meta()
-	if meta.Locked != nil {
-		if strings.TrimSpace(meta.Locked.ProviderContract.ProviderID) == "" {
-			caps, err := eng.providerCapabilities(context.Background())
-			if err != nil {
-				return nil, fmt.Errorf("resolve provider capabilities for locked contract: %w", err)
-			}
-			if err := store.BackfillLockedProviderContract(llm.LockedProviderCapabilitiesFromContract(caps)); err != nil {
-				return nil, err
-			}
-			meta = store.Meta()
+	if locked := store.LockedContract(); locked != nil && strings.TrimSpace(locked.ProviderContract.ProviderID) == "" {
+		caps, err := eng.providerCapabilities(context.Background())
+		if err != nil {
+			return nil, fmt.Errorf("resolve provider capabilities for locked contract: %w", err)
 		}
-		copyLocked := *meta.Locked
-		eng.lockedContractState().Set(copyLocked)
+		if err := store.BackfillLockedProviderContract(llm.LockedProviderCapabilitiesFromContract(caps)); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := eng.restoreMessages(); err != nil {
@@ -374,7 +360,7 @@ func New(
 	// Restoring messages is the runtime's first event-use boundary. Existing
 	// stores reconcile event-derived metadata there, so subsequent metadata
 	// reads must use the refreshed authoritative snapshot.
-	meta = store.Meta()
+	meta := store.Meta()
 	_, err = eng.repairMissingToolOutputsByAppending(
 		nil,
 		missingToolOutputRepairFreshResource,
@@ -385,14 +371,14 @@ func New(
 	if dangling := eng.pendingRecoveryDanglingToolCallIDs(); len(dangling) > 0 {
 		return nil, fmt.Errorf("runtime construction retained %d dangling tool call(s) after repair", len(dangling))
 	}
-	eng.restorePersistedUsageState(meta.UsageState)
+	eng.usageState.Store(meta.UsageState.Normalized())
 	eng.runtimeFIFO = eiq.New(runtimeReducer{eng})
 	return eng, nil
 }
 
 func (e *Engine) pendingRecoveryDanglingToolCallIDs() map[runtimeids.ToolCallID]struct{} {
 	out := map[runtimeids.ToolCallID]struct{}{}
-	for _, call := range e.transcriptRuntimeState().danglingToolCalls() {
+	for _, call := range e.transcriptState.danglingToolCalls() {
 		callID := call.callID
 		if callID != "" {
 			out[callID] = struct{}{}
@@ -405,7 +391,6 @@ func (e *Engine) Close() error {
 	if e == nil {
 		return nil
 	}
-	e.ensureLifecycle()
 	e.runtimeFIFO.BeginClose()
 	interruptErr := e.Interrupt()
 	e.lifecycleMu.Lock()
@@ -415,11 +400,8 @@ func (e *Engine) Close() error {
 	}
 	e.lifecycleClosed = true
 	e.closed.Store(true)
-	cancel := e.lifecycleCancel
 	e.lifecycleMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	e.lifecycleCancel()
 	e.lifecycleWG.Wait()
 	e.runtimeFIFO.Close()
 	abortErr := e.steerLifecycleClose(steering.LiveToolAbort[*outputReducer]("canceled"))
@@ -436,7 +418,7 @@ func (e *Engine) BeginRetirement() bool {
 	}
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
-	if e.lifecycleClosed || e.closed.Load() {
+	if e.closed.Load() {
 		return true
 	}
 	if e.hasRetirementBlockers() || !e.runtimeFIFO.BeginCloseIfIdle() {
@@ -455,7 +437,7 @@ func (e *Engine) HasRetirementBlockers() bool {
 	}
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
-	if e.lifecycleClosed || e.closed.Load() {
+	if e.closed.Load() {
 		return false
 	}
 	return e.hasRetirementBlockers() || e.runtimeFIFO.Pending()
@@ -478,15 +460,6 @@ func (e *Engine) closeAdmissionAfterRuntimeAbort() {
 	e.stepLifecycle.closeAdmissionAfterRuntimeAbort()
 }
 
-func (e *Engine) ensureLifecycle() {
-	if e == nil {
-		return
-	}
-	e.lifecycleOnce.Do(func() {
-		e.lifecycleCtx, e.lifecycleCancel = context.WithCancel(context.Background())
-	})
-}
-
 func (e *Engine) launchLifecycleTask(task func(context.Context) *resultGroupFatal) bool {
 	return e.launchLifecycleTaskWithCompletion(task, nil)
 }
@@ -498,12 +471,8 @@ func (e *Engine) launchLifecycleTaskWithCompletion(
 	if e == nil || task == nil {
 		return false
 	}
-	if e.closed.Load() {
-		return false
-	}
-	e.ensureLifecycle()
 	e.lifecycleMu.Lock()
-	if e.lifecycleClosed || e.closed.Load() {
+	if e.closed.Load() {
 		e.lifecycleMu.Unlock()
 		return false
 	}
@@ -565,7 +534,6 @@ func (e *Engine) finishRuntimeAbortWithoutStep(fatal *resultGroupFatal) {
 	if fatal == nil {
 		return
 	}
-	e.ensureLifecycle()
 	e.lifecycleMu.Lock()
 	if e.lifecycleClosed {
 		e.lifecycleMu.Unlock()
@@ -731,7 +699,7 @@ func (e *Engine) queueAction(ctx context.Context, lane runtimeinput.PendingWorkL
 
 func (e *Engine) acceptPendingMessage(ctx context.Context, item QueuedUserMessage, lane runtimeinput.PendingWorkLane, namingTask *string, autoStart bool, reserved *liveRunGroup) (QueuedUserMessage, error) {
 	e.lifecycleMu.Lock()
-	if e.closed.Load() || e.lifecycleClosed {
+	if e.closed.Load() {
 		e.lifecycleMu.Unlock()
 		return QueuedUserMessage{}, ErrEngineClosed
 	}
@@ -811,21 +779,21 @@ func (e *Engine) Interrupt() error {
 	goalLoopInterruptPending := false
 	interrupted, err := e.stepLifecycle.InterruptCurrent(func(snapshot *RunSnapshot, _ interruptionTarget) {
 		if e.goalActive() && snapshot != nil && snapshot.ActiveKind == ActiveKindGoalLoop {
-			e.goalLoopState().MarkInterruptPending()
+			e.goalLoop.MarkInterruptPending()
 			goalLoopInterruptPending = true
 		}
 	})
 	if err != nil {
 		if goalLoopInterruptPending {
-			e.goalLoopState().ClearInterruptPending()
+			e.goalLoop.ClearInterruptPending()
 		}
 		return err
 	}
 	if goalLoopInterruptPending {
 		if e.goalActive() && interrupted != nil && interrupted.ActiveKind == ActiveKindGoalLoop {
-			e.goalLoopState().CommitInterrupt()
+			e.goalLoop.CommitInterrupt()
 		} else {
-			e.goalLoopState().ClearInterruptPending()
+			e.goalLoop.ClearInterruptPending()
 		}
 	}
 	return nil
@@ -962,7 +930,7 @@ func (e *Engine) executeUserShell(ctx context.Context, stepID string, command ru
 	_, registered := e.registry.Get(toolspec.ToolExecCommand)
 	result, completed, execErr := e.executePreparedToolCall(ctx, stepID, executorToolCall{
 		call: call, toolID: toolspec.ToolExecCommand, knownTool: true,
-	})
+	}, nil)
 	if !completed {
 		if execErr == nil {
 			execErr = errors.New("shell tool execution returned no result")
@@ -990,7 +958,7 @@ func (e *Engine) runStepLoop(ctx context.Context, stepID string) (llm.Message, e
 }
 
 func (e *Engine) runAgentTurn(ctx context.Context, stepID string, onQueuedUserFlushCommitted func(userInjectionCommitResult), queued *queuedUserMessage) (stepLoopResult, error) {
-	result, err := e.stepFlow.RunStepLoopWithOptions(ctx, stepID, stepLoopOptions{
+	result, err := e.runStepLoopWithOptions(ctx, stepID, stepLoopOptions{
 		OnQueuedUserFlushCommitted: onQueuedUserFlushCommitted,
 		QueuedInput:                queued,
 	})
@@ -1010,8 +978,8 @@ func ownedInputFlushObserver(id string, onFlushed func()) func(userInjectionComm
 }
 
 func (e *Engine) ensureLocked() (session.LockedContract, error) {
-	if locked, ok := e.lockedContractState().Snapshot(); ok {
-		return locked, nil
+	if locked := e.store.LockedContract(); locked != nil {
+		return *locked, nil
 	}
 	providerContract := e.connectionSnapshot().RequestCapabilities
 
@@ -1056,7 +1024,6 @@ func (e *Engine) ensureLocked() (session.LockedContract, error) {
 	if err := e.store.MarkModelDispatchLocked(lock); err != nil {
 		return session.LockedContract{}, err
 	}
-	e.lockedContractState().Set(lock)
 	return lock, nil
 }
 
@@ -1138,7 +1105,7 @@ func (e *Engine) generateObservedWithRetry(ctx context.Context, stepID string, o
 		OnAttemptReset: onAttemptReset,
 	})
 	if err == nil && ctx.Err() == nil {
-		e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
+		e.recordAgentActivity(stepID, e.transcriptState.now())
 	}
 	return response, err
 }
@@ -1149,11 +1116,11 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 	calls acceptedResponseCalls,
 ) ([]tools.Result, bool, error) {
 	prepared := calls.local
-	prepareQuestionBatch(e, stepID, prepared)
-	collector, err := newResultGroupCollector(calls.ordered)
+	batch, err := prepareQuestionBatch(e, prepared)
 	if err != nil {
 		return nil, false, err
 	}
+	collector := calls.collector
 	abortBeforeLocalExecution := func(cause error) ([]tools.Result, bool, error) {
 		return nil, false, e.abortResultGroupForOperationalFailure(stepID, collector, cause)
 	}
@@ -1181,7 +1148,7 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 				),
 			)
 		}
-		e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
+		e.recordAgentActivity(stepID, e.transcriptState.now())
 		if err := e.steer(stepID, steerResultGroupReportIntent(
 			collector,
 			hosted.Result,
@@ -1199,7 +1166,7 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 			return abortBeforeLocalExecution(fatal)
 		}
 	}
-	executeErr := e.toolFlow.ExecuteToolCalls(ctx, stepID, prepared, collector)
+	executeErr := e.executePreparedToolCalls(ctx, stepID, prepared, collector, batch)
 	postJoin, err := e.coordinateAcceptedResponsePostJoinForOwner(
 		ctx,
 		stepID,

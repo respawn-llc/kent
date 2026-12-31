@@ -2,11 +2,9 @@ package workflowview
 
 import (
 	"context"
-	"database/sql"
 	"testing"
 	"time"
 
-	"core/server/metadata/sqlitegen"
 	"core/server/runtimeactivity"
 	"core/server/workflow"
 	"core/server/workflowstore"
@@ -116,7 +114,7 @@ func TestTaskSessionsProjectsActiveParallelOrdinaryAndIdleMetadata(t *testing.T)
 		t.Fatal(err)
 	}
 	namedRole := "reviewer"
-	if _, err := fixture.metadata.DB().ExecContext(fixture.ctx, `UPDATE sessions SET continuation_json = ? WHERE id = ?`, `{"agent_role":"reviewer"}`, namedIdleID.String()); err != nil {
+	if _, err := fixture.metadata.DB().ExecContext(fixture.ctx, `UPDATE sessions SET continuation_agent_role = ? WHERE id = ?`, namedRole, namedIdleID.String()); err != nil {
 		t.Fatalf("persist named role: %v", err)
 	}
 	runningID := associateTaskSessionForViewTest(t, fixture, started, "running")
@@ -274,22 +272,13 @@ func insertRetainedTaskSessionForViewTest(
 ) runtimeids.SessionID {
 	t.Helper()
 	sessionID := runtimeids.NewSessionID()
-	if err := fixture.metadata.Queries().UpsertSession(fixture.ctx, sqlitegen.UpsertSessionParams{
-		ID:               sessionID.String(),
-		ProjectID:        fixture.binding.ProjectID,
-		WorkspaceID:      sql.NullString{String: fixture.binding.WorkspaceID, Valid: true},
-		ArtifactRelpath:  "missing/" + sessionID.String(),
-		Name:             sql.NullString{String: "Session " + sessionID.String(), Valid: true},
-		Category:         sql.NullString{String: string(sessioncontract.SessionCategoryMain), Valid: true},
-		CreatedAtUnixMs:  createdAtUnixMs,
-		UpdatedAtUnixMs:  createdAtUnixMs,
-		CwdRelpath:       ".",
-		ContinuationJson: "{}",
-		LockedJson:       "{}",
-		UsageStateJson:   "{}",
-		MetadataJson:     "{}",
-	}); err != nil {
-		t.Fatalf("UpsertSession: %v", err)
+	if _, err := fixture.metadata.DB().ExecContext(fixture.ctx, `
+INSERT INTO sessions (id, project_id, workspace_id, artifact_relpath, name, category, created_at_unix_ms, updated_at_unix_ms)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		sessionID.String(), fixture.binding.ProjectID, fixture.binding.WorkspaceID, "missing/"+sessionID.String(),
+		"Session "+sessionID.String(), sessioncontract.SessionCategoryMain, createdAtUnixMs, createdAtUnixMs,
+	); err != nil {
+		t.Fatalf("seed retained Session: %v", err)
 	}
 	associateHistoricalTaskSessionForViewTest(t, fixture, started.currentNode, sessionID, createdAtUnixMs)
 	return sessionID

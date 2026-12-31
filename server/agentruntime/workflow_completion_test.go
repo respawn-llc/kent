@@ -142,7 +142,8 @@ func TestSubmitWorkflowTurnFlushesTerminalBackgroundNotice(t *testing.T) {
 		ID:         "background-race",
 		State:      "completed",
 		NoticeText: "Background shell completed.",
-	}, true)
+	})
+
 	if _, err := engine.SubmitWorkflowTurn(context.Background()); err != nil {
 		t.Fatalf("workflow turn: %v", err)
 	}
@@ -712,7 +713,7 @@ func TestWorkflowModePromptResumedCurrentNodeMessageSkipsTaskAwarenessQueryAndRe
 	if len(workflowMessages) != 1 || messageContent(workflowMessages[0]) != "existing workflow instructions" {
 		t.Fatalf("workflow messages = %+v, want only the existing current-node prompt", workflowMessages)
 	}
-	before := eng.transcriptRuntimeState().SnapshotItems()
+	before := eng.transcriptState.SnapshotItems()
 	counter.awareness.UnsatisfiedDependencyCount = 7
 	if err := eng.steerWorkflowModeIfNeeded(context.Background(), "dependency-change"); err != nil {
 		t.Fatalf("prepare same-assignment follow-up: %v", err)
@@ -720,7 +721,7 @@ func TestWorkflowModePromptResumedCurrentNodeMessageSkipsTaskAwarenessQueryAndRe
 	if got := counter.calls.Load(); got != 0 {
 		t.Fatalf("TaskAwareness calls after dependency change = %d, want 0", got)
 	}
-	if after := eng.transcriptRuntimeState().SnapshotItems(); !reflect.DeepEqual(after, before) {
+	if after := eng.transcriptState.SnapshotItems(); !reflect.DeepEqual(after, before) {
 		t.Fatalf("dependency change rewrote model-visible history: before=%+v after=%+v", before, after)
 	}
 }
@@ -751,12 +752,11 @@ func TestWorkflowModePromptResumeRestoresMissingCurrentNodeAssignmentBeforeModel
 			),
 		),
 		beforeReturn: func() error {
-			assignment, err := store.ActiveWorkflowAssignmentProjection()
+			assignment, err := store.ActiveWorkflowAssignmentIdentity()
 			if err != nil {
 				return err
 			}
-			if assignment == nil || assignment.SourcePath == nil ||
-				*assignment.SourcePath != workflowruntime.CurrentNodePromptIdentity(workflowCfg.Instructions.CurrentNode) {
+			if assignment == nil || *assignment != workflowruntime.CurrentNodePromptIdentity(workflowCfg.Instructions.CurrentNode) {
 				return errors.New("provider request observed before Workflow assignment commit")
 			}
 			providerSawAssignment = true
@@ -764,7 +764,7 @@ func TestWorkflowModePromptResumeRestoresMissingCurrentNodeAssignmentBeforeModel
 		},
 	}
 	eng := mustNewWorkflowTestEngine(t, store, client, workflowCfg, Config{})
-	before := eng.transcriptRuntimeState().SnapshotItems()
+	before := eng.transcriptState.SnapshotItems()
 
 	if _, err := eng.SubmitWorkflowTurn(context.Background()); err != nil {
 		t.Fatalf("submit resumed workflow turn: %v", err)
@@ -775,7 +775,7 @@ func TestWorkflowModePromptResumeRestoresMissingCurrentNodeAssignmentBeforeModel
 	if !providerSawAssignment {
 		t.Fatal("provider request did not observe the committed Workflow assignment")
 	}
-	if after := eng.transcriptRuntimeState().SnapshotItems(); reflect.DeepEqual(after, before) {
+	if after := eng.transcriptState.SnapshotItems(); reflect.DeepEqual(after, before) {
 		t.Fatal("Resume did not restore the missing assignment before model work")
 	}
 	assignments := workflowPromptMessages(requestMessages(client.calls[0]))
@@ -787,12 +787,11 @@ func TestWorkflowModePromptResumeRestoresMissingCurrentNodeAssignmentBeforeModel
 	if got := counter.calls.Load(); got != 1 {
 		t.Fatalf("TaskAwareness calls = %d, want one restored assignment", got)
 	}
-	assignment, err := store.ActiveWorkflowAssignmentProjection()
+	assignment, err := store.ActiveWorkflowAssignmentIdentity()
 	if err != nil {
 		t.Fatalf("load restored assignment projection: %v", err)
 	}
-	if assignment == nil || assignment.SourcePath == nil ||
-		*assignment.SourcePath != *assignments[0].SourcePath {
+	if assignment == nil || *assignment != *assignments[0].SourcePath {
 		t.Fatalf("restored assignment projection = %+v, want request assignment", assignment)
 	}
 }
@@ -827,12 +826,12 @@ func TestWorkflowModePromptResumeRetriesAssignmentPersistenceBeforeProvider(t *t
 	if afterFailureAssignments < beforeAssignments || afterFailureAssignments > beforeAssignments+1 {
 		t.Fatalf("Workflow assignment records after failed Resume = %d, want %d or %d", afterFailureAssignments, beforeAssignments, beforeAssignments+1)
 	}
-	assignmentAfterFailure, err := store.ActiveWorkflowAssignmentProjection()
+	assignmentAfterFailure, err := store.ActiveWorkflowAssignmentIdentity()
 	if err != nil {
 		t.Fatalf("load failed assignment projection: %v", err)
 	}
-	if assignmentAfterFailure != nil && (assignmentAfterFailure.SourcePath == nil ||
-		*assignmentAfterFailure.SourcePath != workflowruntime.CurrentNodePromptIdentity(workflowCfg.Instructions.CurrentNode)) {
+	if assignmentAfterFailure != nil &&
+		*assignmentAfterFailure != workflowruntime.CurrentNodePromptIdentity(workflowCfg.Instructions.CurrentNode) {
 		t.Fatalf("failed assignment projection = %+v, want absent or exact Current Node assignment", assignmentAfterFailure)
 	}
 
@@ -847,12 +846,11 @@ func TestWorkflowModePromptResumeRetriesAssignmentPersistenceBeforeProvider(t *t
 	if got := workflowModeRecordCount(t, store); got != wantAfterRetry {
 		t.Fatalf("Workflow assignment records after retry = %d, want %d", got, wantAfterRetry)
 	}
-	assignment, err := store.ActiveWorkflowAssignmentProjection()
+	assignment, err := store.ActiveWorkflowAssignmentIdentity()
 	if err != nil {
 		t.Fatalf("load retried assignment projection: %v", err)
 	}
-	if assignment == nil || assignment.SourcePath == nil ||
-		*assignment.SourcePath != workflowruntime.CurrentNodePromptIdentity(workflowCfg.Instructions.CurrentNode) {
+	if assignment == nil || *assignment != workflowruntime.CurrentNodePromptIdentity(workflowCfg.Instructions.CurrentNode) {
 		t.Fatalf("retried assignment projection = %+v, want exact Current Node assignment", assignment)
 	}
 }
@@ -1160,7 +1158,7 @@ func TestWorkflowStructuredCompletionStopsWithoutAnotherTurn(t *testing.T) {
 	eng := mustNewWorkflowTestEngine(t, store, client, testWorkflowConfig(controller, config.WorkflowCompletionModeStructuredOutput), Config{
 		EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
 	})
-	if _, err := eng.SetGoal(t.Context(), "complete structured workflow", session.GoalActorUser); err != nil {
+	if _, err := eng.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "complete structured workflow", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
 	if _, err := eng.SubmitUserMessage(context.Background(), "run"); err != nil {
@@ -1320,7 +1318,7 @@ func TestWorkflowUnstructuredFinalAnswerCompletesRun(t *testing.T) {
 	eng := mustNewWorkflowTestEngine(t, store, client, testWorkflowConfig(controller, config.WorkflowCompletionModeUnstructured), Config{
 		EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
 	})
-	if _, err := eng.SetGoal(t.Context(), "complete unstructured workflow", session.GoalActorUser); err != nil {
+	if _, err := eng.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "complete unstructured workflow", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
 	if _, err := eng.SubmitUserMessage(context.Background(), "run"); err != nil {
@@ -1840,7 +1838,7 @@ func requestHasDeveloperErrorFeedback(request llm.Request) bool {
 func assertPersistedAssistantContentCount(t *testing.T, eng *Engine, content string, want int) {
 	t.Helper()
 	got := 0
-	for _, message := range eng.transcriptRuntimeState().SnapshotMessages() {
+	for _, message := range eng.transcriptState.SnapshotMessages() {
 		if message.Role == llm.RoleAssistant && messageContent(message) == content {
 			got++
 		}
@@ -1852,7 +1850,7 @@ func assertPersistedAssistantContentCount(t *testing.T, eng *Engine, content str
 
 func assertDeveloperErrorFeedbackAfterAssistantFinalContains(t *testing.T, eng *Engine, assistantContent string, required []string, forbidden []string) {
 	t.Helper()
-	messages := eng.transcriptRuntimeState().SnapshotMessages()
+	messages := eng.transcriptState.SnapshotMessages()
 	for index, message := range messages {
 		if message.Role != llm.RoleAssistant || message.Phase == nil || *message.Phase != llm.MessagePhaseFinal || messageContent(message) != assistantContent {
 			continue
@@ -1882,10 +1880,10 @@ func assertDeveloperErrorFeedbackAfterAssistantFinalContains(t *testing.T, eng *
 
 func assertToolMessageWithCallID(t *testing.T, eng *Engine, callID string) {
 	t.Helper()
-	for _, msg := range eng.transcriptRuntimeState().SnapshotMessages() {
+	for _, msg := range eng.transcriptState.SnapshotMessages() {
 		if msg.Role == llm.RoleTool && msg.ToolCallID != nil && *msg.ToolCallID == runtimeids.ToolCallID(callID) {
 			return
 		}
 	}
-	t.Fatalf("tool message for call %s not found: %+v", callID, eng.transcriptRuntimeState().SnapshotMessages())
+	t.Fatalf("tool message for call %s not found: %+v", callID, eng.transcriptState.SnapshotMessages())
 }

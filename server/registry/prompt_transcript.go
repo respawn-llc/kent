@@ -46,6 +46,9 @@ func transcriptPendingPromptFromSnapshot(sessionID string, snapshot runtimeview.
 			return nil, err
 		}
 		result.Prompt = &transcriptpb.Prompt_Question{Question: question}
+		if eventType == pendingPromptEventPending {
+			result.QuestionBatchNotificationId = snapshot.QuestionBatchNotificationID
+		}
 	}
 	return result, nil
 }

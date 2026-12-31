@@ -18,7 +18,7 @@ import (
 // with errors.Is rather than comparing rendered message text.
 var ErrOutputLogExceedsFullReadLimit = errors.New("output log exceeds full-read limit")
 
-func (m *Manager) applyPostprocessing(ctx context.Context, entry *processEntry, output string, exitCode *int, backgrounded bool, maxOutputChars int) (postprocess.Result, error) {
+func (entry *processEntry) applyPostprocessing(ctx context.Context, output string, snapshot processSnapshot, maxOutputChars int) (postprocess.Result, error) {
 	if entry == nil || entry.postprocessor == nil {
 		return postprocess.Result{}, errors.New("shell process has no captured postprocessor")
 	}
@@ -27,11 +27,11 @@ func (m *Manager) applyPostprocessing(ctx context.Context, entry *processEntry, 
 		CommandText:     entry.command,
 		Workdir:         entry.workdir,
 		OwnerSessionID:  entry.ownerSessionID,
-		ExitCode:        textutil.Pointer(exitCode),
+		ExitCode:        textutil.Pointer(snapshot.ExitCode),
 		Raw:             entry.raw,
 		Output:          output,
 		MaxDisplayChars: maxOutputChars,
-		Backgrounded:    backgrounded,
+		Backgrounded:    snapshot.Backgrounded,
 	})
 }
 

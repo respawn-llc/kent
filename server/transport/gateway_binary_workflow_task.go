@@ -12,6 +12,7 @@ import (
 	definitionpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/serverapi"
+	"core/shared/textutil"
 	"core/shared/worktreecontract"
 
 	"google.golang.org/protobuf/proto"
@@ -178,9 +179,14 @@ func binaryTaskExecutionDetail(err error) proto.Message {
 		if conversionErr != nil {
 			return binaryInternalFailure(conversionErr)
 		}
+		var diagnostic *string
+		if branch.Cause != nil {
+			value := textutil.BoundedValidUTF8(branch.Cause.Error(), serverapi.WorkflowTaskInitialBranchDiagnosticMaxRunes)
+			diagnostic = &value
+		}
 		return &taskpb.InitialBranchDetails{
 			Reason: reason, BranchName: branch.BranchName, Ref: branch.Ref, Remote: branch.Remote,
-			ExistingBranchName: branch.ExistingBranchName,
+			ExistingBranchName: branch.ExistingBranchName, Diagnostic: diagnostic,
 		}
 	case errors.As(err, &contextSelection):
 		return &taskpb.ContextSelectionRequiredDetails{TaskId: contextSelection.TaskID}

@@ -277,7 +277,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 	}
 	runtimeRegistry.WithWorkflowEventPublisher(workflowStore.PublishWorkflowEvent)
 	workflowTaskMutations := workflowexecution.NewTaskMutationCoordinator()
-	workflowRuntimeStarter, err := workflowrunner.NewStarter(cfg.Settings, metadataStore, workflowStore, connections, runtimeRegistry, workflowrunner.StarterOptions{
+	workflowRuntimeStarter, err := workflowrunner.NewStarter(cfg.Settings, metadataStore, workflowStore, connections, workflowrunner.StarterOptions{
 		ConnectionRotation:   connectionRotation,
 		WorkspaceConfig:      workspaceConfigResolver,
 		RuntimeClientFactory: opts.RuntimeClientFactory,

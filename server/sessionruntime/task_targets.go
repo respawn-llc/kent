@@ -40,17 +40,22 @@ type TaskExecution struct {
 	PendingPrompts PendingPromptReferences
 }
 
-type TaskExecutionSnapshot struct {
-	Executions []TaskExecution
+type TaskExecutions map[runtimeids.TaskID][]TaskExecution
+
+func (a *Authority) CurrentWorkflowTaskExecutionSnapshots() (TaskExecutions, error) {
+	current, err := a.taskExecutions()
+	if err != nil {
+		return nil, err
+	}
+	out := make(TaskExecutions, len(current))
+	for id, executions := range current {
+		out[id] = cloneTaskExecutions(executions)
+	}
+	return out, nil
 }
 
-type workflowTaskExecutionReadSnapshot struct {
-	executions map[runtimeids.TaskID]TaskExecutionSnapshot
-}
-
-// CurrentWorkflowTaskExecutionSnapshots opportunistically refreshes the
-// immutable read projection without waiting for live runtime ownership.
-func (a *Authority) CurrentWorkflowTaskExecutionSnapshots() (map[runtimeids.TaskID]TaskExecutionSnapshot, error) {
+// taskExecutions returns the latest immutable projection without waiting for runtime ownership.
+func (a *Authority) taskExecutions() (TaskExecutions, error) {
 	if a == nil {
 		return nil, errors.New("session runtime authority is required")
 	}
@@ -61,18 +66,14 @@ func (a *Authority) CurrentWorkflowTaskExecutionSnapshots() (map[runtimeids.Task
 			return nil, err
 		}
 		if complete {
-			a.workflowTaskReads.Store(&workflowTaskExecutionReadSnapshot{executions: snapshots})
+			a.workflowTaskReads.Store(&snapshots)
 		}
 	}
-	current := a.workflowTaskReads.Load()
-	if current == nil {
-		return map[runtimeids.TaskID]TaskExecutionSnapshot{}, nil
-	}
-	return cloneTaskExecutionSnapshots(current.executions), nil
+	return *a.workflowTaskReads.Load(), nil
 }
 
-func (a *Authority) tryWorkflowTaskExecutionSnapshotsLocked() (map[runtimeids.TaskID]TaskExecutionSnapshot, bool, error) {
-	snapshots := map[runtimeids.TaskID]TaskExecutionSnapshot{}
+func (a *Authority) tryWorkflowTaskExecutionSnapshotsLocked() (TaskExecutions, bool, error) {
+	snapshots := TaskExecutions{}
 	for _, execution := range a.byScope {
 		ref, live := execution.liveWorkflow()
 		if !live {
@@ -82,46 +83,37 @@ func (a *Authority) tryWorkflowTaskExecutionSnapshotsLocked() (map[runtimeids.Ta
 			return nil, complete, err
 		}
 	}
-	sortTaskExecutionSnapshots(snapshots)
+	for _, executions := range snapshots {
+		sort.Slice(executions, func(i, j int) bool {
+			return executions[i].Ref.CurrentNode.Less(executions[j].Ref.CurrentNode)
+		})
+	}
 	return snapshots, true, nil
 }
 
-func (a *Authority) CurrentScopedTaskExecutionSnapshots(projectID string, workflowID runtimeids.WorkflowID, taskIDs []runtimeids.TaskID) (map[runtimeids.TaskID]TaskExecutionSnapshot, error) {
-	if a == nil {
-		return nil, errors.New("session runtime authority is required")
-	}
+func (a *Authority) CurrentScopedTaskExecutions(projectID string, workflowID runtimeids.WorkflowID, taskID runtimeids.TaskID) ([]TaskExecution, error) {
 	if strings.TrimSpace(projectID) == "" || workflowID.IsZero() {
 		return nil, errors.New("workflow execution scope is required")
 	}
-	snapshots := make(map[runtimeids.TaskID]TaskExecutionSnapshot, len(taskIDs))
-	for _, taskID := range taskIDs {
-		if taskID.IsZero() {
-			return nil, errors.New("workflow task id is required")
-		}
-		if _, duplicate := snapshots[taskID]; duplicate {
-			return nil, errors.New("workflow task id is duplicated")
-		}
-		snapshots[taskID] = TaskExecutionSnapshot{Executions: []TaskExecution{}}
+	if taskID.IsZero() {
+		return nil, errors.New("workflow task id is required")
 	}
-	current, err := a.CurrentWorkflowTaskExecutionSnapshots()
+	current, err := a.taskExecutions()
 	if err != nil {
 		return nil, err
 	}
-	for taskID := range snapshots {
-		snapshot := current[taskID]
-		filtered := snapshot.Executions[:0]
-		for _, execution := range snapshot.Executions {
-			if execution.Ref.ProjectID == projectID && execution.Ref.WorkflowID == workflowID {
-				filtered = append(filtered, execution)
-			}
+	executions := cloneTaskExecutions(current[taskID])
+	filtered := executions[:0]
+	for _, execution := range executions {
+		if execution.Ref.ProjectID == projectID && execution.Ref.WorkflowID == workflowID {
+			filtered = append(filtered, execution)
 		}
-		snapshots[taskID] = TaskExecutionSnapshot{Executions: filtered}
 	}
-	return snapshots, nil
+	return filtered, nil
 }
 
 func tryAppendTaskExecutionSnapshot(
-	snapshots map[runtimeids.TaskID]TaskExecutionSnapshot,
+	snapshots TaskExecutions,
 	execution *execution,
 	ref WorkflowExecutionRef,
 ) (bool, error) {
@@ -153,54 +145,25 @@ func tryAppendTaskExecutionSnapshot(
 	if err := target.validate(); err != nil {
 		return true, err
 	}
-	snapshot := snapshots[ref.CurrentNode.TaskID]
-	snapshot.Executions = append(snapshot.Executions, target)
-	snapshots[ref.CurrentNode.TaskID] = snapshot
+	snapshots[ref.CurrentNode.TaskID] = append(snapshots[ref.CurrentNode.TaskID], target)
 	return true, nil
 }
 
-func cloneTaskExecutionSnapshots(source map[runtimeids.TaskID]TaskExecutionSnapshot) map[runtimeids.TaskID]TaskExecutionSnapshot {
-	cloned := make(map[runtimeids.TaskID]TaskExecutionSnapshot, len(source))
-	for taskID, snapshot := range source {
-		executions := make([]TaskExecution, len(snapshot.Executions))
-		for index, execution := range snapshot.Executions {
-			executions[index] = execution
-			executions[index].PendingPrompts = maps.Clone(execution.PendingPrompts)
-			if execution.Agent != nil {
-				agent := *execution.Agent
-				executions[index].Agent = &agent
-			}
-			if execution.Script != nil {
-				script := *execution.Script
-				executions[index].Script = &script
-			}
+func cloneTaskExecutions(source []TaskExecution) []TaskExecution {
+	executions := make([]TaskExecution, len(source))
+	for index, execution := range source {
+		executions[index] = execution
+		executions[index].PendingPrompts = maps.Clone(execution.PendingPrompts)
+		if execution.Agent != nil {
+			agent := *execution.Agent
+			executions[index].Agent = &agent
 		}
-		cloned[taskID] = TaskExecutionSnapshot{Executions: executions}
+		if execution.Script != nil {
+			script := *execution.Script
+			executions[index].Script = &script
+		}
 	}
-	return cloned
-}
-
-func sortTaskExecutionSnapshots(snapshots map[runtimeids.TaskID]TaskExecutionSnapshot) {
-	for taskID, snapshot := range snapshots {
-		sort.Slice(snapshot.Executions, func(i, j int) bool {
-			return workflowExecutionLess(snapshot.Executions[i], snapshot.Executions[j])
-		})
-		snapshots[taskID] = snapshot
-	}
-}
-
-func workflowExecutionLess(leftExecution TaskExecution, rightExecution TaskExecution) bool {
-	left := leftExecution.Ref.CurrentNode
-	right := rightExecution.Ref.CurrentNode
-	if left.NodeID != right.NodeID {
-		return left.NodeID < right.NodeID
-	}
-	leftBranch, leftScoped := left.TransitionBranchKey()
-	rightBranch, rightScoped := right.TransitionBranchKey()
-	if leftScoped != rightScoped {
-		return !leftScoped
-	}
-	return leftBranch < rightBranch
+	return executions
 }
 
 func (e TaskExecution) validate() error {

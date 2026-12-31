@@ -18,7 +18,7 @@ func (out *outputReducer) emitStepEvent(event Event) error {
 	return out.emitRaw(event)
 }
 
-func (out *outputReducer) ToolStarted(call llm.ToolCall, batch *tools.AskQuestionBatchMetadata) error {
+func (out *outputReducer) ToolStarted(call llm.ToolCall, batch tools.QuestionBatch) error {
 	return out.publishToolStart(call, Event{PreparedQuestionBatch: batch, CommittedTranscriptChanged: true})
 }
 
@@ -31,7 +31,7 @@ func (out *outputReducer) publishToolStart(call llm.ToolCall, event Event) error
 	if err != nil {
 		return err
 	}
-	start, change, err := out.transcriptRuntimeState().RecordLiveToolStart(stepID, call)
+	start, change, err := out.transcriptState.RecordLiveToolStart(stepID, call)
 	if err != nil || change == liveToolStartUnchanged {
 		return err
 	}
@@ -82,9 +82,9 @@ func (out *outputReducer) PromptHistoryPersistFailed(reason string) error {
 
 func (out *outputReducer) StreamingErrorUpdated(text *string) error {
 	if text == nil {
-		out.transcriptRuntimeState().ClearStreamingError()
+		out.transcriptState.ClearStreamingError()
 	} else {
-		out.transcriptRuntimeState().SetStreamingError(*text)
+		out.transcriptState.SetStreamingError(*text)
 	}
 	return out.emitRaw(Event{Kind: EventStreamingErrorUpdated, StepID: out.stepID()})
 }

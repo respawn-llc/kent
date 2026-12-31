@@ -112,7 +112,7 @@ func (s *reviewerRuntimeState) Activity() runtimepb.ReviewerActivity {
 }
 
 func (e *Engine) ReviewerActive() bool {
-	return e != nil && e.reviewerRuntimeState().Active()
+	return e != nil && e.reviewerState.Active()
 }
 
 func (e *Engine) ReviewerActivity() runtimepb.ReviewerActivity {
@@ -122,7 +122,7 @@ func (e *Engine) ReviewerActivity() runtimepb.ReviewerActivity {
 	if e.liveRun.supervisorTriggered() {
 		return runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_ADDRESSING_FEEDBACK
 	}
-	return e.reviewerRuntimeState().Activity()
+	return e.reviewerState.Activity()
 }
 
 func (e *Engine) startReviewerActivity(stepID runtimeids.StepID) (bool, error) {
@@ -135,11 +135,11 @@ func (e *Engine) startReviewerActivity(stepID runtimeids.StepID) (bool, error) {
 }
 
 func (e *outputReducer) ReviewerStart(stepID runtimeids.StepID, started *bool) error {
-	if !e.reviewerRuntimeState().Start(stepID) {
+	if !e.reviewerState.Start(stepID) {
 		return nil
 	}
 	if err := e.RuntimeActivityChanged(); err != nil {
-		e.reviewerRuntimeState().Clear(stepID)
+		e.reviewerState.Clear(stepID)
 		return err
 	}
 	*started = true
@@ -152,7 +152,7 @@ func (e *Engine) reserveReviewerActivity(stepID runtimeids.StepID) bool {
 	}
 	e.outputMutationMu.Lock()
 	defer e.outputMutationMu.Unlock()
-	return e.reviewerRuntimeState().Reserve(stepID)
+	return e.reviewerState.Reserve(stepID)
 }
 
 func (e *Engine) releaseReviewerActivity(stepID runtimeids.StepID) {
@@ -161,7 +161,7 @@ func (e *Engine) releaseReviewerActivity(stepID runtimeids.StepID) {
 	}
 	e.outputMutationMu.Lock()
 	defer e.outputMutationMu.Unlock()
-	e.reviewerRuntimeState().Clear(stepID)
+	e.reviewerState.Clear(stepID)
 }
 
 func (e *Engine) completeReviewerActivity(stepID runtimeids.StepID) error {
@@ -172,7 +172,7 @@ func (e *Engine) completeReviewerActivity(stepID runtimeids.StepID) error {
 }
 
 func (e *outputReducer) ReviewerComplete(stepID runtimeids.StepID) error {
-	if !e.reviewerRuntimeState().Clear(stepID) {
+	if !e.reviewerState.Clear(stepID) {
 		return nil
 	}
 	return e.RuntimeActivityChanged()

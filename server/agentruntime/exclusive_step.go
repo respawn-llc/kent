@@ -10,6 +10,7 @@ import (
 
 	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
+	"core/shared/runtimeids"
 
 	"github.com/google/uuid"
 )
@@ -458,19 +459,16 @@ func (s *defaultExclusiveStepLifecycle) Snapshot() *RunSnapshot {
 	return cloneRunSnapshot(s.snapshotLocked())
 }
 
-func (s *defaultExclusiveStepLifecycle) WithActiveStep(fn func(stepID string) error) (bool, error) {
-	if s == nil || fn == nil {
-		return false, nil
-	}
+func (s *defaultExclusiveStepLifecycle) withGoalStep(expected runtimeids.StepID, fn func() error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.active == nil || s.active.stepID == "" {
-		return false, nil
+	if s.active == nil || s.active.stepID != expected.String() {
+		return ErrAgentGoalStepInactive
 	}
 	if s.active.closing {
-		return true, ErrAgentBusy
+		return ErrAgentBusy
 	}
-	return true, fn(s.active.stepID)
+	return fn()
 }
 
 func (s *defaultExclusiveStepLifecycle) TurnStateLifetimeForStep(stepID string) (*llm.CodexTurnStateLifetime, bool) {

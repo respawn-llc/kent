@@ -365,7 +365,7 @@ func TestReviewerSharesMainAgentTurnProviderTurnState(t *testing.T) {
 	for turn := range 2 {
 		err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(ctx context.Context, stepID string) error {
 			sendMain := func() error {
-				request, err := engine.stepFlow.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(turnInputState))
+				request, err := engine.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(turnInputState))
 				if err != nil {
 					return err
 				}
@@ -501,7 +501,7 @@ func TestReviewerMismatchedRouteKeepsInvocationStateIsolated(t *testing.T) {
 				},
 			})
 			err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(ctx context.Context, stepID string) error {
-				mainRequest, err := engine.stepFlow.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(turnInputState))
+				mainRequest, err := engine.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(turnInputState))
 				if err != nil {
 					return err
 				}
@@ -518,7 +518,7 @@ func TestReviewerMismatchedRouteKeepsInvocationStateIsolated(t *testing.T) {
 					reviewerRequest, llm.StreamCallbacks{}, nil); err != nil {
 					return err
 				}
-				followupRequest, err := engine.stepFlow.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(turnInputState))
+				followupRequest, err := engine.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(turnInputState))
 				if err != nil {
 					return err
 				}
@@ -586,7 +586,7 @@ func TestLocalCompactionKeepsRoutingStateSeparateFromMainTurn(t *testing.T) {
 		if err := seedMessages(engine, &stepID, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact this turn")}); err != nil {
 			return err
 		}
-		mainRequest, err := engine.stepFlow.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(turnInputState))
+		mainRequest, err := engine.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(turnInputState))
 		if err != nil {
 			return err
 		}
@@ -596,7 +596,7 @@ func TestLocalCompactionKeepsRoutingStateSeparateFromMainTurn(t *testing.T) {
 		if _, _, err := engine.compactNow(ctx, stepID, compactionModeManual, compactionInstructionsInput{}, llm.RetryOrdinary); err != nil {
 			return err
 		}
-		followupRequest, err := engine.stepFlow.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(turnInputState))
+		followupRequest, err := engine.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(turnInputState))
 		if err != nil {
 			return err
 		}
@@ -675,7 +675,7 @@ func TestRemoteCompactionRetryAndLocalFallbackKeepTurnStateScopes(t *testing.T) 
 		if err := seedMessages(engine, &stepID, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact within this turn")}); err != nil {
 			return err
 		}
-		request, err := engine.stepFlow.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(turnInputState))
+		request, err := engine.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(turnInputState))
 		if err != nil {
 			return err
 		}
@@ -685,7 +685,7 @@ func TestRemoteCompactionRetryAndLocalFallbackKeepTurnStateScopes(t *testing.T) 
 		if _, _, err := engine.compactNow(ctx, stepID, compactionModeManual, compactionInstructionsInput{}, llm.RetryOrdinary); err != nil {
 			return err
 		}
-		request, err = engine.stepFlow.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(turnInputState))
+		request, err = engine.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(turnInputState))
 		if err != nil {
 			return err
 		}
@@ -886,7 +886,7 @@ func TestGenerationMissingOutputRebuildIgnoresRejectedHandshakeTurnState(t *test
 	seedDanglingToolCall(t, engine, llm.ToolCall{ID: "missing", Name: "exec_command", Input: []byte(`{}`)})
 	err := engine.stepLifecycle.Run(t.Context(), exclusiveStepOptions{ActiveKind: ActiveKindUserTurn}, func(ctx context.Context, stepID string) error {
 		_, err := engine.generateWithMissingToolOutputRepair(ctx, stepID, func() (llm.Request, error) {
-			return engine.stepFlow.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(turnInputState))
+			return engine.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(turnInputState))
 		}, llm.StreamCallbacks{}, nil)
 		return err
 	})

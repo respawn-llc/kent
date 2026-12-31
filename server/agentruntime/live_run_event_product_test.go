@@ -41,7 +41,7 @@ func TestHeadlessUserStepMustSucceedBeforeGoalWorkStarts(t *testing.T) {
 			return nil
 		},
 	})
-	if _, err := engine.SetGoal(t.Context(), "work", session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "work", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatal(err)
 	}
 	err := engine.SubmitHeadlessPrompt(t.Context(), "continue", nil, nil)
@@ -67,11 +67,11 @@ func TestExplicitGoalStartSurvivesUserStepPublicationFailure(t *testing.T) {
 					}
 					var err error
 					if action == "resume" {
-						if _, err = engine.SetGoalStatus(t.Context(), session.GoalStatusPaused, session.GoalActorUser); err == nil {
-							_, err = engine.SetGoalStatusAndStartLoop(t.Context(), session.GoalStatusActive, session.GoalActorUser)
+						if _, err = engine.ApplyGoal(t.Context(), CurrentGoalStatus{Status: session.GoalStatusPaused, Actor: session.GoalActorUser}, GoalPreserveRuntime); err == nil {
+							_, err = engine.ApplyGoal(t.Context(), CurrentGoalStatus{Status: session.GoalStatusActive, Actor: session.GoalActorUser}, GoalStartOrContinue)
 						}
 					} else {
-						_, err = engine.SetGoalAndStartLoop(t.Context(), "replacement", session.GoalActorUser)
+						_, err = engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "replacement", Actor: session.GoalActorUser}, GoalStartOrContinue)
 					}
 					if err != nil {
 						t.Error(err)
@@ -84,7 +84,7 @@ func TestExplicitGoalStartSurvivesUserStepPublicationFailure(t *testing.T) {
 					mustQueueAgentGoalCompletion(engine)
 				}
 			}
-			if _, err := engine.SetGoal(t.Context(), "work", session.GoalActorUser); err != nil {
+			if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "work", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 				t.Fatal(err)
 			}
 			if err := engine.SubmitHeadlessPrompt(t.Context(), "continue", nil, nil); !errors.Is(err, failure) {
@@ -113,11 +113,11 @@ func TestUserStepDuringStoppedGoalHandoff(t *testing.T) {
 					return nil
 				},
 			})
-			if _, err := engine.SetGoal(t.Context(), "work", session.GoalActorUser); err != nil {
+			if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "work", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 				t.Fatal(err)
 			}
 			// Hold the prior runner at its deferred cleanup after Stop released its Step.
-			loop := engine.goalLoopState()
+			loop := engine.goalLoop
 			loop.Start(false)
 			loop.Stop()
 			client.beforeReturn = func(call int) {
@@ -138,9 +138,9 @@ func TestUserStepDuringStoppedGoalHandoff(t *testing.T) {
 			}
 			if finish == "pause" || finish == "clear" {
 				if finish == "pause" {
-					_, err = engine.SetGoalStatus(t.Context(), session.GoalStatusPaused, session.GoalActorUser)
+					_, err = engine.ApplyGoal(t.Context(), CurrentGoalStatus{Status: session.GoalStatusPaused, Actor: session.GoalActorUser}, GoalPreserveRuntime)
 				} else {
-					_, err = engine.ClearGoal(t.Context(), session.GoalActorUser)
+					_, err = engine.ApplyGoal(t.Context(), CurrentGoalClear{Actor: session.GoalActorUser}, GoalPreserveRuntime)
 				}
 				if err != nil {
 					t.Fatal(err)
@@ -188,12 +188,12 @@ func TestPauseBeforeHeadlessUserCompletionRefusesProgress(t *testing.T) {
 			}
 		},
 	})
-	if _, err := engine.SetGoal(t.Context(), "work", session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "work", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatal(err)
 	}
 	client.response = func(call int, _ llm.Request) llm.Response {
 		if call == 1 {
-			if _, err := engine.SetGoalStatus(t.Context(), session.GoalStatusPaused, session.GoalActorUser); err != nil {
+			if _, err := engine.ApplyGoal(t.Context(), CurrentGoalStatus{Status: session.GoalStatusPaused, Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 				t.Error(err)
 			}
 			return finalTextResponse("candidate")
@@ -246,7 +246,7 @@ func testStopAtResponse(t *testing.T, stopAt EventKind) {
 			}
 		},
 	})
-	if _, err := engine.SetGoal(t.Context(), "work", session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "work", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatal(err)
 	}
 	err := engine.SubmitHeadlessPrompt(t.Context(), "continue", nil, nil)
@@ -291,7 +291,7 @@ func testHeadlessGoalLeaseEscape(t *testing.T, deferred bool) {
 	client := newScriptedGoalLoopClient()
 	var eng *Engine
 	pause := func() error {
-		_, err := eng.SetGoalStatus(t.Context(), session.GoalStatusPaused, session.GoalActorUser)
+		_, err := eng.ApplyGoal(t.Context(), CurrentGoalStatus{Status: session.GoalStatusPaused, Actor: session.GoalActorUser}, GoalPreserveRuntime)
 		return err
 	}
 	var goalStepEnding bool
@@ -344,7 +344,7 @@ func testHeadlessGoalLeaseEscape(t *testing.T, deferred bool) {
 		}
 		return finalTextResponse(fmt.Sprintf("reply %d", call))
 	}
-	if _, err := eng.SetGoal(t.Context(), "ship goal mode", session.GoalActorUser); err != nil {
+	if _, err := eng.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "ship goal mode", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatal(err)
 	}
 
@@ -581,7 +581,7 @@ func TestEnginePublishesLiveRunTerminalFactsThroughSubmitSeam(t *testing.T) {
 				mustQueueAgentGoalCompletion(eng)
 			}
 		}
-		if _, err := eng.SetGoal(t.Context(), "ship goal mode", session.GoalActorUser); err != nil {
+		if _, err := eng.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "ship goal mode", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 			t.Fatalf("SetGoal: %v", err)
 		}
 
@@ -635,7 +635,7 @@ func TestEnginePublishesLiveRunTerminalFactsThroughSubmitSeam(t *testing.T) {
 			done <- err
 		}()
 		client.waitStarted(t, 1)
-		if _, err := eng.SetGoal(t.Context(), "ship the feature", session.GoalActorUser); err != nil {
+		if _, err := eng.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "ship the feature", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 			t.Fatal(err)
 		}
 		client.releaseCall(1)

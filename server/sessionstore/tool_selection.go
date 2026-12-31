@@ -1,32 +1,37 @@
 package session
 
 import (
-	"errors"
+	"slices"
 
 	"core/shared/config"
+	"core/shared/toolspec"
 )
 
-func (s *Store) AdoptToolSelection(selection *config.ToolSelection) error {
-	if selection == nil {
-		return nil
-	}
-	if err := ValidateRetainedToolSelection(selection); err != nil {
-		return err
-	}
-	return s.mutateAndPersist(func(meta *Meta) error {
-		if meta.RetainedToolSelection == nil {
-			meta.RetainedToolSelection = config.CloneToolSelection(selection)
-		}
-		return nil
-	})
+type RetainedToolSelection struct {
+	Tools []toolspec.ID `json:"tools"`
 }
 
-func ValidateRetainedToolSelection(selection *config.ToolSelection) error {
+// AdoptToolSelection reports whether this call committed the Session's first explicit list.
+func (s *Store) AdoptToolSelection(selection *config.ToolSelection) (bool, error) {
+	if selection == nil {
+		return false, nil
+	}
+	if err := selection.Validate(); err != nil {
+		return false, err
+	}
+	receipt, err := s.updateMetadata(func(meta *Meta) (metadataEdit, error) {
+		if meta.RetainedToolSelection != nil {
+			return metadataUnchanged, nil
+		}
+		meta.RetainedToolSelection = &RetainedToolSelection{Tools: slices.Clone(selection.Tools)}
+		return persistMetadata, nil
+	})
+	return receipt.Committed, err
+}
+
+func ValidateRetainedToolSelection(selection *RetainedToolSelection) error {
 	if selection == nil {
 		return nil
 	}
-	if selection.Origin.RetainedSessionID != nil {
-		return errors.New("a retained tool selection must store its original declaration, not a Session projection")
-	}
-	return selection.Validate()
+	return config.ValidateToolSelectionIDs(selection.Tools)
 }

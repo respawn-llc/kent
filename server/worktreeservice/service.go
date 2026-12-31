@@ -359,7 +359,7 @@ func (s *Service) InspectProspectiveInitialTaskBranch(ctx context.Context, sourc
 	if s == nil || s.git == nil {
 		return errors.New("worktree service is required")
 	}
-	return workflowTaskInitialBranchError(s.git.InspectProspectiveInitialTaskBranch(ctx, sourceWorkspaceRoot, branchName))
+	return workflowTaskInitialBranchError(s.git.InspectProspectiveInitialTaskBranch(ctx, sourceWorkspaceRoot, branchName), nil)
 }
 
 func (s *Service) AssertInitialTaskBranch(ctx context.Context, taskID runtimeids.TaskID, branchName string) error {
@@ -549,7 +549,7 @@ func (s *Service) inspectTaskCreationBranch(ctx context.Context, task sqlitegen.
 		return localBranch{}, err
 	}
 	if err := s.git.InspectProspectiveInitialTaskBranch(ctx, workspace.RootPath, branch.Name()); err != nil {
-		return localBranch{}, workflowTaskInitialBranchError(err)
+		return localBranch{}, workflowTaskInitialBranchError(err, nil)
 	}
 	return branch, nil
 }
@@ -947,7 +947,7 @@ func validateInitialTaskBranchAssertion(requestedBranchName *string, persistedBr
 	}
 }
 
-func workflowTaskInitialBranchError(err error) error {
+func workflowTaskInitialBranchError(err error, cause error) error {
 	var branchErr *InitialTaskBranchError
 	if !errors.As(err, &branchErr) {
 		return err
@@ -956,6 +956,7 @@ func workflowTaskInitialBranchError(err error) error {
 		BranchName: branchErr.BranchName,
 		Ref:        branchErr.Ref,
 		Remote:     branchErr.Remote,
+		Cause:      cause,
 	}
 	switch branchErr.Kind {
 	case InitialTaskBranchErrorInvalidName:
@@ -1211,7 +1212,7 @@ func (s *Service) classifyInitialTaskBranchAddFailure(
 	}
 	if found {
 		if createdWorktree.Branch != nil && createdWorktree.Branch.Name() == branchName {
-			return true, errors.Join(addErr, initialTaskLocalBranchCollision(branchName))
+			return true, initialTaskLocalBranchCollision(branchName, addErr)
 		}
 		return true, errors.Join(
 			addErr,
@@ -1228,10 +1229,10 @@ func (s *Service) classifyInitialTaskBranchAddFailure(
 	if !exists {
 		return false, addErr
 	}
-	return false, initialTaskLocalBranchCollision(branchName)
+	return false, initialTaskLocalBranchCollision(branchName, addErr)
 }
 
-func initialTaskLocalBranchCollision(branchName string) error {
+func initialTaskLocalBranchCollision(branchName string, cause error) error {
 	branch, err := newLocalBranchName(branchName)
 	if err != nil {
 		return err
@@ -1241,7 +1242,7 @@ func initialTaskLocalBranchCollision(branchName string) error {
 		Kind:       InitialTaskBranchErrorLocalCollision,
 		BranchName: branch.Name(),
 		Ref:        &ref,
-	})
+	}, cause)
 }
 
 func lockedTaskWorktreeIdentityError(err error) error {

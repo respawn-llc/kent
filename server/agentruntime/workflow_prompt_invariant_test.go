@@ -63,7 +63,7 @@ func testWorkflowAgentMissingInstructions(t *testing.T, debug bool) {
 			context.Background(),
 			exclusiveStepOptions{ActiveKind: ActiveKindWorkflowTurn},
 			func(stepCtx context.Context, stepID string) error {
-				_, err := engine.stepFlow.RunStepLoopWithOptions(stepCtx, stepID, stepLoopOptions{})
+				_, err := engine.runStepLoopWithOptions(stepCtx, stepID, stepLoopOptions{})
 				return err
 			},
 		)

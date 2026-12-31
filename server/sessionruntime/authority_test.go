@@ -35,16 +35,6 @@ import (
 	"github.com/google/uuid"
 )
 
-func currentScopedTaskExecutionSnapshot(
-	authority *Authority,
-	projectID string,
-	workflowID runtimeids.WorkflowID,
-	taskID runtimeids.TaskID,
-) (TaskExecutionSnapshot, error) {
-	snapshots, err := authority.CurrentScopedTaskExecutionSnapshots(projectID, workflowID, []runtimeids.TaskID{taskID})
-	return snapshots[taskID], err
-}
-
 type authorityLifecycleProbe struct {
 	draining chan struct{}
 	retain   AgentResourceObserver
@@ -339,8 +329,8 @@ func TestWorkflowTaskExecutionReadSnapshotDoesNotWaitForLifecycleSelection(t *te
 	if err != nil {
 		t.Fatalf("initial read snapshot: %v", err)
 	}
-	if len(initial[taskID].Executions) != 1 {
-		t.Fatalf("initial Task executions = %+v, want queued execution", initial[taskID].Executions)
+	if len(initial[taskID]) != 1 {
+		t.Fatalf("initial Task executions = %+v, want queued execution", initial[taskID])
 	}
 
 	entered := make(chan struct{})
@@ -365,8 +355,8 @@ func TestWorkflowTaskExecutionReadSnapshotDoesNotWaitForLifecycleSelection(t *te
 	readDone := make(chan error, 1)
 	go func() {
 		snapshot, readErr := authority.CurrentWorkflowTaskExecutionSnapshots()
-		if readErr == nil && len(snapshot[taskID].Executions) != 1 {
-			readErr = fmt.Errorf("stale Task executions = %+v, want prior queued snapshot", snapshot[taskID].Executions)
+		if readErr == nil && len(snapshot[taskID]) != 1 {
+			readErr = fmt.Errorf("stale Task executions = %+v, want prior queued snapshot", snapshot[taskID])
 		}
 		readDone <- readErr
 	}()
@@ -825,15 +815,15 @@ func TestExactWorkflowExecutionCannotBeLiveAsAgentAndScript(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start agent execution: %v", err)
 	}
-	targets, err := currentScopedTaskExecutionSnapshot(authority, workflowRef.ProjectID, workflowRef.WorkflowID, workflowRef.CurrentNode.TaskID)
+	targets, err := authority.CurrentScopedTaskExecutions(workflowRef.ProjectID, workflowRef.WorkflowID, workflowRef.CurrentNode.TaskID)
 	if err != nil {
 		t.Fatalf("CurrentTaskExecutionSnapshot: %v", err)
 	}
-	if len(targets.Executions) != 1 ||
-		targets.Executions[0].Ref != workflowRef ||
-		targets.Executions[0].Agent == nil ||
-		targets.Executions[0].Agent.SessionID != sessionID ||
-		targets.Executions[0].Script != nil {
+	if len(targets) != 1 ||
+		targets[0].Ref != workflowRef ||
+		targets[0].Agent == nil ||
+		targets[0].Agent.SessionID != sessionID ||
+		targets[0].Script != nil {
 		t.Fatalf("agent targets = %+v", targets)
 	}
 
@@ -883,13 +873,8 @@ func TestDetachedScriptAdmissionRunsAfterValidationAndBeforePublication(t *testi
 	if err != nil || !admitted {
 		t.Fatalf("publish detached Script: admitted=%t err=%v", admitted, err)
 	}
-	snapshots, err := authority.CurrentScopedTaskExecutionSnapshots(
-		ref.ProjectID,
-		ref.WorkflowID,
-		[]runtimeids.TaskID{ref.CurrentNode.TaskID},
-	)
-	snapshot := snapshots[ref.CurrentNode.TaskID]
-	if err != nil || len(snapshot.Executions) != 1 || snapshot.Executions[0].Script == nil {
+	snapshot, err := authority.CurrentScopedTaskExecutions(ref.ProjectID, ref.WorkflowID, ref.CurrentNode.TaskID)
+	if err != nil || len(snapshot) != 1 || snapshot[0].Script == nil {
 		t.Fatalf("Script publication after admission = %+v, %v", snapshot, err)
 	}
 	launch()
@@ -917,13 +902,8 @@ func TestDetachedScriptAdmissionFailurePublishesNoExactState(t *testing.T) {
 	if _, _, err := detached.Publish(context.Background(), func() error { return admissionErr }); !errors.Is(err, admissionErr) {
 		t.Fatalf("publish error = %v, want %v", err, admissionErr)
 	}
-	snapshots, err := authority.CurrentScopedTaskExecutionSnapshots(
-		ref.ProjectID,
-		ref.WorkflowID,
-		[]runtimeids.TaskID{ref.CurrentNode.TaskID},
-	)
-	snapshot := snapshots[ref.CurrentNode.TaskID]
-	if err != nil || len(snapshot.Executions) != 0 {
+	snapshot, err := authority.CurrentScopedTaskExecutions(ref.ProjectID, ref.WorkflowID, ref.CurrentNode.TaskID)
+	if err != nil || len(snapshot) != 0 {
 		t.Fatalf("failed admission published exact state = %+v, %v", snapshot, err)
 	}
 }
@@ -1025,19 +1005,19 @@ func TestAuthorityCurrentTaskExecutionTargetsPreservesParallelScriptRuns(t *test
 		handles = append(handles, handle)
 	}
 
-	targets, err := currentScopedTaskExecutionSnapshot(authority, "project-test", authorityWorkflowID(t, "test"), taskID)
+	targets, err := authority.CurrentScopedTaskExecutions("project-test", authorityWorkflowID(t, "test"), taskID)
 	if err != nil {
 		t.Fatalf("CurrentTaskExecutionSnapshot: %v", err)
 	}
-	if len(targets.Executions) != 2 {
+	if len(targets) != 2 {
 		t.Fatalf("targets = %+v", targets)
 	}
 	for index, nodeID := range []workflow.NodeID{"node-a", "node-b"} {
-		if targets.Executions[index].Ref.CurrentNode.NodeID != nodeID ||
-			targets.Executions[index].Agent != nil ||
-			targets.Executions[index].Script == nil ||
-			targets.Executions[index].Script.Path != sleepPath {
-			t.Fatalf("executions = %+v", targets.Executions)
+		if targets[index].Ref.CurrentNode.NodeID != nodeID ||
+			targets[index].Agent != nil ||
+			targets[index].Script == nil ||
+			targets[index].Script.Path != sleepPath {
+			t.Fatalf("executions = %+v", targets)
 		}
 	}
 
@@ -1074,27 +1054,33 @@ func TestScopedTaskExecutionSnapshotsExcludeUnrelatedScopesAndRemainImmutable(t 
 		return handle
 	}
 	selected := start("project-a", authorityWorkflowID(t, "a"), idfixture.TaskID("task-a"))
-	unrelatedWorkflow := start("project-a", authorityWorkflowID(t, "b"), idfixture.TaskID("task-b"))
-	unrelatedProject := start("project-b", authorityWorkflowID(t, "a"), idfixture.TaskID("task-c"))
+	otherTask := start("project-a", authorityWorkflowID(t, "a"), idfixture.TaskID("task-b"))
 	t.Cleanup(func() {
-		for _, handle := range []ExecutionHandle{selected, unrelatedWorkflow, unrelatedProject} {
-			_ = handle.Stop(context.Background())
-		}
+		_ = selected.Stop(context.Background())
+		_ = otherTask.Stop(context.Background())
 	})
 
-	snapshot, err := currentScopedTaskExecutionSnapshot(authority, "project-a", authorityWorkflowID(t, "a"), idfixture.TaskID("task-a"))
+	snapshot, err := authority.CurrentScopedTaskExecutions("project-a", authorityWorkflowID(t, "a"), idfixture.TaskID("task-a"))
 	if err != nil {
 		t.Fatalf("scoped snapshot: %v", err)
 	}
-	if len(snapshot.Executions) != 1 || snapshot.Executions[0].Ref.CurrentNode.TaskID != idfixture.TaskID("task-a") {
+	if len(snapshot) != 1 || snapshot[0].Ref.CurrentNode.TaskID != idfixture.TaskID("task-a") {
 		t.Fatalf("scoped snapshot included unrelated execution: %+v", snapshot)
 	}
-	snapshot.Executions[0].Script.Path = "mutated"
-	again, err := currentScopedTaskExecutionSnapshot(authority, "project-a", authorityWorkflowID(t, "a"), idfixture.TaskID("task-a"))
+	snapshot[0].Script.Path = "mutated"
+	authority.mu.Lock()
+	defer authority.mu.Unlock()
+	if wrong, err := authority.CurrentScopedTaskExecutions("project-b", authorityWorkflowID(t, "a"), idfixture.TaskID("task-a")); err != nil || len(wrong) != 0 {
+		t.Fatalf("unrelated project: %+v, %v", wrong, err)
+	}
+	if wrong, err := authority.CurrentScopedTaskExecutions("project-a", authorityWorkflowID(t, "b"), idfixture.TaskID("task-a")); err != nil || len(wrong) != 0 {
+		t.Fatalf("unrelated workflow: %+v, %v", wrong, err)
+	}
+	again, err := authority.CurrentScopedTaskExecutions("project-a", authorityWorkflowID(t, "a"), idfixture.TaskID("task-a"))
 	if err != nil {
 		t.Fatalf("repeat scoped snapshot: %v", err)
 	}
-	if len(again.Executions) != 1 || again.Executions[0].Script.Path != sleepPath {
+	if len(again) != 1 || again[0].Script.Path != sleepPath {
 		t.Fatalf("snapshot mutation leaked into authority state: %+v", again)
 	}
 }
@@ -1174,11 +1160,11 @@ func TestTerminalScriptIsNotRunningWhileCleanupCompletes(t *testing.T) {
 	})
 	<-finalizeStarted
 
-	targets, err := currentScopedTaskExecutionSnapshot(authority, "project-test", authorityWorkflowID(t, "test"), taskID)
+	targets, err := authority.CurrentScopedTaskExecutions("project-test", authorityWorkflowID(t, "test"), taskID)
 	if err != nil {
 		t.Fatalf("CurrentTaskExecutionSnapshot: %v", err)
 	}
-	if len(targets.Executions) != 0 {
+	if len(targets) != 0 {
 		t.Fatalf("terminal Script appears running during cleanup: %+v", targets)
 	}
 	selectionCalled := false
@@ -1308,11 +1294,11 @@ func TestScriptStartupFailureLeavesNoWorkflowRunningOrInterruptibleState(t *test
 	})
 	<-finalizeStarted
 
-	targets, err := currentScopedTaskExecutionSnapshot(authority, "project-test", authorityWorkflowID(t, "test"), taskID)
+	targets, err := authority.CurrentScopedTaskExecutions("project-test", authorityWorkflowID(t, "test"), taskID)
 	if err != nil {
 		t.Fatalf("CurrentTaskExecutionSnapshot: %v", err)
 	}
-	if len(targets.Executions) != 0 {
+	if len(targets) != 0 {
 		t.Fatalf("startup failure published workflow execution: %+v", targets)
 	}
 	selectionCalled := false
@@ -1818,7 +1804,6 @@ func TestBackgroundTerminalEventFromPredecessorGenerationRoutesToCurrentRuntime(
 	successor := openLifecycleRuntime(t, authority, sessionID, &plan)
 
 	event := runtimewirefixture.BackgroundCompletionEvent(t, t.Context(), "1000", sessionID.String(), t.TempDir())
-	event.NoticeSuppressed = true
 	route := func(event shelltool.Event, generation runtimeids.ResourceGeneration) {
 		correlation, err := runtimeids.NewExecutionCorrelation(runtimeids.NewExecutionScopeID(), generation)
 		if err != nil {
@@ -2511,16 +2496,16 @@ func TestPromptResponseResolvesCurrentExactExecutionScope(t *testing.T) {
 	if pending != (authorityPromptEvent{resource: resource, scopeID: handle.Scope().ID(), stepID: expectedStepID, requestID: askID}) {
 		t.Fatalf("pending prompt = %+v, want exact resource %v scope %s ask %s", pending, resource, handle.Scope().ID(), askID)
 	}
-	snapshot, err := currentScopedTaskExecutionSnapshot(authority, workflowRef.ProjectID, workflowRef.WorkflowID, workflowRef.CurrentNode.TaskID)
+	snapshot, err := authority.CurrentScopedTaskExecutions(workflowRef.ProjectID, workflowRef.WorkflowID, workflowRef.CurrentNode.TaskID)
 	if err != nil {
 		t.Fatalf("CurrentTaskExecutionSnapshot: %v", err)
 	}
-	if len(snapshot.Executions) != 1 ||
-		snapshot.Executions[0].Ref != workflowRef ||
-		snapshot.Executions[0].Agent == nil ||
-		snapshot.Executions[0].Agent.SessionID != sessionID ||
-		snapshot.Executions[0].Script != nil ||
-		!snapshot.Executions[0].HasPendingPromptKind(PendingPromptKindQuestion) {
+	if len(snapshot) != 1 ||
+		snapshot[0].Ref != workflowRef ||
+		snapshot[0].Agent == nil ||
+		snapshot[0].Agent.SessionID != sessionID ||
+		snapshot[0].Script != nil ||
+		!snapshot[0].HasPendingPromptKind(PendingPromptKindQuestion) {
 		t.Fatalf("pending question snapshot = %+v", snapshot)
 	}
 	mutationCalled := false
@@ -2690,7 +2675,7 @@ func TestPromptStoreMutationsDoNotRequireAuthorityLock(t *testing.T) {
 		&workflowRef,
 	)
 	feed := make(authorityPromptFeed, 2)
-	store := newExecutionPromptStore(authority, scope, feed)
+	store := newExecutionPromptStore(scope, feed)
 	request := tools.AskQuestionRequest{
 		ToolCallID: runtimeids.ToolCallID(uuid.NewString()), StepID: uuid.NewString(), Question: "Proceed?",
 	}
@@ -2727,7 +2712,7 @@ func TestPromptStoreMutationsDoNotRequireAuthorityLock(t *testing.T) {
 		}
 		_, resolveErr := store.ResolvePromptBatch(context.Background(), stepID, []PromptAnswerCommand{{
 			ToolCallID: runtimeids.ToolCallID(request.ToolCallID),
-			Payload:    PromptQuestionAnswerCommand{Answer: resolution},
+			Payload:    resolution,
 		}})
 		submitDone <- resolveErr
 	}()
@@ -2805,14 +2790,14 @@ func TestCurrentTaskExecutionSnapshotExposesPendingPromptKinds(t *testing.T) {
 		<-feed
 	}
 
-	snapshot, err := currentScopedTaskExecutionSnapshot(authority, workflowRef.ProjectID, workflowRef.WorkflowID, workflowRef.CurrentNode.TaskID)
+	snapshot, err := authority.CurrentScopedTaskExecutions(workflowRef.ProjectID, workflowRef.WorkflowID, workflowRef.CurrentNode.TaskID)
 	if err != nil {
 		t.Fatalf("CurrentTaskExecutionSnapshot: %v", err)
 	}
-	if len(snapshot.Executions) != 1 {
-		t.Fatalf("executions = %+v, want one execution", snapshot.Executions)
+	if len(snapshot) != 1 {
+		t.Fatalf("executions = %+v, want one execution", snapshot)
 	}
-	prompts := snapshot.Executions[0].PendingPrompts
+	prompts := snapshot[0].PendingPrompts
 	if len(prompts) != 2 {
 		t.Fatalf("pending prompts = %+v, want two prompts", prompts)
 	}
@@ -2828,12 +2813,12 @@ func TestCurrentTaskExecutionSnapshotExposesPendingPromptKinds(t *testing.T) {
 	if err := handle.Stop(context.Background()); err != nil {
 		t.Fatalf("stop agent execution: %v", err)
 	}
-	afterRetirement, err := currentScopedTaskExecutionSnapshot(authority, workflowRef.ProjectID, workflowRef.WorkflowID, workflowRef.CurrentNode.TaskID)
+	afterRetirement, err := authority.CurrentScopedTaskExecutions(workflowRef.ProjectID, workflowRef.WorkflowID, workflowRef.CurrentNode.TaskID)
 	if err != nil {
 		t.Fatalf("CurrentTaskExecutionSnapshot after retirement: %v", err)
 	}
-	if len(afterRetirement.Executions) != 0 {
-		t.Fatalf("retired execution snapshot = %+v, want no executions", afterRetirement.Executions)
+	if len(afterRetirement) != 0 {
+		t.Fatalf("retired execution snapshot = %+v, want no executions", afterRetirement)
 	}
 }
 
@@ -2876,11 +2861,11 @@ func TestCurrentTaskExecutionSnapshotRejectsDuplicatePendingToolCallIDs(t *testi
 	if _, err := authority.AwaitPromptResolution(context.Background(), handle.Scope().ID(), request); err == nil {
 		t.Fatal("duplicate pending prompt was accepted")
 	}
-	snapshot, err := currentScopedTaskExecutionSnapshot(authority, workflowRef.ProjectID, workflowRef.WorkflowID, workflowRef.CurrentNode.TaskID)
+	snapshot, err := authority.CurrentScopedTaskExecutions(workflowRef.ProjectID, workflowRef.WorkflowID, workflowRef.CurrentNode.TaskID)
 	if err != nil {
 		t.Fatalf("CurrentTaskExecutionSnapshot: %v", err)
 	}
-	if len(snapshot.Executions) != 1 || len(snapshot.Executions[0].PendingPrompts) != 1 {
+	if len(snapshot) != 1 || len(snapshot[0].PendingPrompts) != 1 {
 		t.Fatalf("snapshot after duplicate prompt = %+v", snapshot)
 	}
 }
@@ -2965,7 +2950,7 @@ func TestAuthorityResolvePromptBatchUsesExactFullKey(t *testing.T) {
 	}
 	results, err := authority.ResolvePromptBatch(context.Background(), sessionID, stepID, []PromptAnswerCommand{{
 		ToolCallID: runtimeids.ToolCallID(askID),
-		Payload:    PromptQuestionAnswerCommand{Answer: testQuestionResolution("late")},
+		Payload:    testQuestionResolution("late"),
 	}})
 	if err != nil || len(results) != 1 || results[0].Outcome != PromptAnswerOutcomeSkipped {
 		t.Fatalf("retired prompt batch = (%+v, %v), want skipped", results, err)

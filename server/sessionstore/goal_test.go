@@ -84,8 +84,7 @@ func TestGoalMetadataMutationsReportCommitCertainty(t *testing.T) {
 		{
 			name: "status",
 			mutate: func(store *Store) (GoalState, CommitReceipt, error) {
-				goal, _, receipt, err := store.SetGoalStatus(GoalStatusPaused, GoalActorUser)
-				return goal, receipt, err
+				return store.SetGoalStatus(GoalStatusPaused)
 			},
 			assert: func(t *testing.T, store *Store, goal GoalState) {
 				t.Helper()
@@ -100,7 +99,7 @@ func TestGoalMetadataMutationsReportCommitCertainty(t *testing.T) {
 		{
 			name: "clear",
 			mutate: func(store *Store) (GoalState, CommitReceipt, error) {
-				return store.ClearGoal(GoalActorUser)
+				return store.ClearGoal()
 			},
 			assert: func(t *testing.T, store *Store, goal GoalState) {
 				t.Helper()
@@ -163,9 +162,9 @@ func TestCompleteGoalIfActiveReportsCommittedObserverFailure(t *testing.T) {
 	}
 	observer.err = errors.New("goal observer failed")
 
-	completed, transitioned, receipt, err := store.CompleteGoalIfActive(active.ID, GoalActorSystem)
-	if !transitioned || !receipt.Committed {
-		t.Fatalf("transitioned=%v receipt=%+v, want committed transition", transitioned, receipt)
+	completed, receipt, err := store.CompleteGoalIfActive(active.ID)
+	if !receipt.Committed {
+		t.Fatalf("receipt=%+v, want committed transition", receipt)
 	}
 	if !errors.Is(err, observer.err) {
 		t.Fatalf("CompleteGoalIfActive error = %v, want observer error", err)
@@ -207,14 +206,14 @@ func TestGoalStatusAndClearPersistOnlyMetadata(t *testing.T) {
 		t.Fatalf("replacement reused goal id %q", second.ID)
 	}
 
-	paused, _, _, err := store.SetGoalStatus(GoalStatusPaused, GoalActorAgent)
+	paused, _, err := store.SetGoalStatus(GoalStatusPaused)
 	if err != nil {
 		t.Fatalf("SetGoalStatus paused: %v", err)
 	}
 	if paused.Status != GoalStatusPaused {
 		t.Fatalf("paused status = %q", paused.Status)
 	}
-	cleared, _, err := store.ClearGoal(GoalActorUser)
+	cleared, _, err := store.ClearGoal()
 	if err != nil {
 		t.Fatalf("ClearGoal: %v", err)
 	}
@@ -249,7 +248,7 @@ func TestSetGoalRejectsAgentOverwriteOfActiveOrPausedGoal(t *testing.T) {
 				t.Fatalf("SetGoal initial: %v", err)
 			}
 			if tt.status == GoalStatusPaused {
-				existing, _, _, err = store.SetGoalStatus(GoalStatusPaused, GoalActorUser)
+				existing, _, err = store.SetGoalStatus(GoalStatusPaused)
 				if err != nil {
 					t.Fatalf("SetGoalStatus paused: %v", err)
 				}
@@ -320,7 +319,7 @@ func TestGoalStatusRejectsUnsupportedNativeStatus(t *testing.T) {
 	if _, _, err := store.SetGoal("objective", GoalActorUser); err != nil {
 		t.Fatalf("SetGoal valid: %v", err)
 	}
-	if _, _, _, err := store.SetGoalStatus(GoalStatus("blocked"), GoalActorUser); err == nil {
+	if _, _, err := store.SetGoalStatus(GoalStatus("blocked")); err == nil {
 		t.Fatalf("SetGoalStatus invalid status error = nil")
 	}
 }

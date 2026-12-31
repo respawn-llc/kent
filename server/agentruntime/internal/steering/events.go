@@ -8,16 +8,16 @@ import (
 )
 
 type toolStarted[R interface {
-	ToolStarted(llm.ToolCall, *tools.AskQuestionBatchMetadata) error
+	ToolStarted(llm.ToolCall, tools.QuestionBatch) error
 }] struct {
 	call  llm.ToolCall
-	batch *tools.AskQuestionBatchMetadata
+	batch tools.QuestionBatch
 }
 
 func (i toolStarted[R]) dispatch(r R) error { return r.ToolStarted(i.call, i.batch) }
 func ToolStarted[R interface {
-	ToolStarted(llm.ToolCall, *tools.AskQuestionBatchMetadata) error
-}](call llm.ToolCall, batch *tools.AskQuestionBatchMetadata) Intent[R] {
+	ToolStarted(llm.ToolCall, tools.QuestionBatch) error
+}](call llm.ToolCall, batch tools.QuestionBatch) Intent[R] {
 	return Intent[R]{op: toolStarted[R]{call, batch}, priority: runtimeEvent}
 }
 

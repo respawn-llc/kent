@@ -29,8 +29,7 @@ CREATE TABLE sessions (
 	project_id TEXT NOT NULL,
 	workspace_id TEXT NOT NULL,
 	launch_visible INTEGER NOT NULL,
-	updated_at_unix_ms INTEGER NOT NULL,
-	locked_json TEXT NOT NULL
+	updated_at_unix_ms INTEGER NOT NULL
 );
 CREATE INDEX sessions_project_summary_idx
 	ON sessions(project_id, updated_at_unix_ms)
@@ -45,9 +44,9 @@ INSERT INTO workspaces VALUES ('workspace-1', 'project-1', '/workspace/one', 110
 INSERT INTO workspaces VALUES ('workspace-2', 'project-1', '/workspace/two', 120, 20);
 INSERT INTO workspaces VALUES ('workspace-3', 'project-2', '/workspace/three', 250, 20);
 INSERT INTO workspaces VALUES ('workspace-4', 'project-3', '/workspace/four', 50, 20);
-INSERT INTO sessions VALUES ('visible-1', 'project-1', 'workspace-1', 1, 200, 'wide payload');
-INSERT INTO sessions VALUES ('visible-2', 'project-1', 'workspace-1', 1, 250, 'wide payload');
-INSERT INTO sessions VALUES ('hidden', 'project-1', 'workspace-1', 0, 400, 'wide payload');`); err != nil {
+INSERT INTO sessions VALUES ('visible-1', 'project-1', 'workspace-1', 1, 200);
+INSERT INTO sessions VALUES ('visible-2', 'project-1', 'workspace-1', 1, 250);
+INSERT INTO sessions VALUES ('hidden', 'project-1', 'workspace-1', 0, 400);`); err != nil {
 		t.Fatalf("create project summary fixture: %v", err)
 	}
 

@@ -84,43 +84,19 @@ INSERT INTO sessions (
 	if columnExists(t, store.db, "workspaces", "chat_draft_json") {
 		t.Fatal("legacy workspace Chat draft column survived cutover")
 	}
-	var inputDraft, supervisor, thinking string
-	var fast, questions, autoCompaction bool
-	if err := store.db.QueryRow(`
-SELECT
-    input_draft,
-    json_extract(metadata_json, '$.chat_settings.supervisor'),
-    json_extract(metadata_json, '$.chat_settings.thinking'),
-    json_extract(metadata_json, '$.chat_settings.fast'),
-    json_extract(metadata_json, '$.chat_settings.questions'),
-    json_extract(metadata_json, '$.chat_settings.auto_compaction')
-FROM sessions
-WHERE id = '8b0a92d4-18f8-4b5f-9b66-b8ac0f3f987e'`,
-	).Scan(
-		&inputDraft,
-		&supervisor,
-		&thinking,
-		&fast,
-		&questions,
-		&autoCompaction,
-	); err != nil {
+	record, err := store.ResolvePersistedSession(t.Context(), "8b0a92d4-18f8-4b5f-9b66-b8ac0f3f987e")
+	if err != nil {
 		t.Fatalf("read preserved ordinary Session state: %v", err)
 	}
-	if inputDraft != "preserve ordinary Session draft" ||
-		supervisor != "all" ||
-		thinking != "high" ||
-		fast ||
-		questions ||
-		autoCompaction {
-		t.Fatalf(
-			"ordinary Session state = draft=%q supervisor=%q thinking=%q fast=%t questions=%t auto_compaction=%t",
-			inputDraft,
-			supervisor,
-			thinking,
-			fast,
-			questions,
-			autoCompaction,
-		)
+	settings := record.Meta.ChatSettings
+	if record.Meta.InputDraft != "preserve ordinary Session draft" ||
+		settings == nil ||
+		settings.Supervisor == nil || *settings.Supervisor != "all" ||
+		settings.Thinking == nil || *settings.Thinking != "high" ||
+		settings.Fast == nil || *settings.Fast ||
+		settings.Questions == nil || *settings.Questions ||
+		settings.AutoCompaction == nil || *settings.AutoCompaction {
+		t.Fatalf("ordinary Session state = draft=%q settings=%+v", record.Meta.InputDraft, settings)
 	}
 }
 

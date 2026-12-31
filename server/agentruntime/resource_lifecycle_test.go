@@ -157,7 +157,7 @@ func startRetainedGoalRunWithLease(t *testing.T, store *session.Store, client ll
 	t.Cleanup(owner.Close)
 	owner.Claim(store.Identity(), "held", leases.Options{})
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol", Leases: owner})
-	engine.goalLoopState().Start(false)
+	engine.goalLoop.Start(false)
 	pendingWorkTestNoError(t, engine.stepLifecycle.Run(t.Context(), exclusiveStepOptions{
 		EmitRunState: true, ActiveKind: ActiveKindGoalLoop,
 	}, func(context.Context, string) error { return nil }))

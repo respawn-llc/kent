@@ -167,7 +167,7 @@ func TestTriggerHandoffSchedulesCompactionAndAppendsFutureMessageWithPreservedUs
 	buildActiveTurnRequestForTest(t, eng, nil, true)
 	assertCompactionReplacementOrder(t, compactionReplacementItems(t, eng), true)
 
-	messages := eng.transcriptRuntimeState().SnapshotMessages()
+	messages := eng.transcriptState.SnapshotMessages()
 	var futureMessage *llm.Message
 	foundPreservedUserMessage := false
 	for index := range messages {
@@ -269,7 +269,7 @@ func TestTriggerHandoffWithBlankFutureMessageAppendsNoFutureMessage(t *testing.T
 	}
 	restoreStep()
 	buildActiveTurnRequestForTest(t, eng, nil, true)
-	for _, message := range eng.transcriptRuntimeState().SnapshotMessages() {
+	for _, message := range eng.transcriptState.SnapshotMessages() {
 		if message.MessageType != nil && *message.MessageType == llm.MessageTypeHandoffFutureMessage {
 			t.Fatalf("blank future-agent message reached history: %+v", message)
 		}
@@ -296,9 +296,8 @@ func TestPrepareModelTurnSkipsAutoCompactionAfterPendingHandoffCompaction(t *tes
 	eng.setLastUsage(llm.Usage{InputTokens: textutil.Value(1_900), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 1_900, MeasurementPoint: llm.ContextMeasurementInput}})
 	eng.compaction.QueueRequest("keep runtime details", "")
 
-	executor := &defaultStepExecutor{engine: eng}
 	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
-	if err := executor.prepareModelTurn(context.Background(), activeStepID); err != nil {
+	if err := eng.prepareModelTurn(context.Background(), activeStepID); err != nil {
 		t.Fatalf("prepare model turn: %v", err)
 	}
 	restoreStep()
@@ -675,7 +674,7 @@ func TestPendingTriggerHandoffRetriesAfterCompactionFailure(t *testing.T) {
 		t.Fatalf("expected successful retry to clear pending handoff, got %+v", eng.compaction.RequestSnapshot())
 	}
 
-	messages := eng.transcriptRuntimeState().SnapshotMessages()
+	messages := eng.transcriptState.SnapshotMessages()
 	foundFutureMessage := false
 	for _, message := range messages {
 		if message.MessageType != nil && *message.MessageType == llm.MessageTypeHandoffFutureMessage {

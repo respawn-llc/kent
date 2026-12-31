@@ -312,7 +312,7 @@ func waitForRunningCurrentNode(
 		if err != nil {
 			return false
 		}
-		for _, execution := range snapshots[reference.TaskID].Executions {
+		for _, execution := range snapshots[reference.TaskID] {
 			if execution.Ref.CurrentNode.Equal(reference) &&
 				!execution.Queued &&
 				len(execution.PendingPrompts) == 0 {
@@ -643,7 +643,7 @@ func (f currentNodeQuestionFixture) answerPromptBatch(
 	}
 	results, err := f.authority.ResolvePromptBatch(ctx, pending.sessionID, parsedStepID, []sessionruntime.PromptAnswerCommand{{
 		ToolCallID: runtimeids.ToolCallID(toolCallID),
-		Payload:    sessionruntime.PromptQuestionAnswerCommand{Answer: answer},
+		Payload:    answer,
 	}})
 	if err != nil {
 		return "", err
@@ -855,7 +855,7 @@ func (f currentNodeQuestionFixture) pendingPromptCount(taskID runtimeids.TaskID,
 		return 0
 	}
 	count := 0
-	for _, execution := range snapshot.Executions {
+	for _, execution := range snapshot {
 		if _, pending := execution.PendingPrompts[runtimeids.ToolCallID(toolCallID)]; pending {
 			count++
 		}

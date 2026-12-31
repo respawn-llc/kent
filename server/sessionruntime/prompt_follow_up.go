@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 
+	"core/server/tools"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
@@ -18,10 +18,11 @@ type promptFollowUpKey struct {
 }
 
 type promptFollowUpSubscription struct {
-	store      *executionPromptStore
-	key        promptFollowUpKey
-	successors []string
-	events     chan *promptpb.FollowUpEvent
+	store    *executionPromptStore
+	key      promptFollowUpKey
+	batch    tools.QuestionBatch
+	position int
+	events   chan *promptpb.FollowUpEvent
 }
 
 func (a *Authority) SubscribePromptFollowUp(
@@ -44,9 +45,6 @@ func (s *executionPromptStore) subscribePromptFollowUp(
 	stepID runtimeids.StepID,
 	toolCallID runtimeids.ToolCallID,
 ) (serverapi.PromptFollowUpSubscription, error) {
-	if s == nil || s.authority == nil {
-		return nil, errors.New("session runtime authority is required")
-	}
 	resource, ok := s.scope.Resource()
 	if !ok {
 		return nil, errors.New("prompt follow-up requires an agent Session scope")
@@ -77,36 +75,40 @@ func (s *executionPromptStore) subscribePromptFollowUp(
 	return subscription, nil
 }
 
-func (s *executionPromptStore) resolvePromptFollowUpLocked(
-	stepID runtimeids.StepID,
-	toolCallID runtimeids.ToolCallID,
-	successors []string,
-) {
-	key := promptFollowUpKey{stepID, toolCallID}
+func (s *executionPromptStore) resolvePromptFollowUpLocked(answer preparedPromptAnswer) {
+	req := answer.entry.snapshot.Request
+	key := promptFollowUpKey{answer.stepID, req.ToolCallID}
 	state := s.promptFollowUps[key]
 	if state == nil {
 		return
 	}
-	state.successors = successors
-	if len(state.successors) == 0 {
+	state.batch = req.QuestionBatch
+	if state.batch != nil {
+		state.position, _ = state.batch.Position(req.ToolCallID)
+	}
+	if state.batch == nil || state.position+1 == state.batch.Len() {
 		s.emitPromptFollowUpLocked(key, promptpb.FollowUpKind_FOLLOW_UP_KIND_NO_PREPARED_SUCCESSOR)
 		return
 	}
-	for _, successorID := range state.successors {
-		if _, pending := s.pending[successorID]; pending {
+	for id, pending := range s.pending {
+		if state.isSuccessor(pending.snapshot.Request.StepID, id) {
 			s.emitPromptFollowUpLocked(key, promptpb.FollowUpKind_FOLLOW_UP_KIND_SUCCESSOR_READY)
 			return
 		}
 	}
 }
 
-func (s *executionPromptStore) observePromptFollowUpsLocked(rawStepID string, successorID string) {
-	stepID, err := runtimeids.ParseStepID(rawStepID)
-	if err != nil {
-		return
+func (s *promptFollowUpSubscription) isSuccessor(stepID, id string) bool {
+	if s.batch == nil || s.key.stepID.String() != stepID {
+		return false
 	}
+	position, ok := s.batch.Position(runtimeids.ToolCallID(id))
+	return ok && position > s.position
+}
+
+func (s *executionPromptStore) observePromptFollowUpsLocked(rawStepID string, successorID string) {
 	for key, state := range s.promptFollowUps {
-		if key.stepID == stepID && slices.Contains(state.successors, successorID) {
+		if state.isSuccessor(rawStepID, successorID) {
 			s.emitPromptFollowUpLocked(key, promptpb.FollowUpKind_FOLLOW_UP_KIND_SUCCESSOR_READY)
 		}
 	}
