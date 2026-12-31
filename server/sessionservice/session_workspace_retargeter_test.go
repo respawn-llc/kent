@@ -49,7 +49,7 @@ func TestSessionWorkspaceRetargeterRejectsInvalidDestinationBeforeScheduling(t *
 			client := &selfRetargetRuntimeClient{}
 			engine := f.openRuntimeWithClient(t, client)
 			workflowID := uuid.New()
-			linkID, taskID := uuid.NewString(), uuid.NewString()
+			linkID, taskID := uuid.NewString(), runtimeids.NewTaskID()
 			for _, seed := range []struct {
 				query string
 				args  []any
@@ -131,7 +131,11 @@ func (o *blockingSessionMetadataObserver) Arm() {
 	o.block = true
 }
 
-func (o *blockingSessionMetadataObserver) ObservePersistedStore(ctx context.Context, snapshot session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
+func (o *blockingSessionMetadataObserver) ObservePersistedStore(
+	ctx context.Context,
+	publication session.PersistedStorePublication,
+) (session.CommitReceipt, error) {
+	snapshot := publication.Snapshot
 	o.mu.Lock()
 	block := o.block
 	o.block = false

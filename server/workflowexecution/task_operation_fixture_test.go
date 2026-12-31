@@ -226,7 +226,7 @@ func (f *controllerQueueFixture) prepareSession(ctx context.Context, input workf
 	return nil, errors.New("queue fixture has no matching Task")
 }
 
-func (f *controllerQueueFixture) seed(ctx context.Context, controller *CurrentNodeController, taskID workflow.TaskID, approval bool) (workflow.CurrentNodeReference, error) {
+func (f *controllerQueueFixture) seed(ctx context.Context, controller *CurrentNodeController, taskID runtimeids.TaskID, approval bool) (workflow.CurrentNodeReference, error) {
 	var task controllerTaskFixture
 	for _, candidate := range f.tasks {
 		if candidate.task.ID == taskID {
@@ -302,7 +302,7 @@ func (f *controllerQueueFixture) automaticIntents(controller *CurrentNodeControl
 	f.automatic(controller, references...)
 }
 
-func (f *controllerQueueFixture) approve(ctx context.Context, controller *CurrentNodeController, taskID workflow.TaskID) error {
+func (f *controllerQueueFixture) approve(ctx context.Context, controller *CurrentNodeController, taskID runtimeids.TaskID) error {
 	approval, err := f.pendingApproval(ctx, controller, taskID)
 	if err != nil {
 		return err
@@ -311,7 +311,7 @@ func (f *controllerQueueFixture) approve(ctx context.Context, controller *Curren
 	return err
 }
 
-func (f *controllerQueueFixture) pendingApproval(ctx context.Context, controller *CurrentNodeController, taskID workflow.TaskID) (*workflow.PendingApproval, error) {
+func (f *controllerQueueFixture) pendingApproval(ctx context.Context, controller *CurrentNodeController, taskID runtimeids.TaskID) (*workflow.PendingApproval, error) {
 	source, err := f.seed(ctx, controller, taskID, true)
 	if err != nil {
 		return nil, err
@@ -332,7 +332,7 @@ func (f *controllerQueueFixture) pendingApproval(ctx context.Context, controller
 
 func (f *controllerQueueFixture) automatic(controller *CurrentNodeController, references ...workflow.CurrentNodeReference) {
 	f.t.Helper()
-	seen := make(map[workflow.TaskID]bool)
+	seen := make(map[runtimeids.TaskID]bool)
 	for _, reference := range references {
 		if seen[reference.TaskID] {
 			continue
@@ -344,7 +344,7 @@ func (f *controllerQueueFixture) automatic(controller *CurrentNodeController, re
 	}
 }
 
-func (f *controllerQueueFixture) completeAutomatic(controller *CurrentNodeController, taskID workflow.TaskID) error {
+func (f *controllerQueueFixture) completeAutomatic(controller *CurrentNodeController, taskID runtimeids.TaskID) error {
 	handle, err := f.startAutomaticCompletion(controller, taskID)
 	if err != nil {
 		return err
@@ -352,7 +352,7 @@ func (f *controllerQueueFixture) completeAutomatic(controller *CurrentNodeContro
 	return handle.Wait(context.Background())
 }
 
-func (f *controllerQueueFixture) startAutomaticCompletion(controller *CurrentNodeController, taskID workflow.TaskID) (sessionruntime.ExecutionHandle, error) {
+func (f *controllerQueueFixture) startAutomaticCompletion(controller *CurrentNodeController, taskID runtimeids.TaskID) (sessionruntime.ExecutionHandle, error) {
 	source, err := f.seed(context.Background(), controller, taskID, false)
 	if err != nil {
 		return nil, err

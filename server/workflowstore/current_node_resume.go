@@ -2,9 +2,9 @@ package workflowstore
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"errors"
 	"fmt"
-	"strings"
 
 	"core/server/metadata/sqlitegen"
 	"core/server/workflow"
@@ -52,7 +52,7 @@ func (c CurrentNodeResumeClassification) ValidationError() error {
 
 func (s *Store) PreflightTaskResume(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	selected ...workflow.CurrentNodeReference,
 ) ([]CurrentNodeResumeClassification, error) {
 	prepared, err := s.prepareTaskResume(ctx, taskID, selected...)
@@ -66,11 +66,11 @@ type preparedTaskResume struct {
 	classifications []CurrentNodeResumeClassification
 }
 
-func (s *Store) prepareTaskResume(ctx context.Context, taskID workflow.TaskID, selected ...workflow.CurrentNodeReference) (preparedTaskResume, error) {
-	if strings.TrimSpace(string(taskID)) == "" {
+func (s *Store) prepareTaskResume(ctx context.Context, taskID runtimeids.TaskID, selected ...workflow.CurrentNodeReference) (preparedTaskResume, error) {
+	if taskID.IsZero() {
 		return preparedTaskResume{}, errors.New("task id is required")
 	}
-	task, err := s.queries.GetTask(ctx, string(taskID))
+	task, err := s.queries.GetTask(ctx, taskID)
 	if err != nil {
 		return preparedTaskResume{}, err
 	}

@@ -300,7 +300,7 @@ transitions:
 	if err != nil || result.Outcome != FileApplied {
 		t.Fatal(result.Outcome, result.Graph.Blockers, err)
 	}
-	retained, err := s.queries.GetLatestBranchTaskSessionAssociationForNode(ctx, sqlitegen.GetLatestBranchTaskSessionAssociationForNodeParams{TaskID: sql.NullString{Valid: true, String: string(task.ID)}, NodeID: nodeID, TransitionBranchKey: sql.NullString{Valid: true, String: "verify"}})
+	retained, err := s.queries.GetLatestBranchTaskSessionAssociationForNode(ctx, sqlitegen.GetLatestBranchTaskSessionAssociationForNodeParams{TaskID: &task.ID, NodeID: nodeID, TransitionBranchKey: sql.NullString{Valid: true, String: "verify"}})
 	if err != nil || retained.SessionID != session || retained.AssociatedAtUnixMs != 123 {
 		t.Fatal(retained, err)
 	}

@@ -41,11 +41,11 @@ func TestManualMoveBacklogAcrossLinkedWorkflows(t *testing.T) {
 	if len(result.Mutation.Created) != 1 || result.Mutation.Created[0].Reference.NodeID != workflow.NodeIDOf(target) {
 		t.Fatalf("destination=%+v", result)
 	}
-	moved, err := store.queries.GetTask(ctx, string(task.ID))
+	moved, err := store.queries.GetTask(ctx, task.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if moved.WorkflowID != destination || moved.ShortID != task.ShortID || moved.ID != string(task.ID) {
+	if moved.WorkflowID != destination || moved.ShortID != task.ShortID || moved.ID != task.ID {
 		t.Fatalf("moved task=%+v", moved)
 	}
 	unlinked, err := store.UnlinkProjectWorkflow(ctx, sourceLink.ID, destinationLink.ID)
@@ -104,7 +104,7 @@ func TestManualMoveTerminalAcrossWorkflowsPreservesTaskAfterBoardDeletion(t *tes
 	if err != nil || !deleted.Deleted {
 		t.Fatalf("delete=%+v err=%v", deleted, err)
 	}
-	retained, err := store.queries.GetTask(ctx, string(task.ID))
+	retained, err := store.queries.GetTask(ctx, task.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,7 +459,7 @@ func TestManualMoveAssignmentWaitDoesNotBlockAnotherTaskInSameWorkflow(t *testin
 		t.Fatalf("GetDefinition: %v", err)
 	}
 	target := nodeByKey(t, definition, "implement")
-	prepare := func(taskID workflow.TaskID) ManualMovePreparation {
+	prepare := func(taskID runtimeids.TaskID) ManualMovePreparation {
 		prepared, prepareErr := store.PrepareManualMove(ctx, ManualMoveRequest{
 			TaskID:       taskID,
 			TargetNodeID: workflow.NodeIDOf(target),

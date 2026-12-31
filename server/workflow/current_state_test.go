@@ -29,26 +29,27 @@ func TestCurrentNodeInterruptionDetailOwnsPersistedDiagnosticField(t *testing.T)
 }
 
 func TestCurrentNodeReferenceUsesTaskNodeAndOptionalBranchAsItsNaturalIdentity(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	branchA := workflow.TransitionBranchKey("implementation")
 	branchB := workflow.TransitionBranchKey("review")
 
-	serial, err := workflow.NewCurrentNodeReference("task-1", "node-1", nil)
+	serial, err := workflow.NewCurrentNodeReference(taskID, "node-1", nil)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference serial: %v", err)
 	}
-	sameSerial, err := workflow.NewCurrentNodeReference("task-1", "node-1", nil)
+	sameSerial, err := workflow.NewCurrentNodeReference(taskID, "node-1", nil)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference same serial: %v", err)
 	}
-	parallelA, err := workflow.NewCurrentNodeReference("task-1", "node-1", &branchA)
+	parallelA, err := workflow.NewCurrentNodeReference(taskID, "node-1", &branchA)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference branch A: %v", err)
 	}
-	sameParallelA, err := workflow.NewCurrentNodeReference("task-1", "node-1", &branchA)
+	sameParallelA, err := workflow.NewCurrentNodeReference(taskID, "node-1", &branchA)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference same branch A: %v", err)
 	}
-	parallelB, err := workflow.NewCurrentNodeReference("task-1", "node-1", &branchB)
+	parallelB, err := workflow.NewCurrentNodeReference(taskID, "node-1", &branchB)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference branch B: %v", err)
 	}
@@ -74,7 +75,8 @@ func TestCurrentNodeReferenceUsesTaskNodeAndOptionalBranchAsItsNaturalIdentity(t
 }
 
 func TestCurrentNodeCarriesNullableSessionBindingAndTypedSchedulingInterruption(t *testing.T) {
-	ref, err := workflow.NewCurrentNodeReference("task-1", "node-1", nil)
+	taskID := runtimeids.NewTaskID()
+	ref, err := workflow.NewCurrentNodeReference(taskID, "node-1", nil)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference: %v", err)
 	}

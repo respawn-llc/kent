@@ -2,6 +2,8 @@ package sessionruntime
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
 	"errors"
 	"sync"
 	"testing"
@@ -191,7 +193,7 @@ func TestAgentInputResolvesOwnershipAgainAfterPreparedExecutionRetires(t *testin
 	}}}
 	plan := authorityTestRuntimePlan(t, fixture, client)
 	openLifecycleRuntime(t, fixture.authority, id, &plan)
-	reference := workflowExecutionRefForTest(t, "prepared-task", "prepared-node", nil)
+	reference := workflowExecutionRefForTest(t, idfixture.TaskID("prepared-task"), "prepared-node", nil)
 	descriptor := mustOpenSessionDescriptor(t, id)
 	request := AgentExecutionRequest{
 		Descriptor: descriptor, Resource: CurrentAgentResource{},

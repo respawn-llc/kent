@@ -92,7 +92,7 @@ func (a *Authority) PrepareSelectedWorkflowSteer(ctx context.Context, id runtime
 	}
 	if caller == AgentLiveSteer {
 		if selected.NeedsResume {
-			return nil, &serverapi.WorkflowSteerResumeRequired{TaskID: string(selected.Reference.TaskID)}
+			return nil, &serverapi.WorkflowSteerResumeRequired{TaskID: selected.Reference.TaskID.String()}
 		}
 		return nil, ErrSessionWorkflowActivationActive
 	}
@@ -114,7 +114,7 @@ func (a *Authority) rejectSelectedWorkflowSteer(ctx context.Context, id runtimei
 			return err
 		}
 		if target != nil && target.Reference.Equal(selected) && target.NeedsResume {
-			return &serverapi.WorkflowSteerResumeRequired{TaskID: string(selected.TaskID)}
+			return &serverapi.WorkflowSteerResumeRequired{TaskID: selected.TaskID.String()}
 		}
 	}
 	return serverapi.ErrWorkflowSteerScopeClosed

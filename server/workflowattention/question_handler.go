@@ -29,7 +29,7 @@ type TaskQuestionContext struct {
 }
 
 func (c TaskQuestionContext) validate() error {
-	if strings.TrimSpace(string(c.Task.ID)) == "" {
+	if c.Task.ID.IsZero() {
 		return errors.New("workflow task id is required")
 	}
 	if err := c.CurrentNode.Validate(); err != nil {

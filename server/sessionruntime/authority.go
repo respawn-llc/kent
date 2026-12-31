@@ -98,7 +98,7 @@ func NewAuthority(options AuthorityOptions) *Authority {
 		authority.options.Background.SetEventHandler(authority.routeBackgroundEvent)
 	}
 	authority.workflowTaskReads.Store(&workflowTaskExecutionReadSnapshot{
-		executions: map[workflow.TaskID]TaskExecutionSnapshot{},
+		executions: map[runtimeids.TaskID]TaskExecutionSnapshot{},
 	})
 	return authority
 }
@@ -165,11 +165,11 @@ func (a *Authority) ExecutionByCurrentNode(
 // HasLiveWorkflowTaskExecution checks the live execution authority for a
 // safety-critical Task mutation precondition. Read projections must use the
 // stale-tolerant snapshot APIs instead.
-func (a *Authority) HasLiveWorkflowTaskExecution(taskID workflow.TaskID) (bool, error) {
+func (a *Authority) HasLiveWorkflowTaskExecution(taskID runtimeids.TaskID) (bool, error) {
 	if a == nil {
 		return false, errors.New("session runtime authority is required")
 	}
-	if strings.TrimSpace(string(taskID)) == "" {
+	if taskID.IsZero() {
 		return false, errors.New("workflow task id is required")
 	}
 	a.mu.Lock()
@@ -177,7 +177,7 @@ func (a *Authority) HasLiveWorkflowTaskExecution(taskID workflow.TaskID) (bool, 
 	return len(a.workflowTaskExecutionsLocked(taskID)) != 0, nil
 }
 
-func (a *Authority) workflowTaskExecutionsLocked(taskID workflow.TaskID) []*execution {
+func (a *Authority) workflowTaskExecutionsLocked(taskID runtimeids.TaskID) []*execution {
 	executions := make([]*execution, 0)
 	for _, execution := range a.byScope {
 		ref, workflowScoped := execution.scope.Workflow()

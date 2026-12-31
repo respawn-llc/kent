@@ -119,7 +119,7 @@ const base = {
   id: "attention-1",
   occurredAt: 1,
   projectID: "project-1",
-  taskID: "task-1",
+  taskID: "00000000-0000-4000-8000-000000000001",
   taskShortID: "T-1",
   taskTitle: "Resolve blocker",
   workflowID: "workflow-1",

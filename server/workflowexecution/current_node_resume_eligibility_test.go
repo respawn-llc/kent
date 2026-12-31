@@ -2,6 +2,8 @@ package workflowexecution
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
 	"errors"
 	"testing"
 
@@ -11,7 +13,7 @@ import (
 )
 
 func TestCurrentNodeControllerResumeEligibilityRejectsTaskWithoutInterruptedExecutableCurrentNodes(t *testing.T) {
-	taskID := workflow.TaskID("task-resume-eligibility-empty")
+	taskID := idfixture.TaskID("task-resume-eligibility-empty")
 	store := &currentNodeControllerStore{}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
 	controller := newCurrentNodeControllerForTest(t, store, &countingCurrentNodeRunner{}, authority, 1)
@@ -34,8 +36,8 @@ func TestCurrentNodeControllerResumeEligibilityRejectsTaskWithoutInterruptedExec
 }
 
 func TestCurrentNodeControllerResumeEligibilityReturnsAllInvalidClassificationErrors(t *testing.T) {
-	taskID := workflow.TaskID("task-resume-eligibility-invalid")
-	reference := currentNodeReferenceForControllerTest(t, string(taskID), "node-review")
+	taskID := idfixture.TaskID("task-resume-eligibility-invalid")
+	reference := currentNodeReferenceForControllerTest(t, taskID.String(), "node-review")
 	node := workflow.CurrentNode{Reference: reference, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingInterrupted}}
 	store := &currentNodeControllerStore{
 		interrupted: []workflow.CurrentNode{node},
@@ -70,9 +72,9 @@ func TestCurrentNodeControllerResumeEligibilityReturnsAllInvalidClassificationEr
 }
 
 func TestCurrentNodeControllerResumeEligibilityAcceptsMixedValidAndInvalidClassifications(t *testing.T) {
-	taskID := workflow.TaskID("task-resume-eligibility-mixed")
-	invalidReference := currentNodeReferenceForControllerTest(t, string(taskID), "node-invalid")
-	validReference := currentNodeReferenceForControllerTest(t, string(taskID), "node-valid")
+	taskID := idfixture.TaskID("task-resume-eligibility-mixed")
+	invalidReference := currentNodeReferenceForControllerTest(t, taskID.String(), "node-invalid")
+	validReference := currentNodeReferenceForControllerTest(t, taskID.String(), "node-valid")
 	invalid := workflow.CurrentNode{Reference: invalidReference, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingInterrupted}}
 	valid := workflow.CurrentNode{Reference: validReference, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingInterrupted}}
 	store := &currentNodeControllerStore{
@@ -114,8 +116,8 @@ func TestCurrentNodeControllerResumeEligibilityAcceptsMixedValidAndInvalidClassi
 }
 
 func TestCurrentNodeControllerResumeEligibilityRejectsUnavailableTaskBeforeStorePreflight(t *testing.T) {
-	taskID := workflow.TaskID("task-resume-eligibility-unavailable")
-	reference := currentNodeReferenceForControllerTest(t, string(taskID), "node-review")
+	taskID := idfixture.TaskID("task-resume-eligibility-unavailable")
+	reference := currentNodeReferenceForControllerTest(t, taskID.String(), "node-review")
 	key, err := reference.Key()
 	if err != nil {
 		t.Fatalf("Current Node key: %v", err)

@@ -92,7 +92,7 @@ func TestReconcileCurrentNodeResumePreservesApprovalSources(t *testing.T) {
 	if err := store.ReconcileCurrentNodeResume(ctx, admitted.Reference); err != nil {
 		t.Fatalf("ReconcileCurrentNodeResume: %v", err)
 	}
-	if len(publisher.events) != 1 || publisher.events[0].PrimaryEntityID != string(admittedTask.ID) {
+	if len(publisher.events) != 1 || publisher.events[0].PrimaryEntityID != admittedTask.ID.String() {
 		t.Fatalf("task changes after reconciliation = %+v, want selected task change", publisher.events)
 	}
 	if err := store.ReconcileCurrentNodeResume(ctx, admitted.Reference); err != nil {

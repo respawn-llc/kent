@@ -56,8 +56,13 @@ type workflowTaskListNarrowedQueryFacts struct {
 }
 
 type workflowTaskListPageResult struct {
-	rows                  []*taskpb.ListItem
+	rows                  []workflowTaskListItem
 	matchingWorkflowCount int
+}
+
+type workflowTaskListItem struct {
+	id   runtimeids.TaskID
+	item *taskpb.ListItem
 }
 
 func (l *TaskList) queryRows(ctx context.Context, req workflowTaskListQueryRequest) (workflowTaskListPageResult, error) {
@@ -147,18 +152,18 @@ func (l *TaskList) queryRows(ctx context.Context, req workflowTaskListQueryReque
 		return workflowTaskListPageResult{}, errors.New("workflow task list query omitted its summary row")
 	}
 	result := workflowTaskListPageResult{
-		rows:                  make([]*taskpb.ListItem, 0, len(rows)-1),
+		rows:                  make([]workflowTaskListItem, 0, len(rows)-1),
 		matchingWorkflowCount: int(rows[0].MatchingWorkflowCount),
 	}
 	for _, row := range rows {
 		if int(row.MatchingWorkflowCount) != result.matchingWorkflowCount {
 			return workflowTaskListPageResult{}, fmt.Errorf("workflow task list query returned inconsistent matching workflow counts: first=%d count=%d", result.matchingWorkflowCount, row.MatchingWorkflowCount)
 		}
-		if !row.ID.Valid {
+		if row.ID == nil {
 			continue
 		}
 		status, err := decodeStatus(taskStatusInput{
-			TaskID:             row.ID.String,
+			TaskID:             *row.ID,
 			Kind:               row.Kind.String,
 			NodeIDsJSON:        row.NodeIdsJson.String,
 			AttentionTypesJSON: row.AttentionTypesJson.String,
@@ -171,7 +176,7 @@ func (l *TaskList) queryRows(ctx context.Context, req workflowTaskListQueryReque
 			values := []string{}
 			if row.ColumnKeysJson.Valid {
 				var err error
-				values, err = workflowTaskListColumnKeys(row.ID.String, row.ColumnKeysJson.String)
+				values, err = workflowTaskListColumnKeys(row.ID.String(), row.ColumnKeysJson.String)
 				if err != nil {
 					return workflowTaskListPageResult{}, err
 				}
@@ -180,18 +185,17 @@ func (l *TaskList) queryRows(ctx context.Context, req workflowTaskListQueryReque
 		}
 		columnRank := nullableInt(row.ColumnRank)
 		if workflowTaskListSortUsesColumn(req.sortSelectors) && columnRank == nil {
-			return workflowTaskListPageResult{}, fmt.Errorf("workflow task list record for task %q is missing a column rank required by column sorting", row.ID.String)
+			return workflowTaskListPageResult{}, fmt.Errorf("workflow task list record for task %q is missing a column rank required by column sorting", row.ID.String())
 		}
 		var workflowName *string
 		if req.narrowed == nil {
 			if !row.WorkflowName.Valid || strings.TrimSpace(row.WorkflowName.String) == "" {
-				return workflowTaskListPageResult{}, fmt.Errorf("project-wide workflow task list record for task %q is missing workflow name", row.ID.String)
+				return workflowTaskListPageResult{}, fmt.Errorf("project-wide workflow task list record for task %q is missing workflow name", row.ID.String())
 			}
 			value := row.WorkflowName.String
 			workflowName = &value
 		}
-		result.rows = append(result.rows, &taskpb.ListItem{
-			TaskId:       row.ID.String,
+		result.rows = append(result.rows, workflowTaskListItem{id: *row.ID, item: &taskpb.ListItem{
 			ShortId:      row.ShortID.String,
 			WorkflowId:   row.WorkflowID.String(),
 			WorkflowName: workflowName,
@@ -200,7 +204,7 @@ func (l *TaskList) queryRows(ctx context.Context, req workflowTaskListQueryReque
 			UpdatedAt:    timestamppb.New(time.UnixMilli(row.UpdatedAtUnixMs.Int64)),
 			ColumnKeys:   columnKeys,
 			Status:       status,
-		})
+		}})
 	}
 	return result, nil
 }

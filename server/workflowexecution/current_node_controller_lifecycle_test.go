@@ -2,6 +2,7 @@ package workflowexecution
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"errors"
 	"os/exec"
 	"sync"
@@ -404,7 +405,7 @@ func TestEnsureSessionExecutionReturnsAlreadyPublishedWorkflowExecution(t *testi
 func TestEnsureSessionExecutionRejectsLiveExecutionForAnotherCurrentNode(t *testing.T) {
 	fixture := newCurrentNodeQuestionFixture(t)
 	expected := currentNodeReferenceForControllerTest(t, "task-binding-mismatch", "expected")
-	other := currentNodeReferenceForControllerTest(t, string(expected.TaskID), "other")
+	other := currentNodeReferenceForControllerTest(t, expected.TaskID.String(), "other")
 	handle, sessionID := fixture.startQuestionExecution(t, other,
 		func(ctx context.Context, _ sessionruntime.ExecutionScope, _ sessionruntime.AgentRuntimeBridge) error {
 			<-ctx.Done()
@@ -452,9 +453,9 @@ func TestObserveWorkflowTaskExecutionsIgnoresLatchedWorkerFailure(t *testing.T) 
 	t.Cleanup(func() {
 		_ = authority.Close(context.Background())
 	})
-	taskID := workflow.TaskID("task-status-read")
+	taskID := idfixture.TaskID("task-status-read")
 
-	observation, err := controller.ObserveWorkflowTaskExecutions([]workflow.TaskID{taskID})
+	observation, err := controller.ObserveWorkflowTaskExecutions([]runtimeids.TaskID{taskID})
 	if err != nil {
 		t.Fatalf("ObserveWorkflowTaskExecutions: %v", err)
 	}

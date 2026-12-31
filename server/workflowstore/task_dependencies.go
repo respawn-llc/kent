@@ -21,30 +21,30 @@ const (
 )
 
 type TaskDependencyAddRequest struct {
-	BlockerTaskID workflow.TaskID
-	BlockedTaskID workflow.TaskID
+	BlockerTaskID runtimeids.TaskID
+	BlockedTaskID runtimeids.TaskID
 }
 
 type TaskDependencyAddResult struct {
 	Outcome        TaskDependencyMutationOutcome
-	BlockerTaskID  workflow.TaskID
+	BlockerTaskID  runtimeids.TaskID
 	BlockerShortID string
-	BlockedTaskID  workflow.TaskID
+	BlockedTaskID  runtimeids.TaskID
 	BlockedShortID string
 	ProjectID      string
 	WorkflowID     runtimeids.WorkflowID
 }
 
 type TaskDependencyRemoveRequest struct {
-	BlockerTaskID workflow.TaskID
-	BlockedTaskID workflow.TaskID
+	BlockerTaskID runtimeids.TaskID
+	BlockedTaskID runtimeids.TaskID
 }
 
 type TaskDependencyRemoveResult struct {
 	Outcome        TaskDependencyMutationOutcome
-	BlockerTaskID  workflow.TaskID
+	BlockerTaskID  runtimeids.TaskID
 	BlockerShortID string
-	BlockedTaskID  workflow.TaskID
+	BlockedTaskID  runtimeids.TaskID
 	BlockedShortID string
 	ProjectID      string
 	WorkflowID     runtimeids.WorkflowID
@@ -59,7 +59,7 @@ func (s *Store) AddTaskDependency(ctx context.Context, req TaskDependencyAddRequ
 	defer func() { _ = tx.Rollback() }()
 	q := s.queries.WithTx(tx)
 
-	if _, err := q.AcquireTaskDependencyWriteLock(ctx, string(req.BlockerTaskID)); err != nil {
+	if _, err := q.AcquireTaskDependencyWriteLock(ctx, req.BlockerTaskID); err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			return TaskDependencyAddResult{}, fmt.Errorf("lock task dependency project: %w", err)
 		}
@@ -91,8 +91,8 @@ func (s *Store) AddTaskDependency(ctx context.Context, req TaskDependencyAddRequ
 		return result, nil
 	}
 	nowUnixMs := s.now().UnixMilli()
-	for _, taskID := range []workflow.TaskID{req.BlockerTaskID, req.BlockedTaskID} {
-		if err := advanceTaskUpdatedAt(ctx, q, string(taskID), nowUnixMs); err != nil {
+	for _, taskID := range []runtimeids.TaskID{req.BlockerTaskID, req.BlockedTaskID} {
+		if err := advanceTaskUpdatedAt(ctx, q, taskID, nowUnixMs); err != nil {
 			return TaskDependencyAddResult{}, fmt.Errorf("touch task %q after dependency add: %w", taskID, err)
 		}
 	}
@@ -119,8 +119,8 @@ func attachTaskDependencyWithQueries(
 		return decision, nil
 	}
 	if err := q.InsertTaskDependency(ctx, sqlitegen.InsertTaskDependencyParams{
-		BlockerTaskID: string(req.BlockerTaskID),
-		BlockedTaskID: string(req.BlockedTaskID),
+		BlockerTaskID: req.BlockerTaskID,
+		BlockedTaskID: req.BlockedTaskID,
 	}); err != nil {
 		return workflow.TaskDependencyAttachRejected, fmt.Errorf("insert task dependency %q -> %q: %w", req.BlockerTaskID, req.BlockedTaskID, err)
 	}
@@ -135,7 +135,7 @@ func (s *Store) RemoveTaskDependency(ctx context.Context, req TaskDependencyRemo
 	}
 	defer func() { _ = tx.Rollback() }()
 	q := s.queries.WithTx(tx)
-	if _, err := q.AcquireTaskDependencyWriteLock(ctx, string(req.BlockerTaskID)); err != nil {
+	if _, err := q.AcquireTaskDependencyWriteLock(ctx, req.BlockerTaskID); err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			return TaskDependencyRemoveResult{}, fmt.Errorf("lock task dependency project: %w", err)
 		}
@@ -155,8 +155,8 @@ func (s *Store) RemoveTaskDependency(ctx context.Context, req TaskDependencyRemo
 		return TaskDependencyRemoveResult{}, err
 	}
 	removed, err := q.DeleteTaskDependency(ctx, sqlitegen.DeleteTaskDependencyParams{
-		BlockerTaskID: string(req.BlockerTaskID),
-		BlockedTaskID: string(req.BlockedTaskID),
+		BlockerTaskID: req.BlockerTaskID,
+		BlockedTaskID: req.BlockedTaskID,
 	})
 	if err != nil {
 		return TaskDependencyRemoveResult{}, fmt.Errorf("delete task dependency %q -> %q: %w", req.BlockerTaskID, req.BlockedTaskID, err)
@@ -172,8 +172,8 @@ func (s *Store) RemoveTaskDependency(ctx context.Context, req TaskDependencyRemo
 	if removed == 1 {
 		result.Outcome = TaskDependencyRemoved
 		nowUnixMs := s.now().UnixMilli()
-		for _, taskID := range []workflow.TaskID{req.BlockerTaskID, req.BlockedTaskID} {
-			if err := advanceTaskUpdatedAt(ctx, q, string(taskID), nowUnixMs); err != nil {
+		for _, taskID := range []runtimeids.TaskID{req.BlockerTaskID, req.BlockedTaskID} {
+			if err := advanceTaskUpdatedAt(ctx, q, taskID, nowUnixMs); err != nil {
 				return TaskDependencyRemoveResult{}, fmt.Errorf("touch task %q after dependency removal: %w", taskID, err)
 			}
 		}
@@ -184,12 +184,12 @@ func (s *Store) RemoveTaskDependency(ctx context.Context, req TaskDependencyRemo
 	return result, nil
 }
 
-func populateTaskDependencyIdentity(ctx context.Context, q *sqlitegen.Queries, blockerShortID, blockedShortID, projectID *string, workflowID *runtimeids.WorkflowID, blockerTaskID, blockedTaskID workflow.TaskID) error {
-	blocker, err := q.GetTask(ctx, string(blockerTaskID))
+func populateTaskDependencyIdentity(ctx context.Context, q *sqlitegen.Queries, blockerShortID, blockedShortID, projectID *string, workflowID *runtimeids.WorkflowID, blockerTaskID, blockedTaskID runtimeids.TaskID) error {
+	blocker, err := q.GetTask(ctx, blockerTaskID)
 	if err != nil {
 		return fmt.Errorf("load blocker task %q for dependency result: %w", blockerTaskID, err)
 	}
-	blocked, err := q.GetTask(ctx, string(blockedTaskID))
+	blocked, err := q.GetTask(ctx, blockedTaskID)
 	if err != nil {
 		return fmt.Errorf("load blocked task %q for dependency result: %w", blockedTaskID, err)
 	}
@@ -220,53 +220,53 @@ func loadTaskDependencyAttachFacts(
 			BlockedTaskID: req.BlockedTaskID,
 		},
 	}
-	blocker, err := q.GetTask(ctx, string(req.BlockerTaskID))
+	blocker, err := q.GetTask(ctx, req.BlockerTaskID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return workflow.TaskDependencyAttachFacts{}, fmt.Errorf("load blocker task %q: %w", req.BlockerTaskID, err)
 	}
 	if err == nil {
 		facts.Blocker = &workflow.TaskDependencyTaskFacts{
-			ID:        workflow.TaskID(blocker.ID),
+			ID:        blocker.ID,
 			ProjectID: blocker.ProjectID,
 		}
 	}
-	blocked, err := q.GetTask(ctx, string(req.BlockedTaskID))
+	blocked, err := q.GetTask(ctx, req.BlockedTaskID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return workflow.TaskDependencyAttachFacts{}, fmt.Errorf("load blocked task %q: %w", req.BlockedTaskID, err)
 	}
 	if err == nil {
 		facts.Blocked = &workflow.TaskDependencyTaskFacts{
-			ID:        workflow.TaskID(blocked.ID),
+			ID:        blocked.ID,
 			ProjectID: blocked.ProjectID,
 		}
 	}
 	exact, err := q.GetTaskDependency(ctx, sqlitegen.GetTaskDependencyParams{
-		BlockerTaskID: string(req.BlockerTaskID),
-		BlockedTaskID: string(req.BlockedTaskID),
+		BlockerTaskID: req.BlockerTaskID,
+		BlockedTaskID: req.BlockedTaskID,
 	})
 	switch {
 	case err == nil:
-		facts.ExactPairPresent = exact.BlockerTaskID == string(req.BlockerTaskID) && exact.BlockedTaskID == string(req.BlockedTaskID)
+		facts.ExactPairPresent = exact.BlockerTaskID == req.BlockerTaskID && exact.BlockedTaskID == req.BlockedTaskID
 	case errors.Is(err, sql.ErrNoRows):
 	default:
 		return workflow.TaskDependencyAttachFacts{}, fmt.Errorf("load task dependency %q -> %q: %w", req.BlockerTaskID, req.BlockedTaskID, err)
 	}
 	reverse, err := q.GetTaskDependency(ctx, sqlitegen.GetTaskDependencyParams{
-		BlockerTaskID: string(req.BlockedTaskID),
-		BlockedTaskID: string(req.BlockerTaskID),
+		BlockerTaskID: req.BlockedTaskID,
+		BlockedTaskID: req.BlockerTaskID,
 	})
 	switch {
 	case err == nil:
-		facts.ReversePairPresent = reverse.BlockerTaskID == string(req.BlockedTaskID) && reverse.BlockedTaskID == string(req.BlockerTaskID)
+		facts.ReversePairPresent = reverse.BlockerTaskID == req.BlockedTaskID && reverse.BlockedTaskID == req.BlockerTaskID
 	case errors.Is(err, sql.ErrNoRows):
 	default:
 		return workflow.TaskDependencyAttachFacts{}, fmt.Errorf("load reciprocal task dependency %q -> %q: %w", req.BlockedTaskID, req.BlockerTaskID, err)
 	}
-	facts.BlockerOutgoingCount, err = q.CountTaskDependenciesByBlocker(ctx, string(req.BlockerTaskID))
+	facts.BlockerOutgoingCount, err = q.CountTaskDependenciesByBlocker(ctx, req.BlockerTaskID)
 	if err != nil {
 		return workflow.TaskDependencyAttachFacts{}, fmt.Errorf("count dependencies blocked by %q: %w", req.BlockerTaskID, err)
 	}
-	facts.BlockedIncomingCount, err = q.CountTaskDependenciesByBlocked(ctx, string(req.BlockedTaskID))
+	facts.BlockedIncomingCount, err = q.CountTaskDependenciesByBlocked(ctx, req.BlockedTaskID)
 	if err != nil {
 		return workflow.TaskDependencyAttachFacts{}, fmt.Errorf("count dependencies blocking %q: %w", req.BlockedTaskID, err)
 	}

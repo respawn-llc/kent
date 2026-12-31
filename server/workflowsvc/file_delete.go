@@ -7,7 +7,7 @@ import (
 	"os"
 
 	"core/server/metadata"
-	"core/server/workflow"
+
 	"core/server/workflowexecution"
 	"core/server/workflowstore"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
@@ -84,9 +84,8 @@ func (s *Service) deleteProjectWorkflowFile(ctx context.Context, req *pb.FileDel
 	if err != nil {
 		return nil, err
 	}
-	tasks := fileList(ids, func(id string) workflow.TaskID { return workflow.TaskID(id) })
 	result := &pb.FileDeleteResponse{}
-	err = s.taskMutations.RunMany(ctx, tasks, func(ctx context.Context) error {
+	err = s.taskMutations.RunMany(ctx, ids, func(ctx context.Context) error {
 		impact, err := s.store.PreviewLinkedWorkflowDelete(ctx, confirmed.GetLinkId(), deleteFile)
 		if err != nil {
 			return err
@@ -97,7 +96,7 @@ func (s *Service) deleteProjectWorkflowFile(ctx context.Context, req *pb.FileDel
 		source, _ := inspectWorkflowFileForDeletion(impact)
 		sourceChanged := source != nil && source.Kind != pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_MISSING && source.Kind != req.ConfirmedSource.GetKind()
 		taskBusy := false
-		for _, task := range tasks {
+		for _, task := range ids {
 			if err := s.currentNodeExecution.EnsureTaskQuiescent(task); err != nil {
 				if !errors.Is(err, workflowexecution.ErrTaskExecutionNotQuiescent) {
 					return err
@@ -122,7 +121,7 @@ func (s *Service) deleteProjectWorkflowFile(ctx context.Context, req *pb.FileDel
 		result.Deleted = true
 		s.finalizeTaskAttentionResolution(deleted.TaskAttentionResolution)
 		for _, taskID := range ids {
-			s.publishProjectWorkflowEvent(ctx, impact.ProjectID, impact.WorkflowID, workflowcontract.EventResourceTask, workflowcontract.EventActionDeleted, taskID)
+			s.publishProjectWorkflowEvent(ctx, impact.ProjectID, impact.WorkflowID, workflowcontract.EventResourceTask, workflowcontract.EventActionDeleted, taskID.String())
 		}
 		if source != nil {
 			result.File = removeSelectedWorkflowFile(impact, source)

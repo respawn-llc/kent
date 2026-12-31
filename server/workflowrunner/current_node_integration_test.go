@@ -461,7 +461,7 @@ func (f *currentNodeRunnerFixture) startTaskWithExecutionTarget(t *testing.T, ta
 	return started.Mutation.Created[0].Reference
 }
 
-func (f *currentNodeRunnerFixture) commitTaskStart(ctx context.Context, taskID workflow.TaskID) (workflowstore.StartTaskResult, error) {
+func (f *currentNodeRunnerFixture) commitTaskStart(ctx context.Context, taskID runtimeids.TaskID) (workflowstore.StartTaskResult, error) {
 	target, err := f.store.GetTaskExecutionTargetContext(ctx, taskID)
 	if err != nil {
 		return workflowstore.StartTaskResult{}, err
@@ -584,7 +584,7 @@ func (f *currentNodeRunnerFixture) restartRuntime(t *testing.T) {
 	f.authority.SetWorkflowSessionExecutionOwner(f.controller)
 }
 
-func (f *currentNodeRunnerFixture) waitForCurrentNode(t *testing.T, taskID workflow.TaskID, predicate func([]workflow.CurrentNode) bool) []workflow.CurrentNode {
+func (f *currentNodeRunnerFixture) waitForCurrentNode(t *testing.T, taskID runtimeids.TaskID, predicate func([]workflow.CurrentNode) bool) []workflow.CurrentNode {
 	t.Helper()
 	for {
 		changed := f.events.subscribe()
@@ -605,7 +605,7 @@ func (f *currentNodeRunnerFixture) waitForCurrentNode(t *testing.T, taskID workf
 
 func (f *currentNodeRunnerFixture) waitForDormantRetainedSession(
 	t *testing.T,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 ) (runtimeids.SessionID, session.SessionDescriptor) {
 	t.Helper()
 	nodes := f.waitForCurrentNode(t, taskID, func(nodes []workflow.CurrentNode) bool {
@@ -673,11 +673,11 @@ func (f *currentNodeRunnerFixture) appendManualCompactionReplacement(
 	}
 }
 
-func (f *currentNodeRunnerFixture) waitForTaskQuiescence(t *testing.T, taskID workflow.TaskID) {
+func (f *currentNodeRunnerFixture) waitForTaskQuiescence(t *testing.T, taskID runtimeids.TaskID) {
 	t.Helper()
 	deadline := time.Now().Add(currentNodeRunnerWait)
 	for time.Now().Before(deadline) {
-		observation, err := f.controller.ObserveWorkflowTaskExecutions([]workflow.TaskID{taskID})
+		observation, err := f.controller.ObserveWorkflowTaskExecutions([]runtimeids.TaskID{taskID})
 		if err != nil {
 			t.Fatalf("inspect Task quiescence: %v", err)
 		}
@@ -959,7 +959,7 @@ func (f *currentNodeRunnerFixture) waitForAssistantFinal(
 
 func (f *currentNodeRunnerFixture) conversationState(
 	t *testing.T,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	source workflow.CurrentNodeReference,
 	sessionID runtimeids.SessionID,
 ) currentNodeRunnerConversationState {
@@ -1068,7 +1068,7 @@ func (f *currentNodeRunnerFixture) runHeadlessOrdinaryContinuation(
 	return response.GetFinalAnswer(), provider.ScriptedRequestCount()
 }
 
-func (f *currentNodeRunnerFixture) waitForPendingApproval(t *testing.T, taskID workflow.TaskID) workflow.PendingApproval {
+func (f *currentNodeRunnerFixture) waitForPendingApproval(t *testing.T, taskID runtimeids.TaskID) workflow.PendingApproval {
 	t.Helper()
 	for {
 		changed := f.events.subscribe()
@@ -4766,7 +4766,7 @@ func TestCurrentNodeScriptReceivesStructuredInputAndCompletes(t *testing.T) {
 		t.Fatalf("decode script stdin: %v", err)
 	}
 	kent, ok := decoded["_kent"].(map[string]any)
-	if !ok || kent["task_id"] != string(task.ID) {
+	if !ok || kent["task_id"] != task.ID.String() {
 		t.Fatalf("script _kent identity = %#v", decoded["_kent"])
 	}
 }

@@ -2,6 +2,7 @@ package workflowview
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"core/shared/protoapi"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
+	"core/shared/serverapi"
 )
 
 type TaskDetail struct {
@@ -43,7 +45,7 @@ func NewTaskDetail(metadataStore *metadata.Store, projection *TaskStatusProjecti
 	}, nil
 }
 
-func (d *TaskDetail) GetTask(ctx context.Context, taskID string) (*taskpb.TaskDetail, error) {
+func (d *TaskDetail) GetTask(ctx context.Context, taskID runtimeids.TaskID) (*taskpb.TaskDetail, error) {
 	if d == nil {
 		return nil, errors.New("task detail is required")
 	}
@@ -54,15 +56,15 @@ func (d *TaskDetail) GetTask(ctx context.Context, taskID string) (*taskpb.TaskDe
 	return d.task(ctx, resolvedTaskID)
 }
 
-func (d *TaskDetail) ListCurrentNodes(ctx context.Context, taskID string) ([]workflow.CurrentNode, error) {
+func (d *TaskDetail) ListCurrentNodes(ctx context.Context, taskID runtimeids.TaskID) ([]workflow.CurrentNode, error) {
 	if d == nil || d.queries == nil {
 		return nil, errors.New("task detail is required")
 	}
-	nodesByTask, err := d.projection.workflowStore.ListCurrentNodesByTaskWithQueries(ctx, d.queries, []workflow.TaskID{workflow.TaskID(taskID)})
+	nodesByTask, err := d.projection.workflowStore.ListCurrentNodesByTaskWithQueries(ctx, d.queries, []runtimeids.TaskID{taskID})
 	if err != nil {
 		return nil, err
 	}
-	return nodesByTask[workflow.TaskID(taskID)], nil
+	return nodesByTask[taskID], nil
 }
 
 func (d *TaskDetail) GetTaskByProjectShortID(ctx context.Context, projectID string, shortID string) (*taskpb.TaskDetail, error) {
@@ -91,16 +93,13 @@ func (d *TaskDetail) GetTaskByShortID(ctx context.Context, shortID string) (*tas
 		return nil, sql.ErrNoRows
 	}
 	if len(taskIDs) > 1 {
-		return nil, fmt.Errorf("task short_id %q is ambiguous; use task id", trimmedShortID)
-	}
-	if strings.TrimSpace(taskIDs[0]) == "" {
-		return nil, ErrTaskIDRequired
+		return nil, fmt.Errorf("%w: %q", serverapi.ErrWorkflowTaskShortIDAmbiguous, trimmedShortID)
 	}
 	return d.task(ctx, taskIDs[0])
 }
 
-func (d *TaskDetail) task(ctx context.Context, taskID string) (*taskpb.TaskDetail, error) {
-	ids := []workflow.TaskID{workflow.TaskID(taskID)}
+func (d *TaskDetail) task(ctx context.Context, taskID runtimeids.TaskID) (*taskpb.TaskDetail, error) {
+	ids := []runtimeids.TaskID{taskID}
 	observation, err := d.projection.Observe(ids)
 	if err != nil {
 		return nil, err
@@ -127,7 +126,7 @@ func (d *TaskDetail) task(ctx context.Context, taskID string) (*taskpb.TaskDetai
 	if err != nil {
 		return nil, err
 	}
-	labelsByTask, err := loadTaskLabelsByTask(ctx, d.queries, []string{task.ID})
+	labelsByTask, err := loadTaskLabelsByTask(ctx, d.queries, []runtimeids.TaskID{task.ID})
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +143,7 @@ func (d *TaskDetail) task(ctx context.Context, taskID string) (*taskpb.TaskDetai
 	if err != nil {
 		return nil, err
 	}
-	retainedSessionCount, err := d.queries.CountTaskSessions(ctx, sql.NullString{String: task.ID, Valid: true})
+	retainedSessionCount, err := d.queries.CountTaskSessions(ctx, &task.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +210,7 @@ func (d *TaskDetail) taskDetailCurrentNodes(ctx context.Context, nodes []workflo
 func taskDetailTargets(
 	ctx context.Context,
 	nameLookup sessionNameLookup,
-	taskID string,
+	taskID runtimeids.TaskID,
 	currentNodes []workflow.CurrentNode,
 	executions []sessionruntime.TaskExecution,
 	definition definitionSnapshot,

@@ -21,6 +21,8 @@ func taskEntityGeneratedError(code string, detail proto.Message) error {
 		return &serverapi.WorkflowTaskResumeStoppingError{TaskID: typed.TaskId}
 	case *taskpb.TaskNotFoundDetails:
 		return serverapi.ErrWorkflowTaskNotFound
+	case *taskpb.TaskShortIDAmbiguousDetails:
+		return fmt.Errorf("%w: %q", serverapi.ErrWorkflowTaskShortIDAmbiguous, typed.ShortId)
 	case *taskpb.SelfTargetDetails:
 		return &serverapi.WorkflowTaskMutationSelfTargetError{TaskID: typed.TaskId}
 	case *taskpb.StartConflictDetails:

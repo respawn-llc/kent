@@ -423,7 +423,7 @@ SET prior_node_values_json = '{"transition_parameters":{}}'
 WHERE task_id = ?
   AND node_id = ?
   AND transition_branch_key IS NULL`,
-		string(review.Reference.TaskID),
+		review.Reference.TaskID,
 		testGraphEntityIDBlob(t, string(review.Reference.NodeID)),
 	); err != nil {
 		t.Fatalf("simulate Current Node missing its entering Transition namespace: %v", err)

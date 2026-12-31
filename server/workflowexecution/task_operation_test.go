@@ -337,7 +337,7 @@ func TestEnsureSessionExecutionReturnsAdmissionFailure(t *testing.T) {
 	}
 	_, err = controller.authority.PrepareSelectedWorkflowSteer(t.Context(), *nodes[0].SessionID, sessionruntime.AgentLiveSteer, *selected)
 	var rejected *serverapi.WorkflowSteerResumeRequired
-	if !errors.As(err, &rejected) || rejected.TaskID != string(f.task.ID) {
+	if !errors.As(err, &rejected) || rejected.TaskID != f.task.ID.String() {
 		t.Fatalf("agent steer after restart: %v", err)
 	}
 	afterAgent, err := f.store.ListCurrentNodes(t.Context(), f.task.ID)
@@ -394,7 +394,7 @@ func TestTaskResumeStartsSavedBranchBesideLiveSibling(t *testing.T) {
 	}
 	_, err = live.authority.PrepareSelectedWorkflowSteer(t.Context(), *saved.SessionID, sessionruntime.AgentLiveSteer, *selected)
 	var rejection *serverapi.WorkflowSteerResumeRequired
-	if !errors.As(err, &rejection) || rejection.TaskID != string(f.task.ID) {
+	if !errors.As(err, &rejection) || rejection.TaskID != f.task.ID.String() {
 		t.Fatalf("steer rejection = %v", err)
 	}
 	resumed, err := controller.ResumeTask(t.Context(), f.task.ID, nil)
@@ -446,7 +446,7 @@ func TestWorkflowSteerRequiresTaskResumeWhileInterruptedExecutionRetires(t *test
 	assertResumeStopping := func() {
 		t.Helper()
 		var stopping *serverapi.WorkflowTaskResumeStoppingError
-		if result, err := controller.ResumeTask(t.Context(), f.task.ID, nil); !errors.As(err, &stopping) || stopping.TaskID != string(f.task.ID) {
+		if result, err := controller.ResumeTask(t.Context(), f.task.ID, nil); !errors.As(err, &stopping) || stopping.TaskID != f.task.ID.String() {
 			t.Fatalf("Resume while execution retires = %+v, %v", result, err)
 		}
 	}
@@ -463,7 +463,7 @@ func TestWorkflowSteerRequiresTaskResumeWhileInterruptedExecutionRetires(t *test
 		Message: runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "stale input"},
 	})
 	var resume *serverapi.WorkflowSteerResumeRequired
-	if !errors.As(err, &resume) || resume.TaskID != string(f.task.ID) {
+	if !errors.As(err, &resume) || resume.TaskID != f.task.ID.String() {
 		t.Fatalf("steer during interrupted execution retirement: %v", err)
 	}
 	assertResumeStopping()
@@ -513,7 +513,7 @@ func TestTaskResumeReportsStoppingBeforePublishedStartupReturns(t *testing.T) {
 		t.Fatal("stopped execution retired before Resume")
 	}
 	var stopping *serverapi.WorkflowTaskResumeStoppingError
-	if result, err := controller.ResumeTask(t.Context(), f.task.ID, nil); !errors.As(err, &stopping) || stopping.TaskID != string(f.task.ID) {
+	if result, err := controller.ResumeTask(t.Context(), f.task.ID, nil); !errors.As(err, &stopping) || stopping.TaskID != f.task.ID.String() {
 		t.Fatalf("Resume while published startup stops: %+v, %v", result, err)
 	}
 }

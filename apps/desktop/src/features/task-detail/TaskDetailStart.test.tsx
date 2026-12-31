@@ -73,7 +73,7 @@ it("starts the persisted Task without submitting a dirty title or description dr
   });
   expect(update).not.toHaveBeenCalled();
   expect(start.mock.calls[0]?.[0]).toMatchObject({
-    taskID: "task-1",
+    taskID: "00000000-0000-4000-8000-000000000001",
     proceedDespiteDependencies: false,
   });
 });

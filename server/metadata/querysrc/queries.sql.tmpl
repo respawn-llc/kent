@@ -1201,7 +1201,7 @@ WHERE id = sqlc.arg(id);
 -- name: ListWorkflowTaskStatusProjectionByTasks :many
 WITH
 requested_task_ids AS (
-    SELECT CAST(key AS INTEGER) AS position, CAST(value AS TEXT) AS task_id
+    SELECT CAST(key AS INTEGER) AS position, kent_graph_entity_id_blob_v1(value) AS task_id
     FROM json_each(sqlc.arg(task_ids_json))
 ),
 approvals AS (
@@ -2647,7 +2647,7 @@ WITH durable_attention (
     SELECT
         'interrupted' AS kind,
         CAST('interrupted:' || json_object(
-            'task_id', current_node.task_id,
+            'task_id', kent_graph_entity_id_text_v1(current_node.task_id),
             'node_id', kent_graph_entity_id_text_v1(current_node.node_id),
             'transition_branch_key', current_node.transition_branch_key
         ) AS TEXT) AS id,
@@ -2678,7 +2678,7 @@ WITH durable_attention (
               current_node.interrupted_at_unix_ms = sqlc.arg(cursor_occurred_at_unix_ms)
               AND (
                   'interrupted:' || json_object(
-                      'task_id', current_node.task_id,
+                      'task_id', kent_graph_entity_id_text_v1(current_node.task_id),
                       'node_id', kent_graph_entity_id_text_v1(current_node.node_id),
                       'transition_branch_key', current_node.transition_branch_key
                   )
@@ -3295,7 +3295,7 @@ neighbors AS (
         CAST(CASE
             WHEN td.blocked_task_id = sqlc.arg(task_id) THEN td.blocker_task_id
             ELSE td.blocked_task_id
-        END AS TEXT) AS task_id
+        END AS BLOB) AS task_id
     FROM task_dependencies td
     WHERE td.blocker_task_id = sqlc.arg(task_id)
        OR td.blocked_task_id = sqlc.arg(task_id)
@@ -3320,14 +3320,17 @@ ORDER BY neighbors.direction, related.short_id, neighbors.task_id;
 
 
 -- name: ListTaskDependencyNeighborIDs :many
-SELECT DISTINCT
-    CAST(CASE
-        WHEN td.blocker_task_id = sqlc.arg(task_id) THEN td.blocked_task_id
-        ELSE td.blocker_task_id
-    END AS TEXT) AS task_id
-FROM task_dependencies td
-WHERE td.blocker_task_id = sqlc.arg(task_id)
-   OR td.blocked_task_id = sqlc.arg(task_id)
+WITH neighbors AS (
+    SELECT DISTINCT
+        CAST(CASE
+            WHEN td.blocker_task_id = sqlc.arg(task_id) THEN td.blocked_task_id
+            ELSE td.blocker_task_id
+        END AS BLOB) AS task_id
+    FROM task_dependencies td
+    WHERE td.blocker_task_id = sqlc.arg(task_id)
+       OR td.blocked_task_id = sqlc.arg(task_id)
+)
+SELECT task_id FROM neighbors
 ORDER BY task_id ASC
 LIMIT 100;
 
@@ -3392,7 +3395,7 @@ WHERE id IN (
                 WHERE task_records.workflow_id = sqlc.arg(workflow_id)
             ) THEN td.blocked_task_id
             ELSE td.blocker_task_id
-        END AS TEXT
+        END AS BLOB
     ) AS task_id
     FROM task_dependencies td
     WHERE (
@@ -3587,7 +3590,7 @@ expected_mapping_columns(position, column_name, column_type, not_null, primary_k
     VALUES
         (0, 'document_id', 'INTEGER', 0, 1),
         (1, 'source_kind', 'TEXT', 1, 0),
-        (2, 'task_id', 'TEXT', 0, 0),
+        (2, 'task_id', 'BLOB', 0, 0),
         (3, 'comment_id', 'TEXT', 0, 0)
 ),
 mapping_columns AS (
@@ -4078,7 +4081,8 @@ LEFT JOIN workflow_nodes source INDEXED BY sqlite_autoindex_workflow_nodes_1
 LEFT JOIN workflow_transition_groups transition INDEXED BY sqlite_autoindex_workflow_transition_groups_1
   ON transition.id = approval.transition_group_id AND transition.source_node_id = source.id
 WHERE approval.id IN (
-    SELECT by_task.id FROM task_pending_approvals by_task WHERE by_task.source_task_id = sqlc.narg(task_id)
+    SELECT by_task.id FROM task_pending_approvals by_task
+    WHERE sqlc.narg(task_id) IS NOT NULL AND by_task.source_task_id = sqlc.narg(task_id)
     UNION ALL
     SELECT CAST(value AS TEXT) FROM json_each(sqlc.arg(approval_ids_json))
 )
@@ -4125,7 +4129,7 @@ WHERE approval.id IN (
     SELECT by_id.id FROM task_pending_approvals by_id WHERE by_id.id = sqlc.narg(approval_id)
     UNION ALL
     SELECT by_task.id FROM task_pending_approvals by_task WHERE by_task.source_task_id IN (
-        SELECT CAST(value AS TEXT) FROM json_each(sqlc.arg(task_ids_json))
+        SELECT kent_graph_entity_id_blob_v1(value) FROM json_each(sqlc.arg(task_ids_json))
     )
 )
 ORDER BY approval.source_task_id, approval.created_at_unix_ms, approval.id;

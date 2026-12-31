@@ -72,7 +72,7 @@ it.each(["true", "false"])(
       message: "Invariant failure.",
       recover: vi.fn(),
     });
-    if (debug === "true") expect(pending).rejects.toBeInstanceOf(Error);
+    if (debug === "true") expect(await pending.catch((error: unknown) => error)).toBeInstanceOf(Error);
     else await pending;
     const context = logger.append.mock.calls[0]?.[2];
     if (debug === "true") {
@@ -100,15 +100,15 @@ it("records large debug evidence in bounded local log entries", async () => {
       }
     }),
   };
-  expect(
-    recoverOrThrowDebugFailure({
-      context: { sessionID: "session" },
-      error: new Error("payload conflict", { cause: evidence }),
-      logger,
-      message: "Invariant failure.",
-      recover: vi.fn(),
-    }),
-  ).rejects.toHaveProperty("cause");
+  const original = new Error("payload conflict", { cause: evidence });
+  const failure = await recoverOrThrowDebugFailure({
+    context: { sessionID: "session" },
+    error: original,
+    logger,
+    message: "Invariant failure.",
+    recover: vi.fn(),
+  }).catch((error: unknown) => error);
+  expect(failure).toHaveProperty("cause", original);
   const chunks = logger.append.mock.calls.flatMap(([, , context]) =>
     context?.evidenceChunk === undefined ? [] : [context.evidenceChunk],
   );

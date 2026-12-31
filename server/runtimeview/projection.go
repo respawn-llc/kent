@@ -127,7 +127,7 @@ func workflowSessionStatus(engine *runtime.Engine) (*runtimepb.WorkflowSessionSt
 		return nil, err
 	}
 	return &runtimepb.WorkflowSessionStatus{
-		TaskId:     string(state.CurrentNode.TaskID),
+		TaskId:     state.CurrentNode.TaskID.String(),
 		WorkflowId: state.WorkflowID.String(),
 	}, nil
 }

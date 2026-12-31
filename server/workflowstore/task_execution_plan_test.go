@@ -575,7 +575,7 @@ func TestTaskResumeRejectsReplacedSessionAfterPreparation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.db.ExecContext(ctx, `UPDATE task_current_nodes SET session_id = ? WHERE task_id = ? AND node_id = ?`, replacement.String(), string(current.Reference.TaskID), testGraphEntityIDBlob(t, string(current.Reference.NodeID))); err != nil {
+	if _, err := store.db.ExecContext(ctx, `UPDATE task_current_nodes SET session_id = ? WHERE task_id = ? AND node_id = ?`, replacement.String(), current.Reference.TaskID, testGraphEntityIDBlob(t, string(current.Reference.NodeID))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.CommitTaskResume(ctx, plan, plannedSessionsForStoreTest(t, ctx, store, plan.StartContexts())); err == nil {
@@ -603,7 +603,7 @@ func TestTaskStartRevalidatesRegisteredManagedRootBeforeCutover(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := store.queries.BindInitialTaskManagedWorktree(ctx, sqlitegen.BindInitialTaskManagedWorktreeParams{
-		TaskID: string(task.ID), ManagedWorktreeID: nullableString(worktree.ID), UpdatedAtUnixMs: store.now().UnixMilli(),
+		TaskID: task.ID, ManagedWorktreeID: nullableString(worktree.ID), UpdatedAtUnixMs: store.now().UnixMilli(),
 	}); err != nil {
 		t.Fatal(err)
 	}
