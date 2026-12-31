@@ -34,12 +34,8 @@ func resourceNotice(snapshot leases.Holdings, followUp bool) string {
 	if len(snapshot.Pending) > 0 {
 		lines = append(lines, "Pending resource claims for this Session:")
 		for _, wait := range snapshot.Pending {
-			holders := make([]string, len(wait.Holders))
-			for i, holder := range wait.Holders {
-				holders[i] = holder.Session.String()
-			}
 			lines = append(lines, fmt.Sprintf("%q: waiting until %s. Holder Sessions: %s. Inspect: %s. Cancel: %s",
-				wait.Name, wait.Deadline.Format(time.RFC3339Nano), strings.Join(holders, ", "),
+				wait.Name, wait.Deadline.Format(time.RFC3339Nano), strings.Join(wait.HolderSelectors, ", "),
 				serverapi.ShellCommand("kent", "resource", "inspect", "--", wait.Name),
 				serverapi.ShellCommand("kent", "resource", "cancel", "--", wait.Name)))
 		}

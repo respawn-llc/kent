@@ -50,6 +50,7 @@ func resourceGrantResult(grant *resourcepb.Grant) resourceGrantJSON {
 }
 
 func (out resourceCommandOutput) claim(response *resourcepb.ClaimSuccess) int {
+	const guidance = "This Session owns the grant across shell exits. It has no expiry. Release it when all work using the slot finishes."
 	for _, warning := range response.Warnings {
 		switch warning {
 		case resourcepb.Warning_WARNING_CAPACITY_IGNORED:
@@ -61,6 +62,9 @@ func (out resourceCommandOutput) claim(response *resourcepb.ClaimSuccess) int {
 		}
 	}
 	if out.json {
+		if response.Acquired {
+			fmt.Fprintln(out.stderr, guidance)
+		}
 		return writeCommandJSON(out.stdout, out.stderr, struct {
 			Name     string `json:"name"`
 			Capacity uint64 `json:"capacity"`
@@ -75,7 +79,7 @@ func (out resourceCommandOutput) claim(response *resourcepb.ClaimSuccess) int {
 	fmt.Fprintf(out.stdout, "%s %q: session %s, slot %d, grant %d, capacity %d\n", action, response.Name,
 		resourceSessionSelector(response.Grant.Owner), response.Grant.Slot, response.Grant.GrantId, response.Capacity)
 	if response.Acquired {
-		fmt.Fprintln(out.stdout, "This Session owns the grant across shell exits. It has no expiry. Release it when all work using the slot finishes.")
+		fmt.Fprintln(out.stdout, guidance)
 	}
 	return 0
 }

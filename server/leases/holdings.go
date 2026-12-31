@@ -9,7 +9,7 @@ import (
 )
 
 type announcement struct {
-	grant      *Grant
+	grantID    *uint64
 	wait       *PendingClaim
 	followedUp bool
 }
@@ -20,9 +20,9 @@ type Holding struct {
 }
 
 type PendingClaim struct {
-	Name     string
-	Deadline time.Time
-	Holders  []Grant
+	Name            string
+	Deadline        time.Time
+	HolderSelectors []string
 }
 
 // Holdings carries the claims used to prepare one Developer notice.
@@ -47,10 +47,15 @@ func (o *Owner) Holdings(id runtimeids.SessionID) Holdings {
 		g := p.held(id)
 		if g == nil {
 			if q := p.waiting(id); q != nil {
-				wait := PendingClaim{name, q.Deadline, o.Inspect(name).Holders}
+				contacts := make([]string, 0, len(p.holders))
+				for _, holder := range p.holders {
+					contacts = append(contacts, holder.Session.String())
+				}
+				slices.Sort(contacts)
+				wait := PendingClaim{name, q.Deadline, contacts}
 				snapshot.Pending = append(snapshot.Pending, wait)
 				last := previous[name].wait
-				if last == nil || last.Deadline != wait.Deadline || !slices.Equal(last.Holders, wait.Holders) {
+				if last == nil || last.Deadline != wait.Deadline || !slices.Equal(last.HolderSelectors, contacts) {
 					snapshot.Changed = true
 				}
 			}
@@ -58,7 +63,7 @@ func (o *Owner) Holdings(id runtimeids.SessionID) Holdings {
 		}
 		snapshot.Current = append(snapshot.Current, Holding{name, *g})
 		last := previous[name]
-		sameGrant := last.grant != nil && last.grant.ID == g.ID
+		sameGrant := last.grantID != nil && *last.grantID == g.ID
 		if !sameGrant {
 			snapshot.Changed = true
 		}
@@ -91,7 +96,7 @@ func (o *Owner) Announced(id runtimeids.SessionID, snapshot Holdings, followUp b
 	next := make(map[string]announcement, len(snapshot.Current)+len(snapshot.Pending))
 	for _, h := range snapshot.Current {
 		last := o.announced[id][h.Name]
-		next[h.Name] = announcement{grant: &h.Grant, followedUp: followUp || last.grant != nil && last.grant.ID == h.Grant.ID && last.followedUp}
+		next[h.Name] = announcement{grantID: new(h.Grant.ID), followedUp: followUp || last.grantID != nil && *last.grantID == h.Grant.ID && last.followedUp}
 	}
 	for _, wait := range snapshot.Pending {
 		next[wait.Name] = announcement{wait: &wait}

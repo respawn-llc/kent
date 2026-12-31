@@ -51,6 +51,29 @@ func TestDisconnect(t *testing.T) {
 		t.Fatal("disconnected request dropped")
 	}
 }
+func TestPendingReminderTracksHolderChangesAcrossPromotion(t *testing.T) {
+	o := New()
+	defer o.Close()
+	holder := runtimeids.SessionIdentity{ID: runtimeids.NewSessionID()}
+	next := runtimeids.SessionIdentity{ID: runtimeids.NewSessionID()}
+	waiter := runtimeids.SessionIdentity{ID: runtimeids.NewSessionID()}
+	wait := Options{Wait: new(time.Minute)}
+	o.Claim(holder, "pool", Options{})
+	o.Claim(next, "pool", wait)
+	o.Claim(waiter, "pool", wait)
+	o.Announced(waiter.ID, o.Holdings(waiter.ID), false)
+
+	o.Release(holder.ID, "pool", nil)
+	if !o.Holdings(waiter.ID).Changed {
+		t.Fatal("promotion changed the contact for the waiting Session")
+	}
+	o.Claim(holder, "pool", Options{Force: true})
+	o.Release(next.ID, "pool", nil)
+	if o.Holdings(waiter.ID).Changed {
+		t.Fatal("reacquisition by the same contact repeated the pending reminder")
+	}
+}
+
 func TestCancel(t *testing.T) {
 	o := New()
 	defer o.Close()
