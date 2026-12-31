@@ -1392,7 +1392,32 @@ func TestIdleContinuationOrdersAcceptanceAgainstSameSessionApproval(t *testing.T
 
 	ctx, cancel := context.WithTimeout(t.Context(), currentNodeRunnerWait)
 	defer cancel()
-	stale := makeInput(runtimeids.NewQueueItemID(), "stale send")
+	preparing := testsetup.NewStartBarrier()
+	defer preparing.Unblock()
+	stale := testsetup.Start(func() (*runtimepb.LiveSteerSuccess, error) {
+		return runprompt.LiveSteer(ctx, runprompt.HeadlessBootstrap{
+			Metadata: f.metadata, RuntimeAuthority: f.authority, PromptHistory: f.metadata,
+			ResolveSessionLaunch: func(ctx context.Context, _ string) (*sessionlaunch.Service, error) {
+				if err := preparing.ArriveAndWait(ctx); err != nil {
+					return nil, err
+				}
+				return sessionlaunch.NewService(launch.Planner{
+					Config: f.cfg, ContainerDir: filepath.Join(f.cfg.PersistenceRoot, "projects", f.projectID, "sessions"),
+					StoreOptions: f.metadata.AuthoritativeSessionStoreOptions(), PersistedSessions: f.metadata,
+					ExecutionTargets: f.metadata, SessionProjects: f.metadata, ManagedWorktreeRoots: f.metadata,
+				}, sessionlaunch.ChatSettingsOwner{}, nil), nil
+			},
+		}, &runtimepb.LiveSteerRequest{
+			SessionId: requestfixture.Selector(t, id.String()), QueueItemId: runtimeids.NewQueueItemID().String(), Text: "stale send",
+		})
+	})
+	select {
+	case <-preparing.Entered():
+	case result := <-stale:
+		t.Fatalf("send did not begin ordinary idle preparation: %+v", result)
+	case <-ctx.Done():
+		t.Fatal("send did not begin ordinary idle preparation")
+	}
 	if _, err := f.controller.ApplyPendingApproval(ctx, approval.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -1409,9 +1434,14 @@ func TestIdleContinuationOrdersAcceptanceAgainstSameSessionApproval(t *testing.T
 	if !scoped || ref.CurrentNode.Equal(source) {
 		t.Fatalf("same-Session successor scope = %+v", running.Scope())
 	}
-	handle, changed, err = f.authority.AcceptContinuation(ctx, stale)
-	if handle != nil || changed || !errors.Is(err, serverapi.ErrWorkflowSteerScopeClosed) {
-		t.Fatalf("stale send after Approval = %v, %v, %v", handle, changed, err)
+	preparing.Unblock()
+	select {
+	case result := <-stale:
+		if result.Value != nil || !errors.Is(result.Err, serverapi.ErrWorkflowSteerScopeClosed) {
+			t.Fatalf("stale send after Approval = %+v", result)
+		}
+	case <-ctx.Done():
+		t.Fatal("stale send did not reject")
 	}
 }
 

@@ -36,12 +36,13 @@ type LiveRunObserver interface {
 }
 
 type HeadlessBootstrap struct {
-	Operations       *operation.OperationOwner
-	Metadata         *metadata.Store
-	SessionLaunch    *sessionlaunch.Service
-	PromptHistory    promptHistoryStore
-	RuntimeAuthority *sessionruntime.Authority
-	LiveRunObserver  LiveRunObserver
+	Operations           *operation.OperationOwner
+	Metadata             *metadata.Store
+	SessionLaunch        *sessionlaunch.Service
+	ResolveSessionLaunch func(context.Context, string) (*sessionlaunch.Service, error)
+	PromptHistory        promptHistoryStore
+	RuntimeAuthority     *sessionruntime.Authority
+	LiveRunObserver      LiveRunObserver
 	// ManagedWorktreeBaseDir is the server-owned managed Worktree namespace.
 	ManagedWorktreeBaseDir string
 }
@@ -117,8 +118,8 @@ func (l *headlessPromptLauncher) prepareContinuation(ctx context.Context, req se
 	}
 	result, err := l.continueSession(ctx, steer, sessionContinuation{
 		itemID: runtimeids.NewQueueItemID(),
-		prepare: func(ctx context.Context, active bool) (sessionlaunch.PlanResult, error) {
-			if active {
+		prepare: func(ctx context.Context, selection continuationSelection) (sessionlaunch.PlanResult, error) {
+			if selection.active {
 				identity, err := l.boot.SessionLaunch.PrepareActiveRun(ctx, id, req.CallerSessionID, req.Overrides.ThinkingLevel)
 				return sessionlaunch.PlanResult{Identity: identity}, err
 			}
@@ -145,12 +146,19 @@ func (l *headlessPromptLauncher) prepareContinuation(ctx context.Context, req se
 type continuationResult struct {
 	observation *runObservation
 	queueItemID string
+	identity    runtimeids.SessionIdentity
+	started     bool
 }
 
 type sessionContinuation struct {
 	itemID  runtimeids.QueueItemID
-	prepare func(context.Context, bool) (sessionlaunch.PlanResult, error)
+	prepare func(context.Context, continuationSelection) (sessionlaunch.PlanResult, error)
 	observe *continuationObservation
+}
+
+type continuationSelection struct {
+	active   bool
+	workflow *sessionruntime.WorkflowSteerSelection
 }
 
 type continuationObservation struct {
@@ -172,19 +180,34 @@ func LiveSteer(ctx context.Context, boot HeadlessBootstrap, req *runtimepb.LiveS
 	if err != nil {
 		return nil, err
 	}
+	id := steer.Identity.ID
 	result, err := l.continueSession(ctx, steer, sessionContinuation{
 		itemID: queueID,
-		prepare: func(_ context.Context, active bool) (sessionlaunch.PlanResult, error) {
-			if !active {
-				return sessionlaunch.PlanResult{}, serverapi.ErrRuntimeNoActiveRun
+		prepare: func(ctx context.Context, selection continuationSelection) (sessionlaunch.PlanResult, error) {
+			if selection.active || selection.workflow != nil {
+				return sessionlaunch.PlanResult{Identity: steer.Identity}, nil
 			}
-			return sessionlaunch.PlanResult{Identity: steer.Identity}, nil
+			service, err := boot.ResolveSessionLaunch(ctx, id.String())
+			if err != nil {
+				return sessionlaunch.PlanResult{}, err
+			}
+			return service.PlanLaunchSession(ctx, sessionlaunch.PlanRequest{
+				Mode: launch.ModeHeadless, Intent: serverapi.OpenExistingSessionLaunchIntent(id), CallerSessionID: req.CallerSessionId,
+			})
 		},
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &runtimepb.LiveSteerSuccess{QueueItemId: result.queueItemID}, nil
+	disposition := runtimepb.LiveSteerDisposition_LIVE_STEER_DISPOSITION_STEERED
+	if result.started {
+		disposition = runtimepb.LiveSteerDisposition_LIVE_STEER_DISPOSITION_STARTED
+	}
+	return &runtimepb.LiveSteerSuccess{
+		QueueItemId: result.queueItemID,
+		Session:     protoapi.SessionIdentityToProto(result.identity),
+		Disposition: disposition,
+	}, nil
 }
 
 func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runtimecontrol.PreparedLiveSteer, request sessionContinuation) (_ continuationResult, err error) {
@@ -223,7 +246,7 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 				return continuationResult{}, serverapi.ErrWorkflowSteerScopeClosed
 			}
 		}
-		plan, err := request.prepare(ctx, active)
+		plan, err := request.prepare(ctx, continuationSelection{active: active, workflow: selection})
 		if err != nil {
 			return continuationResult{}, err
 		}
@@ -303,7 +326,7 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 		if active && progress != nil {
 			progress.PublishRunPromptProgress(&runpromptpb.ProgressEvent{Payload: &runpromptpb.ProgressEvent_ActiveSteerAccepted{ActiveSteerAccepted: &runpromptpb.ActiveSteerAccepted{IgnoredSettings: request.observe.ignored}}})
 		}
-		result := continuationResult{queueItemID: accepted.Item.ID}
+		result := continuationResult{identity: identity, queueItemID: accepted.Item.ID, started: accepted.Started}
 		if request.observe != nil {
 			response := runResponse(identity)
 			response.SessionName = accepted.SessionName

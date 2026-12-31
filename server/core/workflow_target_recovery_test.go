@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,15 +41,16 @@ import (
 )
 
 type taskRecoveryFixture struct {
-	app           *Core
-	store         *workflowstore.Store
-	binding       metadata.Binding
-	task          workflowstore.TaskRecord
-	original      metadata.WorktreeRecord
-	first, second *testsetup.StartBarrier
-	client        *scriptedllm.Client
-	moveTarget    workflow.NodeID
-	stoppedTarget chan *string
+	app               *Core
+	store             *workflowstore.Store
+	binding           metadata.Binding
+	task              workflowstore.TaskRecord
+	original          metadata.WorktreeRecord
+	first, second     *testsetup.StartBarrier
+	client            *scriptedllm.Client
+	moveTarget        workflow.NodeID
+	stoppedTarget     chan *string
+	beforePublication atomic.Pointer[testsetup.StartBarrier]
 }
 
 func newTaskRecoveryFixture(t *testing.T) *taskRecoveryFixture {
@@ -118,7 +120,12 @@ func newTaskRecoveryFixtureWithRetirementGate(t *testing.T, retirement *testsetu
 	client := scriptedllm.NewClient(scriptedllm.Script{Steps: steps})
 	app := newCoreTestAppWithOptions(t, resolved.Config, auth.EmptyState(),
 
-		Options{MetadataStore: metadataStore, RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		Options{MetadataStore: metadataStore, RuntimeClientFactory: func(ctx context.Context, req runtimewire.RuntimeClientRequest) (llm.Client, error) {
+			if gate := f.beforePublication.Load(); gate != nil && req.Purpose == runtimewire.RuntimeClientPurposeWorkflow {
+				if err := gate.ArriveAndWait(ctx); err != nil {
+					return nil, err
+				}
+			}
 			return client, nil
 		}})
 	if err := app.MetadataStore().SetProjectKey(ctx, binding.ProjectID, "REC"); err != nil {

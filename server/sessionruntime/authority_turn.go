@@ -485,6 +485,7 @@ type AcceptedContinuation struct {
 	ExecutionHandle
 	Item         runtime.QueuedUserMessage
 	Capture      *runtime.QueuedInputCapture
+	Started      bool
 	SessionName  *string
 	StopProgress func()
 	engine       *runtime.Engine
@@ -529,7 +530,7 @@ func (a *Authority) AcceptContinuation(ctx context.Context, input ContinuationIn
 				changed = true
 				return nil
 			}
-			accepted := &AcceptedContinuation{Capture: input.Capture}
+			accepted := &AcceptedContinuation{Started: input.Workflow != nil && input.Workflow.workflow.Resumed, Capture: input.Capture}
 			result := admission.submit(ctx, commitContinuation, func(ctx context.Context, engine *runtime.Engine, _ runtimeids.ExecutionScopeID, accept runtime.CommandAcceptance) error {
 				if input.Workflow != nil {
 					accept = a.workflowContinuationAcceptance(current, engine, accept)
@@ -627,7 +628,7 @@ func (a *Authority) PrepareIdleContinuation(ctx context.Context, id runtimeids.S
 }
 
 func (a *Authority) acceptIdleContinuation(ctx context.Context, resource *agentResource, input ContinuationInput) (*AcceptedContinuation, error) {
-	receipt := &AcceptedContinuation{Capture: input.Capture}
+	receipt := &AcceptedContinuation{Started: true, Capture: input.Capture}
 	execution, err := a.prepareAgentExecution(resource, nil, nil, executionAccepted, func(prepared *execution, register func()) error {
 		return resource.withEngine(ctx, func(ctx context.Context, engine *runtime.Engine) error {
 			scope := prepared.scope.ID()
