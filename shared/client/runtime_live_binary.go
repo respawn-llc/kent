@@ -60,12 +60,12 @@ func runtimeLiveGeneratedError(code string, detail proto.Message) error {
 	switch typed := detail.(type) {
 	case *resourcepb.Failure:
 		return &serverapi.ResourceError{Details: typed}
+	case *runtimepb.LiveWaitNoFinalDetails:
+		return protoapi.SessionTargetErrorFromProto(typed.Target, &serverapi.NoFinalAnswerError{Cleanup: typed.Cleanup})
 	case *sharedpb.SessionIdentity:
 		switch code {
 		case "no_active_run":
 			return protoapi.SessionTargetErrorFromProto(typed, serverapi.ErrRuntimeNoActiveRun)
-		case "no_final_answer":
-			return protoapi.SessionTargetErrorFromProto(typed, serverapi.ErrRuntimeNoFinalAnswer)
 		case "prompts_excluded":
 			return protoapi.SessionTargetErrorFromProto(typed, serverapi.ErrRuntimeWatchPromptsExcluded)
 		}

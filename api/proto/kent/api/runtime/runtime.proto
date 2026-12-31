@@ -415,7 +415,13 @@ message LiveWaitNoFinalAnswer {
   ];
 }
 
+message LiveWaitNoFinalDetails {
+  kent.api.shared.SessionIdentity target = 1 [(buf.validate.field).required = true];
+  kent.api.resource.Cleanup cleanup = 2;
+}
+
 message LiveWaitSuccess {
+  kent.api.resource.Cleanup cleanup = 11;
   optional int64 short_id = 10 [(buf.validate.field).int64 = {gt: 0 lte: 9007199254740991}];
   string session_id = 1 [
     (buf.validate.field).string.uuid = true,
@@ -1029,7 +1035,7 @@ message LiveWaitError {
       role: RESULT_FIELD_ROLE_ERROR_DETAIL
       error_code: "no_active_run"
     }];
-    kent.api.shared.SessionIdentity no_final_answer = 4 [(kent.api.shared.kent_result_field) = {
+    LiveWaitNoFinalDetails no_final_answer = 4 [(kent.api.shared.kent_result_field) = {
       role: RESULT_FIELD_ROLE_ERROR_DETAIL
       error_code: "no_final_answer"
     }];

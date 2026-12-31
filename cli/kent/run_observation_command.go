@@ -67,6 +67,11 @@ func runLiveWaitSubcommand(args []string) int {
 	} else {
 		result, runErr = runLiveWaitApp(ctx, opts, sessionID)
 	}
+	cleanup := result.GetCleanup()
+	if runErr != nil {
+		cleanup = serverapi.NoFinalCleanup(runErr)
+	}
+	warnings = reportRunCleanup(outputMode, warnings, cleanup)
 	continueRoot := continueCommandPersistenceRoot(*persistenceRoot)
 	continueHint := buildRunContinueHint(liveErrorSelector(sessionID, runErr), continueRoot)
 	if runErr != nil {
@@ -147,6 +152,7 @@ func runLiveWatchSubcommandWithCleanup(args []string, runWithCleanup liveWatchCl
 	warnings := runObservationForceWarnings(outputMode, *force)
 	result := runWithCleanup(ctx, opts, sessionID, excludedPromptKinds)
 	response := result.Response
+	warnings = reportRunCleanup(outputMode, warnings, response.GetCleanup())
 	if result.Error != nil {
 		if code, denied := emitLiveSelfTargetUsage(outputMode, "kent run watch "+strings.Join(args, " "), result.Error, result.Close, warnings...); denied {
 			return code
@@ -185,6 +191,25 @@ func runLiveWatchSubcommandWithCleanup(args []string, runWithCleanup liveWatchCl
 		len(excludedPromptKinds) > 0,
 		continueRoot,
 	)
+}
+
+func reportRunCleanup(mode runOutputMode, warnings []string, cleanup *resourcepb.Cleanup) []string {
+	if cleanup == nil {
+		return warnings
+	}
+	var actions []string
+	for _, name := range cleanup.Released {
+		actions = append(actions, fmt.Sprintf("released %q", name))
+	}
+	for _, name := range cleanup.Canceled {
+		actions = append(actions, fmt.Sprintf("canceled the pending claim for %q", name))
+	}
+	warning := "Warning: when the Run ended, Kent " + strings.Join(actions, "; ") + "."
+	if mode == runOutputModeJSON {
+		return append(warnings, warning)
+	}
+	fmt.Fprintln(os.Stderr, warning)
+	return warnings
 }
 
 func registerRunObservationForce(fs *flag.FlagSet) *bool {

@@ -389,6 +389,7 @@ func runSubcommand(args []string) int {
 		}
 	}
 	result, runErr := runPromptApp(ctx, opts, prompt, timeout, progress)
+	result.Warnings = reportRunCleanup(outputMode, result.Warnings, result.Cleanup)
 	continueRoot := continueCommandPersistenceRoot(flags.PersistenceRoot)
 	var continueID, continueCmd *string
 	continueHint := ""

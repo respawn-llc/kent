@@ -11,6 +11,7 @@ import (
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	runpromptpb "core/shared/protoapi/gen/kent/api/run_prompt"
 	"core/shared/runtimeids"
+	"core/shared/serverapi"
 )
 
 type runCompletion interface {
@@ -67,12 +68,13 @@ func (o *runObservation) observe(ctx context.Context) (*runpromptpb.Success, err
 			return o.response, errors.New("live run final answer content is required")
 		}
 		o.response.Outcome = &runpromptpb.Success_FinalAnswer{FinalAnswer: *outcome.FinalAnswer.Result}
-		if observed.EscapeProvenance != nil {
-			o.response.EscapeResponseSequence = &observed.EscapeProvenance.EventSequence
+		o.response.Cleanup = observed.Cleanup
+		if observed.RetryProvenance != nil {
+			o.response.RetryResponseSequence = &observed.RetryProvenance.EventSequence
 		}
 		return o.response, nil
 	case *promptpb.LiveWatchOutcome_NoFinalResult:
-		return o.response, runtime.ErrLiveRunNoFinalAnswer
+		return o.response, &serverapi.NoFinalAnswerError{Cleanup: observed.Cleanup}
 	case *promptpb.LiveWatchOutcome_ExecutionError:
 		return o.response, liveWatchFailureError(outcome.ExecutionError)
 	case *promptpb.LiveWatchOutcome_Interrupted:

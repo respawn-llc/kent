@@ -81,7 +81,7 @@ func (r *runProgressRenderer) Complete(result app.RunPromptFinalAnswer, warnings
 	}
 	emitWarnings(r.stderr, warnings)
 	alreadyPrinted := r.finalResponseEmitted
-	if seq := result.EscapeResponseSequence; seq != nil {
+	if seq := result.RetryResponseSequence; seq != nil {
 		alreadyPrinted = r.lastFinalSequence != nil && *seq == *r.lastFinalSequence
 	}
 	if !alreadyPrinted {

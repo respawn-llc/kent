@@ -370,7 +370,7 @@ func testHeadlessGoalLeaseEscape(t *testing.T, deferred bool) {
 	want := fmt.Sprintf("reply %d", blankCall-1)
 	result, err := handle.Wait(t.Context())
 	if err != nil || result.Status != RunStatusCompleted || messageContent(result.AssistantMessage) != want ||
-		result.EscapeProvenance == nil {
+		result.RetryProvenance == nil {
 		t.Fatalf("Run result = %+v, %v", result, err)
 	}
 	waitEngineLifecycleTasks(t, eng)
@@ -483,7 +483,7 @@ func testHeadlessRunLeaseRefusesFinalDuringUnacceptedSteer(t *testing.T, candida
 		if !errors.Is(err, ErrLiveRunNoFinalAnswer) || result.ResultKind != LiveRunResultNoFinalAnswer {
 			t.Fatalf("empty Run result = %+v, %v", result, err)
 		}
-	} else if err != nil || result.ResultKind != LiveRunResultAssistantFinalAnswer || result.EscapeProvenance == nil ||
+	} else if err != nil || result.ResultKind != LiveRunResultAssistantFinalAnswer || result.RetryProvenance == nil ||
 		messageContent(result.AssistantMessage) != candidate {
 		t.Fatalf("Run result with saved candidate = %+v, %v", result, err)
 	}

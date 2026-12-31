@@ -752,7 +752,7 @@ func TestHeadlessRunLeaseEscapeAfterFinalAnswerWithTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := events.single(t)
-	if result.Status != RunStatusCompleted || result.EscapeProvenance == nil ||
+	if result.Status != RunStatusCompleted || result.RetryProvenance == nil ||
 		messageContent(result.AssistantMessage) != answer || owner.Inspect("held") != nil {
 		t.Fatalf("tool-assisted empty exit result = %+v; lease = %+v", result, owner.Inspect("held"))
 	}

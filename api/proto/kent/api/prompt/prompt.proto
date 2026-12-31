@@ -534,6 +534,7 @@ message LiveWatchOutcome {
 }
 
 message LiveWatchSuccess {
+  kent.api.resource.Cleanup cleanup = 4;
   optional int64 short_id = 3 [(buf.validate.field).int64 = {gt: 0 lte: 9007199254740991}];
   string session_id = 1 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
   LiveWatchOutcome outcome = 2 [(buf.validate.field).required = true];

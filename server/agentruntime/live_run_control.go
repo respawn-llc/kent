@@ -90,7 +90,7 @@ type LiveRunResult struct {
 	ResultKind       LiveRunResultKind
 	NoFinalReason    LiveRunNoFinalAnswerReason
 	AssistantMessage llm.Message
-	EscapeProvenance *TranscriptCommittedRowProvenance
+	RetryProvenance  *TranscriptCommittedRowProvenance
 	Cleanup          *leases.ClearedClaims
 	Error            error
 	StartedAt        time.Time
@@ -467,7 +467,7 @@ func (c *liveRunCoordinator) sealLocked() func() {
 		if group.candidate != nil {
 			result.ResultKind = LiveRunResultAssistantFinalAnswer
 			result.AssistantMessage = group.candidate.message
-			result.EscapeProvenance = group.candidate.provenance
+			result.RetryProvenance = group.candidate.provenance
 		}
 	} else if group.reply != nil {
 		result.ResultKind = LiveRunResultAssistantFinalAnswer

@@ -45,7 +45,7 @@ func registerRuntimeLiveGatewayBinaryBindings(bindings map[string]gatewayBinaryB
 				case errors.Is(err, serverapi.ErrRuntimeNoActiveRun):
 					return &runtimepb.LiveWaitError{Code: "no_active_run", Detail: &runtimepb.LiveWaitError_NoActiveRun{NoActiveRun: identity}}
 				case errors.Is(err, serverapi.ErrRuntimeNoFinalAnswer):
-					return &runtimepb.LiveWaitError{Code: "no_final_answer", Detail: &runtimepb.LiveWaitError_NoFinalAnswer{NoFinalAnswer: identity}}
+					return &runtimepb.LiveWaitNoFinalDetails{Target: identity, Cleanup: serverapi.NoFinalCleanup(err)}
 				}
 				return nil
 			}),

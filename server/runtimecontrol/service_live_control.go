@@ -235,6 +235,13 @@ func (s *Service) registerLiveObservation(ctx context.Context, target runtimeids
 	return stop, nil
 }
 
+func runCleanup(result runtime.LiveRunResult) *resourcepb.Cleanup {
+	if result.Cleanup == nil {
+		return nil
+	}
+	return &resourcepb.Cleanup{Released: result.Cleanup.Released, Canceled: result.Cleanup.Canceled}
+}
+
 func (s *Service) LiveWait(ctx context.Context, req *runtimepb.LiveWaitRequest) (resp *runtimepb.LiveWaitSuccess, err error) {
 	identity, err := s.liveTarget(ctx, req.SessionId, req.CallerSessionId)
 	if err != nil {
@@ -255,7 +262,7 @@ func (s *Service) LiveWait(ctx context.Context, req *runtimepb.LiveWaitRequest) 
 	}
 	result, err := waitHandle.Wait(ctx)
 	if errors.Is(err, runtime.ErrLiveRunNoFinalAnswer) {
-		return resp, serverapi.ErrRuntimeNoFinalAnswer
+		return nil, &serverapi.NoFinalAnswerError{Cleanup: runCleanup(result)}
 	}
 	if err != nil {
 		return resp, err
@@ -264,6 +271,7 @@ func (s *Service) LiveWait(ctx context.Context, req *runtimepb.LiveWaitRequest) 
 		return nil, errors.New("live run final answer content is required")
 	}
 	resp = &runtimepb.LiveWaitSuccess{
+		Cleanup:   runCleanup(result),
 		ShortId:   protoapi.SessionShortIDToProto(identity.ShortID),
 		SessionId: sessionID.String(), SessionName: sessionName,
 		Result: &runtimepb.LiveWaitSuccess_AssistantFinalAnswer{
@@ -361,7 +369,7 @@ func (s *Service) LiveWatch(ctx context.Context, req *promptpb.LiveWatchRequest)
 
 type LiveRunObservation struct {
 	*promptpb.LiveWatchSuccess
-	EscapeProvenance *runtime.TranscriptCommittedRowProvenance
+	RetryProvenance *runtime.TranscriptCommittedRowProvenance
 }
 
 // ObserveLiveRun observes a run already captured by its owner.
@@ -429,7 +437,10 @@ func (s *Service) observeCapturedLiveRun(
 			return LiveRunObservation{}, ctx.Err()
 		}
 		response, err := liveWatchResult(id, name, result, err)
-		return LiveRunObservation{LiveWatchSuccess: response, EscapeProvenance: result.EscapeProvenance}, err
+		if response != nil {
+			response.Cleanup = runCleanup(result)
+		}
+		return LiveRunObservation{LiveWatchSuccess: response, RetryProvenance: result.RetryProvenance}, err
 	}
 	select {
 	case <-handle.Done():

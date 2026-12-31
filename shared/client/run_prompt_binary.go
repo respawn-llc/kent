@@ -22,6 +22,9 @@ func (c *Remote) RunPrompt(ctx context.Context, request *runpromptpb.Request, pr
 		return nil, err
 	}
 	return decodeGeneratedResult(method, result, func(failure *runpromptpb.Error) error {
+		if detail := failure.GetNoFinalAnswer(); detail != nil {
+			return &serverapi.NoFinalAnswerError{Cleanup: detail.Cleanup}
+		}
 		if rejected := failure.GetSelectionRejected(); rejected != nil {
 			return &serverapi.RunSelectionRejectedError{Reason: rejected.Reason}
 		}

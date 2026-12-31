@@ -14,6 +14,11 @@ import "kent/api/shared/validation.proto";
 
 option go_package = "core/shared/protoapi/gen/kent/api/resource;resourcepb";
 
+message Cleanup {
+  repeated string released = 1 [(buf.validate.field).repeated.items.string.min_len = 1];
+  repeated string canceled = 2 [(buf.validate.field).repeated.items.string.min_len = 1];
+}
+
 message ClaimRequest {
   string caller_session_id = 1 [
     (buf.validate.field).string.uuid = true,
