@@ -439,13 +439,14 @@ func taskStartSubcommand(args []string, stdout io.Writer, stderr io.Writer) int 
 }
 
 func writeWorkflowExecutionTargetSelectionRequired(stderr io.Writer, requirement *taskpb.SelectionRequired) {
-	writeWorkflowExecutionTargetSelectionRequiredForCommand(stderr, requirement, "", nil)
+	writeWorkflowExecutionTargetSelectionRequiredForCommand(stderr, requirement, nil, nil, nil)
 }
 
 func writeWorkflowExecutionTargetSelectionRequiredForCommand(
 	stderr io.Writer,
 	requirement *taskpb.SelectionRequired,
-	command string,
+	baseArgs []string,
+	branchName *string,
 	recoveryErr error,
 ) {
 	switch {
@@ -465,16 +466,12 @@ func writeWorkflowExecutionTargetSelectionRequiredForCommand(
 		return
 	}
 	fmt.Fprintln(stderr, "Rerun with one of:")
-	prefix := strings.TrimSpace(command)
-	if prefix != "" {
-		prefix += " "
-	}
-	choices := taskTargetChoiceActions(nil)
+	choices := taskTargetChoiceActions(baseArgs, branchName)
 	if requirement.GetOriginalTargetUnavailable() != nil {
-		choices = taskFreshTargetChoiceActions(nil)
+		choices = taskFreshTargetChoiceActions(baseArgs)
 	}
 	for _, choice := range choices {
-		fmt.Fprintf(stderr, "  %s%s\n", prefix, strings.Join(choice.Args, " "))
+		fmt.Fprintf(stderr, "  %s\n", commandString(choice.Args))
 	}
 	if requirement.GetOriginalTargetUnavailable() != nil {
 		fmt.Fprintln(stderr, "Managed replacements default to the Task Short ID when --branch-name is omitted. Existing branches are retained; choose another name if it collides.")
@@ -952,8 +949,6 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 				values,
 				*ignoreDependencies,
 				false,
-				executionTarget,
-				branchName,
 			)
 		}
 		var requestedValues []*taskpb.NodeOutputValues
@@ -984,7 +979,13 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 					return 1
 				}
 				recoveryArgs, err := humanRecoveryArgs()
-				guidance, projectionErr := projectRetainedSetupGuidance(recoveryArgs, executionTarget, setupErr, err)
+				guidance, projectionErr := projectRetainedSetupGuidance(
+					recoveryArgs,
+					executionTarget,
+					branchName,
+					setupErr,
+					err,
+				)
 				if projectionErr != nil {
 					fmt.Fprintln(stderr, projectionErr)
 				} else {
@@ -998,14 +999,18 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 			}
 			return 1
 		}
-		recoveryCommand := func() (string, error) {
-			recoveryArgs, err := humanRecoveryArgs()
-			if err != nil {
-				return "", err
-			}
-			return commandString(recoveryArgs), nil
-		}
-		return writeTaskMoveOutcome(stdout, stderr, remote, taskID, positionals[0], resp, *jsonOut, recoveryCommand)
+		return writeTaskMoveOutcome(
+			stdout,
+			stderr,
+			remote,
+			taskID,
+			positionals[0],
+			resp,
+			*jsonOut,
+			humanRecoveryArgs,
+			executionTarget,
+			branchName,
+		)
 	})
 }
 
@@ -1043,7 +1048,9 @@ func writeTaskMoveOutcome(
 	taskRef string,
 	resp *taskpb.MoveSuccess,
 	jsonOut bool,
-	recoveryCommandForHuman func() (string, error),
+	recoveryArgsForHuman func() ([]string, error),
+	executionTarget *taskpb.ExecutionTargetSelection,
+	branchName *string,
 ) int {
 	output, err := taskMoveOutput(resp)
 	if err != nil {
@@ -1054,8 +1061,14 @@ func writeTaskMoveOutcome(
 		if jsonOut {
 			_ = writeCommandJSON(stdout, stderr, output)
 		} else {
-			recoveryCommand, recoveryErr := recoveryCommandForHuman()
-			writeWorkflowExecutionTargetSelectionRequiredForCommand(stderr, selection, recoveryCommand, recoveryErr)
+			recoveryArgs, recoveryErr := recoveryArgsForHuman()
+			writeWorkflowExecutionTargetSelectionRequiredForCommand(
+				stderr,
+				selection,
+				recoveryArgs,
+				branchName,
+				recoveryErr,
+			)
 		}
 		return 1
 	}
@@ -1064,8 +1077,28 @@ func writeTaskMoveOutcome(
 			_ = writeCommandJSON(stdout, stderr, output)
 		} else {
 			count := int(confirmation.UnsatisfiedDependencyCount)
-			recoveryCommand, recoveryErr := recoveryCommandForHuman()
-			writeTaskDependencyConfirmationRequiredForCommand(stderr, taskRef, &count, recoveryCommand, recoveryErr)
+			recoveryArgs, recoveryErr := recoveryArgsForHuman()
+			if recoveryErr == nil {
+				recoveryArgs, recoveryErr = taskMoveRecoveryArgsWithExecutionOptions(
+					recoveryArgs,
+					executionTarget,
+					branchName,
+				)
+			}
+			if recoveryErr == nil {
+				recoveryArgs = append(recoveryArgs, "--ignore-dependencies")
+			}
+			recoveryCommand := ""
+			if recoveryErr == nil {
+				recoveryCommand = commandString(recoveryArgs)
+			}
+			writeTaskDependencyConfirmationRequiredForCommand(
+				stderr,
+				taskRef,
+				&count,
+				recoveryCommand,
+				recoveryErr,
+			)
 		}
 		return 1
 	}
@@ -1308,7 +1341,8 @@ func projectTaskSetupGuidance(action taskSetupObservedActionKind, taskRef string
 		if err != nil {
 			return taskSetupGuidance{}, err
 		}
-		result.Actions = taskTargetActions(base, &selector)
+		allowsBranch := failed.ExecutionTarget.Mode != workflowpb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE
+		result.Actions = taskTargetActions(base, &selector, nil, allowsBranch)
 		return result, nil
 	default:
 		return taskSetupGuidance{}, errors.New("Worktree Setup observation returned a non-terminal phase")
@@ -1328,36 +1362,65 @@ func setupRoot(worktree *worktreepb.RegisteredFacts) *string {
 	return &worktree.Git.CanonicalRoot
 }
 
-func taskTargetActions(base []string, current *string) []taskSetupAction {
-	actions := []taskSetupAction{{Kind: taskSetupActionRetry, Args: append([]string(nil), base...)}}
-	if current != nil {
-		actions[0].Args = append(actions[0].Args, "--execution-target", *current)
-	}
-	return append(actions, taskTargetChoiceActions(base)...)
+func taskTargetActions(base []string, current, branchName *string, allowsBranch bool) []taskSetupAction {
+	retry := []taskSetupAction{{
+		Kind: taskSetupActionRetry,
+		Args: taskMoveRecoveryArgsWithTarget(base, current, branchName, allowsBranch),
+	}}
+	return append(retry, taskTargetChoiceActions(base, branchName)...)
 }
 
-func taskTargetChoiceActions(base []string) []taskSetupAction {
+func taskTargetChoiceActions(base []string, branchName *string) []taskSetupAction {
 	choices := []struct {
 		kind     taskSetupActionKind
 		selector string
-	}{{taskSetupActionChooseNone, "none"}, {taskSetupActionChooseHead, "head"}, {taskSetupActionChooseDefault, "default-branch"}, {taskSetupActionChooseRef, "ref:<revision>"}}
+		managed  bool
+	}{
+		{taskSetupActionChooseNone, "none", false},
+		{taskSetupActionChooseHead, "head", true},
+		{taskSetupActionChooseDefault, "default-branch", true},
+		{taskSetupActionChooseRef, "ref:<revision>", true},
+	}
 	actions := make([]taskSetupAction, 0, len(choices))
 	for _, choice := range choices {
-		args := append([]string(nil), base...)
-		args = append(args, "--execution-target", choice.selector)
+		selector := choice.selector
+		args := taskMoveRecoveryArgsWithTarget(base, &selector, branchName, choice.managed)
 		actions = append(actions, taskSetupAction{Kind: choice.kind, Args: args})
 	}
 	return actions
 }
 
 func taskFreshTargetChoiceActions(base []string) []taskSetupAction {
-	actions := taskTargetChoiceActions(base)
-	for index := range actions {
-		if actions[index].Kind != taskSetupActionChooseNone {
-			actions[index].Args = append(actions[index].Args, "--branch-name", "<new-branch-name>")
+	return taskTargetChoiceActions(base, proto.String("<new-branch-name>"))
+}
+
+func taskMoveRecoveryArgsWithExecutionOptions(
+	base []string,
+	executionTarget *taskpb.ExecutionTargetSelection,
+	branchName *string,
+) ([]string, error) {
+	var selector *string
+	if executionTarget != nil {
+		value, err := taskExecutionTargetSelector(executionTarget.Mode, executionTarget.CustomRef)
+		if err != nil {
+			return nil, err
 		}
+		selector = &value
 	}
-	return actions
+	allowsBranch := executionTarget == nil ||
+		executionTarget.Mode != workflowpb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE
+	return taskMoveRecoveryArgsWithTarget(base, selector, branchName, allowsBranch), nil
+}
+
+func taskMoveRecoveryArgsWithTarget(base []string, selector, branchName *string, allowsBranch bool) []string {
+	args := append([]string(nil), base...)
+	if selector != nil {
+		args = append(args, "--execution-target", *selector)
+	}
+	if branchName != nil && allowsBranch {
+		args = append(args, "--branch-name", *branchName)
+	}
+	return args
 }
 
 func taskAlreadyStartedGuidance(taskRef string, project *string) taskSetupGuidance {
@@ -1379,8 +1442,6 @@ func taskMoveRecoveryArgs(
 	values map[string]map[string]string,
 	ignore bool,
 	jsonOutput bool,
-	executionTarget *taskpb.ExecutionTargetSelection,
-	branchName *string,
 ) ([]string, error) {
 	args := []string{config.Command, "task", "move", taskRef, targetNode}
 	for _, option := range []struct {
@@ -1401,16 +1462,6 @@ func taskMoveRecoveryArgs(
 	if ignore {
 		args = append(args, "--ignore-dependencies")
 	}
-	if executionTarget != nil {
-		selector, err := taskExecutionTargetSelector(executionTarget.Mode, executionTarget.CustomRef)
-		if err != nil {
-			return nil, err
-		}
-		args = append(args, "--execution-target", selector)
-	}
-	if branchName != nil {
-		args = append(args, "--branch-name", *branchName)
-	}
 	if jsonOutput {
 		args = append(args, "--json")
 	}
@@ -1420,6 +1471,7 @@ func taskMoveRecoveryArgs(
 func projectRetainedSetupGuidance(
 	base []string,
 	target *taskpb.ExecutionTargetSelection,
+	branchName *string,
 	setupErr *worktreecontract.SetupRetainedError,
 	recoveryErr error,
 ) (taskSetupGuidance, error) {
@@ -1428,13 +1480,14 @@ func projectRetainedSetupGuidance(
 		Diagnostic: &details.Diagnostic, ScriptPath: &details.ScriptPath,
 		RetainedRoot: setupRoot(details.Worktree), RetainedPreviousRoot: setupRoot(details.RetainedPreviousWorktree.GetWorktree()),
 	}
+	freshReplacement := details.RecoveryDisposition == worktreepb.SetupRecoveryDisposition_SETUP_RECOVERY_DISPOSITION_FRESH_REPLACEMENT
+	if freshReplacement {
+		result.Outcome = taskSetupOutcomeMoveReplacementSetupFailure
+	} else {
+		result.Outcome = taskSetupOutcomeMoveSetupFailure
+	}
 	if recoveryErr != nil {
 		result.RecoveryUnavailable = proto.String(recoveryErr.Error())
-		if details.RecoveryDisposition == worktreepb.SetupRecoveryDisposition_SETUP_RECOVERY_DISPOSITION_FRESH_REPLACEMENT {
-			result.Outcome = taskSetupOutcomeMoveReplacementSetupFailure
-		} else {
-			result.Outcome = taskSetupOutcomeMoveSetupFailure
-		}
 		return result, nil
 	}
 	var selector *string
@@ -1445,12 +1498,12 @@ func projectRetainedSetupGuidance(
 		}
 		selector = &value
 	}
-	if details.RecoveryDisposition == worktreepb.SetupRecoveryDisposition_SETUP_RECOVERY_DISPOSITION_FRESH_REPLACEMENT {
-		result.Outcome = taskSetupOutcomeMoveReplacementSetupFailure
+	if freshReplacement {
 		result.Actions = taskFreshTargetChoiceActions(base)
 	} else {
-		result.Outcome = taskSetupOutcomeMoveSetupFailure
-		result.Actions = taskTargetActions(base, selector)
+		allowsBranch := target == nil ||
+			target.Mode != workflowpb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE
+		result.Actions = taskTargetActions(base, selector, branchName, allowsBranch)
 	}
 	return result, nil
 }
@@ -1464,7 +1517,7 @@ func writeTaskSetupFailure(stderr io.Writer, action taskSetupObservedActionKind,
 	if project != nil {
 		base = append(base, "--project", *project)
 	}
-	guidance, projectionErr := projectRetainedSetupGuidance(base, target, setupErr, nil)
+	guidance, projectionErr := projectRetainedSetupGuidance(base, target, nil, setupErr, nil)
 	if projectionErr != nil {
 		fmt.Fprintln(stderr, errors.Join(err, projectionErr))
 		return true

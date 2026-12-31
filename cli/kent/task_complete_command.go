@@ -85,10 +85,10 @@ func taskCompleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 				taskRef = moved.TaskId
 			}
 			jsonOut := parsed.JSONPayloadSet || parsed.JSONFileSet
-			recoveryCommand := func() (string, error) {
+			recoveryArgs := func() ([]string, error) {
 				task, err := getWorkflowTaskByID(context.Background(), remote, moved.TaskId)
 				if err != nil {
-					return "", err
+					return nil, err
 				}
 				targetNodeKey, err := taskMoveDestinationKey(
 					context.Background(),
@@ -97,11 +97,11 @@ func taskCompleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 					moved.TargetNodeId,
 				)
 				if err != nil {
-					return "", err
+					return nil, err
 				}
-				return commandString([]string{
+				return []string{
 					config.Command, "task", "move", moved.TaskId, targetNodeKey,
-				}), nil
+				}, nil
 			}
 			return writeTaskMoveOutcome(
 				stdout,
@@ -111,7 +111,9 @@ func taskCompleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 				taskRef,
 				moved.Outcome,
 				jsonOut,
-				recoveryCommand,
+				recoveryArgs,
+				nil,
+				nil,
 			)
 		}
 		completion := resp.GetAgentCompletion()
