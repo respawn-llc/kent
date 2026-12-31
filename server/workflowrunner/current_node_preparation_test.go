@@ -346,7 +346,7 @@ func TestManualMoveDrainAndShutdownCanFinishTogether(t *testing.T) {
 		moveDone <- f.controller.RunTaskOperation(context.Background(), func(ctx context.Context) error {
 			stop := context.AfterFunc(ctx, func() { close(shutdownObserved) })
 			defer stop()
-			return f.controller.InterruptForManualMove(ctx, task.ID, nil)
+			return f.controller.InterruptForManualMove(ctx, task.ID, nil, nil)
 		})
 	}()
 	select {

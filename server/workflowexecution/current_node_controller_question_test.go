@@ -234,7 +234,7 @@ func TestCurrentNodeControllerArbitratesPendingApproval(t *testing.T) {
 			operationDone := make(chan error, 1)
 			operation := func() error {
 				if test.manualMove {
-					return fixture.controller.InterruptForManualMove(context.Background(), reference.TaskID, nil)
+					return fixture.controller.InterruptForManualMove(context.Background(), reference.TaskID, nil, nil)
 				}
 				return fixture.controller.Interrupt(context.Background(), InterruptSelector{TaskID: reference.TaskID})
 			}
@@ -374,7 +374,7 @@ func TestCurrentNodeControllerManualMoveCancelsWaitingQuestionAndStopsSibling(t 
 	})
 	waitForRunningCurrentNode(t, fixture.authority, running)
 
-	if err := fixture.controller.InterruptForManualMove(context.Background(), running.TaskID, nil); err != nil {
+	if err := fixture.controller.InterruptForManualMove(context.Background(), running.TaskID, nil, nil); err != nil {
 		t.Fatalf("InterruptForManualMove: %v", err)
 	}
 	if _, live := fixture.authority.ExecutionByScope(runningHandle.Scope().ID()); live {
@@ -422,7 +422,7 @@ func TestCurrentNodeControllerManualMoveCleansUpAfterQuestionResolutionPublicati
 		_ = pending.handle.Wait(context.Background())
 	})
 
-	err := fixture.controller.InterruptForManualMove(context.Background(), reference.TaskID, nil)
+	err := fixture.controller.InterruptForManualMove(context.Background(), reference.TaskID, nil, nil)
 	if !errors.Is(err, publicationFailure) {
 		t.Fatalf("InterruptForManualMove error = %v, want publication failure", err)
 	}
@@ -443,6 +443,7 @@ func TestCurrentNodeControllerManualMoveCleansUpAfterQuestionResolutionPublicati
 	if err := fixture.controller.InterruptForManualMove(
 		context.Background(),
 		reference.TaskID,
+		nil,
 		nil,
 	); err != nil {
 		t.Fatalf("second Manual Move remained fenced: %v", err)

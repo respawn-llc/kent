@@ -188,17 +188,19 @@ func TestManualMoveWaitsForFinalizingScriptBeforeApplying(t *testing.T) {
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(releaseFinalize) }) }
 	handle := startLiveTestWorkflowScript(t, controller.authority, source, sessionruntime.DetachedScriptExecutionRequest{
-		Command: sessionruntime.ScriptCommand{Path: shellPath, Args: []string{"-c", "exit 0"}},
+		Command: sessionruntime.ScriptCommand{Path: shellPath, Args: []string{"-c", "exit 9"}},
 		Finalize: func(ctx context.Context, scope sessionruntime.ExecutionScope, _ sessionruntime.ScriptResult, runErr error) error {
-			if runErr != nil {
-				return runErr
-			}
 			close(finalizeEntered)
 			<-releaseFinalize
-			_, err := controller.CompleteScriptCurrentNode(ctx, workflowruntime.ScriptCompletionRequest{
-				ScopeID: scope.ID(), TransitionID: "split",
-			})
-			return err
+			if runErr == nil {
+				return errors.New("test Script exited successfully")
+			}
+			return controller.FailCurrentNodeScope(
+				ctx,
+				scope.ID(),
+				workflow.CurrentNodeInterruptionReason("workflow_script_execution_failed"),
+				runErr,
+			)
 		},
 	})
 	t.Cleanup(func() {
@@ -214,8 +216,13 @@ func TestManualMoveWaitsForFinalizingScriptBeforeApplying(t *testing.T) {
 	}
 
 	interrupted := make(chan error, 1)
+	var moved workflowstore.ManualMoveResult
 	go func() {
-		interrupted <- controller.InterruptForManualMove(t.Context(), f.task.ID, nil)
+		interrupted <- controller.InterruptForManualMove(t.Context(), f.task.ID, nil, func(ctx context.Context) error {
+			var err error
+			moved, err = controller.ApplyManualMove(ctx, prepared, nil)
+			return err
+		})
 	}()
 	select {
 	case err := <-interrupted:
@@ -232,10 +239,6 @@ func TestManualMoveWaitsForFinalizingScriptBeforeApplying(t *testing.T) {
 		t.Fatal("Manual Move did not wait for Script finalization")
 	}
 
-	moved, err := controller.ApplyManualMove(t.Context(), prepared, nil)
-	if err != nil {
-		t.Fatalf("ApplyManualMove: %v", err)
-	}
 	nodes, err := f.store.ListCurrentNodes(t.Context(), f.task.ID)
 	if err != nil {
 		t.Fatalf("ListCurrentNodes: %v", err)

@@ -12,6 +12,7 @@ import (
 	"core/server/sessionruntime"
 	"core/server/workflow"
 	"core/server/workflowruntime"
+	"core/server/workflowstore"
 	"core/shared/runtimeids"
 )
 
@@ -120,7 +121,7 @@ func TestConcurrentManualMovesWaitForExistingTaskInterruption(t *testing.T) {
 	waitForRunningCurrentNode(t, authority, reference)
 
 	firstDone := make(chan error, 1)
-	go func() { firstDone <- controller.InterruptForManualMove(t.Context(), reference.TaskID, nil) }()
+	go func() { firstDone <- controller.InterruptForManualMove(t.Context(), reference.TaskID, nil, nil) }()
 	select {
 	case <-store.interruptStarted:
 	case <-time.After(3 * time.Second):
@@ -128,7 +129,7 @@ func TestConcurrentManualMovesWaitForExistingTaskInterruption(t *testing.T) {
 	}
 
 	secondDone := make(chan error, 1)
-	go func() { secondDone <- controller.InterruptForManualMove(t.Context(), reference.TaskID, nil) }()
+	go func() { secondDone <- controller.InterruptForManualMove(t.Context(), reference.TaskID, nil, nil) }()
 	select {
 	case err := <-secondDone:
 		t.Fatalf("second Manual Move returned before existing interruption completed: %v", err)
@@ -234,6 +235,116 @@ func TestCurrentNodeControllerTaskInterruptPreservesSiblingPreparation(t *testin
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("preserved sibling did not start after Task Interrupt")
+	}
+}
+
+func TestManualMoveWaitsForPreparingAdmissionBeforeApplying(t *testing.T) {
+	shellPath, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skipf("sh executable unavailable: %v", err)
+	}
+	queue := newControllerQueueFixture(t, 2)
+	running := queue.tasks[0].reference(t, 0)
+	preparing := queue.tasks[0].reference(t, 1)
+	store := &currentNodeControllerStore{Store: queue.tasks[0].store, queueFixture: queue}
+	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
+	preparationEntered := make(chan struct{})
+	releasePreparation := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releasePreparation) }) }
+	runner := &preparingSiblingScriptRunner{
+		preparing: preparing,
+		entered:   preparationEntered,
+		release:   releasePreparation,
+		recordingScriptRunner: recordingScriptRunner{
+			authority: authority,
+			command: sessionruntime.ScriptCommand{
+				Path: shellPath,
+				Args: []string{"-c", "trap 'exit 0' TERM; while :; do sleep 1; done"},
+			},
+			started: make(chan workflow.CurrentNodeReference, 2),
+		},
+	}
+	controller := newCurrentNodeControllerForTest(t, store, runner, authority, 2)
+	t.Cleanup(func() {
+		release()
+		if err := controller.Close(); err != nil {
+			t.Errorf("close controller: %v", err)
+		}
+		if err := authority.Close(context.Background()); err != nil {
+			t.Errorf("close authority: %v", err)
+		}
+	})
+	if err := queue.approve(context.Background(), controller, running.TaskID); err != nil {
+		t.Fatalf("approve parallel branches: %v", err)
+	}
+	select {
+	case started := <-runner.started:
+		if !started.Equal(running) {
+			t.Fatalf("running Current Node = %v, want %v", started, running)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("running branch did not start")
+	}
+	waitForRunningCurrentNode(t, authority, running)
+	select {
+	case <-preparationEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("sibling admission did not enter preparation")
+	}
+
+	definition, _, err := queue.tasks[0].store.GetDefinition(t.Context(), queue.tasks[0].task.WorkflowID)
+	if err != nil {
+		t.Fatalf("GetDefinition: %v", err)
+	}
+	var terminal workflow.NodeID
+	for _, node := range definition.Nodes {
+		if node.Kind() == workflow.NodeKindTerminal {
+			terminal = workflow.NodeIDOf(node)
+			break
+		}
+	}
+	if terminal == "" {
+		t.Fatal("workflow has no Terminal Node")
+	}
+	prepared, err := queue.tasks[0].store.PrepareManualMove(t.Context(), workflowstore.ManualMoveRequest{
+		TaskID: running.TaskID, TargetNodeID: terminal,
+	})
+	if err != nil {
+		t.Fatalf("PrepareManualMove: %v", err)
+	}
+
+	var moved workflowstore.ManualMoveResult
+	moveDone := make(chan error, 1)
+	go func() {
+		moveDone <- controller.InterruptForManualMove(t.Context(), running.TaskID, nil, func(ctx context.Context) error {
+			var err error
+			moved, err = controller.ApplyManualMove(ctx, prepared, nil)
+			return err
+		})
+	}()
+	select {
+	case err := <-moveDone:
+		t.Fatalf("Manual Move returned while a Current Node admission was preparing: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	release()
+	select {
+	case err := <-moveDone:
+		if err != nil {
+			t.Fatalf("Manual Move after admission completed: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Manual Move did not finish after the admission completed")
+	}
+	nodes, err := queue.tasks[0].store.ListCurrentNodes(t.Context(), running.TaskID)
+	if err != nil {
+		t.Fatalf("ListCurrentNodes: %v", err)
+	}
+	if moved.Outcome != workflowstore.ManualMoveResultOutcomeApplied ||
+		len(nodes) != 1 || nodes[0].Reference.NodeID != terminal {
+		t.Fatalf("Manual Move = %+v, Current Nodes = %+v, want applied Terminal move", moved, nodes)
 	}
 }
 

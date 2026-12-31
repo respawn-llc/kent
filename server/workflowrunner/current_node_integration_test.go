@@ -91,6 +91,21 @@ type currentNodeRunnerFixture struct {
 	clientErr      error
 }
 
+func applyManualMoveForTest(
+	ctx context.Context,
+	controller *workflowexecution.CurrentNodeController,
+	prepared workflowstore.ManualMovePreparation,
+	candidate *workflowstore.ExecutionTargetCandidate,
+) (workflowstore.ManualMoveResult, error) {
+	var moved workflowstore.ManualMoveResult
+	err := controller.InterruptForManualMove(ctx, prepared.TaskID(), nil, func(ctx context.Context) error {
+		var err error
+		moved, err = controller.ApplyManualMove(ctx, prepared, candidate)
+		return err
+	})
+	return moved, err
+}
+
 // Subscribe before inspecting the owner so a commit between the inspection
 // and the wait cannot be missed. Only fixture-owned event feeds publish here.
 type currentNodeRunnerEvents struct {
@@ -1882,7 +1897,7 @@ func TestManualMoveToRetainedTargetAssignsBeforeResumingLockedSession(t *testing
 	if err != nil {
 		t.Fatalf("prepare Manual Move to Audit Script: %v", err)
 	}
-	if _, err := f.controller.ApplyManualMove(context.Background(), auditMove, nil); err != nil {
+	if _, err := applyManualMoveForTest(context.Background(), f.controller, auditMove, nil); err != nil {
 		t.Fatalf("apply Manual Move to Audit Script: %v", err)
 	}
 	f.waitForCurrentNode(t, task.ID, func(nodes []workflow.CurrentNode) bool {
@@ -1901,7 +1916,7 @@ func TestManualMoveToRetainedTargetAssignsBeforeResumingLockedSession(t *testing
 	if err != nil {
 		t.Fatalf("prepare Manual Move to retained Review: %v", err)
 	}
-	moved, err := f.controller.ApplyManualMove(context.Background(), prepared, nil)
+	moved, err := applyManualMoveForTest(context.Background(), f.controller, prepared, nil)
 	if err != nil {
 		t.Fatalf("apply Manual Move to retained Review: %v", err)
 	}
@@ -1973,7 +1988,7 @@ func TestManualMoveFromInterruptedScriptAssignsAgentBeforeModelRequest(t *testin
 	if err != nil {
 		t.Fatalf("prepare Script-to-Agent Manual Move: %v", err)
 	}
-	moved, err := f.controller.ApplyManualMove(context.Background(), prepared, nil)
+	moved, err := applyManualMoveForTest(context.Background(), f.controller, prepared, nil)
 	if err != nil {
 		t.Fatalf("apply Script-to-Agent Manual Move: %v", err)
 	}
@@ -2045,7 +2060,7 @@ func TestManualMoveAssignmentPreparationFailureLeavesOriginCurrent(t *testing.T)
 	f.mu.Lock()
 	f.clientErr = cause
 	f.mu.Unlock()
-	moved, err := f.controller.ApplyManualMove(context.Background(), prepared, nil)
+	moved, err := applyManualMoveForTest(context.Background(), f.controller, prepared, nil)
 	if !errors.Is(err, cause) {
 		t.Fatalf("Manual Move error = %v, want %v", err, cause)
 	}
@@ -2114,7 +2129,7 @@ func TestManualMoveRetainedSessionCompactionPreparationFailurePreservesPromptFac
 	f.mu.Lock()
 	f.clientErr = cause
 	f.mu.Unlock()
-	if _, err := f.controller.ApplyManualMove(context.Background(), prepared, nil); err != nil {
+	if _, err := applyManualMoveForTest(context.Background(), f.controller, prepared, nil); err != nil {
 		t.Fatalf("ApplyManualMove: %v", err)
 	}
 	f.waitForCurrentNode(t, task.ID, func(nodes []workflow.CurrentNode) bool {
@@ -2301,7 +2316,7 @@ func TestManualMoveAssignmentFailureInterruptsCommittedDestination(t *testing.T)
 	if err != nil {
 		t.Fatalf("prepare Manual Move: %v", err)
 	}
-	moved, err := f.controller.ApplyManualMove(context.Background(), prepared, nil)
+	moved, err := applyManualMoveForTest(context.Background(), f.controller, prepared, nil)
 	if err != nil {
 		t.Fatalf("Manual Move: %v", err)
 	}
@@ -2781,7 +2796,7 @@ func TestCompletedReplacementSynchronizesRetainedResidentSessionTools(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			moved, err := f.controller.ApplyManualMove(ctx, prepared, replacement)
+			moved, err := applyManualMoveForTest(ctx, f.controller, prepared, replacement)
 			if err != nil {
 				t.Fatal(err)
 			}

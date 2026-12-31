@@ -931,9 +931,21 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 			recoveryCommentary = commentary
 		}
 		humanRecoveryArgs := func() ([]string, error) {
+			recoveryTarget := positionals[1]
+			if _, err := runtimeids.ParseCanonicalUUIDv4(recoveryTarget, "target node ID"); err == nil {
+				recoveryTarget, err = taskMoveDestinationKey(
+					context.Background(),
+					remote,
+					task,
+					targetNodeID,
+				)
+				if err != nil {
+					return nil, err
+				}
+			}
 			return taskMoveRecoveryArgs(
 				positionals[0],
-				positionals[1],
+				recoveryTarget,
 				recoveryProject,
 				recoveryCommentary,
 				transitionKey,

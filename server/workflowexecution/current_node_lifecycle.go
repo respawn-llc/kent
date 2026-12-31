@@ -656,11 +656,14 @@ func (c *CurrentNodeController) ApplyManualMove(
 	if c == nil {
 		return workflowstore.ManualMoveResult{}, errors.New("current node workflow controller is required")
 	}
+	if ctx == nil {
+		return workflowstore.ManualMoveResult{}, errors.New("manual move context is required")
+	}
+	if owner, _ := ctx.Value(manualMoveApplyContextKey{}).(*CurrentNodeController); owner != c {
+		return workflowstore.ManualMoveResult{}, errors.New("manual move must be applied through the Task lifecycle owner")
+	}
 	taskID := prepared.TaskID()
 	return runCurrentNodeTaskMutation(ctx, c, taskID, func(ctx context.Context) (workflowstore.ManualMoveResult, error) {
-		if err := c.EnsureTaskQuiescent(taskID); err != nil {
-			return workflowstore.ManualMoveResult{}, err
-		}
 		plan, err := c.store.PlanManualMove(ctx, prepared, candidate)
 		if err != nil {
 			return workflowstore.ManualMoveResult{}, err

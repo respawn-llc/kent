@@ -16,36 +16,49 @@ import (
 const interruptCleanupTimeout = 300 * time.Second
 
 type currentNodeInterruptCleanupState struct {
-	taskID      workflow.TaskID
-	stopHandles []sessionruntime.ExecutionHandle
-	waitHandles []sessionruntime.ExecutionHandle
-	references  []workflow.CurrentNodeReference
-	drained     []workflow.CurrentNodeReferenceKey
-	taskFence   *currentNodeInterruptFence
+	taskID        workflow.TaskID
+	stopHandles   []sessionruntime.ExecutionHandle
+	waitHandles   []sessionruntime.ExecutionHandle
+	retireHandles []sessionruntime.ExecutionHandle
+	references    []workflow.CurrentNodeReference
+	drained       []workflow.CurrentNodeReferenceKey
+	taskFence     *currentNodeInterruptFence
 }
 
+type manualMoveApplyContextKey struct{}
+
 func (c *CurrentNodeController) cleanupInterrupt(ctx context.Context, state currentNodeInterruptCleanupState) error {
-	if len(state.stopHandles) == 0 && len(state.waitHandles) == 0 && len(state.drained) == 0 {
+	if len(state.stopHandles) == 0 &&
+		len(state.waitHandles) == 0 &&
+		len(state.retireHandles) == 0 &&
+		len(state.drained) == 0 {
 		return nil
 	}
 	cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), interruptCleanupTimeout)
 	defer cleanupCancel()
-	c.wakeAdmissionWorker()
-	for _, handle := range state.stopHandles {
-		handle.RequestStop()
+	var (
+		interrupted    []workflow.CurrentNodeReference
+		persistenceErr error
+		diagnostic     error
+	)
+	if len(state.stopHandles) != 0 || len(state.drained) != 0 {
+		c.wakeAdmissionWorker()
+		for _, handle := range state.stopHandles {
+			handle.RequestStop()
+		}
+		reason := workflow.CurrentNodeInterruptionReasonUserInterrupt
+		interrupted, persistenceErr = runCurrentNodeTaskMutation(cleanupCtx, c, state.taskID, func(ctx context.Context) ([]workflow.CurrentNodeReference, error) {
+			detail := workflow.NewCurrentNodeInterruptionDetail(string(reason), nil)
+			return interruptCurrentNodes(ctx, state.references,
+				func(reference workflow.CurrentNodeReference) workflow.CurrentNodeReference { return reference },
+				func(ctx context.Context, reference workflow.CurrentNodeReference) error {
+					return c.store.InterruptCurrentNode(ctx, reference, reason, detail)
+				},
+				nil,
+			)
+		})
+		diagnostic = c.publishCurrentNodeInterruptions(cleanupCtx, interrupted, reason)
 	}
-	reason := workflow.CurrentNodeInterruptionReasonUserInterrupt
-	interrupted, persistenceErr := runCurrentNodeTaskMutation(cleanupCtx, c, state.taskID, func(ctx context.Context) ([]workflow.CurrentNodeReference, error) {
-		detail := workflow.NewCurrentNodeInterruptionDetail(string(reason), nil)
-		return interruptCurrentNodes(ctx, state.references,
-			func(reference workflow.CurrentNodeReference) workflow.CurrentNodeReference { return reference },
-			func(ctx context.Context, reference workflow.CurrentNodeReference) error {
-				return c.store.InterruptCurrentNode(ctx, reference, reason, detail)
-			},
-			nil,
-		)
-	})
-	diagnostic := c.publishCurrentNodeInterruptions(cleanupCtx, interrupted, reason)
 	var waitErrs []error
 	for _, handle := range state.waitHandles {
 		waitErr := handle.Wait(cleanupCtx)
@@ -61,13 +74,31 @@ func (c *CurrentNodeController) cleanupInterrupt(ctx context.Context, state curr
 			waitErrs = append(waitErrs, waitErr)
 		}
 	}
+	for _, handle := range state.retireHandles {
+		if waitErr := handle.Close(cleanupCtx); waitErr != nil {
+			waitErrs = append(waitErrs, waitErr)
+		}
+		if _, live := c.authority.ExecutionByScope(handle.Scope().ID()); !live {
+			c.mu.Lock()
+			c.interrupts.finishScope(handle.Scope().ID())
+			c.mu.Unlock()
+		}
+	}
 	c.mu.Lock()
 	for _, key := range state.drained {
 		c.interrupts.finishCurrentNode(key)
 	}
 	c.mu.Unlock()
+	if len(state.stopHandles) == 0 && len(state.drained) == 0 {
+		return errors.Join(persistenceErr, diagnostic, errors.Join(waitErrs...))
+	}
 	verifyErr := c.runTaskMutation(cleanupCtx, state.taskID, func(context.Context) error {
 		for _, handle := range state.waitHandles {
+			if _, live := c.authority.ExecutionByScope(handle.Scope().ID()); live {
+				return errors.New("workflow interruption left an affected exact execution scope")
+			}
+		}
+		for _, handle := range state.retireHandles {
 			if _, live := c.authority.ExecutionByScope(handle.Scope().ID()); live {
 				return errors.New("workflow interruption left an affected exact execution scope")
 			}
@@ -189,11 +220,13 @@ func interruptSelectorAlreadyInterrupted(
 // InterruptForManualMove atomically revalidates the mutation, interrupts
 // running workflow scopes, and waits for finalizing scopes to retire before
 // repeating selection. Pending Questions and Approvals are canceled with their
-// exact scopes; queued work remains conflicting.
+// exact scopes; queued work remains conflicting. apply runs once under the Task
+// mutation lane after selected scopes and in-flight admissions have settled.
 func (c *CurrentNodeController) InterruptForManualMove(
 	ctx context.Context,
 	taskID workflow.TaskID,
 	beforeSelection func() error,
+	apply func(context.Context) error,
 ) error {
 	if c == nil {
 		return errors.New("current node workflow controller is required")
@@ -203,12 +236,15 @@ func (c *CurrentNodeController) InterruptForManualMove(
 	}
 	for {
 		var (
-			stopHandles []sessionruntime.ExecutionHandle
-			waitHandles []sessionruntime.ExecutionHandle
-			references  []workflow.CurrentNodeReference
-			drained     []workflow.CurrentNodeReferenceKey
-			taskFence   *currentNodeInterruptFence
-			waitFence   *currentNodeInterruptFence
+			stopHandles    []sessionruntime.ExecutionHandle
+			waitHandles    []sessionruntime.ExecutionHandle
+			retireHandles  []sessionruntime.ExecutionHandle
+			waitAdmissions []*currentNodeAdmissionCompletion
+			references     []workflow.CurrentNodeReference
+			drained        []workflow.CurrentNodeReferenceKey
+			taskFence      *currentNodeInterruptFence
+			waitFence      *currentNodeInterruptFence
+			applyStarted   bool
 		)
 		selectionErr := c.runTaskMutation(ctx, taskID, func(ctx context.Context) error {
 			if beforeSelection != nil {
@@ -216,7 +252,7 @@ func (c *CurrentNodeController) InterruptForManualMove(
 					return err
 				}
 			}
-			return c.authority.WithWorkflowManualMoveSelection(taskID, func(selection sessionruntime.WorkflowInterruptSelection) error {
+			err := c.authority.WithWorkflowManualMoveSelection(taskID, func(selection sessionruntime.WorkflowInterruptSelection) error {
 				if len(selection.Queued) != 0 {
 					return ErrManualMoveLifecycleConflict
 				}
@@ -258,21 +294,43 @@ func (c *CurrentNodeController) InterruptForManualMove(
 					references = append(references, selectedExecution.CurrentNode)
 				}
 				for _, selectedExecution := range selection.Finalizing {
-					waitHandles = append(waitHandles, selectedExecution.Handle)
+					retireHandles = append(retireHandles, selectedExecution.Handle)
+				}
+				for _, admission := range c.admissions {
+					if admission.reference.TaskID == taskID &&
+						(admission.stage == currentNodeAdmissionPreparing || admission.stage == currentNodeAdmissionStarting) {
+						waitAdmissions = append(waitAdmissions, admission.completion)
+					}
 				}
 				if taskFence != nil {
 					drained = c.drainQueuedAdmissionsLocked(taskID, taskFence, &references)
 				}
 				return nil
 			})
+			if err != nil {
+				return err
+			}
+			if waitFence != nil ||
+				len(stopHandles) != 0 ||
+				len(retireHandles) != 0 ||
+				len(waitAdmissions) != 0 ||
+				len(drained) != 0 {
+				return nil
+			}
+			applyStarted = true
+			if apply != nil {
+				return apply(context.WithValue(ctx, manualMoveApplyContextKey{}, c))
+			}
+			return nil
 		})
 		cleanupState := currentNodeInterruptCleanupState{
-			taskID:      taskID,
-			stopHandles: stopHandles,
-			waitHandles: waitHandles,
-			references:  references,
-			drained:     drained,
-			taskFence:   taskFence,
+			taskID:        taskID,
+			stopHandles:   stopHandles,
+			waitHandles:   waitHandles,
+			retireHandles: retireHandles,
+			references:    references,
+			drained:       drained,
+			taskFence:     taskFence,
 		}
 		if selectionErr != nil {
 			if taskFence == nil {
@@ -291,7 +349,14 @@ func (c *CurrentNodeController) InterruptForManualMove(
 		if err := c.cleanupInterrupt(ctx, cleanupState); err != nil {
 			return err
 		}
-		if len(waitHandles) == 0 && len(drained) == 0 {
+		for _, admission := range waitAdmissions {
+			select {
+			case <-admission.done:
+			case <-ctx.Done():
+				return context.Cause(ctx)
+			}
+		}
+		if applyStarted {
 			return nil
 		}
 	}

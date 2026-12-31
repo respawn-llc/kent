@@ -276,9 +276,14 @@ func (e *approvalCompletionExecution) Interrupt(ctx context.Context, selector wo
 	return e.controller.Interrupt(ctx, selector)
 }
 
-func (e *approvalCompletionExecution) InterruptForManualMove(ctx context.Context, taskID workflow.TaskID, beforeSelection func() error) error {
+func (e *approvalCompletionExecution) InterruptForManualMove(
+	ctx context.Context,
+	taskID workflow.TaskID,
+	beforeSelection func() error,
+	apply func(context.Context) error,
+) error {
 	e.manualMoveSelections++
-	return e.controller.InterruptForManualMove(ctx, taskID, beforeSelection)
+	return e.controller.InterruptForManualMove(ctx, taskID, beforeSelection, apply)
 }
 
 type approvalCompletionFeed struct {
@@ -502,7 +507,20 @@ func (*currentNodeCompletionExecutionStub) StartTaskOperation(ctx context.Contex
 	return done, nil
 }
 
-func (*currentNodeCompletionExecutionStub) InterruptForManualMove(context.Context, workflow.TaskID, func() error) error {
+func (*currentNodeCompletionExecutionStub) InterruptForManualMove(
+	ctx context.Context,
+	_ workflow.TaskID,
+	beforeSelection func() error,
+	apply func(context.Context) error,
+) error {
+	if beforeSelection != nil {
+		if err := beforeSelection(); err != nil {
+			return err
+		}
+	}
+	if apply != nil {
+		return apply(ctx)
+	}
 	return nil
 }
 
