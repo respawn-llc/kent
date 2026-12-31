@@ -5,8 +5,13 @@ import * as Atom from "effect/reactivity/Atom";
 import { useEffect } from "react";
 import type { TFunction } from "i18next";
 
-import { errorMessage } from "@/api";
-import { queryAtom, queryKeys, type AppServices, type StatusController } from "@/app-facade";
+import {
+  queryAtom,
+  queryKeys,
+  requestFailureMessage,
+  type AppServices,
+  type StatusController,
+} from "@/app-facade";
 import { createUpdateTaskAction } from "@/shared/task-mutations";
 import { taskDetailFeedOptions } from "./taskDetailQueries";
 import { createTaskDetailEditing, sameTaskDraft } from "./TaskDetailEditing";
@@ -115,7 +120,7 @@ export function createTaskDetailViewModel({
   });
   const reportLabelError = (error: unknown) => {
     push({
-      body: errorMessage(error),
+      body: requestFailureMessage(error, t, t("app.requestFailure.generic")),
       durationMs: Infinity,
       id: "task-label-load-error",
       title: t("labels.loadFailed"),
@@ -152,8 +157,8 @@ export function createTaskDetailViewModel({
             push({
               id: "task-update-error",
               tone: "danger",
-              title: t("states.error"),
-              body: errorMessage(error),
+              title: t("task.updateFailed"),
+              body: requestFailureMessage(error, t, t("app.requestFailure.generic")),
             });
           },
         });

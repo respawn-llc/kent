@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "bun:test";
+import { Component, type ReactElement } from "react";
 
 import { appI18n } from "@/i18n";
 import { TestAppProviders, createTestServices } from "@/test-support/app-services";
@@ -9,6 +10,63 @@ import {
   installVirtualizedScrollGeometry,
 } from "@/test-support/resize-observer";
 import { ProcessesSidebar } from "./ProcessesSidebar";
+
+it.each(["false", "true"] as const)(
+  "surfaces unexpected successful server completion with debug=%s",
+  async (debug) => {
+    globalThis.__KENT_TEST_ENV__.KENT_DEBUG = debug;
+    const services = createTestServices([processObservationFixtureRoute]);
+    const target = { kind: "session", projectID: "project-1", sessionID: "session-1" } as const;
+    const caught = vi.fn<(error: Error) => void>();
+    class Boundary extends Component<{ content: ReactElement }, { failed: boolean }> {
+      override state = { failed: false };
+      static getDerivedStateFromError() {
+        return { failed: true };
+      }
+      override componentDidCatch(error: Error) {
+        caught(error);
+      }
+      override render() {
+        return this.state.failed ? null : this.props.content;
+      }
+    }
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const view = render(
+      <TestAppProviders services={services}>
+        <Boundary content={<ProcessesSidebar target={target} />} />
+      </TestAppProviders>,
+    );
+    try {
+      await waitFor(() => {
+        expect(services.transport.descriptorSubscriptions).toHaveLength(1);
+      });
+      const observation = processObservationFixture(services.transport);
+      await act(async () => {
+        observation.publish();
+        observation.complete();
+      });
+      if (debug === "true") {
+        await waitFor(() => {
+          expect(caught.mock.calls[0]?.[0].cause).toBeInstanceOf(Error);
+        });
+      } else {
+        await screen.findByRole("button", { name: appI18n.t("app.retry") });
+        expect(caught).not.toHaveBeenCalled();
+      }
+      expect(services.logger.entries()).toHaveLength(1);
+      expect(services.logger.entries()[0]).toMatchObject({
+        level: "warn",
+        context: { sessionID: target.sessionID },
+      });
+      expect(services.transport.descriptorSubscriptions).toHaveLength(0);
+      expect(services.transport.descriptorSubscriptionStarts).toHaveLength(1);
+    } finally {
+      view.unmount();
+      consoleError.mockRestore();
+      globalThis.__KENT_TEST_ENV__.KENT_DEBUG = "false";
+    }
+  },
+);
 
 it("keeps the viewport in place when Stop moves the leading process below running processes", async () => {
   const geometry = installVirtualizedScrollGeometry(600);

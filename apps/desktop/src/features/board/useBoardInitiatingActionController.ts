@@ -9,7 +9,7 @@ import {
 
 type BoardInitiatingActionControllerOptions = Readonly<{
   api: ApiService;
-  onActionError(id: string, title: string, error: unknown): void;
+  onActionError(id: string, title: string, error: unknown, action?: TaskInitiatingAction["kind"]): void;
   onApplied(): void | Promise<void>;
   startErrorTitle: string;
   moveErrorTitle: string;
@@ -54,6 +54,7 @@ export function useBoardInitiatingActionController({
             ? resumeErrorTitle
             : moveErrorTitle,
         error,
+        action.kind,
       );
     },
   });

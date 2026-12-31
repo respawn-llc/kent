@@ -4,20 +4,21 @@ import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import { hasSelectedWorkflow, type BoardColumn, type SelectedWorkflowBoard } from "@/api";
-import { errorMessage, executionTargetChoiceFailure, MovePreviewBlocker } from "@/api";
+import { errorMessage, MovePreviewBlocker } from "@/api";
 import { SidebarRootOwner } from "@/app-facade";
 import { useAppServices } from "@/app-facade";
-import { reportNonCancelledError, useStatusController } from "@/app-facade";
+import { reportNonCancelledError, requestFailureMessage, useStatusController } from "@/app-facade";
 import { useWindowChromeTitle } from "@/app-facade";
 import {
   TaskInitiatingActionDialogs,
   startTaskInitiatingAction,
   type TaskInitiatingActionDialogResult,
+  type TaskInitiatingAction,
   resumeTaskInitiatingAction,
   moveTaskInitiatingAction,
 } from "@/shared/execution-target";
+import { taskActionErrorPresentation } from "@/shared/task-mutations";
 import { ProjectLabelsProvider, useProjectLabelFilter } from "@/shared/labels";
-import { taskInitialBranchErrorPresentation } from "@/shared/task-mutations";
 import { BoardTaskDeleteDialog } from "./BoardTaskDeleteDialog";
 import { useBoardDeleteConfirmation, useBoardTaskDeletions } from "./BoardTaskDeletion";
 import { WorkflowValidationIssues } from "@/shared/workflow-validation";
@@ -123,7 +124,7 @@ function BoardRouteData({
         id: "board-navigation-error",
         tone: "danger",
         title: t("board.navigationFailed"),
-        body: errorMessage(error),
+        body: requestFailureMessage(error, t, t("app.requestFailure.generic")),
         durationMs: Infinity,
       });
     },
@@ -150,12 +151,14 @@ function BoardRouteData({
   if (boardQuery.isError && board === undefined) {
     return (
       <ErrorState
-        body={errorMessage(boardQuery.error)}
+        body={requestFailureMessage(boardQuery.error, t, t("app.requestFailure.generic"), {
+          surface: "full",
+        })}
         chromePadding
         onRetry={boardQuery.refetch}
         reveal={false}
         retryLabel={t("app.retry")}
-        title={t("states.error")}
+        title={t("board.initialLoadFailed")}
       />
     );
   }
@@ -212,13 +215,15 @@ function BoardContent({
   const actions = useBoardTaskActions(board.projectID);
   const deletions = useBoardTaskDeletions();
   const reportActionError = useCallback(
-    (id: string, title: string, error: unknown) => {
+    (id: string, title: string, error: unknown, action?: TaskInitiatingAction["kind"]) => {
       reportNonCancelledError(error, (failure) => {
-        const branchFailure = executionTargetChoiceFailure(failure);
-        const presentation = taskInitialBranchErrorPresentation(branchFailure, t) ?? {
-          body: errorMessage(failure),
-        };
-        push({ id, tone: "danger", title, ...presentation, durationMs: Infinity });
+        push({
+          id,
+          tone: "danger",
+          title,
+          ...taskActionErrorPresentation(failure, t, action),
+          durationMs: Infinity,
+        });
       });
     },
     [push, t],

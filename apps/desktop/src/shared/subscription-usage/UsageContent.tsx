@@ -6,8 +6,9 @@ import * as Stream from "effect/Stream";
 import * as Clock from "effect/Clock";
 import { RotateCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { errorMessage, type SubscriptionUsage, type SubscriptionWindow } from "@/api";
-import { formatDuration } from "@/app-facade";
+import type { TFunction } from "i18next";
+import { SubscriptionReadError, type SubscriptionUsage, type SubscriptionWindow } from "@/api";
+import { formatDuration, requestFailureMessage } from "@/app-facade";
 import { AnimatedSize, Button, ErrorState, LinearBar, Shimmer, Spinner, VirtualizedInfiniteList } from "@/ui";
 import type { createSubscriptionUsageModel } from "./model";
 import { presentUsageWindow } from "./presentation";
@@ -51,7 +52,7 @@ export function UsageContent({
           ) : null}
         </header>
         {state.error !== null ? (
-          <ErrorState surface="plain" fullPage={false} body={errorMessage(state.error)} />
+          <ErrorState surface="plain" fullPage={false} body={usageFailureMessage(state.error, t)} />
         ) : virtualized && rows.length > 0 ? (
           <div className="subscription-usage-viewport" style={viewportStyle}>
             <VirtualizedInfiniteList
@@ -77,6 +78,7 @@ export function UsageContent({
 type UsageRow = Atom.Type<UsageModel["state"]>["rows"][number];
 
 function ConnectionUsage({ row }: Readonly<{ row: UsageRow }>) {
+  const { t } = useTranslation();
   return (
     <div className="subscription-usage-connection">
       <div className="subscription-usage-name">
@@ -86,11 +88,18 @@ function ConnectionUsage({ row }: Readonly<{ row: UsageRow }>) {
       <Shimmer loading={row.pending} className="min-h-28 rounded-md">
         <div className="grid gap-[var(--space-3)]">
           {row.data != null && <UsageWindows usage={row.data} />}
-          {row.error !== null && <div className="subscription-usage-error">{errorMessage(row.error)}</div>}
+          {row.error !== null && (
+            <div className="subscription-usage-error">{usageFailureMessage(row.error, t)}</div>
+          )}
         </div>
       </Shimmer>
     </div>
   );
+}
+
+function usageFailureMessage(error: unknown, t: TFunction): string {
+  if (error instanceof SubscriptionReadError) return t(`subscriptionUsage.errors.${error.kind}`);
+  return requestFailureMessage(error, t, t("subscriptionUsage.errors.quota"));
 }
 
 const clock = Atom.make(Stream.tick("1 second").pipe(Stream.mapEffect(() => Clock.currentTimeMillis)));
