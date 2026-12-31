@@ -423,6 +423,9 @@ func (r *RuntimeRegistry) finishStepQuestionBatch(entry *authorityRuntimeEntry, 
 	if batch == nil || batch.stepID != stepID {
 		return
 	}
+	if batch.notificationID != nil {
+		r.resolveQuestionBatchAttention(entry)
+	}
 	if len(batch.unmaterialized) > 0 {
 		clear(batch.unmaterialized)
 		entry.storePrompts(slices.Clone(entry.prompts()))
@@ -725,7 +728,6 @@ func (r *RuntimeRegistry) PromptPendingScope(scope sessionruntime.ExecutionScope
 	if !ok {
 		panic(fmt.Sprintf("workflow prompt scope %s has no session resource", scope.ID()))
 	}
-	id := resource.SessionID().String()
 	entry := r.authorityEntryByRef(resource)
 	if entry == nil {
 		return fmt.Errorf(
@@ -741,15 +743,9 @@ func (r *RuntimeRegistry) PromptPendingScope(scope sessionruntime.ExecutionScope
 	entry.publicationMu.Lock()
 	projected := false
 	if entry.ready() {
-		snapshot, projected = entry.beginPrompt(scope.ID(), req, createdAt)
+		snapshot, projected = r.projectPendingPrompt(entry, scope.ID(), req, createdAt)
 	}
 	if projected {
-		if req.QuestionBatch != nil {
-			r.publishQuestionBatchPending(entry, req.StepID)
-		} else {
-			publishPendingPrompt(entry.sessionFeed, id, snapshot, pendingPromptEventPending)
-		}
-		r.publishPromptAttention(entry, snapshot)
 		wakeErr = r.publishTaskQuestionWaitingForScope(scope, snapshot)
 	}
 	entry.publicationMu.Unlock()
@@ -769,6 +765,20 @@ func (r *RuntimeRegistry) PromptPendingScope(scope sessionruntime.ExecutionScope
 	return nil
 }
 
+func (r *RuntimeRegistry) projectPendingPrompt(entry *authorityRuntimeEntry, scopeID runtimeids.ExecutionScopeID, req askquestion.AskQuestionRequest, createdAt time.Time) (runtimeview.PendingPromptSnapshot, bool) {
+	snapshot, projected, firstBatchQuestion := entry.beginPrompt(scopeID, req, createdAt)
+	if projected {
+		id := entry.ref.SessionID().String()
+		if req.QuestionBatch != nil {
+			r.publishQuestionBatchPending(entry, req.StepID)
+		} else {
+			publishPendingPrompt(entry.sessionFeed, id, snapshot, pendingPromptEventPending)
+		}
+		r.publishPromptAttention(entry, snapshot, firstBatchQuestion)
+	}
+	return snapshot, projected
+}
+
 func (r *RuntimeRegistry) PromptResolvedScope(scope sessionruntime.ExecutionScope, requestID string) error {
 	if r == nil {
 		return nil
@@ -786,12 +796,7 @@ func (r *RuntimeRegistry) PromptResolvedScope(scope sessionruntime.ExecutionScop
 	entry.publicationMu.Lock()
 	resolved := false
 	if entry.ready() {
-		snapshot, resolved = entry.completePrompt(scope.ID(), requestID)
-	}
-	if resolved {
-		publishPendingPrompt(entry.sessionFeed, id, snapshot, pendingPromptEventResolved)
-		r.publishAttentionResolved(id, snapshot)
-		r.finishQuestionBatchIfIdle(entry)
+		snapshot, resolved = r.projectResolvedPrompt(entry, scope.ID(), requestID)
 	}
 	entry.publicationMu.Unlock()
 	if resolved {
@@ -799,6 +804,20 @@ func (r *RuntimeRegistry) PromptResolvedScope(scope sessionruntime.ExecutionScop
 		return r.publishTaskQuestionCleared(id, snapshot)
 	}
 	return nil
+}
+
+func (r *RuntimeRegistry) projectResolvedPrompt(entry *authorityRuntimeEntry, scopeID runtimeids.ExecutionScopeID, requestID string) (runtimeview.PendingPromptSnapshot, bool) {
+	snapshot, resolved := entry.completePrompt(scopeID, requestID)
+	if resolved {
+		r.publishResolvedPrompt(entry, entry.ref.SessionID().String(), snapshot)
+		r.finishQuestionBatchIfIdle(entry)
+	}
+	return snapshot, resolved
+}
+
+func (r *RuntimeRegistry) publishResolvedPrompt(entry *authorityRuntimeEntry, sessionID string, snapshot runtimeview.PendingPromptSnapshot) {
+	publishPendingPrompt(entry.sessionFeed, sessionID, snapshot, pendingPromptEventResolved)
+	r.publishAttentionResolved(sessionID, snapshot)
 }
 
 func (r *RuntimeRegistry) publishPromptActivity(entry *authorityRuntimeEntry) {
@@ -811,8 +830,7 @@ func (r *RuntimeRegistry) publishPromptResolution(entry *authorityRuntimeEntry, 
 	if r == nil || entry == nil {
 		return
 	}
-	publishPendingPrompt(entry.sessionFeed, sessionID, snapshot, pendingPromptEventResolved)
-	r.publishAttentionResolved(sessionID, snapshot)
+	r.publishResolvedPrompt(entry, sessionID, snapshot)
 	if err := r.publishTaskQuestionCleared(sessionID, snapshot); err != nil {
 		logAttentionNotificationOperationFailure(
 			"publish workflow prompt resolution event",

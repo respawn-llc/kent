@@ -4867,7 +4867,10 @@ func TestWorkflowHandoffDeliversBackgroundNoticeToSuccessorQuestion(t *testing.T
 		t.Fatal("background notice did not commit while Workflow compaction was gated")
 	}
 	if err := f.authority.WithCurrentRuntime(t.Context(), sessionID, func(ctx context.Context, engine *agentruntime.Engine) error {
-		_, err := engine.SetGoal(ctx, "preserve notice order through compaction", session.GoalActorUser)
+		_, err := engine.ApplyGoal(ctx, agentruntime.CurrentGoalSet{
+			Objective: "preserve notice order through compaction",
+			Actor:     session.GoalActorUser,
+		}, agentruntime.GoalPreserveRuntime)
 		return err
 	}); err != nil {
 		t.Fatalf("set Goal after background completion during compaction: %v", err)

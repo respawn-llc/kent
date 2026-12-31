@@ -121,6 +121,7 @@ export const englishResources = {
       edit: "Edit in a new Session",
       editFailed: "Could not create an edited Session.",
       editUnknownFailure: "Could not create an edited Session ({{code}}).",
+      reviewerError: "Supervisor failed: {{detail}}",
       reviewerSuggestions_one: "Supervisor made {{count}} suggestion",
       reviewerSuggestions_other: "Supervisor made {{count}} suggestions",
       notice: {

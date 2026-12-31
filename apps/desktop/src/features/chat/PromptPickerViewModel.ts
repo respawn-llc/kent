@@ -13,6 +13,8 @@ import {
 } from "./promptPickerState";
 import { pickerAnswer } from "./pickerAnswer";
 
+export type PickerInput = Readonly<{ action: PickerAction; focusField?: () => void }>;
+
 export function createPromptPickerViewModel({
   owner,
   client,
@@ -73,18 +75,15 @@ export function createPromptPickerViewModel({
     return { observer, request: queryAtom(observer) };
   });
   const request = Atom.make((get) => get(get(requests).request));
-  const dispatch = Atom.fn<{ action: PickerAction; focusField?: () => void }>()(
+  const dispatch = Atom.fn<PickerInput>()(
     (input, get) =>
       Effect.gen(function* () {
         const { observer } = get(requests);
-        if (interactionRestricted !== undefined && get(interactionRestricted) && input.action.kind !== "sync")
-          return;
-        if (
-          observer.getCurrentResult().isPending &&
-          input.action.kind !== "navigate" &&
-          input.action.kind !== "sync"
-        )
-          return;
+        const selection = input.action.kind === "select-notified-question";
+        if (!selection && input.action.kind !== "sync") {
+          if (interactionRestricted !== undefined && get(interactionRestricted)) return;
+          if (observer.getCurrentResult().isPending && input.action.kind !== "navigate") return;
+        }
         const previous = get(state);
         const transition = transitionPicker(previous, get(runtime).pendingPrompts, input.action);
         get.set(state, transition.state);
@@ -106,5 +105,6 @@ export function createPromptPickerViewModel({
   );
   const observation: Atom.Atom<PickerState> = state;
   const prompts = Atom.make((get) => get(runtime).pendingPrompts);
-  return { state: observation, request, dispatch, prompts } as const;
+  const transcript = Atom.make((get) => get(runtime).observation.kind);
+  return { state: observation, request, dispatch, prompts, transcript } as const;
 }

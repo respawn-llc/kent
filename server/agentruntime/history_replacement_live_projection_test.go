@@ -41,19 +41,24 @@ func TestRemoteCompactionReplacementOwnsExactlyOneTranscriptSummary(t *testing.T
 	for _, event := range events {
 		liveFacts = append(liveFacts, TranscriptCommittedRowFactsFromEvent(event)...)
 	}
-	assertSingleCompactionSummaryAndPreservedUserFact(t, liveFacts, preservedUserMessage)
-	buildActiveTurnRequestForTest(t, engine, nil, true)
+	for _, fact := range liveFacts {
+		if fact.Notice != nil && fact.Notice.Reason == transcript.NoticeReasonPreservedInstructions {
+			t.Fatal("reminder appeared before generation preparation")
+		}
+	}
+	request := buildActiveTurnRequestForTest(t, engine, nil, true)
+	body := providerReminderBody(t, request)
 	liveFacts = nil
 	for _, event := range events {
 		liveFacts = append(liveFacts, TranscriptCommittedRowFactsFromEvent(event)...)
 	}
-	assertSingleCompactionSummaryAndPreservedUserFact(t, liveFacts, preservedUserMessage)
+	assertSingleCompactionSummaryAndPreservedUserFact(t, liveFacts, body)
 
 	page := mustEngineNewestSegmentPage(t, engine)
 	assertSingleCompactionSummaryAndPreservedUserFact(
 		t,
 		TranscriptCommittedRowFactsFromSnapshot(page.Snapshot),
-		preservedUserMessage,
+		body,
 	)
 	if err := engine.Close(); err != nil {
 		t.Fatalf("close live engine: %v", err)
@@ -71,7 +76,7 @@ func TestRemoteCompactionReplacementOwnsExactlyOneTranscriptSummary(t *testing.T
 	assertSingleCompactionSummaryAndPreservedUserFact(
 		t,
 		TranscriptCommittedRowFactsFromSnapshot(reopenedPage.Snapshot),
-		preservedUserMessage,
+		body,
 	)
 
 	eventLog := mustMaterializeTestEventLog(t, reopenedStore)
@@ -88,7 +93,7 @@ func TestRemoteCompactionReplacementOwnsExactlyOneTranscriptSummary(t *testing.T
 	assertSingleCompactionSummaryAndPreservedUserFact(
 		t,
 		TranscriptCommittedRowFactsFromSnapshot(scan.PageSnapshot()),
-		preservedUserMessage,
+		body,
 	)
 }
 
@@ -113,12 +118,8 @@ func assertSingleCompactionSummaryAndPreservedUserFact(
 		case fact.Notice.MessageType == llm.MessageTypeCompactionSummary:
 			summaries++
 		case fact.Notice.Reason == transcript.NoticeReasonPreservedInstructions:
-			if !reflect.DeepEqual(fact.Notice.PreservedInstructions, []string{wantPreservedUserMessage}) {
-				t.Fatalf(
-					"preserved instructions = %q, want one instruction %q",
-					fact.Notice.PreservedInstructions,
-					wantPreservedUserMessage,
-				)
+			if got := fact.Notice.PreservedInstructions; got == nil || got.Count != 1 || got.Body != wantPreservedUserMessage {
+				t.Fatalf("preserved instructions = %+v, want one instruction %q", got, wantPreservedUserMessage)
 			}
 			preservedUsers++
 		}

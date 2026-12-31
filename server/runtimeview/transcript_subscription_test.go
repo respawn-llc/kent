@@ -410,7 +410,7 @@ func TestTranscriptCompactionProjectionCarriesTypedFactsWithoutServerPresentatio
 }
 
 func TestTranscriptPreservedInstructionsRoundTrip(t *testing.T) {
-	instructions := []string{"Keep tests green.\nPreserve this line break.", "  Keep indentation."}
+	instructions := &runtime.PreservedInstructions{Count: 2, Body: "  Saved introduction\n\n09:30 Keep tests green.\nPreserve this line break.\n09:31   Keep indentation.  \n"}
 	notice, err := transcriptNoticeFromFact(nil, &runtime.TranscriptNoticeRowFact{
 		Reason:                transcript.NoticeReasonPreservedInstructions,
 		Severity:              transcript.NoticeSeverityInfo,
@@ -431,7 +431,7 @@ func TestTranscriptPreservedInstructionsRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if decoded.Reason != transcriptpb.NoticeReason_NOTICE_REASON_PRESERVED_INSTRUCTIONS ||
-		!reflect.DeepEqual(decoded.PreservedInstructions, instructions) {
+		decoded.PreservedInstructions.GetBody() != instructions.Body || int(decoded.PreservedInstructions.GetCount()) != instructions.Count {
 		t.Fatalf("decoded notice = %v", decoded)
 	}
 }

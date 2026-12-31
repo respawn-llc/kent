@@ -11,6 +11,7 @@ import (
 	"core/server/sessionstore"
 	"core/server/workflow"
 	"core/shared/textutil"
+	"core/shared/transcriptmodel"
 )
 
 // A compacted output becomes request-ready at live request dispatch, which can
@@ -52,7 +53,11 @@ type compactionOutput struct {
 }
 
 func (output compactionOutput) estimateTokens(estimator llm.TokenEstimator) int {
-	return llm.EstimateItemsTokens(estimator, output.items(nil, nil, time.Now()))
+	var projection projectedGenerationContext
+	if output.preservedInstructions != nil {
+		projection.reminder = textutil.Value(selectedUserReminder(*output.preservedInstructions, time.Now()))
+	}
+	return llm.EstimateItemsTokens(estimator, output.items(projection))
 }
 
 func (e *Engine) estimatedProviderHistoryTokens() int {
@@ -63,31 +68,17 @@ func (e *Engine) estimatedProviderHistoryTokens() int {
 	return estimated
 }
 
-func (output compactionOutput) items(before, after []llm.Message, now time.Time) []llm.ResponseItem {
-	items := llm.ItemsFromMessages(before)
+func (output compactionOutput) items(projection projectedGenerationContext) []llm.ResponseItem {
+	items := llm.ItemsFromMessages(projection.before)
 	items = append(items, output.summary...)
-	items = append(items, llm.ItemsFromMessages(after)...)
+	items = append(items, llm.ItemsFromMessages(projection.after)...)
 	var continuation []llm.Message
-	if output.preservedInstructions != nil {
-		continuation = append(continuation, selectedUserReminder(*output.preservedInstructions, now))
-	}
-	for _, message := range []*llm.Message{output.preservedUserMessage, output.futureAgentMessage} {
+	for _, message := range []*llm.Message{projection.reminder, output.preservedUserMessage, output.futureAgentMessage} {
 		if message != nil {
 			continuation = append(continuation, *message)
 		}
 	}
 	return append(items, llm.ItemsFromMessages(continuation)...)
-}
-
-func (output compactionOutput) preservedMessages() []string {
-	if output.preservedInstructions == nil {
-		return nil
-	}
-	texts := make([]string, len(output.preservedInstructions.Messages))
-	for i, message := range output.preservedInstructions.Messages {
-		texts[i] = message.Text
-	}
-	return texts
 }
 
 func continuationPrefix(engine session.CompactionEngine, meta metaContextProjection) []llm.Message {
@@ -208,10 +199,11 @@ func (e *outputReducer) commitGenerationContextRaw(stepID string, record session
 
 type projectedGenerationContext struct {
 	before, after []llm.Message
+	reminder      *llm.Message
 	entries       []ChatEntry
 }
 
-func projectGenerationContext(record session.EventRecord, context session.GenerationContextRecord) (projectedGenerationContext, error) {
+func projectGenerationContext(record session.EventRecord, context session.GenerationContextRecord, instructions *session.CompactionPreservedInstructions) (projectedGenerationContext, error) {
 	var projection projectedGenerationContext
 	for _, segment := range []struct {
 		records []session.MessageRecord
@@ -225,6 +217,18 @@ func projectGenerationContext(record session.EventRecord, context session.Genera
 			*segment.target = append(*segment.target, message)
 			projection.entries = append(projection.entries, VisibleChatEntriesFromMessage(message)...)
 		}
+	}
+	if instructions != nil {
+		if context.ReminderDate == nil {
+			return projectedGenerationContext{}, errors.New("preserved instructions require a generation date")
+		}
+		reminder := selectedUserReminder(*instructions, *context.ReminderDate)
+		projection.reminder = &reminder
+		projection.entries = append(projection.entries, ChatEntry{
+			Visibility:            messageTypeTranscriptVisibility(reminder.MessageType),
+			Role:                  string(transcript.EntryRoleCompactionPreservedUserMessage),
+			PreservedInstructions: &PreservedInstructions{Count: len(instructions.Messages), Body: *reminder.Content},
+		})
 	}
 	var err error
 	projection.entries, err = committedCompactionEntries(record, projection.entries)
@@ -241,19 +245,12 @@ func (e *Engine) installGenerationContext(record session.EventRecord) ([]ChatEnt
 		return nil, err
 	}
 	context := payload.(session.GenerationContextRecord)
-	projection, err := projectGenerationContext(record, context)
+	output := pending.replacement.Output
+	projection, err := projectGenerationContext(record, context, output.preservedInstructions)
 	if err != nil {
 		return nil, err
 	}
-	output := pending.replacement.Output
-	var now time.Time
-	if output.preservedInstructions != nil {
-		if context.ReminderDate == nil {
-			return nil, errors.New("preserved instructions require a generation date")
-		}
-		now = *context.ReminderDate
-	}
-	e.transcriptState.prepareGeneration(output.items(projection.before, projection.after, now), projection.entries, output.preservedInstructions)
+	e.transcriptState.prepareGeneration(output.items(projection), projection.entries, output.preservedInstructions)
 	e.setGenerationContext(preparedGenerationContext{})
 	return projection.entries, nil
 }

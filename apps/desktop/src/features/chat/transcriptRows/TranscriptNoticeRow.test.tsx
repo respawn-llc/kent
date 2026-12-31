@@ -50,6 +50,7 @@ it.each(
   ].map((instructions) => ({ instructions })),
 )("expands preserved instructions in order: $instructions", async ({ instructions }) => {
   const user = userEvent.setup();
+  const expanded = `  Saved introduction\n\n2025-03-06\n09:03 ${instructions.join("\n12:17 ")}  \n`;
   const row = committed(
     1,
     {
@@ -57,7 +58,7 @@ it.each(
       value: {
         reason: NoticeReason.PRESERVED_INSTRUCTIONS,
         severity: NoticeSeverity.INFO,
-        preservedInstructions: instructions,
+        preservedInstructions: { count: instructions.length, body: expanded },
       },
     },
     { visibility: EntryVisibility.ONGOING_COLLAPSED },
@@ -71,7 +72,6 @@ it.each(
   expect(screen.getByText(summary)).toBeVisible();
   expect(view.container.textContent).toBe(summary);
   await user.click(screen.getByRole("button", { name: appI18n.t("app.expand") }));
-  const expanded = instructions.join("\n\n");
   await waitFor(() => {
     expect(view.container.textContent).toContain(expanded);
   });
