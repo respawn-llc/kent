@@ -3,7 +3,10 @@ import { createContext } from "react";
 import type { ParsedLocation } from "@tanstack/react-router";
 import type { ChatSessionTarget } from "@/api";
 
-export const ChatQuestionBatchLocation = createContext<ParsedLocation | null>(null);
+export const ChatQuestionBatchRoute = createContext<Readonly<{
+  location: ParsedLocation;
+  reveal(): void;
+}> | null>(null);
 
 export const chatQuestionBatchSelection = Atom.make<Readonly<{
   target: ChatSessionTarget;

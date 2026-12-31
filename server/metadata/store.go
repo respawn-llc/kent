@@ -2264,7 +2264,7 @@ func (s *Store) upsertSessionSnapshotWithQueries(
 		if !target.WorkspaceID.Valid && strings.TrimSpace(sessionWorkspaceContainer(workspaceRoot.String, target.DetachedWorkspaceContainer)) == "" {
 			return sessionWriteIntent{}, fmt.Errorf("session %q: %w", snapshot.Meta.SessionID, errSessionWorkspaceContainerRequired)
 		}
-		priorFacts, err := sessionEditFacts(*prior, workspaceRoot)
+		priorFacts, err := normalizeSessionFacts(*prior)
 		if err != nil {
 			return sessionWriteIntent{}, err
 		}

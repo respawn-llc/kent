@@ -1134,6 +1134,35 @@ func TestCommitSessionWorkspaceRetargetClearsSameWorkspaceStaleWorktreeTarget(t 
 	}
 }
 
+func TestOpenSessionClearsWorktreeReminderAfterWorkspaceRebind(t *testing.T) {
+	t.Parallel()
+	store, cfg, binding := newMetadataTestStore(t)
+	sess := createMetadataTestSession(t, store, cfg, binding)
+	if err := sess.SetWorktreeReminderState(&session.WorktreeReminderState{
+		Mode: session.WorktreeReminderModeExit,
+		WorktreeContext: session.WorktreeContext{
+			WorktreePath:  t.TempDir(),
+			WorkspaceRoot: binding.CanonicalRoot,
+			EffectiveCwd:  binding.CanonicalRoot,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RebindWorkspace(t.Context(), binding.CanonicalRoot, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.SetWorktreeReminderState(nil); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := session.OpenByID(cfg.PersistenceRoot, sess.Meta().SessionID, store.AuthoritativeSessionStoreOptions()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reminder := reopened.Meta().WorktreeReminder; reminder != nil {
+		t.Fatalf("reopened Session restored cleared reminder: %+v", reminder)
+	}
+}
+
 func TestResolvePersistedSessionRoundTripsRequiredStructuredMetadata(t *testing.T) {
 	t.Parallel()
 	store, cfg, binding := newMetadataTestStore(t)
