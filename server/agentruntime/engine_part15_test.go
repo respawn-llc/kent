@@ -599,9 +599,6 @@ func newCommittedCompactionFixture(t *testing.T, observer session.PersistenceObs
 		t.Fatalf("append seed message: %v", err)
 	}
 	fixture.engine.compaction.SetSoonReminderIssued(true)
-	if err := store.SetCompactionSoonReminderIssued(true); err != nil {
-		t.Fatalf("persist compaction reminder: %v", err)
-	}
 	return fixture
 }
 

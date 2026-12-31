@@ -32,8 +32,7 @@ func newDefaultMessageLifecycle(engine *Engine) *defaultMessageLifecycle {
 
 func (m *defaultMessageLifecycle) RestoreMessages() error {
 	e := m.engine
-	meta := e.store.Meta()
-	reminderIssued := meta.CompactionSoonReminderIssued
+	var reminderIssued bool
 	var matchErr error
 	activeWindow, err := e.eventLog.ReadNewestSegmentBackward(compactionBoundaryMatcher(&matchErr))
 	if err != nil {
@@ -171,9 +170,6 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 	}
 	e.compaction.SetSoonReminderIssued(reminderIssued)
 	e.compaction.SetManualCompactionEligible(manualEligible)
-	if err := e.store.SetCompactionSoonReminderIssued(reminderIssued); err != nil {
-		return err
-	}
 	return nil
 }
 

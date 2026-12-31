@@ -90,7 +90,8 @@ func (a *Authority) buildAgentResource(
 		return nil, ErrAgentRuntimePlanRequired
 	}
 	options := plan.options
-	if err := store.AdoptToolSelection(options.ExplicitToolSelection); err != nil {
+	adopted, err := store.AdoptToolSelection(options.ExplicitToolSelection)
+	if err != nil {
 		return nil, err
 	}
 	// An Agent change clears the previous locked tool contract.
@@ -99,7 +100,11 @@ func (a *Authority) buildAgentResource(
 			return nil, err
 		}
 	}
-	if err := options.BindRetainedTools(store.Meta()); err != nil {
+	var adoptedSelection *config.ToolSelection
+	if adopted {
+		adoptedSelection = options.ExplicitToolSelection
+	}
+	if err := options.BindRetainedTools(store.Meta(), adoptedSelection); err != nil {
 		return nil, err
 	}
 	if err := appendRecoveredWarning(store, options.RecoveredWarningProvider); err != nil {

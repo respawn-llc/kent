@@ -177,7 +177,7 @@ func (s *Starter) currentNodeResumeUsesPreparedSession(
 		ctx,
 		descriptor,
 		func(_ context.Context, store *session.Store) error {
-			identity, identityErr := runtime.PersistedWorkflowAssignmentIdentity(store)
+			identity, identityErr := store.ActiveWorkflowAssignmentIdentity()
 			if identityErr != nil {
 				return identityErr
 			}

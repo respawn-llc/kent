@@ -32,6 +32,10 @@ type recordingPersistenceObserver struct {
 	err            error
 }
 
+func (r *recordingPersistenceObserver) options() []StoreOption {
+	return []StoreOption{WithPersistenceObserver(r), WithPersistedSessionResolver(r), withTestAppendState(r)}
+}
+
 func (r *recordingPersistenceObserver) ObservePersistedStore(
 	_ context.Context,
 	publication PersistedStorePublication,
@@ -212,6 +216,7 @@ func TestCommittedEventMetadataDurabilityHasNoSyntheticDeadline(t *testing.T) {
 		testSessionCategory,
 		WithPersistenceObserver(observer),
 		WithPersistedSessionResolver(persistence),
+		withTestAppendState(persistence),
 	)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -360,7 +365,7 @@ func TestMetadataPersistencePublishesObserver(t *testing.T) {
 
 func TestForkAtUserMessagePreservesPersistenceObserver(t *testing.T) {
 	observer := &recordingPersistenceObserver{}
-	parent, err := Create(t.TempDir(), "workspace-x", "/tmp/work", testSessionCategory, WithPersistenceObserver(observer), WithPersistedSessionResolver(observer))
+	parent, err := Create(t.TempDir(), "workspace-x", "/tmp/work", testSessionCategory, observer.options()...)
 	if err != nil {
 		t.Fatalf("create parent: %v", err)
 	}

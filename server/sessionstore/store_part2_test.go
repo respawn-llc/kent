@@ -452,8 +452,7 @@ func TestEventUseReconcilesMetaLastSequenceFromEventLog(t *testing.T) {
 
 	reopened, err := Open(
 		store.Dir(),
-		WithPersistedSessionResolver(persistence),
-		WithPersistenceObserver(persistence),
+		persistence.options()...,
 	)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
