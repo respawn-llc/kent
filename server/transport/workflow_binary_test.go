@@ -241,9 +241,12 @@ func TestTaskStartPreservesGitCheckoutDiagnostic(t *testing.T) {
 	server := newGatewayHTTPTestServer(t, app)
 	defer server.Close()
 	task := createGatewaySearchableTask(t, app)
-	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(
+		t.Context(),
+		remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)),
+	)
 	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
