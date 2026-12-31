@@ -552,10 +552,6 @@ func TestServiceManualMoveExecutableSelectsTargetThenStartsCurrentNode(t *testin
 		selectionRequired.GetSelectionRequired().GetPolicyRequiresSelection() == nil {
 		t.Fatalf("selection response = %+v, want execution-target selection", selectionRequired)
 	}
-	if len(execution.interruptTaskIDs) != 0 {
-		t.Fatalf("interruptions before execution-target selection = %v, want none", execution.interruptTaskIDs)
-	}
-
 	applied, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
 		TaskId:       task.Task.Id,
 		TargetNodeId: targetNodeID,
@@ -574,9 +570,6 @@ func TestServiceManualMoveExecutableSelectsTargetThenStartsCurrentNode(t *testin
 	}
 	if len(execution.started) != 1 || execution.started[0].NodeID != workflow.NodeID(targetNodeID) {
 		t.Fatalf("execution starts = %+v, want target Current Node", execution.started)
-	}
-	if len(execution.interruptTaskIDs) != 1 || execution.interruptTaskIDs[0] != workflow.TaskID(task.Task.Id) {
-		t.Fatalf("interruptions after target selection = %v, want selected task", execution.interruptTaskIDs)
 	}
 }
 
@@ -665,9 +658,6 @@ func TestServiceManualMoveNoOpSkipsInterruptionAttentionAndEvent(t *testing.T) {
 		moved.GetNoOp().CurrentNodes[0].NodeId != started.CurrentNodes[0].NodeId {
 		t.Fatalf("no-op move response = %+v", moved)
 	}
-	if len(execution.interruptTaskIDs) != 0 {
-		t.Fatalf("no-op interruption calls = %v, want none", execution.interruptTaskIDs)
-	}
 	if len(recorder.resolutions) != 0 {
 		t.Fatalf("no-op attention resolutions = %+v, want none", recorder.resolutions)
 	}
@@ -726,9 +716,6 @@ func TestServiceManualMoveStaleFinalRevalidationReturnsNoOpWithoutSideEffects(t 
 	}
 	if len(execution.started) != 0 {
 		t.Fatalf("stale no-op explicit starts = %v, want none", execution.started)
-	}
-	if len(execution.interruptTaskIDs) != 0 {
-		t.Fatalf("stale no-op interruption calls = %v, want none", execution.interruptTaskIDs)
 	}
 	if len(recorder.resolutions) != 0 {
 		t.Fatalf("stale no-op attention resolutions = %+v, want none", recorder.resolutions)
@@ -2189,7 +2176,6 @@ type manualMoveExecutionStub struct {
 	quiescentErr     error
 	quiescentErrors  []error
 	quiescentTaskIDs []workflow.TaskID
-	interruptTaskIDs []workflow.TaskID
 	interruptHook    func()
 }
 
@@ -2278,17 +2264,14 @@ func (s *manualMoveExecutionStub) ApplyPendingApproval(ctx context.Context, appr
 func (s *manualMoveExecutionStub) ManualMove(
 	ctx context.Context,
 	prepared workflowstore.ManualMovePreparation,
-	prepareTarget func(context.Context) (*workflowstore.ExecutionTargetCandidate, bool, error),
-) (workflowstore.ManualMoveResult, error) {
+	prepareTarget func(context.Context) (workflowexecution.ManualMoveTargetPreparation, error),
+) (workflowexecution.ManualMoveRunResult, error) {
 	if s.interruptHook != nil {
 		s.interruptHook()
 	}
 	moved, err := s.currentNodeCompletionExecutionStub.ManualMove(ctx, prepared, prepareTarget)
-	if err == nil && moved.Outcome != workflowstore.ManualMoveResultOutcomeNoOp {
-		s.interruptTaskIDs = append(s.interruptTaskIDs, prepared.TaskID())
-	}
-	if err == nil && moved.Outcome == workflowstore.ManualMoveResultOutcomeApplied {
-		s.recordStarted(moved.Mutation.Created)
+	if err == nil && moved.Outcome == workflowexecution.ManualMoveRunApplied {
+		s.recordStarted(moved.Move.Mutation.Created)
 	}
 	return moved, err
 }
@@ -2310,9 +2293,8 @@ func (s *manualMoveExecutionStub) EnsureTaskQuiescent(taskID workflow.TaskID) er
 	return s.quiescentErr
 }
 
-func (s *manualMoveExecutionStub) Interrupt(_ context.Context, selector workflowexecution.InterruptSelector) error {
+func (s *manualMoveExecutionStub) Interrupt(_ context.Context, _ workflowexecution.InterruptSelector) error {
 	s.calls = append(s.calls, "interrupt")
-	s.interruptTaskIDs = append(s.interruptTaskIDs, selector.TaskID)
 	return nil
 }
 

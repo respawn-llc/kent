@@ -196,8 +196,8 @@ func TestExecutableMoveDependencyPreflightRequiresExplicitProceed(t *testing.T) 
 	if err := protoapi.Validate(warning); err != nil {
 		t.Fatalf("warning Validate: %v", err)
 	}
-	if len(execution.interruptTaskIDs) != 0 || len(execution.started) != 0 {
-		t.Fatalf("execution used during dependency warning: interrupts=%v starts=%v", execution.interruptTaskIDs, execution.started)
+	if len(execution.started) != 0 {
+		t.Fatalf("execution starts during dependency warning: %v", execution.started)
 	}
 	if targets.resolveSelection != (workflow.ExecutionTargetSelection{}) || targets.materializeTaskID != "" {
 		t.Fatalf("target infrastructure used during dependency warning: %+v", targets)

@@ -293,7 +293,53 @@ func TestManualMoveWaitsForFinalizingScriptBeforeApplying(t *testing.T) {
 	}
 }
 
-func TestConcurrentManualMovesWaitForExistingTaskInterruption(t *testing.T) {
+func TestManualMoveReturnsTargetSelectionRequiredOutcome(t *testing.T) {
+	f := newControllerTaskFixture(t, 1)
+	prepared, err := f.store.PrepareManualMove(t.Context(), workflowstore.ManualMoveRequest{
+		TaskID:       f.task.ID,
+		TargetNodeID: f.branches[0],
+	})
+	if err != nil {
+		t.Fatalf("PrepareManualMove: %v", err)
+	}
+	if !prepared.RequiresExecutionTarget() {
+		t.Fatal("executable destination did not require target preparation")
+	}
+	beforeTask, err := f.store.GetTaskExecutionTargetContext(t.Context(), f.task.ID)
+	if err != nil {
+		t.Fatalf("GetTaskExecutionTargetContext before move: %v", err)
+	}
+	beforeNodes, err := f.store.ListCurrentNodes(t.Context(), f.task.ID)
+	if err != nil {
+		t.Fatalf("ListCurrentNodes before move: %v", err)
+	}
+
+	controller := f.controller(t, controllerTaskRunner{fixture: f})
+	result, err := controller.ManualMove(t.Context(), prepared, func(context.Context) (ManualMoveTargetPreparation, error) {
+		return ManualMoveTargetPreparation{Outcome: ManualMoveTargetPreparationSelectionRequired}, nil
+	})
+	if err != nil {
+		t.Fatalf("ManualMove: %v", err)
+	}
+	if result.Outcome != ManualMoveRunSelectionRequired {
+		t.Fatalf("ManualMove outcome = %d, want target selection required", result.Outcome)
+	}
+	afterTask, err := f.store.GetTaskExecutionTargetContext(t.Context(), f.task.ID)
+	if err != nil {
+		t.Fatalf("GetTaskExecutionTargetContext after move: %v", err)
+	}
+	afterNodes, err := f.store.ListCurrentNodes(t.Context(), f.task.ID)
+	if err != nil {
+		t.Fatalf("ListCurrentNodes after move: %v", err)
+	}
+	if beforeTask.Task.Version != afterTask.Task.Version ||
+		!reflect.DeepEqual(beforeNodes, afterNodes) {
+		t.Fatalf("selection-required move changed Task: before=%+v nodes=%+v after=%+v nodes=%+v",
+			beforeTask.Task, beforeNodes, afterTask.Task, afterNodes)
+	}
+}
+
+func TestManualMoveWaitsForTaskInterruptThenApplies(t *testing.T) {
 	shellPath, err := exec.LookPath("sh")
 	if err != nil {
 		t.Skipf("sh executable unavailable: %v", err)
@@ -316,7 +362,7 @@ func TestConcurrentManualMovesWaitForExistingTaskInterruption(t *testing.T) {
 		started: make(chan workflow.CurrentNodeReference, 1),
 	}
 	controller := newCurrentNodeControllerForTest(t, store, runner, authority, 1)
-	prepared, _ := prepareManualMoveToTerminal(t, queue.tasks[0].store, reference.TaskID, queue.tasks[0].task.WorkflowID)
+	prepared, terminal := prepareManualMoveToTerminal(t, queue.tasks[0].store, reference.TaskID, queue.tasks[0].task.WorkflowID)
 	var releaseOnce sync.Once
 	releaseInterrupt := func() { releaseOnce.Do(func() { close(store.interruptRelease) }) }
 	t.Cleanup(func() {
@@ -338,48 +384,65 @@ func TestConcurrentManualMovesWaitForExistingTaskInterruption(t *testing.T) {
 	}
 	waitForRunningCurrentNode(t, authority, reference)
 
-	waitForSelection := func() func(context.Context) (*workflowstore.ExecutionTargetCandidate, bool, error) {
-		return func(context.Context) (*workflowstore.ExecutionTargetCandidate, bool, error) {
-			return nil, false, nil
-		}
-	}
-	firstDone := make(chan error, 1)
+	interruptDone := make(chan error, 1)
 	go func() {
-		_, err := controller.ManualMove(t.Context(), prepared, waitForSelection())
-		firstDone <- err
+		interruptDone <- controller.Interrupt(t.Context(), InterruptSelector{TaskID: reference.TaskID})
 	}()
 	select {
 	case <-store.interruptStarted:
 	case <-time.After(3 * time.Second):
-		t.Fatal("first Manual Move did not begin interruption persistence")
+		t.Fatal("Task Interrupt did not begin interruption persistence")
 	}
 
-	secondDone := make(chan error, 1)
+	type moveResult struct {
+		result ManualMoveRunResult
+		err    error
+	}
+	secondDone := make(chan moveResult, 1)
 	go func() {
-		_, err := controller.ManualMove(t.Context(), prepared, waitForSelection())
-		secondDone <- err
+		result, err := controller.ManualMove(t.Context(), prepared, nil)
+		secondDone <- moveResult{result: result, err: err}
 	}()
 	select {
-	case err := <-secondDone:
-		t.Fatalf("second Manual Move returned before existing interruption completed: %v", err)
+	case result := <-secondDone:
+		t.Fatalf("Manual Move returned before Task Interrupt completed: result=%+v error=%v", result.result, result.err)
 	case <-time.After(50 * time.Millisecond):
 	}
 	releaseInterrupt()
 	select {
-	case err := <-firstDone:
+	case err := <-interruptDone:
 		if err != nil {
-			t.Fatalf("first Manual Move interruption: %v", err)
+			t.Fatalf("Task Interrupt: %v", err)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("first Manual Move interruption did not finish")
+		t.Fatal("Task Interrupt did not finish")
 	}
 	select {
-	case err := <-secondDone:
-		if err != nil {
-			t.Fatalf("second Manual Move interruption: %v", err)
+	case result := <-secondDone:
+		if result.err != nil {
+			t.Fatalf("Manual Move after Task Interrupt: %v", result.err)
+		}
+		if result.result.Outcome != ManualMoveRunApplied ||
+			result.result.Move.Outcome != workflowstore.ManualMoveResultOutcomeApplied {
+			t.Fatalf("Manual Move result = %+v, want applied", result.result)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("second Manual Move did not wait for the existing interruption")
+		t.Fatal("Manual Move did not finish after Task Interrupt")
+	}
+
+	interruption, interrupted := store.interruption(reference)
+	if !interrupted || interruption.reason != workflow.CurrentNodeInterruptionReasonUserInterrupt {
+		t.Fatalf("Task Interrupt result = %+v, interrupted=%t", interruption, interrupted)
+	}
+	nodes, err := queue.tasks[0].store.ListCurrentNodes(t.Context(), reference.TaskID)
+	if err != nil {
+		t.Fatalf("ListCurrentNodes: %v", err)
+	}
+	if len(nodes) != 1 || nodes[0].Reference.NodeID != terminal {
+		t.Fatalf("Current Nodes after Task Interrupt and Manual Move = %+v, want applied Terminal move", nodes)
+	}
+	if hasLiveCurrentNode(authority, reference) {
+		t.Fatal("interrupted execution remains live after Manual Move")
 	}
 }
 
@@ -445,7 +508,7 @@ func TestManualMoveWaitsForPreparingAdmissionBeforeApplying(t *testing.T) {
 	)
 
 	moveDone := make(chan error, 1)
-	var moved workflowstore.ManualMoveResult
+	var moved ManualMoveRunResult
 	go func() {
 		var err error
 		moved, err = controller.ManualMove(t.Context(), prepared, nil)
@@ -470,7 +533,8 @@ func TestManualMoveWaitsForPreparingAdmissionBeforeApplying(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListCurrentNodes: %v", err)
 	}
-	if moved.Outcome != workflowstore.ManualMoveResultOutcomeApplied ||
+	if moved.Outcome != ManualMoveRunApplied ||
+		moved.Move.Outcome != workflowstore.ManualMoveResultOutcomeApplied ||
 		len(nodes) != 1 || nodes[0].Reference.NodeID != terminal {
 		t.Fatalf("Manual Move = %+v, Current Nodes = %+v, want applied Terminal move", moved, nodes)
 	}
@@ -520,7 +584,7 @@ func TestManualMoveWaitsForAgentPublicationAndStopsThePublishedScope(t *testing.
 	)
 
 	moveDone := make(chan error, 1)
-	var moved workflowstore.ManualMoveResult
+	var moved ManualMoveRunResult
 	go func() {
 		var err error
 		moved, err = controller.ManualMove(t.Context(), prepared, nil)
@@ -544,7 +608,8 @@ func TestManualMoveWaitsForAgentPublicationAndStopsThePublishedScope(t *testing.
 	if err != nil {
 		t.Fatalf("ListCurrentNodes: %v", err)
 	}
-	if moved.Outcome != workflowstore.ManualMoveResultOutcomeApplied ||
+	if moved.Outcome != ManualMoveRunApplied ||
+		moved.Move.Outcome != workflowstore.ManualMoveResultOutcomeApplied ||
 		len(nodes) != 1 || nodes[0].Reference.NodeID != terminal {
 		t.Fatalf("Manual Move = %+v, Current Nodes = %+v, want applied Terminal move", moved, nodes)
 	}

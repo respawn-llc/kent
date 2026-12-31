@@ -56,8 +56,8 @@ type taskExecution interface {
 	ManualMove(
 		context.Context,
 		workflowstore.ManualMovePreparation,
-		func(context.Context) (*workflowstore.ExecutionTargetCandidate, bool, error),
-	) (workflowstore.ManualMoveResult, error)
+		func(context.Context) (workflowexecution.ManualMoveTargetPreparation, error),
+	) (workflowexecution.ManualMoveRunResult, error)
 	Interrupt(context.Context, workflowexecution.InterruptSelector) error
 	EnsureTaskQuiescent(workflow.TaskID) error
 	CompleteSessionCurrentNode(context.Context, runtimeids.SessionID, runtimeids.StepID, string, map[string]string, string) (workflowruntime.CompletionResult, error)
@@ -1672,44 +1672,66 @@ func (s *Service) moveWorkflowTask(ctx context.Context, req *taskpb.MoveRequest)
 	}
 	var root preparedInitiatingActionTarget
 	var required *taskpb.SelectionRequired
-	moved, err := s.currentNodeExecution.ManualMove(ctx, prepared, func(ctx context.Context) (*workflowstore.ExecutionTargetCandidate, bool, error) {
+	moved, err := s.currentNodeExecution.ManualMove(ctx, prepared, func(ctx context.Context) (workflowexecution.ManualMoveTargetPreparation, error) {
 		root = preparedInitiatingActionTarget{}
 		if !prepared.RequiresExecutionTarget() {
-			return nil, true, nil
+			return workflowexecution.ManualMoveTargetPreparation{
+				Outcome: workflowexecution.ManualMoveTargetPreparationReady,
+			}, nil
 		}
 		fresh, err := s.preflightInitiatingActionTarget(ctx, taskID, selection, target.initialBranchAssertion)
 		if err != nil {
-			return nil, false, err
+			return workflowexecution.ManualMoveTargetPreparation{}, err
 		}
 		var snapshot *workflowstore.ExecutionTargetSnapshot
 		snapshot, required, err = s.resolveInitiatingActionTarget(ctx, fresh)
-		if err != nil || required != nil {
-			return nil, false, err
+		if err != nil {
+			return workflowexecution.ManualMoveTargetPreparation{}, err
+		}
+		if required != nil {
+			return workflowexecution.ManualMoveTargetPreparation{
+				Outcome: workflowexecution.ManualMoveTargetPreparationSelectionRequired,
+			}, nil
 		}
 		root, err = s.prepareExistingTaskTarget(ctx, fresh, nil, snapshot)
 		if err != nil {
-			return nil, false, err
+			return workflowexecution.ManualMoveTargetPreparation{}, err
 		}
-		return root.candidate, true, nil
+		return workflowexecution.ManualMoveTargetPreparation{
+			Outcome:   workflowexecution.ManualMoveTargetPreparationReady,
+			Candidate: root.candidate,
+		}, nil
 	})
-	if required != nil {
-		return moveSelection(required, err)
-	}
 	if err != nil {
-		if moved.Outcome != workflowstore.ManualMoveResultOutcomeApplied && moved.Outcome != workflowstore.ManualMoveResultOutcomeNoOp {
+		if moved.Outcome != workflowexecution.ManualMoveRunApplied && moved.Outcome != workflowexecution.ManualMoveRunNoOp {
 			return nil, err
 		}
 		slog.Error("manual move committed with post-commit lifecycle error", "task_id", taskID, "target_node_id", req.TargetNodeId, "error", err)
 	}
-	if moved.Outcome == workflowstore.ManualMoveResultOutcomeNoOp {
+	switch moved.Outcome {
+	case workflowexecution.ManualMoveRunSelectionRequired:
+		if err != nil || required == nil {
+			return nil, errors.New("manual move target selection outcome is missing its selection")
+		}
+		return moveSelection(required, nil)
+	case workflowexecution.ManualMoveRunNoOp:
+		if moved.Move.Outcome != workflowstore.ManualMoveResultOutcomeNoOp {
+			return nil, errors.New("manual move returned a no-op outcome without a no-op result")
+		}
 		if target.pendingBranchReplaced {
 			return nil, workflowexecution.ErrManualMoveLifecycleConflict
 		}
-		return s.moveNoOp(ctx, moved.CurrentNodes, root.retainedPreviousWorktree)
+		return s.moveNoOp(ctx, moved.Move.CurrentNodes, root.retainedPreviousWorktree)
+	case workflowexecution.ManualMoveRunApplied:
+		if moved.Move.Outcome != workflowstore.ManualMoveResultOutcomeApplied {
+			return nil, errors.New("manual move returned an applied outcome without an applied result")
+		}
+	default:
+		return nil, errors.New("manual move completed without an applied, no-op, or selection-required outcome")
 	}
-	s.finalizeTaskAttentionResolution(moved.TaskAttentionResolution)
+	s.finalizeTaskAttentionResolution(moved.Move.TaskAttentionResolution)
 	s.publishTaskEvent(ctx, taskID, workflowcontract.EventActionMoved)
-	nodes, err := workflowview.ProjectCurrentNodes(ctx, s.metadata, moved.Mutation.Created)
+	nodes, err := workflowview.ProjectCurrentNodes(ctx, s.metadata, moved.Move.Mutation.Created)
 	if err != nil {
 		return nil, err
 	}

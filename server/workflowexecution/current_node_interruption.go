@@ -36,24 +36,22 @@ func (c *CurrentNodeController) cleanupInterrupt(ctx context.Context, state curr
 		persistenceErr error
 		diagnostic     error
 	)
-	if len(state.stopHandles) != 0 || len(state.drained) != 0 {
-		c.wakeAdmissionWorker()
-		for _, handle := range state.stopHandles {
-			handle.RequestStop()
-		}
-		reason := workflow.CurrentNodeInterruptionReasonUserInterrupt
-		interrupted, persistenceErr = runCurrentNodeTaskMutation(cleanupCtx, c, state.taskID, func(ctx context.Context) ([]workflow.CurrentNodeReference, error) {
-			detail := workflow.NewCurrentNodeInterruptionDetail(string(reason), nil)
-			return interruptCurrentNodes(ctx, state.references,
-				func(reference workflow.CurrentNodeReference) workflow.CurrentNodeReference { return reference },
-				func(ctx context.Context, reference workflow.CurrentNodeReference) error {
-					return c.store.InterruptCurrentNode(ctx, reference, reason, detail)
-				},
-				nil,
-			)
-		})
-		diagnostic = c.publishCurrentNodeInterruptions(cleanupCtx, interrupted, reason)
+	c.wakeAdmissionWorker()
+	for _, handle := range state.stopHandles {
+		handle.RequestStop()
 	}
+	reason := workflow.CurrentNodeInterruptionReasonUserInterrupt
+	interrupted, persistenceErr = runCurrentNodeTaskMutation(cleanupCtx, c, state.taskID, func(ctx context.Context) ([]workflow.CurrentNodeReference, error) {
+		detail := workflow.NewCurrentNodeInterruptionDetail(string(reason), nil)
+		return interruptCurrentNodes(ctx, state.references,
+			func(reference workflow.CurrentNodeReference) workflow.CurrentNodeReference { return reference },
+			func(ctx context.Context, reference workflow.CurrentNodeReference) error {
+				return c.store.InterruptCurrentNode(ctx, reference, reason, detail)
+			},
+			nil,
+		)
+	})
+	diagnostic = c.publishCurrentNodeInterruptions(cleanupCtx, interrupted, reason)
 	var waitErrs []error
 	for _, handle := range state.stopHandles {
 		waitErr := handle.Wait(cleanupCtx)
@@ -74,9 +72,6 @@ func (c *CurrentNodeController) cleanupInterrupt(ctx context.Context, state curr
 		c.interrupts.finishCurrentNode(key)
 	}
 	c.mu.Unlock()
-	if len(state.stopHandles) == 0 && len(state.drained) == 0 {
-		return errors.Join(persistenceErr, diagnostic, errors.Join(waitErrs...))
-	}
 	verifyErr := c.runTaskMutation(cleanupCtx, state.taskID, func(context.Context) error {
 		for _, handle := range state.stopHandles {
 			if _, live := c.authority.ExecutionByScope(handle.Scope().ID()); live {
@@ -212,20 +207,45 @@ func interruptSelectorAlreadyInterrupted(
 	return selected
 }
 
+type ManualMoveTargetPreparationOutcome uint8
+
+const (
+	ManualMoveTargetPreparationReady ManualMoveTargetPreparationOutcome = iota + 1
+	ManualMoveTargetPreparationSelectionRequired
+)
+
+type ManualMoveTargetPreparation struct {
+	Outcome   ManualMoveTargetPreparationOutcome
+	Candidate *workflowstore.ExecutionTargetCandidate
+}
+
+type ManualMoveRunOutcome uint8
+
+const (
+	ManualMoveRunApplied ManualMoveRunOutcome = iota + 1
+	ManualMoveRunNoOp
+	ManualMoveRunSelectionRequired
+)
+
+type ManualMoveRunResult struct {
+	Outcome ManualMoveRunOutcome
+	Move    workflowstore.ManualMoveResult
+}
+
 // ManualMove revalidates the move, interrupts running workflow scopes, waits
 // for finalizing scopes and in-flight admissions, then prepares and applies the
 // move once under the Task mutation lane.
 func (c *CurrentNodeController) ManualMove(
 	ctx context.Context,
 	prepared workflowstore.ManualMovePreparation,
-	prepareTarget func(context.Context) (*workflowstore.ExecutionTargetCandidate, bool, error),
-) (workflowstore.ManualMoveResult, error) {
+	prepareTarget func(context.Context) (ManualMoveTargetPreparation, error),
+) (ManualMoveRunResult, error) {
 	if c == nil {
-		return workflowstore.ManualMoveResult{}, errors.New("current node workflow controller is required")
+		return ManualMoveRunResult{}, errors.New("current node workflow controller is required")
 	}
 	taskID := prepared.TaskID()
 	if strings.TrimSpace(string(taskID)) == "" {
-		return workflowstore.ManualMoveResult{}, errors.New("workflow task id is required")
+		return ManualMoveRunResult{}, errors.New("workflow task id is required")
 	}
 	for {
 		var (
@@ -237,7 +257,7 @@ func (c *CurrentNodeController) ManualMove(
 			taskFence      *currentNodeInterruptFence
 			waitFence      *currentNodeInterruptFence
 			moveReady      bool
-			moved          workflowstore.ManualMoveResult
+			moved          ManualMoveRunResult
 		)
 		selectionErr := c.runTaskMutation(ctx, taskID, func(ctx context.Context) error {
 			preview, err := c.store.PreviewManualMove(ctx, prepared.Request())
@@ -245,9 +265,12 @@ func (c *CurrentNodeController) ManualMove(
 				return err
 			}
 			if preview.Outcome == workflowstore.ManualMovePreviewOutcomeNoOp {
-				moved = workflowstore.ManualMoveResult{
-					Outcome:      workflowstore.ManualMoveResultOutcomeNoOp,
-					CurrentNodes: preview.CurrentNodes,
+				moved = ManualMoveRunResult{
+					Outcome: ManualMoveRunNoOp,
+					Move: workflowstore.ManualMoveResult{
+						Outcome:      workflowstore.ManualMoveResultOutcomeNoOp,
+						CurrentNodes: preview.CurrentNodes,
+					},
 				}
 				moveReady = true
 				return nil
@@ -276,15 +299,6 @@ func (c *CurrentNodeController) ManualMove(
 					(admission.stage == currentNodeAdmissionPreparing || admission.stage == currentNodeAdmissionStarting) {
 					waitAdmissions = append(waitAdmissions, admission.completion)
 				}
-			}
-			if c.taskHasAdmissionsLocked(taskID) {
-				var err error
-				taskFence, err = c.interrupts.beginTask(taskID)
-				if err != nil {
-					c.mu.Unlock()
-					return err
-				}
-				drained = c.drainQueuedAdmissionsLocked(taskID, taskFence, &references)
 			}
 			c.mu.Unlock()
 
@@ -316,7 +330,7 @@ func (c *CurrentNodeController) ManualMove(
 						return errors.New("manual move interruption selection is not workflow scoped")
 					}
 				}
-				if len(selection.Interruptible) != 0 && taskFence == nil {
+				if len(selection.Interruptible) != 0 || c.taskHasAdmissionsLocked(taskID) {
 					var fenceErr error
 					taskFence, fenceErr = c.interrupts.beginTask(taskID)
 					if fenceErr != nil {
@@ -338,6 +352,11 @@ func (c *CurrentNodeController) ManualMove(
 			if err != nil {
 				return err
 			}
+			if taskFence != nil {
+				c.mu.Lock()
+				drained = c.drainQueuedAdmissionsLocked(taskID, taskFence, &references)
+				c.mu.Unlock()
+			}
 			if waitFence != nil ||
 				len(stopHandles) != 0 ||
 				len(retireHandles) != 0 ||
@@ -347,18 +366,38 @@ func (c *CurrentNodeController) ManualMove(
 			}
 			var candidate *workflowstore.ExecutionTargetCandidate
 			if prepareTarget != nil {
-				var ready bool
-				var err error
-				candidate, ready, err = prepareTarget(ctx)
+				preparation, err := prepareTarget(ctx)
 				if err != nil {
 					return err
 				}
-				if !ready {
+				switch preparation.Outcome {
+				case ManualMoveTargetPreparationReady:
+					candidate = preparation.Candidate
+				case ManualMoveTargetPreparationSelectionRequired:
+					if preparation.Candidate != nil {
+						return errors.New("manual move target selection returned a candidate")
+					}
+					moved = ManualMoveRunResult{Outcome: ManualMoveRunSelectionRequired}
+					moveReady = true
 					return nil
+				default:
+					return errors.New("manual move target preparation returned an invalid outcome")
 				}
 			}
-			moveReady = true
-			moved, err = c.applyManualMove(ctx, prepared, candidate)
+			storeResult, err := c.applyManualMove(ctx, prepared, candidate)
+			switch storeResult.Outcome {
+			case workflowstore.ManualMoveResultOutcomeApplied:
+				moved = ManualMoveRunResult{Outcome: ManualMoveRunApplied, Move: storeResult}
+				moveReady = true
+			case workflowstore.ManualMoveResultOutcomeNoOp:
+				moved = ManualMoveRunResult{Outcome: ManualMoveRunNoOp, Move: storeResult}
+				moveReady = true
+			default:
+				if err == nil {
+					err = errors.New("manual move returned without an applied or no-op outcome")
+				}
+				return err
+			}
 			return err
 		})
 		cleanupState := currentNodeInterruptCleanupState{
@@ -370,29 +409,29 @@ func (c *CurrentNodeController) ManualMove(
 		}
 		if selectionErr != nil {
 			if taskFence == nil {
-				return workflowstore.ManualMoveResult{}, selectionErr
+				return moved, selectionErr
 			}
-			return workflowstore.ManualMoveResult{}, errors.Join(selectionErr, c.cleanupInterrupt(ctx, cleanupState))
+			return moved, errors.Join(selectionErr, c.cleanupInterrupt(ctx, cleanupState))
 		}
 		if waitFence != nil {
 			select {
 			case <-waitFence.done:
 				continue
 			case <-ctx.Done():
-				return workflowstore.ManualMoveResult{}, context.Cause(ctx)
+				return ManualMoveRunResult{}, context.Cause(ctx)
 			}
 		}
 		if err := c.cleanupInterrupt(ctx, cleanupState); err != nil {
-			return workflowstore.ManualMoveResult{}, err
+			return ManualMoveRunResult{}, err
 		}
 		if err := waitForRetiringExecutions(ctx, retireHandles); err != nil {
-			return workflowstore.ManualMoveResult{}, err
+			return ManualMoveRunResult{}, err
 		}
 		for _, admission := range waitAdmissions {
 			select {
 			case <-admission.done:
 			case <-ctx.Done():
-				return workflowstore.ManualMoveResult{}, context.Cause(ctx)
+				return ManualMoveRunResult{}, context.Cause(ctx)
 			}
 		}
 		if moveReady {
@@ -402,7 +441,7 @@ func (c *CurrentNodeController) ManualMove(
 			len(retireHandles) == 0 &&
 			len(waitAdmissions) == 0 &&
 			len(drained) == 0 {
-			return workflowstore.ManualMoveResult{}, nil
+			return ManualMoveRunResult{}, errors.New("manual move completed without an outcome")
 		}
 	}
 }

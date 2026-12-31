@@ -109,8 +109,8 @@ func TestServiceManualMoveNonExecutableRejectsExplicitBranchWithoutPendingMutati
 	if len(after) != len(before) || len(after) != 1 || after[0].Reference != before[0].Reference {
 		t.Fatalf("Current Nodes after rejected move = %+v, want unchanged %+v", after, before)
 	}
-	if len(execution.interruptTaskIDs) != 0 || len(execution.started) != 0 {
-		t.Fatalf("execution mutations after rejected move: interrupts=%v starts=%v", execution.interruptTaskIDs, execution.started)
+	if len(execution.started) != 0 {
+		t.Fatalf("execution starts after rejected move: %v", execution.started)
 	}
 }
 
@@ -250,14 +250,17 @@ func TestServiceManualMoveAcceptedBranchReturnsConflictWhenFinalRevalidationBeco
 				},
 			},
 		}
-		moved, err := execution.currentNodeCompletionExecutionStub.ManualMove(ctx, prepared, func(context.Context) (*workflowstore.ExecutionTargetCandidate, bool, error) {
-			return candidate, true, nil
+		moved, err := execution.currentNodeCompletionExecutionStub.ManualMove(ctx, prepared, func(context.Context) (workflowexecution.ManualMoveTargetPreparation, error) {
+			return workflowexecution.ManualMoveTargetPreparation{
+				Outcome:   workflowexecution.ManualMoveTargetPreparationReady,
+				Candidate: candidate,
+			}, nil
 		})
 		if err != nil {
 			t.Errorf("apply concurrent Manual Move: %v", err)
 			return
 		}
-		if moved.Outcome != workflowstore.ManualMoveResultOutcomeApplied {
+		if moved.Outcome != workflowexecution.ManualMoveRunApplied {
 			t.Errorf("concurrent Manual Move outcome = %q, want applied", moved.Outcome)
 		}
 	}
