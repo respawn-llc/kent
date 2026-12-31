@@ -5016,9 +5016,7 @@ func TestWorkflowHandoffDeliversBackgroundNoticeToSuccessorQuestion(t *testing.T
 	answer := "accepted successor answer"
 	results, err := f.authority.ResolvePromptBatch(t.Context(), sessionID, pendingStepID, []sessionruntime.PromptAnswerCommand{{
 		ToolCallID: questionCallID,
-		Payload: sessionruntime.PromptQuestionAnswerCommand{
-			Answer: askquestion.AskQuestionAnswer{Freeform: textutil.Value(answer)},
-		},
+		Payload:    askquestion.AskQuestionAnswer{Freeform: textutil.Value(answer)},
 	}})
 	if err != nil || len(results) != 1 || results[0].Outcome != sessionruntime.PromptAnswerOutcomeResolved {
 		t.Fatalf("resolve successor Question = (%+v, %v)", results, err)
