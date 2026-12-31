@@ -4,6 +4,7 @@ import * as Atom from "effect/reactivity/Atom";
 import type { TFunction } from "i18next";
 
 import {
+  ChatOperationError,
   type ChatSessionTarget,
   type ChatSettingsTarget,
   type PendingWork,
@@ -18,12 +19,20 @@ import {
   type ComposerTextRestoration,
 } from "./ComposerDraftViewModel";
 
-type DiscardRequest = Readonly<{
-  target: ChatSessionTarget;
+type DiscardInput = Readonly<{
   item: PendingWorkIdentity;
   restore(input: ComposerTextRestoration): void;
-  refresh(): void;
 }>;
+type DiscardRequest = DiscardInput &
+  Readonly<{
+    target: ChatSessionTarget;
+    pending: QueryObserver<PendingWork, Error>;
+  }>;
+
+function refreshPending(observer: QueryObserver<PendingWork, Error>) {
+  return observer.refetch({ cancelRefetch: false });
+}
+
 export function createComposerPendingViewModel({
   services,
   client,
@@ -39,12 +48,11 @@ export function createComposerPendingViewModel({
 }>) {
   const owner = crypto.randomUUID();
   const scope = Atom.make<string>(crypto.randomUUID());
-  const report = (action: "stop" | "discard", error: unknown) => {
+  const report = (error: unknown) => {
     showStatusToast({
       id: "chat-pending-work",
       tone: "danger",
-      title: t(action === "stop" ? "chatComposer.stopRequestFailed" : "chatComposer.discardRequestFailed"),
-      body: chatOperationFailureMessage(t, error, "pending"),
+      title: chatOperationFailureMessage(t, error, "pending"),
     });
   };
   const current = Atom.make((get) => {
@@ -69,9 +77,7 @@ export function createComposerPendingViewModel({
     (_, get) =>
       Effect.gen(function* () {
         if (get(target)?.kind !== "session") return;
-        yield* Effect.tryPromise(async () => client.fetchQuery(get(current).observer.options)).pipe(
-          Effect.ignore,
-        );
+        yield* Effect.promise(() => refreshPending(get(current).observer));
       }),
     { concurrent: true },
   );
@@ -87,9 +93,7 @@ export function createComposerPendingViewModel({
     ...composerRequestOptions,
     mutationKey: stopKey,
     mutationFn: async (session: ChatSessionTarget) => services.api.chat.stop(session),
-    onError: (error) => {
-      report("stop", error);
-    },
+    onError: report,
   });
   const stopping = queryAtom(stopObserver);
   const stopPending = mutationPendingAtom(client, { mutationKey: stopKey });
@@ -115,10 +119,14 @@ export function createComposerPendingViewModel({
       input: DiscardRequest,
     ) => {
       input.restore({ text: restoration.canonicalInput, direction: "append" });
-      input.refresh();
+      void refreshPending(input.pending);
     },
-    onError: (error: unknown) => {
-      report("discard", error);
+    onError: (error: unknown, input: DiscardRequest) => {
+      if (error instanceof ChatOperationError && error.detail.kind === "pending_work_not_pending") {
+        void refreshPending(input.pending);
+        return;
+      }
+      report(error);
     },
   };
   const discardObserver = new MutationObserver(client, discardOptions);
@@ -126,19 +134,20 @@ export function createComposerPendingViewModel({
   const discardPending = Atom.family((identity: string) =>
     mutationPendingAtom(client, { mutationKey: [...discardKey, identity] }),
   );
-  const discard = Atom.fn<Omit<DiscardRequest, "target">>()(
+  const discard = Atom.fn<DiscardInput>()(
     (input, get) =>
       Effect.gen(function* () {
         if (get(interactionRestricted)) return;
         const selected = get(target);
         if (selected?.kind !== "session") return;
+        const { observer: pending } = get(current);
         discardObserver.setOptions({
           ...discardOptions,
           mutationKey: [...discardKey, input.item.toJSONValue()],
         });
-        yield* Effect.tryPromise(async () => discardObserver.mutate({ ...input, target: selected })).pipe(
-          Effect.ignore,
-        );
+        yield* Effect.tryPromise(async () =>
+          discardObserver.mutate({ ...input, target: selected, pending }),
+        ).pipe(Effect.ignore);
       }),
     { concurrent: true },
   );

@@ -23,7 +23,7 @@ export const englishResources = {
       checkConfig: "Check that the file is available and readable.",
       checkStorage: "Check that Kent can access its settings folder.",
       restartRequired: "Restart Kent to apply these settings.",
-      restartFailed: "Could not restart Kent. Quit and reopen the app.",
+      restartFailed: "Kent couldn’t restart automatically. Please quit and reopen the app.",
       restart: "Restart",
       connection: "Server connection",
       serverAddress: "Server WebSocket address",

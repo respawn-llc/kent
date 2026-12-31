@@ -72,7 +72,7 @@ export function descriptorResponseFromEnvelope(
     case "call":
     case "notificationEvent":
     case undefined:
-      throw new TransportError("Binary response envelope has an unexpected frame type.");
+      throw new TransportError("Expected a server reply or a transport failure.");
   }
 }
 
@@ -87,7 +87,7 @@ export function completeDescriptorResponse<Method extends DescMethod>(
   }
   const phase = method.parent === ConnectionService ? "connection_setup" : "request";
   if (response.kind === "malformed_reply") {
-    throw new InvalidResponseError(phase, `${operation} response envelope was invalid.`, {
+    throw new InvalidResponseError(phase, `Kent could not read the server reply to ${operation}.`, {
       cause: response.cause,
     });
   }
@@ -98,7 +98,11 @@ export function completeDescriptorResponse<Method extends DescMethod>(
     );
   }
   if (response.result.operation !== operation) {
-    throw new InvalidResponseError(phase, `${operation} received a result for ${response.result.operation}.`);
+    throw new InvalidResponseError(
+      phase,
+      `Kent requested ${operation}, but the server replied to ${response.result.operation}. Kent discarded the reply.`,
+      { reason: "wrong_operation" },
+    );
   }
   if (response.result.payload === undefined) {
     throw new InvalidResponseError(phase, `${operation} result payload is required.`);

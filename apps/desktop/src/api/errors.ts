@@ -277,13 +277,16 @@ export class ContractError extends Error {
 }
 
 export class InvalidResponseError extends ContractError {
+  readonly reason: "malformed_reply" | "wrong_operation";
+
   constructor(
     readonly phase: "connection_setup" | "request",
     message: string,
-    options?: ErrorOptions,
+    options?: ErrorOptions & Readonly<{ reason?: InvalidResponseError["reason"] }>,
   ) {
     super(message, [], 0, options);
     this.name = "InvalidResponseError";
+    this.reason = options?.reason ?? "malformed_reply";
   }
 }
 

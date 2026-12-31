@@ -64,7 +64,7 @@ import { searchTasks } from "./clientTaskSearch";
 import { deferred } from "@/test-support/chat-runtime";
 
 const sockets = mockRpcWebSockets;
-const reportInvalidResponse = vi.fn();
+const reportInvalidResponse = vi.fn<(error: unknown) => void>();
 
 function createRpcTransport(endpoint: string, expectedRootId?: string) {
   return createTransport(endpoint, reportInvalidResponse, expectedRootId);
@@ -156,7 +156,7 @@ describe("RpcWebSocketTransport", () => {
     malformedBinaryAck(socket, 4);
     const failure = await malformedReadiness.catch((cause: unknown) => cause);
     expect(failure).toBeInstanceOf(InvalidResponseError);
-    expect(failure).toMatchObject({ phase: "request" });
+    expect(failure).toMatchObject({ phase: "request", cause: reportInvalidResponse.mock.lastCall?.[0] });
     const reportedCount = reportInvalidResponse.mock.calls.length;
     malformedBinaryAck(socket, 4);
     expect(reportInvalidResponse.mock.calls).toHaveLength(reportedCount + 1);
@@ -167,6 +167,25 @@ describe("RpcWebSocketTransport", () => {
     expect(next).resolves.toMatchObject({ outcome: { case: "success" } });
     expect(sockets).toHaveLength(1);
     expect(socket.readyState).toBe(MockWebSocket.OPEN);
+  });
+
+  it("identifies a reply for a different operation without disrupting the next request", async () => {
+    const transport = createRpcTransport("ws://127.0.0.1:53082/rpc");
+    const readiness = callReadiness(transport);
+    const socket = sockets[0] ?? failTest("control socket missing");
+    await setupMockSocket(socket);
+    binaryAck(socket, 1, ServerService.method.getReadiness, {
+      result: readinessResult(),
+      operation: operationName(ConnectionService.method.attachSession),
+    });
+    const failure = await readiness.catch((cause: unknown) => cause);
+    expect(failure).toBeInstanceOf(InvalidResponseError);
+    expect(failure).toMatchObject({ phase: "request", reason: "wrong_operation" });
+
+    const next = callReadiness(transport);
+    await waitForMockWebSocketSent(socket, 3);
+    ack(socket, 2);
+    expect(await next).toMatchObject({ outcome: { case: "success" } });
   });
 
   it("runs dedicated calls on a one-use socket without disturbing the control socket", async () => {

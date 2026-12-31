@@ -330,15 +330,9 @@ class RpcWebSocketTransport implements RpcTransport {
       response = decodeDescriptorResponse(bytes);
     } catch (error) {
       this.#reportInvalidResponse(error);
-      const received = decodeEnvelopeCorrelation(bytes);
-      if (received === undefined) return;
-      if (received.frame === "call") {
-        this.#takePending(received.correlation)?.reject(
-          error instanceof Error ? error : new TransportError("Binary response decoding failed."),
-        );
-        return;
-      }
-      response = { kind: "malformed_reply", correlation: received.correlation, cause: error };
+      const correlation = decodeEnvelopeCorrelation(bytes);
+      if (correlation === undefined) return;
+      response = { kind: "malformed_reply", correlation, cause: error };
     }
     const pending = this.#pending.get(response.correlation);
     if (pending === undefined) return;
@@ -348,7 +342,9 @@ class RpcWebSocketTransport implements RpcTransport {
     } catch (error) {
       this.#takePending(response.correlation);
       pending.reject(
-        error instanceof Error ? error : new TransportError("Binary response completion failed."),
+        error instanceof Error
+          ? error
+          : new TransportError("Kent could not handle the server reply.", { cause: error }),
       );
     }
   }

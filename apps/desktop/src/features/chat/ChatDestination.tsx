@@ -27,6 +27,7 @@ import {
 import { ChatTranscriptContent } from "./ChatTranscriptContent";
 import { WorktreeControl } from "./WorktreeControl";
 import { useWorktreeList } from "./useWorktreeList";
+import { worktreeListFailureMessage } from "./worktreeErrorMessage";
 import { ChatProcessesChip } from "./ChatProcessesChip";
 import { chatOperationFailureMessage } from "./chatSettingsPresentation";
 import { useSessionSettingsObservation } from "./useSessionSettingsObservation";
@@ -247,7 +248,7 @@ function chatReadState(
   if (worktrees.isError)
     return {
       kind: "error",
-      diagnostic: t("chat.worktree.readFailed"),
+      diagnostic: worktreeListFailureMessage(worktrees.error, t, "full"),
       onRetry: worktrees.refresh,
     };
   return { kind: "ready" };

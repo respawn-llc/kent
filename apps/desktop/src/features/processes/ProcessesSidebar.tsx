@@ -32,26 +32,32 @@ const noLoad = () => undefined;
 
 export function ProcessesSidebar({ target }: Readonly<{ target: ProcessScope }>): ReactElement {
   const { t } = useTranslation();
-  const { api } = useAppServices();
+  const { api, logger } = useAppServices();
   const client = useQueryClient();
   const model = useMemo(
     () =>
       createProcessesViewModel({
         api,
         client,
+        logger,
         target,
       }),
-    [api, client, target],
+    [api, client, logger, target],
   );
   const data = useAtomValue(model.state);
   const retry = useAtomSet(model.retry);
 
-  if (data.kind === "error") {
+  if (data.kind === "fatal") throw data.error;
+  if (data.kind === "error" || data.kind === "unexpectedCompletion") {
     return (
       <ErrorState
         inset
         surface="plain"
-        body={processObservationFailureMessage(data.error, t)}
+        body={
+          data.kind === "error"
+            ? processObservationFailureMessage(data.error, t)
+            : `${t("processes.observationFailed")} ${t("app.requestFailure.reportFull")}`
+        }
         onRetry={() => {
           retry(undefined);
         }}
@@ -194,7 +200,7 @@ function processObservationFailureMessage(error: unknown, t: TFunction): string 
   if (code === StreamFailureCode.PROJECT_UNAVAILABLE) return t("processes.observationProjectUnavailable");
   if (code === StreamFailureCode.AUTH_REQUIRED) return t("app.requestFailure.authRequired");
   if (code === StreamFailureCode.STREAM_GAP) return t("processes.observationGap");
-  return t("processes.observationEnded");
+  return t("processes.observationFailed");
 }
 
 function ProcessStateIcon({

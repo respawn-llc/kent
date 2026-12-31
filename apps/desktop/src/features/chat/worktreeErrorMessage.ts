@@ -3,6 +3,14 @@ import type { TFunction } from "i18next";
 import { SelectorErrorKind, WorktreeError } from "@/api";
 import { requestFailureMessage } from "@/app-facade";
 
+export function worktreeListFailureMessage(
+  error: unknown,
+  t: TFunction,
+  surface: "compact" | "full",
+): string {
+  return requestFailureMessage(error, t, t("chat.worktree.readFailed"), { surface });
+}
+
 export function worktreeErrorMessage(
   error: unknown,
   t: TFunction,
@@ -20,7 +28,7 @@ export function worktreeErrorMessage(
     case "create":
       return t("chat.worktree.createFailed");
     case "setup_retained":
-      return t("chat.worktree.setupRetained", { scriptPath: detail.details.scriptPath });
+      return t("chat.worktree.setupFailed", { scriptPath: detail.details.scriptPath });
     case "selector":
       return selectorMessage(detail.details, t);
     case "blocked":

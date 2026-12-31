@@ -12,7 +12,7 @@ import {
   type WorktreeSwitch,
   type WorktreeScope,
 } from "@/api";
-import { worktreeErrorMessage } from "./worktreeErrorMessage";
+import { worktreeListFailureMessage } from "./worktreeErrorMessage";
 import { CopyableValue } from "@/shared/copyable-value";
 import {
   useAppServices,
@@ -94,7 +94,7 @@ function WorktreeBrowserDestination({
         id: crypto.randomUUID(),
         tone: "danger",
         title: t("chat.worktree.listFailed"),
-        body: worktreeErrorMessage(query.error, t),
+        body: worktreeListFailureMessage(query.error, t, "compact"),
       });
     }
   }, [query.isError, query.error, query.data, push, t]);
@@ -185,7 +185,7 @@ function WorktreeBrowserDestination({
     return (
       <ErrorState
         surface="plain"
-        body={worktreeErrorMessage(query.error, t, "full")}
+        body={worktreeListFailureMessage(query.error, t, "full")}
         title={t("chat.worktree.listFailed")}
         retryLabel={t("app.retry")}
         onRetry={() => {

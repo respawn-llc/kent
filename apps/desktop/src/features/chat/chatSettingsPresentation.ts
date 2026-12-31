@@ -92,14 +92,13 @@ export function chatOperationFailureMessage(
   const labels = operationFailureLabels[operation];
   if (!(error instanceof ChatOperationError))
     return requestFailureMessage(error, t, t(labels.internal), { surface });
-  if (error.detail.kind === "pending_work_not_pending") return t("chatComposer.workNoLongerPending");
   if (error.detail.kind === "unknown") return t("unknown" in labels ? labels.unknown : labels.internal);
   return typedChatOperationFailureMessage(t, error.detail, t(labels.internal));
 }
 
 function typedChatOperationFailureMessage(
   t: TFunction,
-  detail: Exclude<ChatError, { kind: "pending_work_not_pending" | "unknown" }>,
+  detail: Exclude<ChatError, { kind: "unknown" }>,
   fallback: string,
 ): string {
   switch (detail.kind) {
@@ -119,6 +118,7 @@ function typedChatOperationFailureMessage(
       return t("chatSettings.errors.serverNotReady");
     case "runtime_unavailable":
       return t("chatSettings.errors.runtimeUnavailable");
+    case "pending_work_not_pending":
     case "internal_failure":
       return fallback;
   }

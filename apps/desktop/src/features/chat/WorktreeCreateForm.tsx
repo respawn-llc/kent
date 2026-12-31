@@ -5,7 +5,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { CreateTargetResolutionKind } from "@/api";
-import { worktreeErrorMessage } from "./worktreeErrorMessage";
+import { worktreeErrorMessage, worktreeListFailureMessage } from "./worktreeErrorMessage";
 import {
   replaceWorktreeListRead,
   useAppServices,
@@ -89,7 +89,7 @@ export function WorktreeCreateForm(props: Props) {
       <ErrorState
         surface="plain"
         title={t("chat.worktree.listFailed")}
-        body={worktreeErrorMessage(query.error, t, "full")}
+        body={worktreeListFailureMessage(query.error, t, "full")}
         retryLabel={t("app.retry")}
         onRetry={() => {
           if (scope !== null) void replaceWorktreeListRead(client, api, scope);
@@ -147,7 +147,11 @@ function CreateFields({
       <ErrorState
         surface="plain"
         title={t(query.isError ? "chat.worktree.listFailed" : "chat.worktree.resolveFailed")}
-        body={worktreeErrorMessage(query.isError ? query.error : resolution?.error, t, "full")}
+        body={
+          query.isError
+            ? worktreeListFailureMessage(query.error, t, "full")
+            : worktreeErrorMessage(resolution?.error, t, "full")
+        }
         retryLabel={t("app.retry")}
         onRetry={() => {
           if (query.isError && scope !== null) void replaceWorktreeListRead(client, api, scope);

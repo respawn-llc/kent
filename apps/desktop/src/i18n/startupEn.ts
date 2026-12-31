@@ -3,20 +3,19 @@ export const startupEnglish = {
   readinessCheckFailed: "Could not check server readiness",
   addressSaveFailed: "Could not save the server address",
   updateTitle: "Update Kent",
-  setupPending: "The server is still waiting for onboarding.",
-  onboardingTitle: "Kent onboarding is not completed",
+  setupPending: "Setup is still in progress on the server.",
+  onboardingTitle: "Finish setting up Kent",
   onboardingHelp:
-    "Open a terminal on the server and run <command>kent</command> to complete onboarding before using Kent Desktop.",
+    "Please run <command>kent</command> in a terminal on the server and follow the setup prompts. Then select Check setup status here.",
   checkSetup: "Check setup status",
   activationTitle: "Kent could not start",
-  activationHelp: "Check the server logs, correct the startup error and restart the Kent server.",
+  activationHelp:
+    "Please check the server logs for the startup error. After fixing it, restart the Kent server and select Check setup status.",
   authTitle: "Sign in to Kent",
-  authHelp: "Open Kent in a terminal on the server and sign in, then check setup status.",
+  authHelp: "Please run kent in a terminal on the server and sign in. Then select Check setup status here.",
   readinessFailed:
     "The Kent server is not ready. Check its logs for startup errors or connect to another server.",
   readFailureHelp: "Kent could not check whether the server is ready. Try again or check the server status.",
-  clientProtocol: "Client protocol {{protocol}}.",
-  serverProtocol: "Server protocol {{protocol}}.",
-  updateSameBuild:
-    "Update the Desktop app and Kent server to the same build first. Then use Try again to check readiness.",
+  protocolMismatch:
+    "Kent Desktop uses protocol {{client}}, but the server requires protocol {{server}}. Please update both to the same build, then select Try again.",
 };

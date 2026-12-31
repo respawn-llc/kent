@@ -132,15 +132,7 @@ function projectStartup(
   if (readiness.isError) {
     const error = readiness.error;
     if (error instanceof ProtocolMismatchError) {
-      return startupError(
-        "startup.updateTitle",
-        protocolMismatchBody(
-          t("startup.clientProtocol", { protocol: error.clientProtocolVersion }),
-          t("startup.serverProtocol", { protocol: error.requiredProtocolVersion }),
-          t("startup.updateSameBuild"),
-        ),
-        "update",
-      );
+      return protocolMismatch(t, error.clientProtocolVersion, error.requiredProtocolVersion);
     }
     if (error instanceof RequestTransportError && error.kind === "connection_open") {
       return {
@@ -155,15 +147,7 @@ function projectStartup(
     );
   }
   if (readiness.data.protocolVersion !== protocolVersion) {
-    return startupError(
-      "startup.updateTitle",
-      protocolMismatchBody(
-        t("startup.clientProtocol", { protocol: protocolVersion }),
-        t("startup.serverProtocol", { protocol: readiness.data.protocolVersion }),
-        t("startup.updateSameBuild"),
-      ),
-      "update",
-    );
+    return protocolMismatch(t, protocolVersion, readiness.data.protocolVersion);
   }
   if (!readiness.data.ready) {
     if (readiness.data.causes[0]?.code === "onboarding_required") {
@@ -196,10 +180,6 @@ function startupError(
   return { kind: "error", titleKey, body, action, details };
 }
 
-function protocolMismatchBody(
-  clientProtocol: string,
-  serverProtocol: string,
-  updateInstruction: string,
-): string {
-  return [clientProtocol, serverProtocol, updateInstruction].join(" ");
+function protocolMismatch(t: TFunction, client: string, server: string): StartupState {
+  return startupError("startup.updateTitle", t("startup.protocolMismatch", { client, server }), "update");
 }

@@ -51,9 +51,14 @@ export function observeProcesses(
                   }
                 },
                 onComplete: (completion) => {
-                  const error = new ProcessObservationError("Process observation ended.", {
-                    completion,
-                  });
+                  if (completion.code === undefined) {
+                    Queue.endUnsafe(queue);
+                    return;
+                  }
+                  const error = new ProcessObservationError(
+                    "Server reported a failure sending live process updates.",
+                    { completion },
+                  );
                   Queue.failCauseUnsafe(queue, Cause.fail(error));
                   return error;
                 },

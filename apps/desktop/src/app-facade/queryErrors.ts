@@ -21,13 +21,7 @@ export function requestFailureMessage(
   }> = {},
 ): string {
   if (error instanceof InvalidResponseError) {
-    const explanation = t(
-      error.phase === "connection_setup"
-        ? "app.requestFailure.invalidSetupResponse"
-        : "app.requestFailure.invalidResponse",
-    );
-    const report = t(surface === "full" ? "app.requestFailure.reportFull" : "app.requestFailure.reportShort");
-    return `${explanation} ${report}`;
+    return invalidResponseMessage(error, t, surface);
   }
   if (error instanceof RequestTransportError) {
     return transportFailureMessage(error, t, replyDeadline);
@@ -39,6 +33,22 @@ export function requestFailureMessage(
     if (error.code === "auth_required") return t("app.requestFailure.authRequired");
   }
   return fallback;
+}
+
+function invalidResponseMessage(
+  error: InvalidResponseError,
+  t: TFunction,
+  surface: "compact" | "full",
+): string {
+  const explanation = t(
+    error.reason === "wrong_operation"
+      ? "app.requestFailure.wrongOperationResponse"
+      : error.phase === "connection_setup"
+        ? "app.requestFailure.invalidSetupResponse"
+        : "app.requestFailure.invalidResponse",
+  );
+  const report = t(surface === "full" ? "app.requestFailure.reportFull" : "app.requestFailure.reportShort");
+  return `${explanation} ${report}`;
 }
 
 function transportFailureMessage(error: RequestTransportError, t: TFunction, replyDeadline?: string): string {
