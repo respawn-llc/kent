@@ -575,7 +575,7 @@ func TestShellResultPersistenceFailureDoesNotRestoreExecutedCommand(t *testing.T
 	if len(restored) != 1 || <-restored != "uncommitted" {
 		t.Fatal("failed persistence restored an executed Shell command")
 	}
-	_, diagnostic := engine.transcriptRuntimeState().StreamingSnapshot()
+	_, diagnostic := engine.transcriptState.StreamingSnapshot()
 	if diagnostic == "" {
 		t.Fatal("persistence failure omitted diagnostics")
 	}

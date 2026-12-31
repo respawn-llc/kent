@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"core/shared/rollbacktarget"
@@ -396,9 +395,6 @@ func (s *Store) applyForkDerivedState(derived replayDerivedState) error {
 	if err := s.SetHeadlessActive(derived.headlessActive); err != nil {
 		return err
 	}
-	if err := s.SetCompactionSoonReminderIssued(derived.reminderIssued); err != nil {
-		return err
-	}
 	return s.EnsureDurable()
 }
 
@@ -415,8 +411,6 @@ func cloneLockedContract(in *LockedContract) *LockedContract {
 		copyLocked.ToolPreambles = &toolPreambles
 	}
 	copyLocked.ProviderContract.SupportsProviderVerbosity = textutil.Pointer(in.ProviderContract.SupportsProviderVerbosity)
-	copyLocked.SystemPrompt = strings.TrimSpace(in.SystemPrompt)
-	copyLocked.ReviewerPrompt = strings.TrimSpace(in.ReviewerPrompt)
 	return &copyLocked
 }
 
@@ -572,13 +566,9 @@ func InitializeCreationContext(child *Store, source CreationContextSource, kind 
 	return nil
 }
 
-// replayDerivedState folds the fork-derived child metadata over the replayed
-// event stream one event at a time so callers never need the full history in
-// memory. The derived flags reflect events up to the fork boundary, which can
-// differ from the parent's latest state when forking at an earlier message.
+// replayDerivedState tracks headless mode through the replay boundary.
 type replayDerivedState struct {
 	headlessActive bool
-	reminderIssued bool
 }
 
 func (d *replayDerivedState) apply(record EventRecord) error {
@@ -595,8 +585,6 @@ func (d *replayDerivedState) apply(record EventRecord) error {
 				d.applyMessage(message)
 			}
 		}
-	case HistoryReplacementRecord:
-		d.reminderIssued = false
 	}
 	return nil
 }
@@ -610,14 +598,4 @@ func (d *replayDerivedState) applyMessage(message MessageRecord) {
 			d.headlessActive = false
 		}
 	}
-	if isCompactionSoonReminderMessage(message) {
-		d.reminderIssued = true
-	}
-}
-
-func isCompactionSoonReminderMessage(message MessageRecord) bool {
-	return message.Role == MessageRoleDeveloper &&
-		message.MessageType != nil &&
-		*message.MessageType == MessageTypeCompactionSoonReminder &&
-		message.Content != nil
 }

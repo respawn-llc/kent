@@ -90,5 +90,8 @@ func writeWorkflowTaskInitialBranchError(stderr io.Writer, err error) bool {
 	default:
 		fmt.Fprintln(stderr, branchErr)
 	}
+	if branchErr.Cause != nil {
+		fmt.Fprintf(stderr, "Git diagnostic: %v\n", branchErr.Cause)
+	}
 	return true
 }

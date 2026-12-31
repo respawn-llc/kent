@@ -20,6 +20,11 @@ type PersistedSessionRecord struct {
 	ContextFacts SessionContextFacts
 }
 
+// AppendState returns the artifact directory and committed sequence of a hydrated Session.
+func (r PersistedSessionRecord) AppendState() AppendState {
+	return AppendState{SessionDir: r.SessionDir, LastSequence: r.Meta.LastSequence}
+}
+
 // PersistedSessionResolver resolves authoritative persisted session metadata.
 // ResolvePersistedSession must return a fully normalized SessionDir and a
 // populated Meta on success, or a zero-value PersistedSessionRecord with a

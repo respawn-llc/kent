@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import { hasSelectedWorkflow, type BoardColumn, type SelectedWorkflowBoard } from "@/api";
-import { errorMessage, MovePreviewBlocker } from "@/api";
+import { errorMessage, executionTargetChoiceFailure, MovePreviewBlocker } from "@/api";
 import { SidebarRootOwner } from "@/app-facade";
 import { useAppServices } from "@/app-facade";
 import { reportNonCancelledError, useStatusController } from "@/app-facade";
@@ -17,6 +17,7 @@ import {
   moveTaskInitiatingAction,
 } from "@/shared/execution-target";
 import { ProjectLabelsProvider, useProjectLabelFilter } from "@/shared/labels";
+import { taskInitialBranchErrorPresentation } from "@/shared/task-mutations";
 import { BoardTaskDeleteDialog } from "./BoardTaskDeleteDialog";
 import { useBoardDeleteConfirmation, useBoardTaskDeletions } from "./BoardTaskDeletion";
 import { WorkflowValidationIssues } from "@/shared/workflow-validation";
@@ -213,11 +214,14 @@ function BoardContent({
   const reportActionError = useCallback(
     (id: string, title: string, error: unknown) => {
       reportNonCancelledError(error, (failure) => {
-        const body = errorMessage(failure);
-        push({ id, tone: "danger", title, body, durationMs: Infinity });
+        const branchFailure = executionTargetChoiceFailure(failure);
+        const presentation = taskInitialBranchErrorPresentation(branchFailure, t) ?? {
+          body: errorMessage(failure),
+        };
+        push({ id, tone: "danger", title, ...presentation, durationMs: Infinity });
       });
     },
-    [push],
+    [push, t],
   );
   const reportMoveError = useCallback(
     (error: unknown) => {

@@ -116,23 +116,23 @@ func TestServiceAnswerPromptBatchTranslatesMixedEntries(t *testing.T) {
 	if len(responder.batchCommands) != 3 {
 		t.Fatalf("batch commands = %+v", responder.batchCommands)
 	}
-	question, ok := responder.batchCommands[0].Payload.(sessionruntime.PromptQuestionAnswerCommand)
+	question, ok := responder.batchCommands[0].Payload.(askquestion.AskQuestionAnswer)
 	if !ok ||
-		question.Answer.SelectedOptionNumber == nil ||
-		*question.Answer.SelectedOptionNumber != 2 ||
-		question.Answer.Freeform == nil ||
-		*question.Answer.Freeform != "question commentary" ||
-		question.Answer.Answerer != nil {
+		question.SelectedOptionNumber == nil ||
+		*question.SelectedOptionNumber != 2 ||
+		question.Freeform == nil ||
+		*question.Freeform != "question commentary" ||
+		question.Answerer != nil {
 		t.Fatalf("question command = %+v", responder.batchCommands[0])
 	}
-	approval, ok := responder.batchCommands[1].Payload.(sessionruntime.PromptApprovalAnswerCommand)
+	approval, ok := responder.batchCommands[1].Payload.(askquestion.AskQuestionApproval)
 	if !ok ||
-		approval.Answer.Decision != askquestion.AskQuestionApprovalDecisionDeny ||
-		approval.Answer.Commentary == nil ||
-		*approval.Answer.Commentary != "approval commentary" {
+		approval.Decision != askquestion.AskQuestionApprovalDecisionDeny ||
+		approval.Commentary == nil ||
+		*approval.Commentary != "approval commentary" {
 		t.Fatalf("approval command = %+v", responder.batchCommands[1])
 	}
-	if _, ok := responder.batchCommands[2].Payload.(sessionruntime.PromptDeclinedCommand); !ok {
+	if _, ok := responder.batchCommands[2].Payload.(askquestion.PromptDeclined); !ok {
 		t.Fatalf("declined command = %+v", responder.batchCommands[2])
 	}
 	if err := protoapi.ValidatePromptAnswerBatchResponse(request, response); err != nil {
@@ -163,14 +163,14 @@ func TestServiceAnswerPromptBatchAttributesUnrelatedAgent(t *testing.T) {
 	if responder.batchSession.String() != target.Meta().SessionID {
 		t.Fatalf("resolved target = %s", responder.batchSession)
 	}
-	answer, ok := responder.batchCommands[0].Payload.(sessionruntime.PromptQuestionAnswerCommand)
+	answer, ok := responder.batchCommands[0].Payload.(askquestion.AskQuestionAnswer)
 	callerRecord, err := persistedSessions.ResolvePersistedSession(t.Context(), caller.Meta().SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !ok || answer.Answer.Answerer == nil ||
-		answer.Answer.Answerer.ID.String() != caller.Meta().SessionID ||
-		answer.Answer.Answerer.ShortID == nil || callerRecord.ShortID == nil || *answer.Answer.Answerer.ShortID != *callerRecord.ShortID {
+	if !ok || answer.Answerer == nil ||
+		answer.Answerer.ID.String() != caller.Meta().SessionID ||
+		answer.Answerer.ShortID == nil || callerRecord.ShortID == nil || *answer.Answerer.ShortID != *callerRecord.ShortID {
 		t.Fatalf("Question answer actor = %+v, want invoking Session %q", answer, caller.Meta().SessionID)
 	}
 }

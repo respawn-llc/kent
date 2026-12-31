@@ -89,7 +89,7 @@ func (s *TaskSessions) List(ctx context.Context, req *taskpb.TaskOffsetPageReque
 				row.ShortID,
 				row.SessionName,
 				row.NodeName,
-				row.ContinuationJson,
+				row.ContinuationAgentRole,
 				row.CreatedAtUnixMs,
 				taskpb.SessionStatus_SESSION_STATUS_IDLE,
 			)
@@ -151,7 +151,7 @@ func (s *TaskSessions) activeTaskSessions(ctx context.Context, taskID runtimeids
 			row.ShortID,
 			row.SessionName,
 			row.NodeName,
-			row.ContinuationJson,
+			row.ContinuationAgentRole,
 			row.CreatedAtUnixMs,
 			status,
 		)
@@ -209,11 +209,11 @@ func taskSessionProjectionFromFields(
 	shortID sql.NullInt64,
 	sessionName sql.NullString,
 	nodeName sql.NullString,
-	continuationJSON string,
+	continuationRole sql.NullString,
 	createdAtUnixMs int64,
 	status taskpb.SessionStatus,
 ) (taskSessionProjection, error) {
-	agentRole, err := taskSessionAgentRole(continuationJSON)
+	agentRole, err := taskSessionAgentRole(continuationRole)
 	if err != nil {
 		return taskSessionProjection{}, fmt.Errorf("Session %q Agent role: %w", sessionID, err)
 	}
@@ -230,16 +230,14 @@ func taskSessionProjectionFromFields(
 	}, nil
 }
 
-func taskSessionAgentRole(continuationJSON string) (string, error) {
-	var continuation session.ContinuationContext
-	if err := json.Unmarshal([]byte(continuationJSON), &continuation); err != nil {
-		return "", fmt.Errorf("decode continuation: %w", err)
-	}
-	normalized, err := session.NormalizeContinuationContext(continuation)
+func taskSessionAgentRole(continuationRole sql.NullString) (string, error) {
+	normalized, err := session.NormalizeContinuationContext(session.ContinuationContext{
+		AgentRole: metadata.OptionalString(continuationRole),
+	})
 	if err != nil {
 		return "", err
 	}
-	if normalized == nil || normalized.AgentRole == nil {
+	if normalized == nil {
 		return workflow.DefaultAgentRole, nil
 	}
 	return *normalized.AgentRole, nil

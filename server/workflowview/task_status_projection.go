@@ -84,8 +84,8 @@ type taskStatusLiveState struct {
 
 func taskStatusLiveStatesJSON(observation workflowexecution.WorkflowTaskExecutionObservation) (string, error) {
 	statesByTask := make(map[runtimeids.TaskID]taskStatusLiveState)
-	for taskID, references := range observation.ConcurrencyQueued {
-		if len(references) == 0 {
+	for taskID, queued := range observation.ConcurrencyQueued {
+		if !queued {
 			continue
 		}
 		statesByTask[taskID] = taskStatusLiveState{
@@ -94,12 +94,12 @@ func taskStatusLiveStatesJSON(observation workflowexecution.WorkflowTaskExecutio
 		}
 	}
 	for taskID, snapshot := range observation.Executions {
-		if len(snapshot.Executions) == 0 {
+		if len(snapshot) == 0 {
 			continue
 		}
 		state := statesByTask[taskID]
 		state.TaskID = taskID.String()
-		for _, execution := range snapshot.Executions {
+		for _, execution := range snapshot {
 			state.HasRunning = state.HasRunning || !execution.Queued
 			state.HasQueued = state.HasQueued || execution.Queued
 			state.WaitingQuestion = state.WaitingQuestion ||
@@ -169,7 +169,7 @@ func (p *TaskStatusProjection) project(
 		}
 		currentNodes := currentNodesByTask[taskID]
 		quiescent := observation.Live.Quiescence[taskID]
-		liveExecutions := append([]sessionruntime.TaskExecution(nil), observation.Live.Executions[taskID].Executions...)
+		liveExecutions := observation.Live.Executions[taskID]
 		results[i] = TaskStatusProjectionResult{
 			Task:           task,
 			Definition:     *definition,

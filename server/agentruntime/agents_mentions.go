@@ -12,12 +12,11 @@ import (
 
 	"core/shared/config"
 	"core/shared/imagefileio"
+	"core/shared/markdown"
 	"core/shared/pathutil"
 	"core/shared/textutil"
 
-	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/text"
 )
 
 const (
@@ -238,10 +237,8 @@ func isAgentMentionMarkdown(path string) bool {
 	}
 }
 
-var agentMentionMarkdownParser = goldmark.DefaultParser()
-
 func agentMarkdownCodeRanges(source []byte) []agentMentionRange {
-	document := agentMentionMarkdownParser.Parse(text.NewReader(source))
+	document := markdown.Parse(source)
 	var ranges []agentMentionRange
 	_ = ast.Walk(document, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {

@@ -245,7 +245,7 @@ func TestSelectWorkflowTaskPromptForFanoutCloneWithInheritedAssignment(t *testin
 	}
 	kind, ok := selectWorkflowTaskPromptForTest(
 		t,
-		engine.transcriptRuntimeState().SnapshotItems(),
+		engine.transcriptState.SnapshotItems(),
 		prompt.Identity(),
 		workflowTaskPromptTriggerAssignmentDelivery,
 	)

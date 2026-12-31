@@ -2,15 +2,12 @@ package shell
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"io"
 	"strings"
 	"time"
-	"unicode"
 
 	"core/server/tools/shell/postprocess"
-	xansi "github.com/charmbracelet/x/ansi"
 )
 
 const noOutputText = "No output"
@@ -219,7 +216,7 @@ func projectBackgroundNoticeOutput(evt Event, maxChars int, mode BackgroundOutpu
 	}
 	path := strings.TrimSpace(evt.Snapshot.LogPath)
 	if completion.source == completionOutputFallback && path != "" && mode != BackgroundOutputConcise {
-		preview, truncated, err := readBackgroundSummaryFromFile(path, maxChars, mode, !evt.Snapshot.RawOutput)
+		preview, truncated, err := readCapturedBackgroundSummary(fileOutputReader(path), maxChars, mode, !evt.Snapshot.RawOutput)
 		if err != nil {
 			warning, warningErr := postprocess.NewWarning(fmt.Sprintf("failed to read output preview: %v", err))
 			if warningErr != nil {
@@ -277,153 +274,55 @@ func InvariantFailureBackgroundNotice(evt Event, cause error) BackgroundNoticeSu
 	}
 }
 
-func readBackgroundSummaryFromFile(path string, maxChars int, mode BackgroundOutputMode, sanitize bool) (string, bool, error) {
-	return readCapturedBackgroundSummary(fileOutputReader(path), maxChars, mode, sanitize)
-}
-
 func readCapturedBackgroundSummary(open outputReader, maxChars int, mode BackgroundOutputMode, sanitize bool) (string, bool, error) {
 	reader, err := open()
 	if err != nil {
 		return "", false, err
 	}
 	defer reader.Close()
-	builder := newBackgroundPreviewBuilder(maxChars, mode, sanitize)
-	buf := make([]byte, 32*1024)
-	for {
-		n, readErr := reader.Read(buf)
-		if n > 0 {
-			builder.WriteRaw(buf[:n])
-		}
-		if readErr == nil {
-			continue
-		}
-		if errors.Is(readErr, io.EOF) {
-			builder.Finish()
-			return builder.Preview(), builder.Truncated(), nil
-		}
-		return "", false, readErr
+	if maxChars <= 0 {
+		maxChars = defaultOutputTokenCap * 4
 	}
+	builder := backgroundPreviewBuilder{maxChars: maxChars, mode: mode}
+	if sanitize {
+		err = postprocess.CopySanitizedOutput(&builder, reader)
+	} else {
+		_, err = io.Copy(&builder, reader)
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return builder.Preview(), builder.Truncated(), nil
 }
 
 type backgroundPreviewBuilder struct {
 	maxChars          int
 	mode              BackgroundOutputMode
-	sanitize          bool
-	carry             []byte
-	prevCR            bool
 	totalBytes        int
 	hasVisibleContent bool
-	fullMode          bool
 	full              []byte
-	head              []byte
 	tail              []byte
 }
 
-func newBackgroundPreviewBuilder(maxChars int, mode BackgroundOutputMode, sanitize bool) *backgroundPreviewBuilder {
-	if maxChars <= 0 {
-		maxChars = defaultOutputTokenCap * 4
-	}
-	mode = NormalizeBackgroundOutputMode(string(mode))
-	return &backgroundPreviewBuilder{
-		maxChars: maxChars,
-		mode:     mode,
-		sanitize: sanitize,
-		fullMode: mode == BackgroundOutputVerbose,
-		full:     make([]byte, 0, min(maxChars, 4096)),
-		head:     make([]byte, 0, headTailSize),
-		tail:     make([]byte, 0, headTailSize),
-	}
-}
-
-func (b *backgroundPreviewBuilder) WriteRaw(chunk []byte) {
-	if len(chunk) == 0 {
-		return
-	}
-	if !b.sanitize {
-		b.emitBytes(chunk)
-		return
-	}
-	data := append(append([]byte(nil), b.carry...), chunk...)
-	processUpTo := len(data)
-	if start, ok := trailingIncompleteANSIStart(data); ok {
-		processUpTo = start
-		b.carry = append(b.carry[:0], data[start:]...)
-	} else {
-		b.carry = b.carry[:0]
-	}
-	if processUpTo == 0 {
-		return
-	}
-	b.writeSanitized(xansi.Strip(string(data[:processUpTo])))
-}
-
-func (b *backgroundPreviewBuilder) Finish() {
-	if len(b.carry) == 0 {
-		return
-	}
-	if !b.sanitize {
-		b.emitBytes(b.carry)
-		b.carry = b.carry[:0]
-		return
-	}
-	b.writeSanitized(xansi.Strip(string(b.carry)))
-	b.carry = b.carry[:0]
-}
-
-func (b *backgroundPreviewBuilder) writeSanitized(text string) {
-	if text == "" {
-		return
-	}
-	for _, r := range text {
-		switch {
-		case r == '\r':
-			b.emitBytes([]byte{'\n'})
-			b.prevCR = true
-		case r == '\n':
-			if b.prevCR {
-				b.prevCR = false
-				continue
-			}
-			b.emitBytes([]byte{'\n'})
-		case r == '\t' || !unicode.IsControl(r):
-			b.prevCR = false
-			var buf [4]byte
-			n := utf8EncodeRune(buf[:], r)
-			b.emitBytes(buf[:n])
-		default:
-			b.prevCR = false
-		}
-	}
-}
-
-func (b *backgroundPreviewBuilder) emitBytes(data []byte) {
-	if len(data) == 0 {
-		return
-	}
-	if !b.hasVisibleContent && strings.TrimSpace(string(data)) != "" {
+func (b *backgroundPreviewBuilder) Write(data []byte) (int, error) {
+	if !b.hasVisibleContent && len(bytes.TrimSpace(data)) > 0 {
 		b.hasVisibleContent = true
 	}
 	b.totalBytes += len(data)
-	if b.fullMode {
+	if b.mode == BackgroundOutputVerbose {
 		b.full = append(b.full, data...)
-	} else if len(b.full) < b.maxChars {
-		remaining := b.maxChars - len(b.full)
-		if remaining > len(data) {
-			remaining = len(data)
+		return len(data), nil
+	}
+	b.full = append(b.full, data[:min(len(data), b.maxChars-len(b.full))]...)
+	if len(data) >= headTailSize {
+		b.tail = append(b.tail[:0], data[len(data)-headTailSize:]...)
+	} else {
+		if extra := len(b.tail) + len(data) - headTailSize; extra > 0 {
+			b.tail = b.tail[:copy(b.tail, b.tail[extra:])]
 		}
-		b.full = append(b.full, data[:remaining]...)
+		b.tail = append(b.tail, data...)
 	}
-	if len(b.head) < headTailSize {
-		remaining := headTailSize - len(b.head)
-		if remaining > len(data) {
-			remaining = len(data)
-		}
-		b.head = append(b.head, data[:remaining]...)
-	}
-	b.tail = append(b.tail, data...)
-	if len(b.tail) > headTailSize {
-		b.tail = append([]byte(nil), b.tail[len(b.tail)-headTailSize:]...)
-	}
+	return len(data), nil
 }
 
 func (b *backgroundPreviewBuilder) Preview() string {
@@ -433,45 +332,18 @@ func (b *backgroundPreviewBuilder) Preview() string {
 	if !b.hasVisibleContent {
 		return ""
 	}
-	if b.fullMode {
-		return string(b.full)
-	}
-	if b.totalBytes <= b.maxChars {
+	if !b.Truncated() {
 		return string(b.full)
 	}
 	headLen, tailLen := truncationSegmentLengths(b.totalBytes, b.maxChars)
 	removed := b.totalBytes - headLen - tailLen
-	head := string(b.head[:headLen])
+	head := string(b.full[:headLen])
 	tail := string(b.tail[len(b.tail)-tailLen:])
 	return fmt.Sprintf("%s%s%s", head, fmt.Sprintf(truncationBannerTemplate, removed), tail)
 }
 
 func (b *backgroundPreviewBuilder) Truncated() bool {
-	if b.mode == BackgroundOutputConcise || b.fullMode {
-		return false
-	}
-	return b.totalBytes > b.maxChars
-}
-
-func trailingIncompleteANSIStart(data []byte) (int, bool) {
-	lastESC := bytes.LastIndexByte(data, 0x1b)
-	if lastESC < 0 {
-		return 0, false
-	}
-	for i := lastESC + 1; i < len(data); i++ {
-		if data[i] == 0x07 || data[i] >= 0x40 && data[i] <= 0x7e {
-			return 0, false
-		}
-	}
-	return lastESC, true
-}
-
-func utf8EncodeRune(dst []byte, r rune) int {
-	if r < 0x80 {
-		dst[0] = byte(r)
-		return 1
-	}
-	return copy(dst, []byte(string(r)))
+	return b.mode == BackgroundOutputDefault && b.totalBytes > b.maxChars
 }
 
 func formatExecResponse(result ExecResult) string {

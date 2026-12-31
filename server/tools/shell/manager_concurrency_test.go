@@ -36,6 +36,10 @@ func TestManagerConcurrentShellLimitReleasesCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	snapshot, err := manager.Snapshot(first.SessionID)
+	if err != nil || snapshot.Running || snapshot.StdinOpen {
+		t.Fatalf("after interactive exit: snapshot = %+v, err = %v", snapshot, err)
+	}
 	if _, err := manager.Start(context.Background(), req); err != nil {
 		t.Fatalf("start after exit: %v", err)
 	}

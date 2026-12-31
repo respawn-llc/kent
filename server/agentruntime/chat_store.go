@@ -47,7 +47,7 @@ type ChatEntry struct {
 	CacheWarning           *transcript.CacheWarning
 	ToolOutputRepair       *transcript.ToolOutputRepairNotice
 	ProviderModelMismatch  *transcript.ProviderModelMismatchNotice
-	PreservedInstructions  []string
+	PreservedInstructions  *PreservedInstructions
 	ReasoningOmission      *transcript.ReasoningOmissionNotice
 	ConnectionFallback     *config.ConnectionReplacement
 	ConnectionsUnavailable *transcript.ConnectionsUnavailableNotice
@@ -251,11 +251,12 @@ func (s *chatStore) ReplaceHistoryAtCommittedEntryStart(
 	s.installWorkingSetLocked(&compactionCheckpoint{Items: llm.CloneResponseItems(preparedItems)}, committedEntryStart, projectedEntries)
 }
 
-func (s *chatStore) BeginGeneration(_ *string, committedEntryStart int, entries []ChatEntry) {
+func (s *chatStore) BeginGeneration(committedEntryStart int, entries []ChatEntry, tail []llm.ResponseItem) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	clear(s.calls)
 	s.installWorkingSetLocked(nil, &committedEntryStart, entries)
+	s.providerItems = tail
 }
 
 func (s *chatStore) prepareGeneration(items []llm.ResponseItem, entries []ChatEntry, instructions *session.CompactionPreservedInstructions) {
@@ -319,9 +320,32 @@ func (s *chatStore) SnapshotItems() []llm.ResponseItem {
 }
 
 func (s *chatStore) SnapshotRequestItems() ([]llm.ResponseItem, *int) {
+	items, end, _ := s.snapshotWithAppendPosition()
+	return items, end
+}
+
+// Materializing tool outputs can change the length of the request projection.
+// Capture the raw append position under the same read lock as the snapshot.
+func (s *chatStore) snapshotWithAppendPosition() ([]llm.ResponseItem, *int, int) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.snapshotProviderItemsLocked()
+	items, end := s.snapshotProviderItemsLocked()
+	return items, end, len(s.providerItems)
+}
+
+func (s *chatStore) backgroundNoticesSince(position int) ([]llm.ResponseItem, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if position < 0 || position > len(s.providerItems) {
+		return nil, fmt.Errorf("compaction input ends at %d in a working set of %d items", position, len(s.providerItems))
+	}
+	var notices []llm.ResponseItem
+	for _, item := range s.providerItems[position:] {
+		if item.Type == llm.ResponseItemTypeMessage && item.MessageType != nil && *item.MessageType == llm.MessageTypeBackgroundNotice {
+			notices = append(notices, item)
+		}
+	}
+	return llm.CloneResponseItems(notices), nil
 }
 
 func (s *chatStore) AppendConfigurationItem(item llm.ResponseItem) {

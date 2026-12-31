@@ -96,8 +96,8 @@ func TestContinuationDeadlineWhileTurnIsLocked(t *testing.T) {
 	a.mu.Lock()
 	resource := a.resources[id]
 	a.mu.Unlock()
-	resource.turnMu.Lock()
-	defer resource.turnMu.Unlock()
+	resource.lockTurn()
+	defer resource.unlockTurn()
 	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
 	a.SetWorkflowSessionExecutionOwner(preparedWorkflowSession{admit: func(ctx context.Context, admit func(context.Context) error) error {
@@ -166,8 +166,8 @@ func TestOrdinaryContinuationYieldsWorkflowCutoverDuringSessionContention(t *tes
 				a.mu.Lock()
 				prepared := a.resources[id]
 				a.mu.Unlock()
-				prepared.turnMu.Lock()
-				release = prepared.turnMu.Unlock
+				prepared.lockTurn()
+				release = prepared.unlockTurn
 			}
 			continuation := make(chan error, 1)
 			go func() {

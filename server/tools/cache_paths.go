@@ -110,7 +110,7 @@ func nativeCacheRootAllowed(root FilesystemRoot, protectedRoots ...FilesystemRoo
 }
 
 func nativeCacheRootContains(root FilesystemRoot, candidate string) bool {
-	contains, err := filesystemRootContains(root, candidate)
+	contains, err := root.Contains(candidate)
 	return err != nil || contains
 }
 

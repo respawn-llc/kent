@@ -20,6 +20,7 @@ type AttentionNotificationKind string
 
 const (
 	AttentionNotificationKindQuestion               AttentionNotificationKind = "question"
+	AttentionNotificationKindSessionQuestionBatch   AttentionNotificationKind = "session_question_batch"
 	AttentionNotificationKindApproval               AttentionNotificationKind = "approval"
 	AttentionNotificationKindWorkflowApproval       AttentionNotificationKind = "workflow_approval"
 	AttentionNotificationKindInterruptedCurrentNode AttentionNotificationKind = "interrupted_current_node"

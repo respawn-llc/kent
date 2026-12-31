@@ -36,7 +36,12 @@ export class TaskExecutionError extends RpcError {
 }
 
 export type ExecutionTargetChoiceFailure =
-  | Readonly<{ kind: "branch"; reason: ReturnType<typeof taskInitialBranchReason.decode>; value: string }>
+  | Readonly<{
+      kind: "branch";
+      reason: ReturnType<typeof taskInitialBranchReason.decode>;
+      value: string;
+      diagnostic?: string | undefined;
+    }>
   | Readonly<{
       kind: "revision";
       reason: ReturnType<typeof taskExecutionResolutionCode.decode>;
@@ -55,6 +60,7 @@ export function executionTargetChoiceFailure(error: unknown): ExecutionTargetCho
       kind: "branch",
       reason: taskInitialBranchReason.decode(error.detail.value.reason),
       value: error.detail.value.branchName,
+      ...(error.detail.value.diagnostic === undefined ? {} : { diagnostic: error.detail.value.diagnostic }),
     };
   }
   if (error.detail.case === "executionTargetResolution") {
