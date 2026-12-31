@@ -2,11 +2,12 @@ package projectview
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"errors"
 	"testing"
 
 	"core/server/operation"
-	"core/server/workflow"
+
 	"core/server/workflowstore"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	"core/shared/serverapi"
@@ -74,7 +75,7 @@ type cancelingProjectExecution struct {
 	called bool
 }
 
-func (e *cancelingProjectExecution) EnsureTaskQuiescent(workflow.TaskID) error {
+func (e *cancelingProjectExecution) EnsureTaskQuiescent(runtimeids.TaskID) error {
 	e.called = true
 	e.cancel()
 	return nil
@@ -107,7 +108,7 @@ func TestDeleteProjectCallerCancellationDoesNotAbortAcceptedWork(t *testing.T) {
 	}
 	// Deletion owns the Task mutation boundary when it cancels the caller.
 	// Acquiring that same boundary waits for deletion, without canceling its work.
-	if err := svc.taskMutations.RunMany(t.Context(), []workflow.TaskID{task.ID}, func(context.Context) error { return nil }); err != nil {
+	if err := svc.taskMutations.RunMany(t.Context(), []runtimeids.TaskID{task.ID}, func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if !execution.called {

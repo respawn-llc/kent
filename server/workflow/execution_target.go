@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 
+	"core/shared/runtimeids"
 	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
 )
@@ -19,7 +20,7 @@ type ExecutionTargetSelection struct {
 }
 
 type ExecutionTargetRestoreRequest struct {
-	TaskID                 TaskID
+	TaskID                 runtimeids.TaskID
 	InitialBranchAssertion *string
 	SetupOperationID       *worktreecontract.SetupOperationID
 }

@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "bun:test";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useCurrentWindowChromeTitle } from "@/app-facade";
 import { appI18n } from "@/i18n";
 import { deferred, mainViewRead, target } from "@/test-support/chat-runtime";
 import { sessionWithPrompts } from "@/test-support/chat-destination";
+import { WindowChromeTitleProbe } from "@/test-support/window-chrome-title-probe";
 import {
   emitSessionSettingsSnapshot,
   hasSessionSettingsSubscription,
@@ -20,10 +20,6 @@ afterEach(() => {
   restoreStorage?.();
   restoreStorage = undefined;
 });
-
-function TitleProbe() {
-  return <output data-testid="delivered-title">{useCurrentWindowChromeTitle()}</output>;
-}
 
 it("delivers later Settings while its Main View refresh remains unresolved", async () => {
   const pending = deferred<ReturnType<typeof mainViewRead>>();
@@ -78,7 +74,7 @@ it.each(["unavailable", "registered_idle"] as const)(
           });
         },
         { kind: "session", ...target },
-        <TitleProbe />,
+        <WindowChromeTitleProbe />,
       ),
     );
     await waitFor(() => {
@@ -103,7 +99,7 @@ it.each(["unavailable", "registered_idle"] as const)(
     name = "Delivered name";
     await deliver(true);
     await waitFor(() => {
-      for (const title of screen.getAllByTestId("delivered-title"))
+      for (const title of screen.getAllByTestId("window-title"))
         expect(title.textContent).toBe("Delivered name");
     });
     await deliver(false);
@@ -124,7 +120,8 @@ it.each(["unavailable", "registered_idle"] as const)(
     name = null;
     await deliver(false);
     await waitFor(() => {
-      for (const title of screen.getAllByTestId("delivered-title")) expect(title.textContent).toBe("");
+      for (const title of screen.getAllByTestId("window-title"))
+        expect(title.textContent).toBe(appI18n.t("chat.newSessionTitle"));
     });
     for (const [index, editor] of editors.entries())
       expect(editor).toHaveValue(`independent draft ${index.toString()}`);

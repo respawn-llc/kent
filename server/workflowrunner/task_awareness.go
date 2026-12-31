@@ -2,19 +2,19 @@ package workflowrunner
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"errors"
 	"fmt"
 
-	"core/server/workflow"
 	"core/server/workflowruntime"
 )
 
 type TaskCommentCounter interface {
-	CountTaskComments(context.Context, workflow.TaskID) (int64, error)
+	CountTaskComments(context.Context, runtimeids.TaskID) (int64, error)
 }
 
 type TaskDependencyCounter interface {
-	CountUnsatisfiedBlockers(context.Context, string) (int, error)
+	CountUnsatisfiedBlockers(context.Context, runtimeids.TaskID) (int, error)
 }
 
 type taskAwarenessSource struct {
@@ -37,7 +37,7 @@ func NewTaskAwarenessSource(
 
 func (s taskAwarenessSource) TaskAwareness(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 ) (workflowruntime.TaskAwareness, error) {
 	commentCount, err := s.comments.CountTaskComments(ctx, taskID)
 	if err != nil {
@@ -46,7 +46,7 @@ func (s taskAwarenessSource) TaskAwareness(
 	if commentCount < 0 {
 		return workflowruntime.TaskAwareness{}, fmt.Errorf("count Task comments for %q returned invalid count %d", taskID, commentCount)
 	}
-	dependencyCount, err := s.dependencies.CountUnsatisfiedBlockers(ctx, string(taskID))
+	dependencyCount, err := s.dependencies.CountUnsatisfiedBlockers(ctx, taskID)
 	if err != nil {
 		return workflowruntime.TaskAwareness{}, fmt.Errorf("count unsatisfied Task dependencies for %q: %w", taskID, err)
 	}

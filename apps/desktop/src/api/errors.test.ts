@@ -15,7 +15,7 @@ const error = (code: string) => new RpcError({ code, message: "diagnostic", meth
 it("recognizes Task context selection from the generated execution detail", () => {
   const detail = {
     case: "contextSelectionRequired" as const,
-    value: create(ContextSelectionRequiredDetailsSchema, { taskId: "task-1" }),
+    value: create(ContextSelectionRequiredDetailsSchema, { taskId: "00000000-0000-4000-8000-000000000001" }),
   };
   expect(isTaskContextSelectionRequiredError(new TaskExecutionError(error("internal_failure"), detail))).toBe(
     true,

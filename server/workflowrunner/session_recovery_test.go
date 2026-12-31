@@ -20,11 +20,15 @@ type gatedMetadataSessionPersistence struct {
 	metadata *metadata.Store
 }
 
-func (p gatedMetadataSessionPersistence) ObservePersistedStore(ctx context.Context, snapshot session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
+func (p gatedMetadataSessionPersistence) ObservePersistedStore(
+	ctx context.Context,
+	publication session.PersistedStorePublication,
+) (session.CommitReceipt, error) {
+	snapshot := publication.Snapshot
 	if err := p.metadata.ImportSessionSnapshot(ctx, snapshot); err != nil {
 		return session.CommitReceipt{}, err
 	}
-	_, err := p.sessions.ObservePersistedStore(ctx, snapshot)
+	_, err := p.sessions.ObservePersistedStore(ctx, publication)
 	return session.CommitReceipt{Committed: true}, err
 }
 

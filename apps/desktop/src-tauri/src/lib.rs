@@ -264,6 +264,8 @@ pub fn run() {
     let builder = main_window::install_single_instance_plugin(builder);
     #[cfg(target_os = "linux")]
     let builder = builder.plugin(speech_linux::init());
+    #[cfg(target_os = "linux")]
+    let builder = builder.plugin(attention::window_visibility_plugin());
     builder
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
@@ -283,7 +285,7 @@ pub fn run() {
                     window.state::<main_window::State>().closed();
                 }
             } else if matches!(event, tauri::WindowEvent::Focused(true)) {
-                attention::Owner::window_focused(
+                attention::Owner::window_focus_gained(
                     window.app_handle().clone(),
                     window.label().to_owned(),
                 );
@@ -311,6 +313,8 @@ pub fn run() {
             main_window::dialog_window_defaults,
             settings::connect_desktop_server,
             main_window::open_main_window,
+            #[cfg(not(target_os = "linux"))]
+            main_window::show_native_dialog_window,
             main_window::complete_main_startup,
             main_window::main_window_ready,
             clipboard::paste_clipboard,

@@ -6,7 +6,7 @@ describe("Task comment body contract", () => {
   it("requires substantive bodies for Add and Replace using Go whitespace rules", () => {
     for (const body of [" \t\n", "\u0085", "  comment\n", "\uFEFF"]) {
       const add = create(T.CommentAddRequestSchema, {
-        taskId: "task-1",
+        taskId: "00000000-0000-4000-8000-000000000001",
         body,
         author: T.CommentAuthorKind.USER,
       });

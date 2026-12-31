@@ -101,7 +101,7 @@ it("reports the originating Task after leaving without restoring its answer in a
   const reopened = createTaskDetailViewModel({
     services: view.services,
     client: view.client,
-    taskID: "task-1",
+    taskID: "00000000-0000-4000-8000-000000000001",
     enabled: true,
     t: appI18n.t,
     push: view.push,
@@ -118,7 +118,7 @@ it("reports the originating Task after leaving without restoring its answer in a
       id: [
         "task-prompt-answer",
         "delivery",
-        "task-1",
+        "00000000-0000-4000-8000-000000000001",
         attention.question.sessionID,
         attention.question.stepID,
         attention.question.toolCallID,
@@ -140,7 +140,7 @@ it("does not restore an exact prompt removed by the latest attention projection"
     expect(view.send).toHaveBeenCalledTimes(1);
   });
   act(() => {
-    view.client.setQueryData(queryKeys.taskAttention("task-1"), { items: [] });
+    view.client.setQueryData(queryKeys.taskAttention("00000000-0000-4000-8000-000000000001"), { items: [] });
   });
   await act(async () => view.deliveries[0]?.reject(new Error("delivery failed")));
   await waitFor(() => {
@@ -153,10 +153,13 @@ it("does not restore an exact prompt removed by the latest attention projection"
 function setup(attention: readonly QuestionAttentionItem[]) {
   const services = createTaskDetailTestServices(taskDetailResponse);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  client.setQueryData(queryKeys.taskAttention("task-1"), { items: attention });
+  client.setQueryData(queryKeys.taskAttention("00000000-0000-4000-8000-000000000001"), { items: attention });
   const read = vi
     .spyOn(services.api, "listTaskAttention")
-    .mockImplementation(async () => client.getQueryData(queryKeys.taskAttention("task-1")) ?? { items: [] });
+    .mockImplementation(
+      async () =>
+        client.getQueryData(queryKeys.taskAttention("00000000-0000-4000-8000-000000000001")) ?? { items: [] },
+    );
   const deliveries: ReturnType<typeof deferred<PromptAnswerBatchResponse>>[] = [];
   const send = vi.spyOn(services.api, "answerPromptBatch").mockImplementation(async () => {
     const delivery = deferred<PromptAnswerBatchResponse>();
@@ -167,7 +170,7 @@ function setup(attention: readonly QuestionAttentionItem[]) {
   const model = createTaskDetailViewModel({
     services,
     client,
-    taskID: "task-1",
+    taskID: "00000000-0000-4000-8000-000000000001",
     enabled: true,
     t: appI18n.t,
     push,

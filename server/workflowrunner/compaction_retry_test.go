@@ -106,6 +106,38 @@ func TestResumeDoesNotRecreateEstablishedSession(t *testing.T) {
 	}
 }
 
+func TestFanoutContinuesAfterThresholdPreCompactionFailure(t *testing.T) {
+	client := NewCompactingScriptedClient(
+		llm.ProviderCapabilities{ProviderID: "test", SupportsResponsesAPI: true, SupportsResponsesCompact: true},
+		nil, // The provider rejects compaction.
+		ScriptedFinalAnswer(`{"transition":"split","commentary":"source"}`),
+		ScriptedFinalAnswer(`{"commentary":"branch a"}`),
+		ScriptedFinalAnswer(`{"commentary":"branch b"}`),
+	)
+	f := newCurrentNodeRunnerFixtureWithClient(t, client)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.cfg.Settings.Workflow.PreCompactionTokens = new(1)
+	f.changeConfig(t, f.cfg)
+	workflowID, branches := createCurrentNodeFanoutWorkflow(t, f.store, false, workflow.ContextModeContinueSession)
+	task := f.createTask(t, workflowID)
+	f.startTask(t, task)
+	f.waitForModelRequests(t, 1)
+	f.waitForTaskQuiescence(t, task.ID)
+	if len(client.CompactionCalls()) != 1 {
+		t.Fatalf("expected one pre-compaction attempt, got %d", len(client.CompactionCalls()))
+	}
+	if got := len(client.Requests()); got != 1+len(branches) {
+		t.Fatalf("got %d model requests, want source and both branches without manual Resume", got)
+	}
+	nodes, err := f.store.ListCurrentNodes(t.Context(), task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nodes) != 1 || nodes[0].Scheduling != nil {
+		t.Fatalf("expected both branches to finish and join, got %+v", nodes)
+	}
+}
+
 func TestFanoutResumeAfterSourceCompactionFailure(t *testing.T) {
 	for _, restart := range []bool{false, true} {
 		t.Run(fmt.Sprintf("restart=%t", restart), func(t *testing.T) {

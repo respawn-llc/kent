@@ -1,13 +1,14 @@
 package workflowscript
 
 import (
+	"core/shared/runtimeids"
 	"fmt"
 
 	"core/server/workflow"
 )
 
 type CurrentNodeIdentity struct {
-	TaskID              workflow.TaskID               `json:"task_id"`
+	TaskID              runtimeids.TaskID             `json:"task_id"`
 	NodeID              workflow.NodeID               `json:"node_id"`
 	TransitionBranchKey *workflow.TransitionBranchKey `json:"transition_branch_key,omitempty"`
 }

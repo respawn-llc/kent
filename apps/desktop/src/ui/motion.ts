@@ -13,12 +13,6 @@ const fallbackMotionFastMs = 140;
 
 export const quickSpring = spring({ keyframes: [0, 1], stiffness: 620, damping: 40, mass: 0.65 }).toString();
 
-export const shimmerMotion = {
-  durationVarName: "--motion-shimmer-duration",
-  fallbackDurationMs: 1000,
-  ease: "linear",
-} as const;
-
 export type OpacityExitPhase = "hidden" | "visible" | "exiting";
 
 export function useOpacityExit(

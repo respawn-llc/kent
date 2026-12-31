@@ -161,7 +161,7 @@ func fileApplyResult(v workflowstore.FileApplyResult) (*pb.FileApplyResult, erro
 			out.CandidateDiagnostics = append(out.CandidateDiagnostics, fileCandidateDiagnostic(b.CandidateError))
 		case b.FileReference != nil:
 			r := b.FileReference
-			ref := &pb.FileApplyResult_ReferenceConflict{Reason: fileReferenceReasons[r.Reason], TaskId: string(r.TaskID), SessionId: r.SessionID,
+			ref := &pb.FileApplyResult_ReferenceConflict{Reason: fileReferenceReasons[r.Reason], TaskId: r.TaskID.String(), SessionId: r.SessionID,
 				NodeId: (*string)(r.NodeID), Parameter: r.Parameter,
 				Transition: (*string)(r.Transition), Destination: (*string)(r.Destination)}
 			ref.Branch = branchRef(r.Branch)
