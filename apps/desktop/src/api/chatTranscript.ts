@@ -89,7 +89,6 @@ function background(value: T.BackgroundActivity): Payloads["background_activity"
     Preview: value.preview ?? null,
     ExitCode: value.exitCode === undefined ? null : safeNumber(value.exitCode),
     UserRequestedKill: value.userRequestedKill,
-    NoticeSuppressed: value.noticeSuppressed,
     Diagnostic: diagnostic(value.diagnostic),
   };
 }

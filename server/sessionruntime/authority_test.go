@@ -1804,7 +1804,6 @@ func TestBackgroundTerminalEventFromPredecessorGenerationRoutesToCurrentRuntime(
 	successor := openLifecycleRuntime(t, authority, sessionID, &plan)
 
 	event := runtimewirefixture.BackgroundCompletionEvent(t, t.Context(), "1000", sessionID.String(), t.TempDir())
-	event.NoticeSuppressed = true
 	route := func(event shelltool.Event, generation runtimeids.ResourceGeneration) {
 		correlation, err := runtimeids.NewExecutionCorrelation(runtimeids.NewExecutionScopeID(), generation)
 		if err != nil {

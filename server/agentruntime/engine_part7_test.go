@@ -81,7 +81,8 @@ func TestFastExecCommandCompletionDoesNotQueueBackgroundNotice(t *testing.T) {
 				out := *evt.Snapshot.ExitCode
 				return &out
 			}(),
-		}, true)
+		})
+
 		return true
 	})
 
@@ -162,7 +163,8 @@ func TestBackgroundShellNoticeFlushesOnFirstAvailableSlot(t *testing.T) {
 			ID:         "1000",
 			State:      "completed",
 			NoticeText: "Background shell 1000 completed.\nExit code: 0\nOutput:\ndone",
-		}, true)
+		})
+
 		close(updateDone)
 	}()
 	select {
@@ -409,7 +411,8 @@ func TestDeferredFinalWithBackgroundNoticeStillRunsReviewerAndEmitsAssistantEven
 			ID:         "1000",
 			State:      "completed",
 			NoticeText: "Background shell 1000 completed.\nExit code: 0\nOutput:\ndone",
-		}, true)
+		})
+
 		close(updateDone)
 	}()
 	select {
@@ -479,7 +482,8 @@ func TestFinalAssistantPrecedesSameTurnBackgroundNotice(t *testing.T) {
 						ID:         backgroundID,
 						State:      "completed",
 						NoticeText: "Background shell 1000 completed.\nExit code: 0\nOutput:\ndone",
-					}, true)
+					})
+
 					close(updateDone)
 				}()
 			})
@@ -598,7 +602,8 @@ func TestBackgroundShellNoticeSameTurnNoopAddsNoAssistantMessage(t *testing.T) {
 			ID:         "1000",
 			State:      "completed",
 			NoticeText: "Background shell 1000 completed.\nExit code: 0\nOutput:\ndone",
-		}, true)
+		})
+
 		close(updateDone)
 	}()
 	select {

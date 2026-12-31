@@ -235,7 +235,6 @@ type BackgroundShellEvent struct {
 	PreviewRemoved    int
 	ExitCode          *int
 	UserRequestedKill bool
-	NoticeSuppressed  bool
 }
 
 type ModelResponseTrace struct {

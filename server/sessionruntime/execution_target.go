@@ -471,8 +471,7 @@ func (a *Authority) routeTerminalBackgroundEvent(sessionID runtimeids.SessionID,
 
 func (a *Authority) deliverBackgroundEvent(resource *agentResource, event shelltool.Event) error {
 	backgroundEvent := runtimeBackgroundShellEvent(resource, event)
-	terminal := event.Type == shelltool.EventCompleted || event.Type == shelltool.EventKilled
-	queueNotice := terminal && !event.NoticeSuppressed
+	queueNotice := backgroundEvent.Type.IsTerminal()
 	resource.mu.Lock()
 	current := resource.current
 	resource.mu.Unlock()
@@ -491,7 +490,7 @@ func (a *Authority) deliverBackgroundEvent(resource *agentResource, event shellt
 		case startChatTurn:
 			return engine.RecordBackgroundShellUpdate(backgroundEvent)
 		default:
-			return engine.HandleBackgroundShellUpdate(backgroundEvent, queueNotice)
+			return engine.HandleBackgroundShellUpdate(backgroundEvent)
 		}
 	})
 	if errors.Is(err, runtime.ErrEngineClosed) {
@@ -605,7 +604,6 @@ func runtimeBackgroundShellEvent(resource *agentResource, event shelltool.Event)
 		PreviewRemoved:    previewRemoved,
 		ExitCode:          event.Snapshot.ExitCode,
 		UserRequestedKill: event.Snapshot.KillRequested,
-		NoticeSuppressed:  event.NoticeSuppressed,
 	}
 }
 

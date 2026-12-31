@@ -37,30 +37,37 @@ const (
 	sessionNoticePolicyCommitOnly
 )
 
-func (e *Engine) HandleBackgroundShellUpdate(evt BackgroundShellEvent, queueNotice bool) error {
+func (e *Engine) HandleBackgroundShellUpdate(evt BackgroundShellEvent) error {
 	if e == nil {
 		return ErrEngineClosed
 	}
-	return e.backgroundFlow.handleBackgroundShellUpdate(evt, queueNotice, sessionNoticePolicyScheduleTurn)
+	return e.backgroundFlow.handleBackgroundShellUpdate(evt, sessionNoticePolicyScheduleTurn)
 }
 
 func (e *Engine) HandleBackgroundShellUpdateNoticeOnly(evt BackgroundShellEvent) error {
 	if e == nil {
 		return ErrEngineClosed
 	}
-	return e.backgroundFlow.handleBackgroundShellUpdate(evt, true, sessionNoticePolicyCommitOnly)
+	return e.backgroundFlow.handleBackgroundShellUpdate(evt, sessionNoticePolicyCommitOnly)
 }
 
 func (e *Engine) RecordBackgroundShellUpdate(evt BackgroundShellEvent) error {
-	return e.backgroundFlow.RecordBackgroundShellUpdate(evt)
+	return e.steerRuntime(backgroundShellUpdateIntents(evt)...)
 }
 
 func (e *Engine) QueueBackgroundShellContinuation(evt BackgroundShellEvent) {
-	e.backgroundFlow.QueueBackgroundShellContinuation(evt)
+	if evt.Type.IsTerminal() {
+		e.backgroundFlow.appendDeveloperNotice(evt, true, sessionNoticePolicyScheduleTurn)
+		e.backgroundFlow.ScheduleIfIdle()
+	}
 }
 
 func (e *Engine) RunBackgroundShellContinuation(ctx context.Context, evt BackgroundShellEvent) error {
-	return e.backgroundFlow.RunBackgroundShellContinuation(ctx, evt)
+	if !evt.Type.IsTerminal() {
+		return nil
+	}
+	e.backgroundFlow.appendDeveloperNotice(evt, true, sessionNoticePolicyScheduleTurn)
+	return e.backgroundFlow.runQueuedNotices(ctx)
 }
 
 func (e *Engine) SteerBackgroundContinuationFailure(err error) error {
@@ -75,12 +82,10 @@ func (e *Engine) SteerBackgroundContinuationFailure(err error) error {
 
 func (b *defaultBackgroundNoticeScheduler) handleBackgroundShellUpdate(
 	evt BackgroundShellEvent,
-	queueNotice bool,
 	noticePolicy sessionNoticePolicy,
 ) error {
-	queueNotice = queueNotice && evt.Type.IsTerminal()
 	var notice *queuedSessionNotice
-	if queueNotice {
+	if evt.Type.IsTerminal() {
 		notice = b.appendDeveloperNotice(evt, false, noticePolicy)
 	}
 	_, accepted := sendIntent(b.engine, eiq.BackgroundUpdate[runtimeReducer](backgroundUpdate{
@@ -214,32 +219,12 @@ func (b *defaultBackgroundNoticeScheduler) removePendingNotices(
 	return removed
 }
 
-func (b *defaultBackgroundNoticeScheduler) RecordBackgroundShellUpdate(evt BackgroundShellEvent) error {
-	return b.engine.steerRuntime(backgroundShellUpdateIntents(evt)...)
-}
-
 func backgroundShellUpdateIntents(evt BackgroundShellEvent) []steeringIntent {
 	intent := steering.BackgroundUpdated[*outputReducer](evt)
 	if evt.Type.IsTerminal() && evt.FinishedAt != nil {
 		return []steeringIntent{steering.AgentActivity[*outputReducer](*evt.FinishedAt), intent}
 	}
 	return []steeringIntent{intent}
-}
-
-func (b *defaultBackgroundNoticeScheduler) QueueBackgroundShellContinuation(evt BackgroundShellEvent) {
-	if !evt.Type.IsTerminal() {
-		return
-	}
-	b.queueDeveloperNotice(evt, true)
-}
-
-func (b *defaultBackgroundNoticeScheduler) RunBackgroundShellContinuation(ctx context.Context, evt BackgroundShellEvent) error {
-	if !evt.Type.IsTerminal() {
-		return nil
-	}
-	b.queueDeveloperNotice(evt, false)
-	_, err := b.runQueuedNotices(ctx)
-	return err
 }
 
 func backgroundShellDeveloperNotice(evt BackgroundShellEvent) llm.Message {
@@ -283,14 +268,6 @@ func formatBackgroundShellCompact(evt BackgroundShellEvent) string {
 	return text
 }
 
-func (b *defaultBackgroundNoticeScheduler) queueDeveloperNotice(evt BackgroundShellEvent, schedule bool) {
-	b.appendDeveloperNotice(evt, true, sessionNoticePolicyScheduleTurn)
-	if !schedule || b.engine.stepLifecycle.IsBusy() {
-		return
-	}
-	b.scheduleReadyNotice()
-}
-
 func (b *defaultBackgroundNoticeScheduler) appendDeveloperNotice(
 	evt BackgroundShellEvent,
 	ready bool,
@@ -312,24 +289,18 @@ func (b *defaultBackgroundNoticeScheduler) appendDeveloperNotice(
 }
 
 func (b *defaultBackgroundNoticeScheduler) activateDeveloperNotice(notice *queuedSessionNotice) {
-	if notice == nil {
-		return
-	}
-	shouldSchedule := false
 	b.mu.Lock()
-	if b.markReadyLocked(notice) && !b.scheduled && !b.engine.stepLifecycle.IsBusy() {
-		b.scheduled = true
-		shouldSchedule = true
-	}
+	ready := b.markReadyLocked(notice)
 	b.mu.Unlock()
-	if shouldSchedule {
-		if !b.engine.launchLifecycleTask(b.processQueuedNotices) {
-			b.clearScheduled()
-		}
+	if ready {
+		b.ScheduleIfIdle()
 	}
 }
 
-func (b *defaultBackgroundNoticeScheduler) scheduleReadyNotice() {
+func (b *defaultBackgroundNoticeScheduler) ScheduleIfIdle() {
+	if b.engine.stepLifecycle.IsBusy() {
+		return
+	}
 	shouldSchedule := false
 	b.mu.Lock()
 	if hasReadyBackgroundNotice(b.pending) && !b.scheduled {
@@ -399,12 +370,6 @@ func (b *defaultBackgroundNoticeScheduler) ConsumePendingBackgroundNotice(sessio
 	})) > 0
 }
 
-func (b *defaultBackgroundNoticeScheduler) ScheduleIfIdle() {
-	if !b.engine.stepLifecycle.IsBusy() {
-		b.scheduleReadyNotice()
-	}
-}
-
 type invalidBackgroundCompletionProvenanceError struct {
 	SessionID int
 }
@@ -429,7 +394,7 @@ func harvestedBackgroundCompletionSessionID(res tools.Result) (string, bool, err
 }
 
 func (b *defaultBackgroundNoticeScheduler) processQueuedNotices(ctx context.Context) *resultGroupFatal {
-	if _, err := b.runQueuedNotices(ctx); err != nil {
+	if err := b.runQueuedNotices(ctx); err != nil {
 		if errors.Is(err, context.Canceled) {
 			return nil
 		}
@@ -443,12 +408,15 @@ func (b *defaultBackgroundNoticeScheduler) processQueuedNotices(ctx context.Cont
 	return nil
 }
 
-func (b *defaultBackgroundNoticeScheduler) runQueuedNotices(ctx context.Context) (assistant llm.Message, err error) {
-	if len(b.pendingSnapshot()) == 0 {
-		b.clearScheduled()
-		return llm.Message{}, nil
+func (b *defaultBackgroundNoticeScheduler) runQueuedNotices(ctx context.Context) error {
+	b.mu.Lock()
+	if !hasReadyBackgroundNotice(b.pending) {
+		b.scheduled = false
+		b.mu.Unlock()
+		return nil
 	}
-	err = b.engine.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindBackground}, func(stepCtx context.Context, stepID string) error {
+	b.mu.Unlock()
+	err := b.engine.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindBackground}, func(stepCtx context.Context, stepID string) error {
 		if err := b.engine.ensureMetaContextForRequest(stepCtx, stepID); err != nil {
 			return err
 		}
@@ -459,30 +427,19 @@ func (b *defaultBackgroundNoticeScheduler) runQueuedNotices(ctx context.Context)
 		if flushed == 0 {
 			return nil
 		}
-		msg, runErr := b.engine.runStepLoop(stepCtx, stepID)
-		assistant = msg
+		_, runErr := b.engine.runStepLoop(stepCtx, stepID)
 		return runErr
 	})
+	if errors.Is(err, ErrAgentBusy) {
+		b.clearScheduled()
+		// The competing Step may have published idle while this worker owned scheduling.
+		b.ScheduleIfIdle()
+		return nil
+	}
 	if err != nil && b.HasPendingNotices() {
 		b.clearScheduled()
 	}
-	if errors.Is(err, ErrAgentBusy) {
-		b.clearScheduled()
-		return llm.Message{}, nil
-	}
-	return assistant, err
-}
-
-func (b *defaultBackgroundNoticeScheduler) pendingSnapshot() []*queuedSessionNotice {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	pending := make([]*queuedSessionNotice, 0, len(b.pending))
-	for _, notice := range b.pending {
-		if notice.ready {
-			pending = append(pending, notice)
-		}
-	}
-	return pending
+	return err
 }
 
 func (b *defaultBackgroundNoticeScheduler) clearScheduled() {

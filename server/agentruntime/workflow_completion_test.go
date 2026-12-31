@@ -144,7 +144,8 @@ func TestSubmitWorkflowTurnFlushesTerminalBackgroundNotice(t *testing.T) {
 		ID:         "background-race",
 		State:      "completed",
 		NoticeText: "Background shell completed.",
-	}, true)
+	})
+
 	if _, err := engine.SubmitWorkflowTurn(context.Background()); err != nil {
 		t.Fatalf("workflow turn: %v", err)
 	}

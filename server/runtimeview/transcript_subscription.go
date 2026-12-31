@@ -440,7 +440,6 @@ type transcriptBackgroundActivityFacts struct {
 	preview           *string
 	exitCode          *int
 	userRequestedKill bool
-	noticeSuppressed  bool
 }
 
 func transcriptBackgroundActivityFromFacts(facts transcriptBackgroundActivityFacts) (*transcriptpb.BackgroundActivity, error) {
@@ -460,7 +459,6 @@ func transcriptBackgroundActivityFromFacts(facts transcriptBackgroundActivityFac
 		Preview:           facts.preview,
 		ExitCode:          exitCode,
 		UserRequestedKill: facts.userRequestedKill,
-		NoticeSuppressed:  facts.noticeSuppressed,
 	}
 	return projected, nil
 }
@@ -496,7 +494,6 @@ func transcriptBackgroundActivity(evt runtime.BackgroundShellEvent) (*transcript
 		preview:           textutil.OptionalTrimmedString(evt.Preview),
 		exitCode:          textutil.Pointer(evt.ExitCode),
 		userRequestedKill: evt.UserRequestedKill,
-		noticeSuppressed:  evt.NoticeSuppressed,
 	})
 }
 
