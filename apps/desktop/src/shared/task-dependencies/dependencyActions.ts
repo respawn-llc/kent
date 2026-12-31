@@ -107,12 +107,21 @@ export function useTaskDependencyActions(projectID: string, taskID: string, pair
         taskID,
         pair: { blockerTaskID, blockedTaskID },
         report(kind, error) {
+          let body: string;
+          if (error instanceof WorkflowTaskDependencyError) {
+            body = t(
+              kind === "add"
+                ? "task.dependenciesRejected"
+                : error.reason === "missing_task"
+                  ? "app.requestFailure.taskMissing"
+                  : "task.dependenciesRemoveRejected",
+            );
+          } else {
+            body = requestFailureMessage(error, t, t("app.requestFailure.generic"));
+          }
           push({
             id: `task-dependency-${kind}-error`,
-            body:
-              error instanceof WorkflowTaskDependencyError
-                ? t("task.dependenciesRejected")
-                : requestFailureMessage(error, t, t("app.requestFailure.generic")),
+            body,
             tone: "danger",
             title: t(kind === "add" ? "task.dependenciesAddFailed" : "task.dependenciesRemoveFailed"),
             durationMs: kind === "remove" ? 5000 : Infinity,

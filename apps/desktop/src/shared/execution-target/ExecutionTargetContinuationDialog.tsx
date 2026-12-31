@@ -447,6 +447,11 @@ function ExecutionTargetChoiceFailureMessage({
       >
         <p className="m-0">{explanation}</p>
         <p className="m-0">{t("executionTargetContinuation.defaultBranchResolution.guidance")}</p>
+        {failure.diagnostic === undefined ? null : (
+          <p className="m-0 break-all whitespace-pre-wrap font-mono">
+            {t("executionTargetContinuation.defaultBranchResolution.diagnostic")}: {failure.diagnostic}
+          </p>
+        )}
       </div>
     );
   }

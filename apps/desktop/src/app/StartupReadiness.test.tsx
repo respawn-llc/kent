@@ -7,6 +7,10 @@ import { ChatPromptPresenceProvider } from "@/app-facade";
 import { deferred } from "@/test-support/chat-runtime";
 import { appI18n } from "@/i18n";
 
+function action(label: string) {
+  return screen.getByRole<HTMLButtonElement>("button", { name: label });
+}
+
 it.each(["onboarding", "protocol"])("rechecks %s before starting live subscriptions", async (blockerKind) => {
   const services = createTestServices(startupRoutes);
   const blocked = {
@@ -33,50 +37,44 @@ it.each(["onboarding", "protocol"])("rechecks %s before starting live subscripti
     </TestAppProviders>,
   );
   await screen.findByTestId("error-state");
-  const retryAction = { name: appI18n.t(blockerKind === "protocol" ? "app.retry" : "startup.checkSetup") };
-  const retry = () => screen.getByRole("button", retryAction);
-  const changeServer = () => screen.getByRole("button", { name: appI18n.t("startup.changeServer") });
-  const submit = () => screen.getByRole("button", { name: appI18n.t("settings.connect") });
-  const back = () => screen.getByRole("button", { name: appI18n.t("app.back") });
+  const retryLabel = appI18n.t(blockerKind === "protocol" ? "app.retry" : "startup.checkSetup");
+  const changeLabel = appI18n.t("startup.changeServer");
+  const connectLabel = appI18n.t("settings.connect");
+  const backLabel = appI18n.t("app.back");
   expect(services.transport.descriptorSubscriptionStarts).toHaveLength(0);
   expect(screen.queryByRole("textbox")).toBeNull();
-  fireEvent.click(changeServer());
+  fireEvent.click(action(changeLabel));
   const address = screen.getByRole("textbox");
   fireEvent.change(address, { target: { value: "http://localhost:1234/rpc" } });
-  fireEvent.click(submit());
-  await waitFor(() => {
-    expect(address).toBeInvalid();
-  });
+  fireEvent.click(action(connectLabel));
+  await screen.findByText(appI18n.t("settings.invalidAddress"));
+  expect(address).toBeInvalid();
   expect(address).toHaveValue("http://localhost:1234/rpc");
-  fireEvent.click(back());
+  fireEvent.click(action(backLabel));
   expect(readiness).toHaveBeenCalledTimes(1);
-  fireEvent.click(retry());
+  fireEvent.click(action(retryLabel));
   await waitFor(() => {
     expect(readiness).toHaveBeenCalledTimes(2);
+    expect(action(retryLabel).disabled).toBe(true);
   });
-  await waitFor(() => {
-    expect(retry()).toBeDisabled();
-  });
-  expect(changeServer()).toBeDisabled();
+  expect(action(changeLabel)).toBeDisabled();
   check.resolve(blocked);
   await waitFor(() => {
-    expect(retry()).toBeEnabled();
+    expect(action(retryLabel).disabled).toBe(false);
   });
   expect(services.transport.descriptorSubscriptionStarts).toHaveLength(0);
-  fireEvent.click(changeServer());
+  fireEvent.click(action(changeLabel));
   expect(screen.getByRole("textbox")).toHaveValue(services.initialSettings.saved.serverAddress);
-  fireEvent.click(submit());
-  await waitFor(() => {
-    expect(submit()).toBeDisabled();
-  });
-  expect(back()).toBeDisabled();
+  fireEvent.click(action(connectLabel));
   await waitFor(() => {
     expect(readiness).toHaveBeenCalledTimes(3);
+    expect(action(connectLabel).disabled).toBe(true);
   });
+  expect(action(backLabel)).toBeDisabled();
   connect.resolve(blocked);
-  const checkAgain = await screen.findByRole("button", retryAction);
+  await screen.findByText(retryLabel);
   expect(screen.queryByRole("textbox")).toBeNull();
-  fireEvent.click(checkAgain);
+  fireEvent.click(action(retryLabel));
   await waitFor(() => {
     expect(services.transport.descriptorSubscriptionStarts.length).toBeGreaterThan(0);
   });

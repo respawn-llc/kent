@@ -3,7 +3,7 @@ import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "bun:test";
 
-import type { TaskDetail } from "@/api";
+import { RpcError, WorkflowTaskDependencyError, type TaskDetail } from "@/api";
 import { queryKeys } from "@/app-facade";
 import { TestAppProviders } from "@/test-support/app-services";
 import {
@@ -107,9 +107,20 @@ describe("Task dependency removal", () => {
     expect(queryClient.getQueryState(taskListKey)?.isInvalidated).toBe(true);
   });
 
-  it("restores the dependency after failure without a repair read", async () => {
+  it("restores the dependency after a typed rejection without a repair read", async () => {
+    const rejection = new WorkflowTaskDependencyError(
+      new RpcError({ code: "task_dependency_rejected", message: "dependency rejected", method: "remove" }),
+      {
+        reason: "missing_task",
+        blockerTaskID: "00000000-0000-4000-8000-000000000002",
+        blockedTaskID: "00000000-0000-4000-8000-000000000001",
+        missingTaskID: "00000000-0000-4000-8000-000000000002",
+        currentCount: null,
+        limit: null,
+      },
+    );
     const services = createTaskDetailTestServices(taskWithBlocker(), {
-      routes: [taskDependencyRemovalFailure(new Error("offline"))],
+      routes: [taskDependencyRemovalFailure(rejection)],
     });
     const detail = await services.api.getTask("00000000-0000-4000-8000-000000000001");
     const queryClient = new QueryClient();

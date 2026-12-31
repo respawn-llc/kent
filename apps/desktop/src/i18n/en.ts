@@ -516,6 +516,7 @@ export const englishResources = {
       dependenciesSearchResults: "Dependency task search results",
       dependenciesRemove: "Remove dependency",
       dependenciesRemoveFailed: "Dependency removal failed",
+      dependenciesRemoveRejected: "Reopen the task to check its current dependencies before trying again.",
       dependenciesRejected: "Dependencies can’t be added. Remove or change them, then try again.",
       dependenciesLimitReached: "No more direct dependencies can be added in this direction.",
       dependenciesProgress: "{{completed}} of {{total}} dependencies satisfied",
