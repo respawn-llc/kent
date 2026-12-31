@@ -5,16 +5,15 @@ import (
 	"net/url"
 	"strings"
 
+	"core/shared/markdown"
+
 	"charm.land/glamour/v2"
 	glamourstyles "charm.land/glamour/v2/styles"
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/cellbuf"
 	"github.com/rivo/uniseg"
-	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/extension"
 	extensionast "github.com/yuin/goldmark/extension/ast"
-	"github.com/yuin/goldmark/text"
 )
 
 // RenderMarkdownLines projects Markdown source into transcript-owned semantic
@@ -65,12 +64,7 @@ func renderMarkdown(
 	}
 	sourceText = TerminalSafePlainText(sourceText)
 	source := []byte(sourceText)
-	document := goldmark.New(
-		goldmark.WithExtensions(
-			extension.GFM,
-			extension.DefinitionList,
-		),
-	).Parser().Parse(text.NewReader(source))
+	document := markdown.Parse(source)
 	if document.FirstChild() == nil {
 		return []Line{{Spans: []Span{SemanticSpan("", role)}}}
 	}
@@ -292,22 +286,6 @@ func markdownBlockLines(
 			prefix,
 			role,
 			true,
-		)
-	case *extensionast.DefinitionTerm:
-		return markdownInlineLines(typed, source, role, markdownInlineStyle{}, linkPresentation)
-	case *extensionast.DefinitionDescription:
-		const prefix = "  "
-		return prefixMarkdownLines(
-			markdownChildBlockLines(
-				node,
-				source,
-				role,
-				max(1, width-uniseg.StringWidth(prefix)),
-				linkPresentation,
-			),
-			prefix,
-			role,
-			false,
 		)
 	case *ast.ThematicBreak:
 		return []Line{{Spans: []Span{SemanticSpan("───", role, SpanAttributeFaint)}}}
