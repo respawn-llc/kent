@@ -1022,6 +1022,10 @@ message BackgroundActivity {
 }
 
 message Prompt {
+  optional string question_batch_notification_id = 4 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   PromptStatus status = 1 [(buf.validate.field).enum = {
     defined_only: true
     not_in: [0]
@@ -1031,6 +1035,11 @@ message Prompt {
     kent.api.prompt.Question question = 2;
     kent.api.prompt.Approval approval = 3;
   }
+  option (buf.validate.message).cel = {
+    id: "kent.transcript.question_batch_notification"
+    message: "batch notification metadata requires a pending Question from a multi-Question batch"
+    expression: "!has(this.question_batch_notification_id) || (this.status == 1 && has(this.question) && has(this.question.batch) && size(this.question.batch.tool_call_ids) > 1)"
+  };
 }
 
 enum WorktreeTransitionKind {

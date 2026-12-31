@@ -1,7 +1,7 @@
 import { useMemo } from "react";
-import { useAtomMount, useAtomSuspense, useAtomValue } from "@effect/atom-react";
+import { useAtomMount, useAtomSet, useAtomSuspense, useAtomValue } from "@effect/atom-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useLocation, useMatch } from "@tanstack/react-router";
+import { useRouter, useRouterState } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import {
   SidebarRootOwner,
@@ -13,7 +13,9 @@ import {
   sessionChatRoutePath,
   newChatRoutePath,
   displayedChatSessionID,
+  chatQuestionBatchSelection,
   useDesktopSettings,
+  type SessionChatTarget,
 } from "@/app-facade";
 import { useStableCallback } from "@/ui";
 import {
@@ -40,9 +42,8 @@ function OwnedAttentionController() {
   const roots = useOwnedSidebarRoots();
   const focused = useWindowFocus();
   const settings = useDesktopSettings();
-  const navigation = useAppNavigation();
   const inputs = useStableCallback(() => ({ focused, delivery: settings.saved.notifications }));
-  const openSessionChat = useStableCallback(navigation.openSessionChat);
+  const openSessionChat = useAttentionChatOpening();
   const description = useMemo(
     () =>
       createAttentionViewModel({
@@ -72,7 +73,7 @@ function OwnedAttentionController() {
 function MainNativeAttention() {
   const services = useAppServices();
   const roots = useOwnedSidebarRoots();
-  const openSessionChat = useStableCallback(useAppNavigation().openSessionChat);
+  const openSessionChat = useAttentionChatOpening();
   const activation = useMemo(
     () => createNativeAttentionActivation({ services, roots, openSessionChat }),
     [services, roots, openSessionChat],
@@ -84,16 +85,38 @@ function MainNativeAttention() {
   return null;
 }
 
+function useAttentionChatOpening() {
+  const { openSessionChat } = useAppNavigation();
+  const router = useRouter();
+  const selectBatch = useAtomSet(chatQuestionBatchSelection);
+  return useStableCallback(async (target: SessionChatTarget, uuid?: string) => {
+    if (uuid === undefined) return openSessionChat(target);
+
+    const displayedLocation = () => {
+      const state = router.state;
+      const chat = displayedChat(state);
+      return chat?.projectID === target.projectID && chat.sessionID === target.sessionID
+        ? state.location
+        : null;
+    };
+    const current = displayedLocation();
+    if (current === null) await openSessionChat(target);
+    const location = current ?? displayedLocation();
+    if (location !== null) selectBatch({ target, uuid, location });
+  });
+}
+
+function displayedChat({
+  matches,
+  location,
+}: ReturnType<typeof useRouter>["state"]): SessionChatTarget | null {
+  const chat = matches.find((match) => match.routeId === sessionChatRoutePath);
+  const projectID = (chat ?? matches.find((match) => match.routeId === newChatRoutePath))?.params.projectId;
+  const sessionID = displayedChatSessionID(location.state, projectID, chat?.params.sessionId);
+  return projectID !== undefined && sessionID !== null ? { projectID, sessionID } : null;
+}
+
 export function RoutedNativeAttentionPicker() {
-  const chatMatch = useMatch({ from: sessionChatRoutePath, shouldThrow: false });
-  const newChatMatch = useMatch({ from: newChatRoutePath, shouldThrow: false });
-  const historyState = useLocation({ select: (location) => location.state });
-  const projectID = (chatMatch ?? newChatMatch)?.params.projectId;
-  const routeSessionID = chatMatch?.params.sessionId;
-  const sessionID = displayedChatSessionID(historyState, projectID, routeSessionID);
-  return (
-    <NativeAttentionPicker
-      chat={projectID !== undefined && sessionID !== null ? { projectID, sessionID } : null}
-    />
-  );
+  const chat = useRouterState({ select: displayedChat });
+  return <NativeAttentionPicker chat={chat} />;
 }
