@@ -235,14 +235,15 @@ func (c *CurrentNodeController) ManualMove(
 			moved          workflowstore.ManualMoveResult
 		)
 		selectionErr := c.runTaskMutation(ctx, taskID, func(ctx context.Context) error {
-			preview, err := c.store.PreviewManualMove(ctx, prepared.Request())
+			current, err := c.store.PrepareManualMove(ctx, prepared.Request())
 			if err != nil {
 				return err
 			}
-			if preview.Outcome == workflowstore.ManualMovePreviewOutcomeNoOp {
+			prepared = current
+			if current.IsNoOp() {
 				moved = workflowstore.ManualMoveResult{
 					Outcome:      workflowstore.ManualMoveResultOutcomeNoOp,
-					CurrentNodes: preview.CurrentNodes,
+					CurrentNodes: current.CurrentNodes(),
 				}
 				moveReady = true
 				return nil
