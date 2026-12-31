@@ -32,6 +32,9 @@ export function UsageContent({
   const viewportStyle: CSSProperties & Record<"--usage-row-count", number> = {
     "--usage-row-count": viewportRows,
   };
+  const renderRow = (row: UsageRow, index: number) => (
+    <ConnectionUsage key={row.id} row={row} hasNextRow={index + 1 < state.rows.length} />
+  );
   return (
     <section
       className="subscription-usage"
@@ -67,7 +70,7 @@ export function UsageContent({
             <VirtualizedInfiniteList
               items={state.rows}
               getItemKey={(row) => row.id}
-              renderItem={(row) => <ConnectionUsage row={row} />}
+              renderItem={renderRow}
               estimateSize={() => 176}
               hasNextPage={false}
               isFetchingNextPage={false}
@@ -80,7 +83,7 @@ export function UsageContent({
               {state.error !== null ? (
                 <ErrorState surface="plain" fullPage={false} body={errorMessage(state.error)} />
               ) : (
-                state.rows.map((row) => <ConnectionUsage key={row.id} row={row} />)
+                state.rows.map(renderRow)
               )}
             </div>
           ))}
@@ -91,9 +94,9 @@ export function UsageContent({
 
 type UsageRow = Atom.Type<UsageModel["state"]>["rows"][number];
 
-function ConnectionUsage({ row }: Readonly<{ row: UsageRow }>) {
+function ConnectionUsage({ row, hasNextRow }: Readonly<{ row: UsageRow; hasNextRow: boolean }>) {
   return (
-    <div className="subscription-usage-connection">
+    <div className="subscription-usage-connection" data-has-next-row={hasNextRow || undefined}>
       <div className="subscription-usage-name">
         <strong title={row.id}>{row.id}</strong>
         {row.data?.plan != null && <span title={row.data.plan}>{row.data.plan}</span>}

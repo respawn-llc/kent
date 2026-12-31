@@ -52,7 +52,11 @@
   min-width: 0;
   gap: var(--space-3);
   padding-block: var(--space-3);
-  border-bottom: 1px solid var(--color-outline);
+  border-bottom: 1px solid transparent;
+}
+
+.subscription-usage-connection[data-has-next-row] {
+  border-bottom-color: var(--color-outline);
 }
 
 .subscription-usage-name > * {
