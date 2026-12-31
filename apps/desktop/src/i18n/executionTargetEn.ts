@@ -34,6 +34,8 @@ export const executionTargetEnglish = {
     post_creation_mismatch: "The existing Worktree uses a different branch from “{{value}}”.",
   },
   startBranchSource: "{{cause}} Choose Source workspace to start without a managed Worktree.",
+  startBranchSourceFromWorkflowSettings:
+    "{{cause}} To run without a managed Worktree, open {{settings}}, set {{target}} to {{ask}}, and save the Workflow. Then start the Task and choose {{source}}.",
   revision_invalid_revision: "Git revision “{{value}}” could not be resolved.",
   revision_non_commit: "Git revision “{{value}}” does not resolve to a commit.",
   revision_git_failure: "Git could not resolve “{{value}}”.",

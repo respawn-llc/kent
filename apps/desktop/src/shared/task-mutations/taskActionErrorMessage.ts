@@ -15,7 +15,22 @@ export function taskActionErrorMessage(error: unknown, t: TFunction): string {
 
 export function taskStartErrorMessage(error: unknown, t: TFunction): string {
   const choice = executionTargetChoiceFailure(error);
-  if (choice !== null) return startExecutionTargetFailureMessage(choice, t);
+  if (choice !== null) {
+    const cause = startExecutionTargetFailureMessage(choice, t);
+    if (
+      choice.kind === "branch" &&
+      (choice.reason === "local_collision" || choice.reason === "remote_tracking_collision")
+    ) {
+      return t("executionTargetContinuation.startBranchSourceFromWorkflowSettings", {
+        cause,
+        settings: t("workflowEditor.workflowSettings"),
+        target: t("workflowEditor.executionTargetPolicy"),
+        ask: t("workflowEditor.executionTargetPolicy_ask_on_first_execution"),
+        source: t("executionTargetContinuation.mode_none"),
+      });
+    }
+    return cause;
+  }
   return taskRequestMessage(error, t, t("executionTargetContinuation.startRequestFailed"));
 }
 
