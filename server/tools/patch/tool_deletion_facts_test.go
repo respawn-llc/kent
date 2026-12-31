@@ -96,7 +96,7 @@ func TestCommitDeletionFactsUseRemovedSnapshotAndDisappearOnRollback(t *testing.
 		}
 		id := patchformat.WholeFileDeletionOperationID{HunkOrdinal: 4}
 		facts, err := commitStagedFiles(nil, nil, map[string]wholeFileDeletionTarget{
-			target: {OperationIDs: []patchformat.WholeFileDeletionOperationID{id}},
+			target: {id},
 		})
 		if err != nil || len(facts) != 1 ||
 			facts[0].PhysicalGroup.FirstOperation != id ||
@@ -120,11 +120,20 @@ func TestCommitDeletionFactsUseRemovedSnapshotAndDisappearOnRollback(t *testing.
 			t.Fatalf("stage failing write: %v", err)
 		}
 		t.Cleanup(func() { _ = os.Remove(stage) })
+		nested := filepath.Join(deleteTarget, "nested", "child.txt")
+		childStage, err := createStagedFile(filepath.Join(workspace, "child.txt"), []byte("replacement"), 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(childStage) })
 		facts, err := commitStagedFiles(
 			nil,
-			[]*patchFileState{{Exists: true, NewPath: blocker, Original: blocker, StagedPath: stage}},
+			[]*patchFileState{
+				{NewPath: nested, Original: nested, StagedPath: childStage},
+				{NewPath: blocker, Original: blocker, StagedPath: stage},
+			},
 			map[string]wholeFileDeletionTarget{
-				deleteTarget: {OperationIDs: []patchformat.WholeFileDeletionOperationID{{HunkOrdinal: 0}}},
+				deleteTarget: {{HunkOrdinal: 0}},
 			},
 		)
 		if err == nil || len(facts) != 0 {

@@ -545,7 +545,7 @@ func TestStopDuringCompactionStopsRetainedGoalLoop(t *testing.T) {
 	eng := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{
 		Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
 	})
-	_, err := eng.SetGoal(t.Context(), "retain goal across compaction", session.GoalActorUser)
+	_, err := eng.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "retain goal across compaction", Actor: session.GoalActorUser}, GoalPreserveRuntime)
 	pendingWorkTestNoError(t, err)
 	pendingWorkTestNoError(t, eng.StartGoalLoop())
 	client.goal.waitStarted(t, 1)
@@ -869,7 +869,7 @@ func TestTryInterruptActiveRunStopsGoalWorkWithoutPausingGoal(t *testing.T) {
 	store := mustCreateNamedTestSession(t, "workspace-x", "/tmp/workspace-x")
 	client := newScriptedGoalLoopClient()
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
-	if _, err := eng.SetGoal(t.Context(), "interrupt ordinary goal Agent Turn", session.GoalActorUser); err != nil {
+	if _, err := eng.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "interrupt ordinary goal Agent Turn", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
 	if err := eng.StartGoalLoop(); err != nil {

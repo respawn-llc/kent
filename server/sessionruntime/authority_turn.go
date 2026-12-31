@@ -184,7 +184,7 @@ func (a *Authority) prepareAgentExecution(resource *agentResource, workflow *Wor
 		ctx:       runCtx,
 		cancel:    cancel,
 		done:      make(chan struct{}),
-		prompts:   newExecutionPromptStore(a, scope, a.options.PromptFeed),
+		prompts:   newExecutionPromptStore(scope, a.options.PromptFeed),
 		workflow:  workflowBinding,
 		phase:     executionPhaseRunning,
 		admission: admission,
@@ -270,33 +270,34 @@ func (a *Authority) admitSession(ctx context.Context, sessionID runtimeids.Sessi
 }
 
 func (a *Authority) acquireSessionAdmission(ctx context.Context, sessionID runtimeids.SessionID, try bool) (func(), error) {
-	gate, releaseReference := a.gateFor(sessionID)
-	if err := context.Cause(ctx); err != nil {
-		releaseReference()
-		return nil, err
-	}
+	var gate *sessionAdmissionGate
 	if try {
-		if !gate.lock.TryLock() {
-			releaseReference()
+		if err := context.Cause(ctx); err != nil {
+			return nil, err
+		}
+		gate = a.tryLockSession(sessionID)
+		if gate == nil {
 			return nil, &turnAdmissionWait{wait: func(ctx context.Context) error {
-				gate, release := a.gateFor(sessionID)
-				defer release()
-				return gate.lock.wait(ctx)
+				gate, err := a.lockSession(ctx, sessionID)
+				if err != nil {
+					return err
+				}
+				gate.unlock()
+				return nil
 			}}
 		}
-	} else if err := gate.lock.LockContext(ctx); err != nil {
-		releaseReference()
-		return nil, err
+	} else {
+		var err error
+		gate, err = a.lockSession(ctx, sessionID)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if len(gate.blocks) != 0 {
-		gate.lock.Unlock()
-		releaseReference()
+		gate.unlock()
 		return nil, sessionStartsBlockedError(sessionID)
 	}
-	return func() {
-		gate.lock.Unlock()
-		releaseReference()
-	}, nil
+	return gate.unlock, nil
 }
 
 // Turn joining and execution removal share the turn lock, inside the Session gate.
@@ -315,12 +316,18 @@ func (a *Authority) acquireCurrentTurn(ctx context.Context, sessionID runtimeids
 	var current *execution
 	if resource != nil {
 		if try {
-			if !resource.turnMu.TryLock() {
+			if !resource.turnMu.TryAcquire(1) {
 				releaseGate()
-				return nil, &turnAdmissionWait{wait: resource.turnMu.wait}
+				return nil, &turnAdmissionWait{wait: func(ctx context.Context) error {
+					if err := resource.turnMu.Acquire(ctx, 1); err != nil {
+						return context.Cause(ctx)
+					}
+					resource.unlockTurn()
+					return nil
+				}}
 			}
 		} else {
-			resource.turnMu.Lock()
+			resource.lockTurn()
 		}
 		resource.mu.Lock()
 		current = resource.current
@@ -328,7 +335,7 @@ func (a *Authority) acquireCurrentTurn(ctx context.Context, sessionID runtimeids
 	}
 	return &turnAdmission{resource: resource, current: current, release: sync.OnceFunc(func() {
 		if resource != nil {
-			resource.turnMu.Unlock()
+			resource.unlockTurn()
 		}
 		releaseGate()
 	})}, nil

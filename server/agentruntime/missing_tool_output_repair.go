@@ -116,7 +116,7 @@ func (e *outputReducer) repairMissingToolOutputsByAppendingRaw(
 	// Live repair runs only on a generation or compaction request. The Agent
 	// Step joins all tool workers before either request can start, so a call
 	// left without output here can no longer produce one.
-	dangling := e.transcriptRuntimeState().danglingToolCalls()
+	dangling := e.transcriptState.danglingToolCalls()
 	if len(dangling) == 0 {
 		return 0, nil
 	}

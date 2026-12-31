@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { type WorkflowExecutionTargetSelection } from "@/api";
-import { taskActionErrorMessage } from "@/shared/task-mutations";
+import { taskActionErrorPresentation } from "@/shared/task-mutations";
 import { useAppServices, useStatusController } from "@/app-facade";
 import {
   executeTaskInitiatingAction,
@@ -42,7 +42,7 @@ export function TaskInitiatingActionProvider({
       push({
         id: `task-${kind}-error`,
         title: t(kind === "resume" ? "board.resumeFailed" : "board.startFailed"),
-        body: taskActionErrorMessage(error, t),
+        ...taskActionErrorPresentation(error, t),
         durationMs: Infinity,
         tone: "danger",
       });

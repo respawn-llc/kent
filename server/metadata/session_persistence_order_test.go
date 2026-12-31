@@ -2,7 +2,6 @@ package metadata
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"path/filepath"
 	"sync"
@@ -89,7 +88,6 @@ func persistedMetaFromMetadata(metadata session.Meta) session.Meta {
 		UpdatedAt:                       metadata.UpdatedAt,
 		ModelRequestCount:               metadata.ModelRequestCount,
 		HeadlessActive:                  metadata.HeadlessActive,
-		CompactionSoonReminderIssued:    metadata.CompactionSoonReminderIssued,
 		GeneratedRecoveredWarningIssued: metadata.GeneratedRecoveredWarningIssued,
 		WorktreeReminder:                metadata.WorktreeReminder,
 		UsageState:                      metadata.UsageState,
@@ -153,19 +151,19 @@ func (o *blockingOrderedSessionObserver) ObservePersistedStore(
 func TestSessionPersistenceRejectsMissingAuthoritativeExecutionTarget(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name         string
-		metadataJSON string
-		want         error
+		name      string
+		root      *string
+		container *string
+		want      error
 	}{
 		{
-			name:         "workspace root",
-			metadataJSON: `{"workspace_root":"","workspace_container":"workspace"}`,
-			want:         errSessionWorkspaceRootRequired,
+			name:      "workspace root",
+			container: metadataStringPointer("workspace"),
+			want:      errSessionWorkspaceRootRequired,
 		},
 		{
-			name:         "workspace container",
-			metadataJSON: `{"workspace_root":"/tmp/workspace","workspace_container":""}`,
-			want:         errSessionWorkspaceContainerRequired,
+			name: "derived workspace container",
+			root: metadataStringPointer("/tmp/workspace"),
 		},
 	}
 	for _, test := range tests {
@@ -174,9 +172,9 @@ func TestSessionPersistenceRejectsMissingAuthoritativeExecutionTarget(t *testing
 			sessionStore := createMetadataTestSession(t, metadataStore, cfg, binding)
 			if _, err := metadataStore.db.ExecContext(
 				t.Context(),
-				"UPDATE sessions SET workspace_id = ?, metadata_json = ? WHERE id = ?",
-				sql.NullString{},
-				test.metadataJSON,
+				"UPDATE sessions SET workspace_id = NULL, detached_workspace_root = ?, detached_workspace_container = ? WHERE id = ?",
+				test.root,
+				test.container,
 				sessionStore.Meta().SessionID,
 			); err != nil {
 				t.Fatalf("clear authoritative execution target: %v", err)
@@ -186,7 +184,7 @@ func TestSessionPersistenceRejectsMissingAuthoritativeExecutionTarget(t *testing
 				SessionDir: sessionStore.Dir(),
 				Meta:       persistedMetaFromMetadata(sessionStore.Meta()),
 			}
-			snapshot.Meta.Name = metadataStringPointer("must not persist")
+			snapshot.Meta.Name = metadataStringPointer("imported")
 			err := metadataStore.ImportSessionSnapshot(t.Context(), snapshot)
 			if !errors.Is(err, test.want) {
 				t.Fatalf("ImportSessionSnapshot error = %v, want %v", err, test.want)
@@ -196,7 +194,11 @@ func TestSessionPersistenceRejectsMissingAuthoritativeExecutionTarget(t *testing
 			if err != nil {
 				t.Fatalf("ResolvePersistedSession: %v", err)
 			}
-			if record.Meta.Name != nil && *record.Meta.Name == *snapshot.Meta.Name {
+			if test.want == nil {
+				if record.Meta.Name == nil || *record.Meta.Name != *snapshot.Meta.Name || record.Meta.WorkspaceContainer != filepath.Base(*test.root) {
+					t.Fatalf("imported name/container = %v/%q, want %q/%q", record.Meta.Name, record.Meta.WorkspaceContainer, *snapshot.Meta.Name, filepath.Base(*test.root))
+				}
+			} else if record.Meta.Name != nil && *record.Meta.Name == *snapshot.Meta.Name {
 				t.Fatalf("rejected snapshot name persisted: %v", record.Meta.Name)
 			}
 		})
@@ -412,6 +414,48 @@ func TestStaleEventViewDoesNotEraseNewerCommittedUsage(t *testing.T) {
 	}
 	if usage := reopened.Meta().UsageState; usage == nil || !textutil.EqualOptional(usage.InputTokens, compactedUsage.InputTokens) {
 		t.Fatalf("authoritative reopen usage = %+v, want %+v", usage, compactedUsage)
+	}
+}
+
+func TestTranscriptAppendRejectsStaleWriterAfterAnotherSessionHandleCommits(t *testing.T) {
+	t.Parallel()
+	metadataStore, cfg, binding := newMetadataTestStore(t)
+	created := createMetadataTestSession(t, metadataStore, cfg, binding)
+	staleLog, err := created.MaterializeEventLog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := session.Open(created.Dir(), metadataStore.AuthoritativeSessionStoreOptions()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := opened.MaterializeEventLog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := log.BorrowTranscriptWriter()
+	defer writer.Release()
+	appended, receipt, err := writer.AppendRecord(nil, session.MessageRecord{
+		Role:    session.MessageRoleUser,
+		Content: metadataStringPointer("input"),
+	})
+	if err != nil || !receipt.Committed {
+		t.Fatalf("append to hydrated Session: receipt=%+v error=%v", receipt, err)
+	}
+	staleWriter := staleLog.BorrowTranscriptWriter()
+	defer staleWriter.Release()
+	if _, receipt, err := staleWriter.AppendRecord(nil, session.MessageRecord{
+		Role:    session.MessageRoleUser,
+		Content: metadataStringPointer("stale input"),
+	}); err == nil || receipt.Committed {
+		t.Fatalf("append through stale Session: receipt=%+v error=%v", receipt, err)
+	}
+	reopened, err := session.Open(created.Dir(), metadataStore.AuthoritativeSessionStoreOptions()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.Meta().LastSequence; got != appended.Seq() {
+		t.Fatalf("reopened Session sequence = %d, want %d", got, appended.Seq())
 	}
 }
 

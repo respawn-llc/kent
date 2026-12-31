@@ -10,13 +10,26 @@ func TestActiveWorkflowAssignmentProjectionMigratesMissingStateToKnownAbsence(t 
 	if err := store.EnsureDurable(); err != nil {
 		t.Fatalf("ensure durable Session: %v", err)
 	}
+	eventLog, err := store.MaterializeEventLog()
+	if err != nil {
+		t.Fatalf("materialize event log: %v", err)
+	}
+	messageType := MessageTypeWorkflowMode
+	content := "legacy assignment instructions without an identity"
+	if _, receipt, err := eventLog.BorrowTranscriptWriter().AppendRecord(nil, MessageRecord{
+		Role:        MessageRoleDeveloper,
+		MessageType: &messageType,
+		Content:     &content,
+	}); err != nil || !receipt.Committed {
+		t.Fatalf("append legacy workflow assignment = %+v, %v", receipt, err)
+	}
 	if err := store.mutateAndPersist(func(meta *Meta) error {
 		meta.ActiveWorkflowAssignmentState = nil
 		return nil
 	}); err != nil {
 		t.Fatalf("simulate Session created before assignment projection: %v", err)
 	}
-	assignment, err := store.ActiveWorkflowAssignmentProjection()
+	assignment, err := store.ActiveWorkflowAssignmentIdentity()
 	if err != nil || assignment != nil {
 		t.Fatalf("migrated Session projection = %+v, %v; want known absence", assignment, err)
 	}
@@ -32,6 +45,7 @@ func TestActiveWorkflowAssignmentProjectionMigratesPersistedAssignment(t *testin
 	}
 	messageType := MessageTypeWorkflowMode
 	content := "persisted assignment"
+	sourcePath := " current-node "
 	eventLog, err := store.MaterializeEventLog()
 	if err != nil {
 		t.Fatalf("materialize event log: %v", err)
@@ -39,20 +53,20 @@ func TestActiveWorkflowAssignmentProjectionMigratesPersistedAssignment(t *testin
 	if _, receipt, err := eventLog.BorrowTranscriptWriter().AppendRecord(nil, MessageRecord{
 		Role:        MessageRoleDeveloper,
 		MessageType: &messageType,
+		SourcePath:  &sourcePath,
 		Content:     &content,
 	}); err != nil || !receipt.Committed {
 		t.Fatalf("append legacy workflow assignment = %+v, %v", receipt, err)
 	}
 	if err := store.mutateAndPersist(func(meta *Meta) error {
 		meta.ActiveWorkflowAssignmentState = nil
-		meta.ActiveWorkflowAssignment = nil
 		return nil
 	}); err != nil {
 		t.Fatalf("simulate Session created before assignment projection: %v", err)
 	}
 
-	assignment, err := store.ActiveWorkflowAssignmentProjection()
-	if err != nil || assignment == nil || assignment.Content == nil || *assignment.Content != content {
+	assignment, err := store.ActiveWorkflowAssignmentIdentity()
+	if err != nil || assignment == nil || *assignment != "current-node" {
 		t.Fatalf("persisted parent projection = %+v, %v", assignment, err)
 	}
 	if store.Meta().ActiveWorkflowAssignmentState == nil {
@@ -67,10 +81,12 @@ func TestActiveWorkflowAssignmentProjectionMigrationDoesNotScanPastRecentWindow(
 	}
 	messageType := MessageTypeWorkflowMode
 	assignment := "assignment outside migration window"
+	identity := "unreachable-node"
 	payloads := make([]EventRecordPayload, 0, activeWorkflowAssignmentMigrationMaxRecords+1)
 	payloads = append(payloads, MessageRecord{
 		Role:        MessageRoleDeveloper,
 		MessageType: &messageType,
+		SourcePath:  &identity,
 		Content:     &assignment,
 	})
 	for index := 0; index < activeWorkflowAssignmentMigrationMaxRecords; index++ {
@@ -88,18 +104,17 @@ func TestActiveWorkflowAssignmentProjectionMigrationDoesNotScanPastRecentWindow(
 		t.Fatalf("append migration window fixture = %+v, %v", receipt, err)
 	}
 	if err := store.mutateAndPersist(func(meta *Meta) error {
-		meta.ActiveWorkflowAssignment = nil
 		meta.ActiveWorkflowAssignmentState = nil
 		return nil
 	}); err != nil {
 		t.Fatalf("simulate Session created before assignment projection: %v", err)
 	}
 
-	if _, err := store.ActiveWorkflowAssignmentProjection(); err == nil {
+	if _, err := store.ActiveWorkflowAssignmentIdentity(); err == nil {
 		t.Fatal("migration unexpectedly traversed past the bounded recent window")
 	}
 	meta := store.Meta()
-	if meta.ActiveWorkflowAssignment != nil || meta.ActiveWorkflowAssignmentState != nil {
-		t.Fatalf("unresolved migration persisted projection %+v", meta.ActiveWorkflowAssignment)
+	if meta.ActiveWorkflowAssignmentState != nil {
+		t.Fatalf("unresolved migration persisted projection %+v", meta.ActiveWorkflowAssignmentState)
 	}
 }

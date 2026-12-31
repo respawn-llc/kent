@@ -256,10 +256,7 @@ export function notificationTitle(notification: AttentionNotification, t: TFunct
     return sessionDisplayID(target.sessionID, target.shortID ?? null);
   }
   if (notification.question) {
-    const questionCount = notification.question.displayCount;
-    return questionCount > 1
-      ? t("app.attention.questionsTitle", { count: questionCount })
-      : t("app.attention.questionTitle");
+    return t("app.attention.questionTitle");
   }
   return t("app.attention.approvalTitle");
 }
@@ -267,9 +264,11 @@ export function notificationTitle(notification: AttentionNotification, t: TFunct
 export function notificationBody(notification: AttentionNotification, t: TFunction): string {
   const { question, approval, workflowApproval, target } = notification;
   if (question) {
-    return question.accessFileCount === undefined
-      ? (nonEmpty(question.preview) ?? t("app.attention.questionFallback"))
-      : attentionFileApproval(t, question.accessFileCount);
+    if (question.accessFileCount !== undefined) return attentionFileApproval(t, question.accessFileCount);
+    const preview = nonEmpty(question.preview) ?? t("app.attention.questionFallback");
+    return notification.id.kind === "session_question_batch"
+      ? t("app.attention.questionBatchDescription", { count: question.displayCount, preview })
+      : preview;
   }
   if (approval) {
     return approval.accessTargets.length > 0
@@ -322,6 +321,9 @@ function nativeNotification(notification: AttentionNotification, t: TFunction): 
     title: notificationTitle(notification, t),
     body: notificationBody(notification, t),
     target,
+    ...(notification.id.kind === "session_question_batch"
+      ? { questionBatchNotificationID: notification.id.uuid }
+      : {}),
   };
 }
 

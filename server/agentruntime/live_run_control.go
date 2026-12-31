@@ -198,7 +198,7 @@ func (e *Engine) interruptRun(scope *runtimeids.ExecutionScopeID) (bool, error) 
 		tracker.match = !liveRunInterrupted || goalLoop
 		tracker.onSnapshot(snapshot)
 		if goalLoop && !tracker.pending {
-			e.goalLoopState().Stop()
+			e.goalLoop.Stop()
 		}
 	})
 	tracker.resolve(err, interruptedSnapshot)
@@ -230,7 +230,7 @@ func (t *goalLoopInterruptTracker) onSnapshot(snapshot *RunSnapshot) {
 	if t == nil || !t.match || t.engine == nil || !t.engine.goalActive() || snapshot == nil || snapshot.ActiveKind != ActiveKindGoalLoop {
 		return
 	}
-	t.engine.goalLoopState().MarkInterruptPending()
+	t.engine.goalLoop.MarkInterruptPending()
 	t.pending = true
 }
 
@@ -239,10 +239,10 @@ func (t *goalLoopInterruptTracker) resolve(err error, snapshot *RunSnapshot) {
 		return
 	}
 	if err == nil && t.engine.goalActive() && snapshot != nil && snapshot.ActiveKind == ActiveKindGoalLoop {
-		t.engine.goalLoopState().CommitInterrupt()
+		t.engine.goalLoop.CommitInterrupt()
 		return
 	}
-	t.engine.goalLoopState().ClearInterruptPending()
+	t.engine.goalLoop.ClearInterruptPending()
 }
 
 func (e *Engine) QueueSteerForActiveRun(ctx context.Context, id string, text string, steer *AgentSteer, owner QueueInputOwner, accept CommandAcceptance) (QueuedUserMessage, error) {

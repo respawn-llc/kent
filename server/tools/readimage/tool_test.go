@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,9 +36,17 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func newReadImageTestTool(t *testing.T, workspace string, supported bool, opts ...Option) *Tool {
+func newReadImageTestTool(t *testing.T, workspace string, supported bool) *Tool {
 	t.Helper()
-	tool, err := New(runtimewirefixture.FilesystemContext(t, workspace), func() bool { return supported }, opts...)
+	return newConfiguredImageTool(t, Config{
+		Access:    tools.FileAccessPolicyConfig{Context: runtimewirefixture.FilesystemContext(t, workspace)},
+		Supported: func() bool { return supported },
+	})
+}
+
+func newConfiguredImageTool(t *testing.T, config Config) *Tool {
+	t.Helper()
+	tool, err := New(config)
 	if err != nil {
 		t.Fatalf("new tool: %v", err)
 	}
@@ -285,17 +294,18 @@ func TestCall_OutsideWorkspaceApprovalProjectsRequestedAndResolvedPathsToAudit(t
 	}
 
 	var audits []OutsideWorkspaceAudit
-	tool := newReadImageTestTool(
-		t,
-		workspace,
-		true,
-		WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(_ context.Context, _ tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
-			return tools.FileAccessApproval{Kind: tools.FileAccessApprovalAllowOnce}, nil
-		})),
-		WithOutsideWorkspaceAuditLogger(func(entry OutsideWorkspaceAudit) {
+	tool := newConfiguredImageTool(t, Config{
+		Supported: func() bool { return true },
+		Access: tools.FileAccessPolicyConfig{
+			Context: runtimewirefixture.FilesystemContext(t, workspace),
+			Approver: runtimewirefixture.FileAccessApprover(func(_ context.Context, _ []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
+				return tools.FileAccessApproval{Kind: tools.FileAccessApprovalAllowOnce}, nil
+			}),
+		},
+		Audit: func(entry OutsideWorkspaceAudit) {
 			audits = append(audits, entry)
-		}),
-	)
+		},
+	})
 
 	result := callReadImageTool(t, tool, "call-audit", readImagePathInput(linkName))
 	if result.IsError {
@@ -324,14 +334,15 @@ func TestCall_OutsideWorkspaceApprovalFailureUsesReadSpecificWording(t *testing.
 	outside := filepath.Join(outsideNonTempDir(t), "outside.png")
 	writeReadImageTestPath(t, outside, tinyPNG)
 
-	tool := newReadImageTestTool(
-		t,
-		workspace,
-		true,
-		WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(context.Context, tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
-			return tools.FileAccessApproval{}, errors.New("ask failed")
-		})),
-	)
+	tool := newConfiguredImageTool(t, Config{
+		Supported: func() bool { return true },
+		Access: tools.FileAccessPolicyConfig{
+			Context: runtimewirefixture.FilesystemContext(t, workspace),
+			Approver: runtimewirefixture.FileAccessApprover(func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
+				return tools.FileAccessApproval{}, errors.New("ask failed")
+			}),
+		},
+	})
 
 	result := callReadImageTool(t, tool, "call-approval-error", readImagePathInput(outside))
 	if !result.IsError {
@@ -352,29 +363,24 @@ func TestCall_OutsideWorkspaceRejectionIncludesReadSpecificGuidance(t *testing.T
 	writeReadImageTestPath(t, outside, tinyPNG)
 	commentary := "keep it inside the repo"
 
-	tool := newReadImageTestTool(
-		t,
-		workspace,
-		true,
-		WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(context.Context, tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
-			return tools.FileAccessApproval{Kind: tools.FileAccessApprovalDeny, Commentary: &commentary}, nil
-		})),
-	)
+	tool := newConfiguredImageTool(t, Config{
+		Supported: func() bool { return true },
+		Access: tools.FileAccessPolicyConfig{
+			Context: runtimewirefixture.FilesystemContext(t, workspace),
+			Approver: runtimewirefixture.FileAccessApprover(func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
+				return tools.FileAccessApproval{Kind: tools.FileAccessApprovalDeny, Commentary: &commentary}, nil
+			}),
+		},
+	})
 
 	result := callReadImageTool(t, tool, "call-deny-guidance", readImagePathInput(outside))
 	if !result.IsError || result.CallID != "call-deny-guidance" || result.Name != toolspec.ToolViewImage || result.QuestionAnswer != nil {
 		t.Fatalf("terminal denied result = %+v", result)
 	}
-	outcome := tools.FileAccessOutcome{
-		Kind:       tools.FileAccessDeniedByUser,
-		Request:    tools.FileAccessRequest{RequestedPath: outside, ResolvedPath: outside},
-		Commentary: &commentary,
-	}
-	err := readImageFileAccessFailure(outcome)
-	var typed outsideWorkspaceUserDeniedError
-	if !errors.As(err, &typed) || typed.presentation.Value() == nil ||
-		*typed.presentation.Value() != commentary {
-		t.Fatalf("typed view_image denial commentary = %+v", typed.presentation.Value())
+	message := toolError(t, result)
+	_, line, found := strings.Cut(message, "\n")
+	if !found || !strings.HasPrefix(line, tools.DenialCommentaryMarker+" "+strconv.Quote(commentary)) || result.Summary == nil || *result.Summary != message {
+		t.Fatalf("image denial commentary missing from terminal result: %+v", result)
 	}
 }
 

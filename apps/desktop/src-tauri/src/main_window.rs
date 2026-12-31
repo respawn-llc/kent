@@ -214,9 +214,24 @@ fn show<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
         Some(window) => window,
         None => create(app)?,
     };
+    show_window(&window)
+}
+
+fn show_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Result<(), String> {
     window.unminimize().map_err(|error| error.to_string())?;
     window.show().map_err(|error| error.to_string())?;
+    #[cfg(not(target_os = "linux"))]
+    crate::attention::Owner::window_shown(window.app_handle());
     window.set_focus().map_err(|error| error.to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+pub fn show_native_dialog_window(app: tauri::AppHandle, label: String) -> Result<(), String> {
+    let window = app
+        .get_webview_window(&label)
+        .ok_or_else(|| "Native dialog window is unavailable.".to_string())?;
+    show_window(&window)
 }
 
 #[tauri::command]

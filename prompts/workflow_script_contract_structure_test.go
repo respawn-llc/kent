@@ -9,10 +9,9 @@ import (
 
 	"core/server/workflow"
 	"core/server/workflowscript"
+	"core/shared/markdown"
 
-	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/text"
 )
 
 type workflowScriptContractFindingKind string
@@ -61,7 +60,7 @@ func TestEmbeddedWorkflowScriptExampleGuardRejectsDuplicateAuthority(t *testing.
 }
 
 func analyzeWorkflowScriptExamples(source []byte) []workflowScriptContractFinding {
-	document := goldmark.New().Parser().Parse(text.NewReader(source))
+	document := markdown.Parse(source)
 	var findings []workflowScriptContractFinding
 	identityExamples := 0
 	_ = ast.Walk(document, func(node ast.Node, entering bool) (ast.WalkStatus, error) {

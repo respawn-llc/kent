@@ -14,6 +14,7 @@ export { createAppLogger, type AppLogger, type AppLogLevel, type AppObservationL
 export * from "./boardQueries";
 export * from "./browserStorage";
 export * from "./chatRuntime";
+export { ChatQuestionBatchRoute, chatQuestionBatchSelection } from "./chatQuestionBatchSelection";
 export { isCompacting } from "./chatCompaction";
 export * from "./chatRuntimeHooks";
 export * from "./chatRuntimeProvider";

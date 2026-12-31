@@ -1654,7 +1654,7 @@ func TestWriteStdinPreservesBackgroundSummaryTruncationMetadata(t *testing.T) {
 	}
 	var retainedOutput string
 	for _, event := range completions {
-		if event.NoticeSuppressed || event.completion == nil || event.completion.source != completionOutputFallback || event.completion.removed == 0 {
+		if event.completion == nil || event.completion.source != completionOutputFallback || event.completion.removed == 0 {
 			t.Fatalf("retry lost completion facts: %+v", event)
 		}
 		output := event.completion.output.Content()

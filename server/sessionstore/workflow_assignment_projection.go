@@ -3,65 +3,58 @@ package session
 import (
 	"errors"
 	"fmt"
+
+	"core/shared/textutil"
 )
 
 const activeWorkflowAssignmentMigrationMaxRecords = 4096
 
-// ActiveWorkflowAssignmentProjection returns the authoritative current
-// assignment. Sessions persisted before this projection existed are normalized
-// once at this boundary; subsequent reads use the persisted projection.
-func (s *Store) ActiveWorkflowAssignmentProjection() (*MessageRecord, error) {
+// ActiveWorkflowAssignmentIdentity resolves an unknown projection on first use.
+func (s *Store) ActiveWorkflowAssignmentIdentity() (*string, error) {
 	if s == nil {
 		return nil, errors.New("session store is required")
 	}
-	meta := s.Meta()
-	if meta.ActiveWorkflowAssignmentState == nil {
-		if err := s.migrateActiveWorkflowAssignmentProjection(meta); err != nil {
-			return nil, err
-		}
-		meta = s.Meta()
+	s.mu.Lock()
+	state := s.meta.ActiveWorkflowAssignmentState
+	s.mu.Unlock()
+	if state != nil {
+		return textutil.Pointer(state.Identity), nil
 	}
-	return cloneMessageRecord(meta.ActiveWorkflowAssignment), nil
+	return s.initializeActiveWorkflowAssignmentState()
 }
 
-func (s *Store) migrateActiveWorkflowAssignmentProjection(meta Meta) error {
-	projected := Meta{
-		ActiveWorkflowAssignment:      cloneMessageRecord(meta.ActiveWorkflowAssignment),
-		ActiveWorkflowAssignmentState: cloneActiveWorkflowAssignmentState(meta.ActiveWorkflowAssignmentState),
+func (s *Store) initializeActiveWorkflowAssignmentState() (*string, error) {
+	eventLog, err := s.MaterializeEventLog()
+	if err != nil {
+		return nil, err
 	}
-	if projected.ActiveWorkflowAssignmentState == nil && projected.ActiveWorkflowAssignment != nil {
-		projected.ActiveWorkflowAssignmentState = &ActiveWorkflowAssignmentState{}
+	window, err := eventLog.ReadRecentRecords(activeWorkflowAssignmentMigrationMaxRecords)
+	if err != nil {
+		return nil, err
 	}
-	if projected.ActiveWorkflowAssignmentState == nil {
-		eventLog, err := s.MaterializeEventLog()
-		if err != nil {
-			return err
-		}
-		window, err := eventLog.ReadRecentRecords(activeWorkflowAssignmentMigrationMaxRecords)
-		if err != nil {
-			return err
-		}
-		if err := advanceActiveWorkflowAssignmentFromRecords(&projected, window.Records); err != nil {
-			return err
-		}
-		if projected.ActiveWorkflowAssignmentState == nil {
-			if !window.ReachedStart {
-				return fmt.Errorf(
-					"cannot migrate workflow assignment from the most recent %d Session records",
-					activeWorkflowAssignmentMigrationMaxRecords,
-				)
-			}
-			projected.ActiveWorkflowAssignmentState = &ActiveWorkflowAssignmentState{}
-		}
+	state, err := advanceActiveWorkflowAssignmentFromRecords(nil, window.Records)
+	if err != nil {
+		return nil, err
 	}
-	return s.mutateAndPersist(func(meta *Meta) error {
+	if state == nil {
+		if !window.ReachedStart {
+			return nil, fmt.Errorf(
+				"cannot initialize workflow assignment from the most recent %d Session records",
+				activeWorkflowAssignmentMigrationMaxRecords,
+			)
+		}
+		state = &ActiveWorkflowAssignmentState{}
+	}
+	_, err = s.updateMetadata(func(meta *Meta) (metadataEdit, error) {
 		if meta.ActiveWorkflowAssignmentState != nil {
-			return nil
+			state = meta.ActiveWorkflowAssignmentState
+			return metadataUnchanged, nil
 		}
-		meta.ActiveWorkflowAssignment = cloneMessageRecord(projected.ActiveWorkflowAssignment)
-		meta.ActiveWorkflowAssignmentState = cloneActiveWorkflowAssignmentState(
-			projected.ActiveWorkflowAssignmentState,
-		)
-		return nil
+		meta.ActiveWorkflowAssignmentState = state
+		return persistMetadata, nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return textutil.Pointer(state.Identity), nil
 }

@@ -1,0 +1,36 @@
+@keyframes shimmer-sweep {
+  from {
+    background-position: 100% center;
+  }
+  to {
+    background-position: 0% center;
+  }
+}
+
+.shimmer-placeholder {
+  background-color: var(--color-muted);
+  background-size: 250% 100%;
+  background-repeat: no-repeat;
+}
+
+.shimmer-placeholder:empty {
+  background-color: color-mix(in srgb, var(--color-muted) 12%, transparent);
+}
+
+[data-shimmer="animated"] > .shimmer-placeholder {
+  background-image: linear-gradient(90deg, transparent 40%, var(--color-on-background), transparent 60%);
+  animation: shimmer-sweep var(--motion-shimmer-duration) linear infinite;
+}
+
+[data-shimmer="animated"] > .shimmer-placeholder:empty {
+  background-image: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--color-on-background) 8%, transparent),
+    transparent
+  );
+}
+
+[data-shimmer="animated"] > :is(.shimmer-placeholder, .shimmer-content) {
+  transition: opacity var(--motion-fast);
+}

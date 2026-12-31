@@ -120,7 +120,7 @@ func newRuntimeViewEngine(t *testing.T, store *session.Store, client llm.Client,
 func TestStatusFromRuntimeShowsStoppedGoalAsActive(t *testing.T) {
 	client := newProjectionBlockingClient()
 	engine := newRuntimeViewEngine(t, newRuntimeViewStore(t), client, runtime.Config{Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
-	if _, err := engine.SetGoal(t.Context(), "ship feature", session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "ship feature", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime); err != nil {
 		t.Fatalf("set goal: %v", err)
 	}
 	if err := engine.StartGoalLoop(); err != nil {

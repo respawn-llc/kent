@@ -187,7 +187,8 @@ export type SidebarShellController = Readonly<{
 
 export const SidebarRootContext = createContext<SidebarRootController | null>(null);
 export const SidebarShellContext = createContext<SidebarShellController | null>(null);
-const SidebarRootOwnerContext = createContext<SidebarRootController | null>(null);
+type OwnedSidebarRoots = SidebarRootController & Readonly<{ release(): void }>;
+const SidebarRootOwnerContext = createContext<OwnedSidebarRoots | null>(null);
 
 export function useSidebarRoots(): SidebarRootController {
   const value = useContext(SidebarRootContext);
@@ -211,10 +212,13 @@ export function SidebarRootOwner({ children }: Readonly<{ children: ReactNode }>
     () =>
       Atom.make((get) => {
         let handle: SidebarRootHandle | null = null;
-        get.addFinalizer(() => {
+        const release = () => {
           handle?.release();
-        });
+          handle = null;
+        };
+        get.addFinalizer(release);
         return {
+          release,
           open: (destination: SidebarDestination) => {
             // Opening a root settles its predecessor; only the latest handle can remain owned.
             handle = roots.open(destination);
@@ -233,7 +237,7 @@ export function SidebarRootOwner({ children }: Readonly<{ children: ReactNode }>
   return createElement(SidebarRootOwnerContext.Provider, { value }, children);
 }
 
-export function useOwnedSidebarRoots(): SidebarRootController {
+export function useOwnedSidebarRoots(): OwnedSidebarRoots {
   const value = useContext(SidebarRootOwnerContext);
   if (value === null) throw new Error("SidebarRootOwner is required");
   return value;

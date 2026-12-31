@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 
 	"core/server/agentruntime"
 	"core/server/sessionstore"
 	"core/shared/runtimeids"
+	"golang.org/x/sync/semaphore"
 )
 
 var ErrSessionStartAdmissionBusy = errors.New("session start admission is busy")
@@ -23,14 +24,12 @@ func (e *SessionInUseError) Error() string {
 	return fmt.Sprintf("Session %q is in use", e.SessionID)
 }
 
-type sessionAdmissionLock struct {
-	permit chan struct{}
-}
-
 type sessionAdmissionGate struct {
-	lock   sessionAdmissionLock
-	blocks map[*SessionStartBlock]struct{}
-	users  int
+	authority *Authority
+	id        runtimeids.SessionID
+	lock      *semaphore.Weighted
+	blocks    map[*SessionStartBlock]struct{}
+	users     int
 }
 
 type SessionStartBlock struct {
@@ -41,181 +40,141 @@ type SessionStartBlock struct {
 
 type maintenanceAuthorization struct{ block *SessionStartBlock }
 
-func newSessionAdmissionLock() sessionAdmissionLock {
-	permit := make(chan struct{}, 1)
-	permit <- struct{}{}
-	return sessionAdmissionLock{permit: permit}
-}
-
-func (l *sessionAdmissionLock) Lock() {
-	<-l.permit
-}
-
-func (l *sessionAdmissionLock) LockContext(ctx context.Context) error {
-	if err := context.Cause(ctx); err != nil {
-		return err
-	}
-	select {
-	case <-l.permit:
-		return nil
-	case <-ctx.Done():
-		return context.Cause(ctx)
-	}
-}
-
-func (l *sessionAdmissionLock) wait(ctx context.Context) error {
-	if err := l.LockContext(ctx); err != nil {
-		return err
-	}
-	l.Unlock()
-	return nil
-}
-
-func (l *sessionAdmissionLock) TryLock() bool {
-	select {
-	case <-l.permit:
-		return true
-	default:
-		return false
-	}
-}
-
-func (l *sessionAdmissionLock) Unlock() {
-	select {
-	case l.permit <- struct{}{}:
-	default:
-		panic("session admission unlock of unlocked lock")
-	}
-}
-
-func (a *Authority) gateFor(sessionID runtimeids.SessionID) (*sessionAdmissionGate, func()) {
+func (a *Authority) retainGate(sessionID runtimeids.SessionID) *sessionAdmissionGate {
 	a.mu.Lock()
 	gate := a.gates[sessionID]
 	if gate == nil {
-		gate = &sessionAdmissionGate{lock: newSessionAdmissionLock()}
+		gate = &sessionAdmissionGate{authority: a, id: sessionID, lock: semaphore.NewWeighted(1)}
 		a.gates[sessionID] = gate
 	}
 	gate.users++
 	a.mu.Unlock()
-	return gate, func() {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		gate.users--
-		if gate.users < 0 {
-			panic("Session admission gate released more than once")
-		}
-		// Release follows unlocking. At zero users no caller can mutate blocks;
-		// an outstanding start block keeps the gate available until Close.
-		if gate.users == 0 && len(gate.blocks) == 0 {
-			delete(a.gates, sessionID)
-			if len(a.gates) == 0 {
-				a.gates = make(map[runtimeids.SessionID]*sessionAdmissionGate)
-			}
+	return gate
+}
+
+func (gate *sessionAdmissionGate) release() {
+	a := gate.authority
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	gate.users--
+	if gate.users < 0 {
+		panic("Session admission gate released more than once")
+	}
+	// At zero users only outstanding start blocks retain the gate.
+	if gate.users == 0 && len(gate.blocks) == 0 {
+		delete(a.gates, gate.id)
+		if len(a.gates) == 0 {
+			a.gates = make(map[runtimeids.SessionID]*sessionAdmissionGate)
 		}
 	}
 }
 
+func (a *Authority) lockSession(ctx context.Context, id runtimeids.SessionID) (*sessionAdmissionGate, error) {
+	gate := a.retainGate(id)
+	if err := gate.lock.Acquire(ctx, 1); err != nil {
+		gate.release()
+		return nil, context.Cause(ctx)
+	}
+	return gate, nil
+}
+
+func (a *Authority) tryLockSession(id runtimeids.SessionID) *sessionAdmissionGate {
+	gate := a.retainGate(id)
+	if gate.lock.TryAcquire(1) {
+		return gate
+	}
+	gate.release()
+	return nil
+}
+
+func (gate *sessionAdmissionGate) unlock() {
+	gate.lock.Release(1)
+	gate.release()
+}
+
+func (a *Authority) lockSessionUntilReady(id runtimeids.SessionID) *sessionAdmissionGate {
+	gate, err := a.lockSession(context.Background(), id)
+	if err != nil {
+		panic(err)
+	}
+	return gate
+}
+
 func (a *Authority) BlockSessionStarts(ctx context.Context, sessionIDs []runtimeids.SessionID) (*SessionStartBlock, error) {
-	if a == nil {
-		return nil, errors.New("session runtime authority is required")
-	}
-	if err := context.Cause(ctx); err != nil {
-		return nil, err
-	}
-	normalizedSessionIDs, err := normalizeSessionStartBlockSessionIDs(sessionIDs)
+	normalizedSessionIDs, err := a.startBlockIDs(ctx, sessionIDs)
 	if err != nil {
 		return nil, err
 	}
 	block := &SessionStartBlock{authority: a}
 	for _, sessionID := range normalizedSessionIDs {
-		gate, releaseGate := a.gateFor(sessionID)
-		gate.lock.Lock()
+		gate := a.lockSessionUntilReady(sessionID)
 		if err := context.Cause(ctx); err != nil {
-			gate.lock.Unlock()
-			releaseGate()
+			gate.unlock()
 			block.Release()
 			return nil, err
 		}
-		block.addLocked(sessionID, gate)
-		gate.lock.Unlock()
-		releaseGate()
+		block.addLocked(gate)
+		gate.unlock()
 	}
 	return block, nil
 }
 
 func (a *Authority) TryBlockSessionStarts(ctx context.Context, sessionIDs []runtimeids.SessionID) (*SessionStartBlock, error) {
+	normalizedSessionIDs, err := a.startBlockIDs(ctx, sessionIDs)
+	if err != nil {
+		return nil, err
+	}
+	block := &SessionStartBlock{authority: a}
+	locked := make([]*sessionAdmissionGate, 0, len(normalizedSessionIDs))
+	defer func() {
+		for index := len(locked) - 1; index >= 0; index-- {
+			locked[index].unlock()
+		}
+	}()
+	for _, sessionID := range normalizedSessionIDs {
+		gate := a.tryLockSession(sessionID)
+		if gate == nil {
+			return nil, sessionStartAdmissionBusyError(sessionID)
+		}
+		locked = append(locked, gate)
+	}
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	for _, gate := range locked {
+		if len(gate.blocks) != 0 {
+			return nil, sessionStartAdmissionBusyError(gate.id)
+		}
+	}
+	for _, gate := range locked {
+		block.addLocked(gate)
+	}
+	return block, nil
+}
+
+func (b *SessionStartBlock) addLocked(gate *sessionAdmissionGate) {
+	if gate.blocks == nil {
+		gate.blocks = make(map[*SessionStartBlock]struct{})
+	}
+	gate.blocks[b] = struct{}{}
+	b.sessionIDs = append(b.sessionIDs, gate.id)
+}
+
+func (a *Authority) startBlockIDs(ctx context.Context, sessionIDs []runtimeids.SessionID) ([]runtimeids.SessionID, error) {
 	if a == nil {
 		return nil, errors.New("session runtime authority is required")
 	}
 	if err := context.Cause(ctx); err != nil {
 		return nil, err
 	}
-	normalizedSessionIDs, err := normalizeSessionStartBlockSessionIDs(sessionIDs)
-	if err != nil {
-		return nil, err
-	}
-	block := &SessionStartBlock{authority: a}
-	type lockedGate struct {
-		sessionID runtimeids.SessionID
-		gate      *sessionAdmissionGate
-		release   func()
-	}
-	locked := make([]lockedGate, 0, len(normalizedSessionIDs))
-	unlock := func() {
-		for index := len(locked) - 1; index >= 0; index-- {
-			locked[index].gate.lock.Unlock()
-			locked[index].release()
-		}
-	}
-	for _, sessionID := range normalizedSessionIDs {
-		gate, releaseGate := a.gateFor(sessionID)
-		if !gate.lock.TryLock() {
-			releaseGate()
-			unlock()
-			return nil, sessionStartAdmissionBusyError(sessionID)
-		}
-		locked = append(locked, lockedGate{sessionID: sessionID, gate: gate, release: releaseGate})
-	}
-	defer unlock()
-	if err := context.Cause(ctx); err != nil {
-		return nil, err
-	}
-	for _, entry := range locked {
-		if len(entry.gate.blocks) != 0 {
-			return nil, sessionStartAdmissionBusyError(entry.sessionID)
-		}
-	}
-	for _, entry := range locked {
-		block.addLocked(entry.sessionID, entry.gate)
-	}
-	return block, nil
-}
-
-func (b *SessionStartBlock) addLocked(id runtimeids.SessionID, gate *sessionAdmissionGate) {
-	if gate.blocks == nil {
-		gate.blocks = make(map[*SessionStartBlock]struct{})
-	}
-	gate.blocks[b] = struct{}{}
-	b.sessionIDs = append(b.sessionIDs, id)
-}
-
-func normalizeSessionStartBlockSessionIDs(sessionIDs []runtimeids.SessionID) ([]runtimeids.SessionID, error) {
 	if len(sessionIDs) == 0 {
 		return nil, errors.New("session ids are required")
 	}
-	seen := make(map[runtimeids.SessionID]struct{}, len(sessionIDs))
-	normalized := make([]runtimeids.SessionID, 0, len(sessionIDs))
-	for _, sessionID := range sessionIDs {
-		if _, exists := seen[sessionID]; exists {
-			continue
-		}
-		seen[sessionID] = struct{}{}
-		normalized = append(normalized, sessionID)
-	}
-	sort.Slice(normalized, func(i int, j int) bool {
-		return normalized[i].String() < normalized[j].String()
+	normalized := slices.Clone(sessionIDs)
+	slices.SortFunc(normalized, func(left, right runtimeids.SessionID) int {
+		return strings.Compare(left.String(), right.String())
 	})
-	return normalized, nil
+	return slices.Compact(normalized), nil
 }
 
 func sessionStartAdmissionBusyError(sessionID runtimeids.SessionID) error {
@@ -233,14 +192,12 @@ func (b *SessionStartBlock) Release() {
 	b.once.Do(func() {
 		for index := len(b.sessionIDs) - 1; index >= 0; index-- {
 			id := b.sessionIDs[index]
-			gate, release := b.authority.gateFor(id)
-			gate.lock.Lock()
+			gate := b.authority.lockSessionUntilReady(id)
 			if _, exists := gate.blocks[b]; !exists {
 				panic(fmt.Sprintf("session start block for session %s underflow", id))
 			}
 			delete(gate.blocks, b)
-			gate.lock.Unlock()
-			release()
+			gate.unlock()
 		}
 	})
 }
@@ -284,12 +241,11 @@ func (a *Authority) WithDestructiveSessionAdmission(
 	}
 	defer release.Release()
 
-	gate, releaseGate := a.gateFor(sessionID)
-	defer releaseGate()
-	if err := gate.lock.LockContext(ctx); err != nil {
+	gate, err := a.lockSession(ctx, sessionID)
+	if err != nil {
 		return err
 	}
-	defer gate.lock.Unlock()
+	defer gate.unlock()
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
@@ -338,10 +294,8 @@ func (a *Authority) WithSessionStore(ctx context.Context, descriptor session.Ses
 	if callback == nil {
 		return errors.New("session store callback is required")
 	}
-	gate, releaseGate := a.gateFor(sessionID)
-	defer releaseGate()
-	gate.lock.Lock()
-	defer gate.lock.Unlock()
+	gate := a.lockSessionUntilReady(sessionID)
+	defer gate.unlock()
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
@@ -380,10 +334,8 @@ func (a *Authority) WithDormantSessionStore(
 	if callback == nil {
 		return DormantSessionStoreAdmission{}, errors.New("session store callback is required")
 	}
-	gate, releaseGate := a.gateFor(sessionID)
-	defer releaseGate()
-	gate.lock.Lock()
-	defer gate.lock.Unlock()
+	gate := a.lockSessionUntilReady(sessionID)
+	defer gate.unlock()
 	if len(gate.blocks) != 0 {
 		return DormantSessionStoreAdmission{}, sessionStartsBlockedError(sessionID)
 	}

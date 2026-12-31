@@ -770,7 +770,7 @@ func TestGoalLifecycleDurabilityAbortRetiresCurrentGeneration(t *testing.T) {
 			engine *runtime.Engine,
 			_ runtime.CommandAcceptance,
 		) error {
-			if _, err := engine.SetGoal(t.Context(), "continue autonomously", session.GoalActorUser); err != nil {
+			if _, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "continue autonomously", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime); err != nil {
 				return err
 			}
 			return engine.StartGoalLoop()

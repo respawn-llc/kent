@@ -161,7 +161,7 @@ func (s *SessionWorkspaceRetargeter) RetargetWorkspace(
 				}
 				defer releaseStarts.Release()
 			}
-			applied, applyErr := s.applyWorkspaceRetarget(applyCtx, currentPlan, sourceWorkdir, store, activeRuntime)
+			applied, applyErr := s.applyWorkspaceRetarget(applyCtx, currentPlan, sourceTarget, store, activeRuntime)
 			if applyErr != nil {
 				failureCause = applyErr
 				return steerPlannedFailure(applyErr)
@@ -213,7 +213,7 @@ func (s *SessionWorkspaceRetargeter) blockSessionStarts(
 func (s *SessionWorkspaceRetargeter) applyWorkspaceRetarget(
 	ctx context.Context,
 	currentPlan metadata.SessionWorkspaceRetargetPlan,
-	sourceWorkdir string,
+	sourceTarget *worktreepb.SessionExecutionTarget,
 	store *session.Store,
 	activeRuntime *sessionruntime.ActiveRuntimeMaintenance,
 ) (metadata.SessionWorkspaceRetargetResult, error) {
@@ -266,7 +266,8 @@ func (s *SessionWorkspaceRetargeter) applyWorkspaceRetarget(
 			return metadata.SessionWorkspaceRetargetResult{}, err
 		}
 	}
-	workingDirectoryChanged := sourceWorkdir != currentPlan.TargetExecutionRoot
+	// A detached target's path is historical; reattaching establishes a working directory even at the same path.
+	workingDirectoryChanged := sourceTarget.WorkspaceId == nil || sourceTarget.EffectiveWorkdir != currentPlan.TargetExecutionRoot
 	if currentPlan.CrossProject() || workingDirectoryChanged {
 		workingDirectory := currentPlan.TargetExecutionRoot
 		currentPlan.RebindReminder = &session.SessionRebindReminder{

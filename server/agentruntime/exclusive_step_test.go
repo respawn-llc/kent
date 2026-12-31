@@ -743,7 +743,7 @@ func TestExclusiveStepLifecycleInterruptPreservesPendingRecoveryUntilTerminalCle
 		t.Fatalf("expected canceled run, got %v", err)
 	}
 
-	messages := eng.transcriptRuntimeState().SnapshotMessages()
+	messages := eng.transcriptState.SnapshotMessages()
 	if len(messages) == 0 {
 		t.Fatal("expected interruption message")
 	}
@@ -983,51 +983,71 @@ func TestFailedStepAdmissionPublishesFailureAndReleasesOwnership(t *testing.T) {
 
 func TestExclusiveStepRuntimeAbortClosesAdmission(t *testing.T) {
 	t.Parallel()
-	store := mustCreateFileTestSession(t)
-	lifecycleErr := errors.New("step-ended publication failed")
-	stepLifecycle := func(_ string, snapshot RunSnapshot) error {
-		if snapshot.Status != RunStatusRunning {
-			return lifecycleErr
+	for _, requestRuntimeAbort := range []bool{false, true} {
+		name := "returned fatal"
+		if requestRuntimeAbort {
+			name = "requested during active Step"
 		}
-		return nil
-	}
-	eng := mustNewTestEngine(
-		t,
-		store,
-		&fakeClient{},
-		tools.NewRegistry(),
-		Config{Model: "gpt-6-sol", StepLifecycle: stepLifecycle},
-	)
-	lifecycle := &defaultExclusiveStepLifecycle{engine: eng}
-	cause := errors.New("result group persistence failed")
-	fatal := &resultGroupFatal{Committed: false, Cause: cause}
-	err := lifecycle.Run(
-		context.Background(),
-		exclusiveStepOptions{
-			ActiveKind:   ActiveKindUserTurn,
-			EmitRunState: true,
-		},
-		func(_ context.Context, stepID string) error {
-			return fatal
-		},
-	)
-	if !errors.Is(err, fatal) || !errors.Is(err, lifecycleErr) {
-		t.Fatalf("runtime abort error = %v, want fatal and step-ended failure", err)
-	}
-	diagnostics := 0
-	for _, entry := range eng.ChatSnapshot().Entries {
-		if entry.Role == string(transcript.EntryRoleDeveloperErrorFeedback) {
-			diagnostics++
-		}
-	}
-	if diagnostics != 1 {
-		t.Fatalf("runtime abort terminal-publication diagnostics = %d, want one", diagnostics)
-	}
-	if _, submitErr := eng.SubmitUserMessage(context.Background(), "later"); !errors.Is(submitErr, ErrEngineClosed) {
-		t.Fatalf("later submission error = %v, want ErrEngineClosed", submitErr)
-	}
-	if snapshot := eng.ChatSnapshot(); snapshot.StreamingError == "" {
-		t.Fatal("runtime abort did not publish transient streaming failure")
+		t.Run(name, func(t *testing.T) {
+			store := mustCreateFileTestSession(t)
+			lifecycleErr := errors.New("step-ended publication failed")
+			events := &liveRunEventCollector{}
+			stepLifecycle := func(_ string, snapshot RunSnapshot) error {
+				if snapshot.Status != RunStatusRunning {
+					return lifecycleErr
+				}
+				return nil
+			}
+			eng := mustNewTestEngine(
+				t,
+				store,
+				&fakeClient{},
+				tools.NewRegistry(),
+				Config{Model: "gpt-6-sol", StepLifecycle: stepLifecycle, OnEvent: events.accept},
+			)
+			lifecycle := &defaultExclusiveStepLifecycle{engine: eng}
+			cause := errors.New("result group persistence failed")
+			fatal := &resultGroupFatal{Committed: false, Cause: cause}
+			err := lifecycle.Run(
+				context.Background(),
+				exclusiveStepOptions{
+					ActiveKind:   ActiveKindUserTurn,
+					EmitRunState: true,
+				},
+				func(_ context.Context, _ string) error {
+					if requestRuntimeAbort {
+						lifecycle.requestRuntimeAbort(fatal)
+						if !eng.closed.Load() {
+							t.Fatal("runtime abort returned before Engine admission closed")
+						}
+						return context.Canceled
+					}
+					return fatal
+				},
+			)
+			if !errors.Is(err, fatal) || !errors.Is(err, lifecycleErr) {
+				t.Fatalf("runtime abort error = %v, want fatal and step-ended failure", err)
+			}
+			result := events.single(t)
+			if result.Status != RunStatusFailed || !errors.Is(result.Error, fatal) {
+				t.Fatalf("terminal Live Run result = %+v, want the failed Runtime abort", result)
+			}
+			diagnostics := 0
+			for _, entry := range eng.ChatSnapshot().Entries {
+				if entry.Role == string(transcript.EntryRoleDeveloperErrorFeedback) {
+					diagnostics++
+				}
+			}
+			if diagnostics != 1 {
+				t.Fatalf("runtime abort terminal-publication diagnostics = %d, want one", diagnostics)
+			}
+			if _, submitErr := eng.SubmitUserMessage(context.Background(), "later"); !errors.Is(submitErr, ErrEngineClosed) {
+				t.Fatalf("later submission error = %v, want ErrEngineClosed", submitErr)
+			}
+			if snapshot := eng.ChatSnapshot(); snapshot.StreamingError == "" {
+				t.Fatal("runtime abort did not publish transient streaming failure")
+			}
+		})
 	}
 }
 

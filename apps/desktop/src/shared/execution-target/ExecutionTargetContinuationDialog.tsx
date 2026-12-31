@@ -18,6 +18,7 @@ import {
   type ExecutionTargetSelectionDraft,
   type TaskInitiatingAction,
 } from "./executionTargetContinuation";
+import { executionTargetBranchFailureMessage } from "./executionTargetBranchFailureMessage";
 import type {
   PendingTaskInitiatingAction,
   TaskInitiatingActionController,
@@ -418,28 +419,31 @@ function ExecutionTargetChoiceFailureMessage({
 }: Readonly<{ failure: ExecutionTargetChoiceFailure | null }>) {
   const { t } = useTranslation();
   if (failure === null) return null;
-  if (failure.kind === "default_branch") {
-    return (
-      <div
-        data-testid="execution-target-choice-error"
-        className="grid gap-[var(--space-1)] text-sm text-[var(--color-error)]"
-      >
-        <p className="m-0">{t(`executionTargetContinuation.defaultBranchResolution.${failure.reason}`)}</p>
-        <p className="m-0">{t("executionTargetContinuation.defaultBranchResolution.guidance")}</p>
-        {failure.diagnostic === undefined ? null : (
-          <p className="m-0 break-all whitespace-pre-wrap font-mono">
-            {t("executionTargetContinuation.defaultBranchResolution.diagnostic")}: {failure.diagnostic}
-          </p>
-        )}
-      </div>
-    );
-  }
+  const message =
+    failure.kind === "default_branch"
+      ? t(`executionTargetContinuation.defaultBranchResolution.${failure.reason}`)
+      : failure.kind === "branch"
+        ? executionTargetBranchFailureMessage(failure, t)
+        : t(`executionTargetContinuation.revision_${failure.reason}`, { value: failure.value });
+  const guidance =
+    failure.kind === "default_branch"
+      ? t("executionTargetContinuation.defaultBranchResolution.guidance")
+      : undefined;
+  const diagnostic =
+    failure.kind === "branch" || failure.kind === "default_branch" ? failure.diagnostic : undefined;
   return (
-    <p data-testid="execution-target-choice-error" className="m-0 text-sm text-[var(--color-error)]">
-      {failure.kind === "branch"
-        ? t(`executionTargetContinuation.branch_${failure.reason}`, { value: failure.value })
-        : t(`executionTargetContinuation.revision_${failure.reason}`, { value: failure.value })}
-    </p>
+    <div
+      data-testid="execution-target-choice-error"
+      className="grid gap-[var(--space-1)] text-sm text-[var(--color-error)]"
+    >
+      <p className="m-0">{message}</p>
+      {guidance === undefined ? null : <p className="m-0">{guidance}</p>}
+      {diagnostic === undefined ? null : (
+        <p className="m-0 break-all whitespace-pre-wrap font-mono">
+          {t("executionTargetContinuation.defaultBranchResolution.diagnostic")}: {diagnostic}
+        </p>
+      )}
+    </div>
   );
 }
 

@@ -15,6 +15,8 @@ import (
 	"io"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/semaphore"
 )
 
 type AgentResourceState uint8
@@ -76,7 +78,7 @@ type agentResource struct {
 
 	// Turn admission and completion share this lock. Resource replacement
 	// uses the Session gate and may wait for execution completion.
-	turnMu             sessionAdmissionLock
+	turnMu             *semaphore.Weighted
 	mu                 sync.Mutex
 	changed            chan struct{}
 	state              AgentResourceState
@@ -98,6 +100,16 @@ type agentResource struct {
 	idleDeadline       *time.Time
 	pendingWorkChanged chan struct{}
 	observers          int
+}
+
+func (r *agentResource) lockTurn() {
+	if err := r.turnMu.Acquire(context.Background(), 1); err != nil {
+		panic(err)
+	}
+}
+
+func (r *agentResource) unlockTurn() {
+	r.turnMu.Release(1)
 }
 
 func (r *agentResource) descriptorLocked() AgentResourceDescriptor {

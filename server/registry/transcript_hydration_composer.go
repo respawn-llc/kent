@@ -115,7 +115,7 @@ func (e *authorityRuntimeEntry) transcriptPendingPrompts(
 	sessionID string,
 	activeStep *runtimepb.ActiveStep,
 ) ([]*transcriptpb.Prompt, error) {
-	snapshots := listPendingPrompts(e.prompts())
+	snapshots := e.prompts()
 	if len(snapshots) == 0 {
 		return nil, nil
 	}

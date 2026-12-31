@@ -20,7 +20,7 @@ const sessionTarget = create(pb.AttentionNotificationTargetSchema, {
   },
 });
 const question = create(pb.AttentionNotificationSchema, {
-  id: { kind: pb.AttentionNotificationKind.QUESTION, uuid: "batch-1" },
+  id: { kind: pb.AttentionNotificationKind.QUESTION, value: { case: "uuid", value: "batch-1" } },
   occurredAt,
   revision: 1n,
   target: sessionTarget,
@@ -191,7 +191,7 @@ describe("attention notification API", () => {
     pending(
       transport,
       create(pb.AttentionNotificationSchema, {
-        id: { kind: pb.AttentionNotificationKind.APPROVAL, uuid: "approval-1" },
+        id: { kind: pb.AttentionNotificationKind.APPROVAL, value: { case: "uuid", value: "approval-1" } },
         occurredAt,
         revision: 1n,
         target: sessionTarget,
@@ -235,7 +235,10 @@ describe("attention notification API", () => {
     pending(
       transport,
       create(pb.AttentionNotificationSchema, {
-        id: { kind: pb.AttentionNotificationKind.WORKFLOW_APPROVAL, uuid: "notification-1" },
+        id: {
+          kind: pb.AttentionNotificationKind.WORKFLOW_APPROVAL,
+          value: { case: "uuid", value: "notification-1" },
+        },
         occurredAt,
         revision: 1n,
         state: {
@@ -252,7 +255,10 @@ describe("attention notification API", () => {
     pending(
       transport,
       create(pb.AttentionNotificationSchema, {
-        id: { kind: pb.AttentionNotificationKind.INTERRUPTED_CURRENT_NODE, uuid: "node-1" },
+        id: {
+          kind: pb.AttentionNotificationKind.INTERRUPTED_CURRENT_NODE,
+          value: { case: "uuid", value: "node-1" },
+        },
         occurredAt,
         revision: 1n,
         state: { case: "interruptedCurrentNode", value: { reason: "workflow_runtime_failed" } },

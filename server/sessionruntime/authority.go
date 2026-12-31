@@ -58,7 +58,7 @@ type Authority struct {
 	workflowSessions  WorkflowSessionExecutionOwner
 	options           AuthorityOptions
 	invariantPolicy   invariant.Policy
-	workflowTaskReads atomic.Pointer[workflowTaskExecutionReadSnapshot]
+	workflowTaskReads atomic.Pointer[TaskExecutions]
 }
 
 // WorkflowSessionExecutionOwner resolves durable Current Node ownership before
@@ -97,9 +97,7 @@ func NewAuthority(options AuthorityOptions) *Authority {
 	if authority.options.Background != nil {
 		authority.options.Background.SetEventHandler(authority.routeBackgroundEvent)
 	}
-	authority.workflowTaskReads.Store(&workflowTaskExecutionReadSnapshot{
-		executions: map[runtimeids.TaskID]TaskExecutionSnapshot{},
-	})
+	authority.workflowTaskReads.Store(&TaskExecutions{})
 	return authority
 }
 

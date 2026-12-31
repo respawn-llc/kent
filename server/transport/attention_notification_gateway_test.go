@@ -229,19 +229,17 @@ func gatewayPromptResource(sessionID string) runtimeids.SessionResourceRef {
 }
 
 func gatewayTaskBatchAskRequest(askID string, projectID string, taskID string, sessionID string) askquestion.AskQuestionRequest {
+	batch, err := askquestion.NewQuestionBatch([]string{askID})
+	if err != nil {
+		panic(err)
+	}
 	currentNodeID := "node-" + taskID
 	workflowID := runtimeids.NewWorkflowID()
 	return askquestion.AskQuestionRequest{
-		ToolCallID: runtimeids.ToolCallID(askID),
-		StepID:     gatewayAttentionStepID,
-		Question:   "Task question?",
-		QuestionBatch: &askquestion.AskQuestionBatchMetadata{
-			Origin:           askquestion.AskQuestionOriginModelTool,
-			StepID:           gatewayAttentionStepID,
-			ToolCallID:       runtimeids.ToolCallID(askID),
-			BatchToolCallIDs: []string{askID},
-			CandidateOrdinal: 0,
-		},
+		ToolCallID:    runtimeids.ToolCallID(askID),
+		StepID:        gatewayAttentionStepID,
+		Question:      "Task question?",
+		QuestionBatch: batch,
 		AttentionTarget: &clientui.AttentionNotificationTarget{
 			Kind:          clientui.AttentionNotificationTargetWorkflowTask,
 			ProjectID:     projectID,

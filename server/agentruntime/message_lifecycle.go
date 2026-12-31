@@ -32,8 +32,7 @@ func newDefaultMessageLifecycle(engine *Engine) *defaultMessageLifecycle {
 
 func (m *defaultMessageLifecycle) RestoreMessages() error {
 	e := m.engine
-	meta := e.store.Meta()
-	reminderIssued := meta.CompactionSoonReminderIssued
+	var reminderIssued bool
 	var matchErr error
 	activeWindow, err := e.eventLog.ReadNewestSegmentBackward(compactionBoundaryMatcher(&matchErr))
 	if err != nil {
@@ -59,7 +58,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 		}
 		switch payload := payload.(type) {
 		case session.ConfigurationUpdateRecord:
-			e.transcriptRuntimeState().AppendConfigurationItem(llmResponseItemFromSessionHistory(payload.Item))
+			e.transcriptState.AppendConfigurationItem(llmResponseItemFromSessionHistory(payload.Item))
 		case session.MessageRecord:
 			if _, fresh := e.generationContextSnapshot().(freshGenerationContext); fresh {
 				e.setGenerationContext(preparedGenerationContext{})
@@ -75,7 +74,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 			if err := rollbackLocator.ObserveMessage(record.Seq(), msg); err != nil {
 				return err
 			}
-			if err := e.transcriptRuntimeState().AppendMessage(stepIDPointer, msg, record.CommittedAtUnixMs()); err != nil {
+			if err := e.transcriptState.AppendMessage(stepIDPointer, msg, record.CommittedAtUnixMs()); err != nil {
 				return fmt.Errorf("restore session message projection: %w", err)
 			}
 			e.compaction.ApplyWorkflowPostCompletionActivity(workflowPostCompletionMessageActivity(msg))
@@ -100,7 +99,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 				reminderIssued = true
 			}
 		case session.ToolCompletionRecord:
-			if err := e.transcriptRuntimeState().RestoreToolCompletionRecord(payload); err != nil {
+			if err := e.transcriptState.RestoreToolCompletionRecord(payload); err != nil {
 				return err
 			}
 			e.compaction.ApplyWorkflowPostCompletionActivity(workflowPostCompletionDurableActivity)
@@ -118,22 +117,22 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 				e.diagnosticDedupeStore().RestoreLocal(*entry.DiagnosticKey)
 			}
 			restored := *localEntryChatEntryForStep(entry, stepIDPointer)
-			e.transcriptRuntimeState().CountLocalEntry(restored)
+			e.transcriptState.CountLocalEntry(restored)
 		case session.ReviewerFeedbackRecord:
-			e.transcriptRuntimeState().CountLocalEntry(
+			e.transcriptState.CountLocalEntry(
 				reviewerFeedbackChatEntryFromSessionRecord(payload, stepID, nil),
 			)
 		case session.ReviewerErrorRecord:
-			e.transcriptRuntimeState().CountLocalEntry(
+			e.transcriptState.CountLocalEntry(
 				reviewerErrorChatEntryFromSessionRecord(payload, stepID, nil),
 			)
 		case session.CacheWarningRecord:
-			e.transcriptRuntimeState().CountCacheWarning(cacheWarningFromSessionRecord(payload))
+			e.transcriptState.CountCacheWarning(cacheWarningFromSessionRecord(payload))
 		case session.CacheRequestObservationRecord:
 			// Cache requests are observational. The following response record
 			// reconstructs the cache tracker state.
 		case session.CacheResponseObservationRecord:
-			if cache := e.modelRequests().RequestCache(); cache != nil && payload.CacheKey != nil {
+			if cache := e.requestCache; cache != nil && payload.CacheKey != nil {
 				cache.RecordResponse(payload)
 			}
 		case session.HistoryReplacementRecord:
@@ -147,14 +146,12 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 					item.Attribution = producingEvidence.infer(item.Attribution, stepIDPointer, modelcontract.ProviderOperationPurposeCompaction)
 				}
 			}
-			e.resetLocalDiagnostics()
 			manualEligible = false
 			clear(generationsByStep)
 			if _, err := e.installHistoryReplacement(record, replacement); err != nil {
 				return err
 			}
 			rollbackLocator.ObserveCompaction(replacement.LatestRollbackCandidate)
-			e.resetPromptCacheObservationBaselines()
 			reminderIssued = false
 		case session.GenerationContextRecord:
 			if _, err := e.installGenerationContext(record); err != nil {
@@ -167,13 +164,10 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 		return fmt.Errorf("restore latest rollback candidate: %w", err)
 	}
 	if restoredRollbackCandidate != nil {
-		e.transcriptRuntimeState().SetLatestRollbackCandidate(*restoredRollbackCandidate)
+		e.transcriptState.SetLatestRollbackCandidate(*restoredRollbackCandidate)
 	}
 	e.compaction.SetSoonReminderIssued(reminderIssued)
 	e.compaction.SetManualCompactionEligible(manualEligible)
-	if err := e.store.SetCompactionSoonReminderIssued(reminderIssued); err != nil {
-		return err
-	}
 	return nil
 }
 
@@ -261,7 +255,10 @@ func (m *defaultMessageLifecycle) settleCompletedShells(stepID string, claim *qu
 		id := mustQueueItemID(pending.message.ID)
 		ids[pending.message.ID] = struct{}{}
 		if output := pending.shellOutcome.output; output != nil {
-			receipt, err := m.engine.steerWithCommitReceipt(stepID, steering.UserShellResult[*outputReducer](pending.message.Shell.Command, *output, id))
+			receipt, err := m.engine.steerRuntimeCloseWithCommitReceipt(
+				stepID,
+				steering.UserShellResult[*outputReducer](pending.message.Shell.Command, *output, id),
+			)
 			result = errors.Join(result, err)
 			if receipt.Committed {
 				m.engine.emitQueuedUserMessageStatus(pending.message, QueuedUserMessageSubmitted, "", false)

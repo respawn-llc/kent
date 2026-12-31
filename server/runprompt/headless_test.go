@@ -2013,9 +2013,9 @@ func TestInProcessRunPromptReturnsPendingQuestionAndExecutionContinues(t *testin
 	}
 	_, err = fixture.authority.ResolvePromptBatch(context.Background(), sessionID, stepID, []sessionruntime.PromptAnswerCommand{{
 		ToolCallID: runtimeids.ToolCallID(question.GetAsk().GetToolCallId()),
-		Payload: sessionruntime.PromptQuestionAnswerCommand{Answer: askquestion.AskQuestionAnswer{
+		Payload: askquestion.AskQuestionAnswer{
 			Freeform: textutil.Value("continue"),
-		}},
+		},
 	}})
 	if err != nil {
 		t.Fatalf("answer pending Question through Session Runtime Authority: %v", err)
@@ -2155,9 +2155,9 @@ func TestInProcessRunPromptReturnsPendingApprovalAndExecutionContinues(t *testin
 	}
 	_, err = fixture.authority.ResolvePromptBatch(context.Background(), selectedSessionID, stepID, []sessionruntime.PromptAnswerCommand{{
 		ToolCallID: runtimeids.ToolCallID(approval.GetToolCallId()),
-		Payload: sessionruntime.PromptApprovalAnswerCommand{Answer: askquestion.AskQuestionApproval{
+		Payload: askquestion.AskQuestionApproval{
 			Decision: askquestion.AskQuestionApprovalDecisionAllowOnce,
-		}},
+		},
 	}})
 	if err != nil {
 		t.Fatalf("answer pending Approval through Session Runtime Authority: %v", err)

@@ -36,6 +36,8 @@ type PersistedStoreSnapshot struct {
 	SessionDir   string
 	Meta         Meta
 	ContextFacts SessionContextFacts
+	// PriorCommittedMeta is isolated change evidence supplied by the live Session writer.
+	PriorCommittedMeta *Meta
 }
 
 type CreationNameCandidate struct {
@@ -49,6 +51,11 @@ type PersistedStorePublication struct {
 
 type PersistenceObserver interface {
 	ObservePersistedStore(ctx context.Context, publication PersistedStorePublication) (CommitReceipt, error)
+}
+
+type AppendState struct {
+	SessionDir   string
+	LastSequence int64
 }
 
 type PersistedEventLogReconciliation struct {

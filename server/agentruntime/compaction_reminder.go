@@ -21,12 +21,8 @@ func (e *Engine) maybeAppendCompactionReminder(stepID string) error {
 	if err := e.steer(stepID, steering.CompactionReminder[*outputReducer](content)); err != nil {
 		return err
 	}
-	return e.persistCompactionSoonReminderIssued(true)
-}
-
-func (e *Engine) persistCompactionSoonReminderIssued(issued bool) error {
-	e.compaction.SetSoonReminderIssued(issued)
-	return e.store.SetCompactionSoonReminderIssued(issued)
+	e.compaction.SetSoonReminderIssued(true)
+	return nil
 }
 
 func (e *Engine) triggerHandoffConfigured() bool {
