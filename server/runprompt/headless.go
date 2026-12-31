@@ -305,7 +305,14 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 		}
 		result := continuationResult{queueItemID: accepted.Item.ID}
 		if active {
+			// Pause only the Run budget. The parent still bounds observation.
+			historyStart := time.Now()
 			steer.RecordAcceptedHistory(ctx, accepted.ReportPromptHistoryPersistError)
+			if cancel != nil {
+				deadline, _ := admissionCtx.Deadline()
+				cancel()
+				admissionCtx, cancel = context.WithTimeout(ctx, deadline.Sub(historyStart))
+			}
 		}
 		if request.observe != nil {
 			response := runResponse(identity)
