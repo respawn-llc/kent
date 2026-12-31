@@ -2,6 +2,7 @@ package runtimecontrol
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/scriptedllm"
 	"core/internal/testharness/sessionfixture"
@@ -258,7 +259,7 @@ func runtimeControlRegisterEventSignal(t *testing.T, engine *runtime.Engine, sig
 func runtimeControlCurrentNodeInstructions() workflowruntime.TaskInstructions {
 	return workflowruntime.TaskInstructions{
 		CurrentNode: workflow.CurrentNodeReference{
-			TaskID: "task-1",
+			TaskID: idfixture.TaskID("task-1"),
 			NodeID: "node-1",
 		},
 	}
@@ -754,7 +755,7 @@ func newRuntimeControlTestEngine(t *testing.T, client llm.Client, registry *tool
 
 func runtimeControlExactExecution(t *testing.T) *workflowruntime.CurrentNodeExecutionConfig {
 	t.Helper()
-	reference, err := workflow.NewCurrentNodeReference("runtime-control-test-task", "runtime-control-test-node", nil)
+	reference, err := workflow.NewCurrentNodeReference(idfixture.TaskID("runtime-control-test-task"), "runtime-control-test-node", nil)
 	if err != nil {
 		t.Fatalf("create runtime-control Current Node reference: %v", err)
 	}

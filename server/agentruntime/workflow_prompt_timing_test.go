@@ -1,6 +1,8 @@
 package runtime
 
 import (
+	"core/internal/testharness/idfixture"
+
 	"testing"
 
 	"core/prompts"
@@ -68,7 +70,7 @@ func TestSelectWorkflowTaskPromptForResumedAssignmentOmitsDuplicate(t *testing.T
 func TestWorkflowPromptIdentityUsesNaturalCurrentNodeAcrossExecutionScopes(t *testing.T) {
 	t.Parallel()
 	currentScopeID := runtimeids.NewExecutionScopeID()
-	currentNode, err := workflow.NewCurrentNodeReference("task-1", "node-1", nil)
+	currentNode, err := workflow.NewCurrentNodeReference(idfixture.TaskID("task-1"), "node-1", nil)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference: %v", err)
 	}

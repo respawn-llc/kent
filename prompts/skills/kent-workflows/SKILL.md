@@ -183,7 +183,7 @@ Kent executes the script directly **in the server shell**, not the user shell; d
 {
   "release_notes_path": "docs/release-notes.md",
   "_kent": {
-    "task_id": "task_123",
+    "task_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
     "node_id": "node_456",
     "transition_branch_key": "release_notes"
   }

@@ -9,8 +9,9 @@ import (
 )
 
 func TestCompletionSchemaSessionOwnership(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	id := testsetup.WorkflowID(t, "ownership")
-	ref, err := workflow.NewCurrentNodeReference("task", "a", nil)
+	ref, err := workflow.NewCurrentNodeReference(taskID, "a", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +97,7 @@ func TestCompletionSchemaSessionOwnership(t *testing.T) {
 			case "previous target aliases current Session", "previous target owns another Session":
 				out.ContextSource.Kind = workflow.ContextSourcePreviousTarget
 				back.Parameters = []workflow.Parameter{{Key: "summary", Purpose: workflow.ParameterPurposeOrdinary}}
-				target, err := workflow.NewCurrentNodeReference("task", "b", nil)
+				target, err := workflow.NewCurrentNodeReference(taskID, "b", nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -129,6 +130,7 @@ func TestCompletionSchemaSessionOwnership(t *testing.T) {
 }
 
 func TestCompletionSchemaAcrossReplanning(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	id := testsetup.WorkflowID(t, "replanning")
 	plan := testAgentNode(id, "plan", "plan", "Plan", workflow.NodeFields{SubagentRole: "coder"})
 	implement := testAgentNode(id, "implement", "implement", "Implement", workflow.NodeFields{SubagentRole: "coder"})
@@ -148,7 +150,7 @@ func TestCompletionSchemaAcrossReplanning(t *testing.T) {
 		{"field description changes prefix", "implement", workflow.ContextModeContinueSession, workflow.Parameter{Key: planField.Key, Description: "Revised path", Purpose: workflow.ParameterPurposeOrdinary}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ref, err := workflow.NewCurrentNodeReference("task", tc.from, nil)
+			ref, err := workflow.NewCurrentNodeReference(taskID, tc.from, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

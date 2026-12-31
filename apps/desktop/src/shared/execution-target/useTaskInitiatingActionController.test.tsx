@@ -16,7 +16,7 @@ import {
 
 describe("task initiating action controller", () => {
   it("reports post-apply refresh failures but ignores cancellation", async () => {
-    const action = resumeTaskInitiatingAction("task-1");
+    const action = resumeTaskInitiatingAction("00000000-0000-4000-8000-000000000001");
     const onAppliedError = vi.fn();
     const refreshFailure = new Error("refresh failed");
     let onAppliedFailure: unknown = refreshFailure;
@@ -75,7 +75,7 @@ describe("task initiating action controller", () => {
         useTaskInitiatingActionController({ onError: vi.fn(), execute, onApplied, onAppliedError: vi.fn() }),
       { wrapper: Wrapper },
     );
-    const action = startTaskInitiatingAction("task-1");
+    const action = startTaskInitiatingAction("00000000-0000-4000-8000-000000000001");
 
     await act(async () => {
       result.current.run(action);
@@ -129,10 +129,10 @@ describe("task initiating action controller", () => {
         }),
       { wrapper: Wrapper },
     );
-    const action = startTaskInitiatingAction("task-1");
+    const action = startTaskInitiatingAction("00000000-0000-4000-8000-000000000001");
     await act(async () => {
       result.current.run(action);
-      result.current.run(startTaskInitiatingAction("task-1"));
+      result.current.run(startTaskInitiatingAction("00000000-0000-4000-8000-000000000001"));
       completion.resolve({
         kind: "start",
         response: {
@@ -149,7 +149,7 @@ describe("task initiating action controller", () => {
       if (action.kind !== "resume") {
         throw new Error("Controller test only supports Resume actions.");
       }
-      if (action.taskID === "task-1") {
+      if (action.taskID === "00000000-0000-4000-8000-000000000001") {
         return first.promise;
       }
       return {
@@ -169,8 +169,8 @@ describe("task initiating action controller", () => {
         }),
       { wrapper: Wrapper },
     );
-    const firstAction = resumeTaskInitiatingAction("task-1");
-    const secondAction = resumeTaskInitiatingAction("task-2");
+    const firstAction = resumeTaskInitiatingAction("00000000-0000-4000-8000-000000000001");
+    const secondAction = resumeTaskInitiatingAction("00000000-0000-4000-8000-000000000002");
 
     await act(async () => {
       result.current.run(firstAction);
@@ -193,8 +193,8 @@ describe("task initiating action controller", () => {
       if (action.kind !== "resume") {
         throw new Error("Controller test only supports Resume actions.");
       }
-      if (action.taskID === "task-1") return first.promise;
-      if (action.taskID === "task-2") return second.promise;
+      if (action.taskID === "00000000-0000-4000-8000-000000000001") return first.promise;
+      if (action.taskID === "00000000-0000-4000-8000-000000000002") return second.promise;
       return appliedResume();
     });
     const { result } = renderHook(
@@ -208,9 +208,9 @@ describe("task initiating action controller", () => {
       { wrapper: Wrapper },
     );
     const actions = [
-      resumeTaskInitiatingAction("task-1"),
-      resumeTaskInitiatingAction("task-2"),
-      resumeTaskInitiatingAction("task-3"),
+      resumeTaskInitiatingAction("00000000-0000-4000-8000-000000000001"),
+      resumeTaskInitiatingAction("00000000-0000-4000-8000-000000000002"),
+      resumeTaskInitiatingAction("00000000-0000-4000-8000-000000000003"),
     ] as const;
 
     await act(async () => {
@@ -236,7 +236,7 @@ describe("task initiating action controller", () => {
       if (action.kind !== "start") {
         throw new Error("Controller test only supports Start actions.");
       }
-      if (action.taskID === "task-1") await first.promise;
+      if (action.taskID === "00000000-0000-4000-8000-000000000001") await first.promise;
       return {
         kind: "start",
         response: {
@@ -255,17 +255,21 @@ describe("task initiating action controller", () => {
         }),
       { wrapper: Wrapper },
     );
-    const action = startTaskInitiatingAction("task-1");
+    const action = startTaskInitiatingAction("00000000-0000-4000-8000-000000000001");
     await act(async () => {
       result.current.run(action);
-      result.current.run(startTaskInitiatingAction("task-2"));
+      result.current.run(startTaskInitiatingAction("00000000-0000-4000-8000-000000000002"));
     });
     expect(execute).toHaveBeenCalledTimes(2);
-    expect(result.current.pending).toMatchObject({ action: { taskID: "task-2" } });
+    expect(result.current.pending).toMatchObject({
+      action: { taskID: "00000000-0000-4000-8000-000000000002" },
+    });
     await act(async () => {
       first.resolve(undefined);
     });
-    expect(result.current.pending).toMatchObject({ action: { taskID: "task-1" } });
+    expect(result.current.pending).toMatchObject({
+      action: { taskID: "00000000-0000-4000-8000-000000000001" },
+    });
   });
 
   it("carries proceed intent through executable Move continuation", async () => {
@@ -303,7 +307,7 @@ describe("task initiating action controller", () => {
     await act(async () => {
       result.current.run(
         moveTaskInitiatingAction({
-          taskID: "task-1",
+          taskID: "00000000-0000-4000-8000-000000000001",
           targetNodeID: "node-2",
         }),
       );
@@ -324,7 +328,7 @@ describe("task initiating action controller", () => {
       action: {
         kind: "move",
         input: {
-          taskID: "task-1",
+          taskID: "00000000-0000-4000-8000-000000000001",
           targetNodeID: "node-2",
           proceedDespiteDependencies: true,
         },
@@ -334,7 +338,7 @@ describe("task initiating action controller", () => {
 
   it("preserves an existing Move proceed intent in its single input authority", () => {
     const action = moveTaskInitiatingAction({
-      taskID: "task-1",
+      taskID: "00000000-0000-4000-8000-000000000001",
       targetNodeID: "node-2",
       proceedDespiteDependencies: true,
     });
@@ -371,7 +375,7 @@ describe("task initiating action controller", () => {
       { wrapper: Wrapper },
     );
     const action = moveTaskInitiatingAction({
-      taskID: "task-1",
+      taskID: "00000000-0000-4000-8000-000000000001",
       targetNodeID: "node-2",
     });
 

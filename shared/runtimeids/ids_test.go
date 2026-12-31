@@ -13,26 +13,16 @@ func TestParseCanonicalUUIDv4RejectsNonRFCVariant(t *testing.T) {
 	}
 }
 
-func TestParseTaskIDAcceptsCanonicalAndLegacyPersistentIDs(t *testing.T) {
-	for _, raw := range []string{
-		"task-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-		"task-1",
-		"task-legacy-id",
-	} {
-		t.Run(raw, func(t *testing.T) {
-			got, err := ParseTaskID(raw)
-			if err != nil {
-				t.Fatalf("ParseTaskID(%q): %v", raw, err)
-			}
-			if got != raw {
-				t.Fatalf("ParseTaskID(%q) = %q", raw, got)
-			}
-		})
+func TestParseTaskIDAcceptsCanonicalUUIDv4(t *testing.T) {
+	const raw = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	got, err := ParseTaskID(raw)
+	if err != nil || got.String() != raw {
+		t.Fatalf("ParseTaskID(%q) = %q, %v", raw, got, err)
 	}
 }
 
-func TestParseTaskIDRejectsMissingIdentifier(t *testing.T) {
-	for _, raw := range []string{"", "task-", "KENT-1"} {
+func TestParseTaskIDRejectsNoncanonicalIdentity(t *testing.T) {
+	for _, raw := range []string{"", "task-1", "KENT-1", "task-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"} {
 		t.Run(raw, func(t *testing.T) {
 			if _, err := ParseTaskID(raw); err == nil {
 				t.Fatalf("ParseTaskID(%q) succeeded", raw)

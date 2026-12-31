@@ -13,7 +13,7 @@ import (
 )
 
 func TestTaskActionsOfferResumeForInterruptedSiblingOfRunningExecution(t *testing.T) {
-	taskID := workflow.TaskID(uuid.NewString())
+	taskID := runtimeids.NewTaskID()
 	projectID := uuid.NewString()
 	workflowID := runtimeids.NewWorkflowID()
 	running := workflow.CurrentNodeReference{TaskID: taskID, NodeID: workflow.NodeID(uuid.NewString())}

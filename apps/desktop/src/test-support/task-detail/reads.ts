@@ -35,7 +35,7 @@ export function taskBlockedByFixture(base: TaskFixture): TaskFixture {
             unsatisfiedCount: 1,
             items: [
               {
-                taskId: "task-2",
+                taskId: "00000000-0000-4000-8000-000000000002",
                 shortId: "T-2",
                 title: "Prepare",
                 workflowId: "22222222-2222-4222-8222-222222222222",
@@ -63,7 +63,7 @@ export function taskCommentPage(
   return create(lifecycle.CommentListSuccessSchema, {
     items: comments.map((comment) => ({
       id: comment.id,
-      taskId: "task-1",
+      taskId: "00000000-0000-4000-8000-000000000001",
       body: comment.body,
       author: lifecycle.CommentAuthorKind.USER,
       createdAt: timestamp(comment.milliseconds),

@@ -159,7 +159,7 @@ func applyManualMoveFixture(t *testing.T, ctx context.Context, store *Store, bin
 	return moved
 }
 
-func advanceStaticReviewTaskToImplementation(t *testing.T, ctx context.Context, store *Store, taskID workflow.TaskID) workflow.CurrentNode {
+func advanceStaticReviewTaskToImplementation(t *testing.T, ctx context.Context, store *Store, taskID runtimeids.TaskID) workflow.CurrentNode {
 	t.Helper()
 	scope := startTask(t, ctx, store, taskID).Mutation.Created[0]
 	completeManualMoveFixtureNode(t, ctx, store, CurrentNodeCompletionRequest{

@@ -2,7 +2,7 @@ package workflowview
 
 import (
 	"context"
-	"database/sql"
+
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -88,11 +88,10 @@ func (a *Attention) List(ctx context.Context, req *taskpb.AttentionListRequest) 
 	}, nil
 }
 
-func (a *Attention) ListTask(ctx context.Context, req *taskpb.TaskAttentionListRequest) (*taskpb.TaskAttentionListSuccess, error) {
+func (a *Attention) ListTask(ctx context.Context, taskID runtimeids.TaskID) (*taskpb.TaskAttentionListSuccess, error) {
 	if a == nil {
 		return nil, errors.New("attention read model is required")
 	}
-	taskID := strings.TrimSpace(req.TaskId)
 	task, err := a.queries.GetTask(ctx, taskID)
 	if err != nil {
 		return nil, err
@@ -121,7 +120,7 @@ type attentionCandidate struct {
 	item *taskpb.AttentionItem
 }
 
-func (a *Attention) durableCandidates(ctx context.Context, cursor attentionPageCursor, taskID *string, limit int) ([]attentionCandidate, error) {
+func (a *Attention) durableCandidates(ctx context.Context, cursor attentionPageCursor, taskID *runtimeids.TaskID, limit int) ([]attentionCandidate, error) {
 	rows, err := a.durableCandidateRows(ctx, cursor, taskID, limit)
 	if err != nil {
 		return nil, err
@@ -154,13 +153,9 @@ func (a *Attention) durableCandidates(ctx context.Context, cursor attentionPageC
 	return out, nil
 }
 
-func (a *Attention) durableCandidateRows(ctx context.Context, cursor attentionPageCursor, taskID *string, limit int) ([]sqlitegen.ListWorkflowDurableAttentionCandidatesRow, error) {
-	task := sql.NullString{}
-	if taskID != nil {
-		task = sql.NullString{String: *taskID, Valid: true}
-	}
+func (a *Attention) durableCandidateRows(ctx context.Context, cursor attentionPageCursor, taskID *runtimeids.TaskID, limit int) ([]sqlitegen.ListWorkflowDurableAttentionCandidatesRow, error) {
 	return a.queries.ListWorkflowDurableAttentionCandidates(ctx, sqlitegen.ListWorkflowDurableAttentionCandidatesParams{
-		SelectedTaskID:         task,
+		SelectedTaskID:         taskID,
 		PageLimit:              int64(limit),
 		CursorActive:           boolInt64(cursor.hasValue),
 		CursorOccurredAtUnixMs: cursor.occurredAtUnixMs,
@@ -173,7 +168,7 @@ func durableCandidate(row sqlitegen.ListWorkflowDurableAttentionCandidatesRow, a
 	case "approval":
 		approvalID := row.ApprovalID.String
 		approval, ok := approvals[workflow.ApprovalID(approvalID)]
-		if !ok || approval.Source.TaskID != workflow.TaskID(row.TaskID) {
+		if !ok || approval.Source.TaskID != row.TaskID {
 			return nil, fmt.Errorf("approval attention candidate %q is no longer pending for task %q", approvalID, row.TaskID)
 		}
 		snapshot := approvalAttentionSnapshot(approval)
@@ -181,7 +176,7 @@ func durableCandidate(row sqlitegen.ListWorkflowDurableAttentionCandidatesRow, a
 			Id:          row.ID,
 			ProjectId:   row.ProjectID,
 			WorkflowId:  row.WorkflowID.String(),
-			TaskId:      row.TaskID,
+			TaskId:      row.TaskID.String(),
 			TaskShortId: row.ShortID,
 			TaskTitle:   row.Title,
 			Detail: &taskpb.AttentionItem_Approval{Approval: &taskpb.ApprovalAttention{
@@ -213,7 +208,7 @@ func durableCandidate(row sqlitegen.ListWorkflowDurableAttentionCandidatesRow, a
 			Id:          row.ID,
 			ProjectId:   row.ProjectID,
 			WorkflowId:  row.WorkflowID.String(),
-			TaskId:      row.TaskID,
+			TaskId:      row.TaskID.String(),
 			TaskShortId: row.ShortID,
 			TaskTitle:   row.Title,
 			Detail: &taskpb.AttentionItem_InterruptedCurrentNode{InterruptedCurrentNode: &taskpb.InterruptedAttention{
@@ -307,7 +302,7 @@ func currentNodeReferenceFromAttentionCandidate(row sqlitegen.ListWorkflowDurabl
 		}
 		branchKey = &value
 	}
-	reference, err := workflow.NewCurrentNodeReference(workflow.TaskID(row.TaskID), workflow.NodeID(row.NodeID.String), branchKey)
+	reference, err := workflow.NewCurrentNodeReference(row.TaskID, workflow.NodeID(row.NodeID.String), branchKey)
 	if err != nil {
 		return workflow.CurrentNodeReference{}, fmt.Errorf("interrupted attention candidate %q has invalid current node: %w", row.ID, err)
 	}
@@ -315,13 +310,13 @@ func currentNodeReferenceFromAttentionCandidate(row sqlitegen.ListWorkflowDurabl
 }
 
 func (a *Attention) liveQuestionCandidates(ctx context.Context, selectedTask *sqlitegen.TaskRecord) ([]attentionCandidate, error) {
-	var snapshots map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot
+	var snapshots map[runtimeids.TaskID]sessionruntime.TaskExecutionSnapshot
 	var err error
 	if selectedTask == nil {
 		snapshots, err = a.authority.CurrentWorkflowTaskExecutionSnapshots()
 	} else {
 		snapshots, err = a.authority.CurrentScopedTaskExecutionSnapshots(
-			selectedTask.ProjectID, runtimeids.WorkflowID(selectedTask.WorkflowID), []workflow.TaskID{workflow.TaskID(selectedTask.ID)},
+			selectedTask.ProjectID, runtimeids.WorkflowID(selectedTask.WorkflowID), []runtimeids.TaskID{selectedTask.ID},
 		)
 	}
 	if err != nil {
@@ -353,7 +348,7 @@ func (a *Attention) liveQuestionCandidates(ctx context.Context, selectedTask *sq
 					return nil, fmt.Errorf("task %q session %q prompt for tool call %q changed prompt kind", taskID, sessionID, req.ToolCallID)
 				}
 				if task == nil {
-					record, err := a.queries.GetTask(ctx, string(taskID))
+					record, err := a.queries.GetTask(ctx, taskID)
 					if err != nil {
 						return nil, err
 					}
@@ -385,7 +380,7 @@ func (a *Attention) liveQuestionCandidates(ctx context.Context, selectedTask *sq
 			Id:          liveQuestionAttentionID(match.sessionID, question.StepID(), pending.Request.ToolCallID),
 			ProjectId:   task.ProjectID,
 			WorkflowId:  task.WorkflowID.String(),
-			TaskId:      task.ID,
+			TaskId:      task.ID.String(),
 			TaskShortId: task.ShortID,
 			TaskTitle:   task.Title,
 			Detail: &taskpb.AttentionItem_Question{Question: &taskpb.QuestionAttention{

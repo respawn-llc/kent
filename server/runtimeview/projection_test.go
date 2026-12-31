@@ -2,6 +2,7 @@ package runtimeview
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"errors"
 	"testing"
 
@@ -276,7 +277,7 @@ func TestMainViewFromWorkflowRuntimeIncludesWorkflowStatus(t *testing.T) {
 			PromptContract: workflowruntime.PromptContract{
 				Instructions: workflowruntime.TaskInstructions{
 					CurrentNode: workflow.CurrentNodeReference{
-						TaskID: workflow.TaskID(projectionWorkflowTask),
+						TaskID: idfixture.ParseTaskID(projectionWorkflowTask),
 						NodeID: workflow.NodeID("10000000-0000-4000-8000-000000000007"),
 					},
 					WorkflowID: testsetup.WorkflowID(t, "runtimeview-projection"),

@@ -2,6 +2,8 @@ package workflowattention
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
 	"slices"
 	"testing"
 	"time"
@@ -18,7 +20,7 @@ func TestFinalizerPublishesCurrentNodeApprovalNotification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseApprovalID: %v", err)
 	}
-	source, err := workflow.NewCurrentNodeReference("task-1", "node-1", nil)
+	source, err := workflow.NewCurrentNodeReference(idfixture.TaskID("task-1"), "node-1", nil)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference: %v", err)
 	}
@@ -57,7 +59,7 @@ func TestFinalizerPublishesCurrentNodeApprovalNotification(t *testing.T) {
 		!slices.Equal(got.WorkflowApproval.TargetNodeNames, projection.TargetNodeNames) {
 		t.Fatalf("pending workflow approval Node names = %+v", got.WorkflowApproval)
 	}
-	if got.ID.UUID != approvalID.String() || got.Target.TaskID != string(source.TaskID) {
+	if got.ID.UUID != approvalID.String() || got.Target.TaskID != source.TaskID.String() {
 		t.Fatalf("approval notification = %+v, want current-node task and approval identity", got)
 	}
 	if got.Target.CurrentNodeID == nil ||
@@ -86,7 +88,7 @@ func TestFinalizerOrdersPendingBeforeConcurrentResolution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseApprovalID: %v", err)
 	}
-	source, err := workflow.NewCurrentNodeReference("task-1", "node-1", nil)
+	source, err := workflow.NewCurrentNodeReference(idfixture.TaskID("task-1"), "node-1", nil)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference: %v", err)
 	}
@@ -132,7 +134,7 @@ func TestFinalizerOrdersPendingBeforeConcurrentResolution(t *testing.T) {
 
 func TestFinalizerPublishesAndResolvesInterruptedCurrentNode(t *testing.T) {
 	branch := workflow.TransitionBranchKey("branch-a")
-	currentNode, err := workflow.NewCurrentNodeReference("task-1", "node-1", &branch)
+	currentNode, err := workflow.NewCurrentNodeReference(idfixture.TaskID("task-1"), "node-1", &branch)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference: %v", err)
 	}
@@ -158,11 +160,11 @@ func TestFinalizerPublishesAndResolvesInterruptedCurrentNode(t *testing.T) {
 	pending := publisher.pending[0]
 	if pending.ID != (clientui.AttentionNotificationID{
 		Kind: clientui.AttentionNotificationKindInterruptedCurrentNode,
-		UUID: "task-1:node-1:branch-a",
+		UUID: currentNode.TaskID.String() + ":node-1:branch-a",
 	}) ||
 		pending.InterruptedCurrentNode == nil ||
 		pending.InterruptedCurrentNode.Reason != projection.InterruptionReason ||
-		pending.Target.TaskID != string(currentNode.TaskID) ||
+		pending.Target.TaskID != currentNode.TaskID.String() ||
 		pending.Target.CurrentNodeID == nil ||
 		*pending.Target.CurrentNodeID != string(currentNode.NodeID) ||
 		pending.Target.CurrentNodeBranchKey == nil ||
@@ -197,7 +199,7 @@ func (p notificationProjectionProvider) PendingApprovalAttentionProjection(conte
 }
 
 func (p notificationProjectionProvider) PendingInterruptedCurrentNodeAttentionProjection(context.Context, workflow.CurrentNodeReference) (workflowstore.InterruptedCurrentNodeAttentionProjection, bool, error) {
-	return p.interrupted, p.interrupted.CurrentNode.TaskID != "", nil
+	return p.interrupted, !p.interrupted.CurrentNode.TaskID.IsZero(), nil
 }
 
 type notificationPublisher struct {

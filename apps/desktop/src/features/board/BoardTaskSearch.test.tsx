@@ -114,7 +114,7 @@ describe("Board Task Search", () => {
       expect(openSidebarRoot).toHaveBeenCalledWith({
         kind: "taskDetail",
         mode: "overlay",
-        taskID: "task-1",
+        taskID: "00000000-0000-4000-8000-000000000001",
       });
     });
   });
@@ -161,7 +161,7 @@ describe("Board Task Search", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onOpenTask).not.toHaveBeenCalled();
     await waitFor(() => {
-      expect(onOpenTask).toHaveBeenCalledWith("task-2");
+      expect(onOpenTask).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000002");
     });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
@@ -191,7 +191,7 @@ describe("Board Task Search", () => {
 
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => {
-      expect(onOpenTask).toHaveBeenCalledWith("task-exact");
+      expect(onOpenTask).toHaveBeenCalledWith("00000000-0000-4000-8000-000000002011");
     });
   });
 
@@ -276,7 +276,7 @@ describe("Board Task Search", () => {
     fireEvent.keyDown(input, { key: "Enter" });
 
     await waitFor(() => {
-      expect(onOpenTask).toHaveBeenCalledWith("task-1");
+      expect(onOpenTask).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000001");
     });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
