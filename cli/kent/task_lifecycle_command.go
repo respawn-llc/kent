@@ -1380,13 +1380,27 @@ func taskTargetActions(
 		return nil, err
 	}
 	actions := []taskSetupAction{{Kind: taskSetupActionRetry, Args: retryArgs}}
-	for _, choice := range choices {
+	return append(actions, choices...), nil
+}
+
+func taskMoveTargetActions(
+	base []string,
+	current *taskpb.ExecutionTargetSelection,
+	branchName *string,
+) ([]taskSetupAction, error) {
+	actions, err := taskTargetActions(base, current, branchName)
+	if err != nil {
+		return nil, err
+	}
+	retryArgs := actions[0].Args
+	moveActions := []taskSetupAction{actions[0]}
+	for _, choice := range actions[1:] {
 		if slices.Equal(retryArgs, choice.Args) {
 			continue
 		}
-		actions = append(actions, choice)
+		moveActions = append(moveActions, choice)
 	}
-	return actions, nil
+	return moveActions, nil
 }
 
 func taskTargetChoiceActions(base []string, branchName *string) ([]taskSetupAction, error) {
@@ -1526,7 +1540,7 @@ func projectRetainedSetupGuidance(
 		result.Actions = actions
 		return result, err
 	} else {
-		actions, err := taskTargetActions(base, target, branchName)
+		actions, err := taskMoveTargetActions(base, target, branchName)
 		result.Actions = actions
 		return result, err
 	}
