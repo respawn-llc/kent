@@ -61,7 +61,7 @@ export function ChatWorkspaceChip({
           <TooltipTrigger asChild>
             <span className="min-w-0">
               <PopoverTrigger asChild>
-                <InteractiveChip variant="ghost" disabled={pending}>
+                <InteractiveChip className="chat-composer-chip" variant="ghost" disabled={pending}>
                   <ComposerIcon kind={pending || loading ? "loading" : "workspace"} />
                   <span className="truncate">{selected.name}</span>
                 </InteractiveChip>
