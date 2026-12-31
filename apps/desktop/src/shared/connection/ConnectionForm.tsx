@@ -14,8 +14,7 @@ import { Button, ControlTooltip, DisabledInteractionGuard, TextInput } from "@/u
 import { createConnectionViewModel } from "./ConnectionViewModel";
 
 type ConnectionFormProps = Readonly<
-  | { startup: (address: string) => Promise<void>; onBack: () => void }
-  | { startup?: never; onBack?: never }
+  { startup: (address: string) => Promise<void>; onBack: () => void } | { startup?: never; onBack?: never }
 >;
 
 function useConnectionForm({ startup, onBack }: ConnectionFormProps) {
@@ -33,7 +32,8 @@ function useConnectionForm({ startup, onBack }: ConnectionFormProps) {
   const draft = useAtomValue(model.draft);
   const setDraft = useAtomSet(model.draft);
   const action = useQueryAction(model.action);
-  const addressError = action.error instanceof SettingsCommandError && action.error.failure.kind === "address";
+  const addressError =
+    action.error instanceof SettingsCommandError && action.error.failure.kind === "address";
   useEffect(() => {
     if (action.isSuccess) onBack?.();
   }, [action.isSuccess, onBack]);
@@ -70,7 +70,9 @@ export function ConnectionForm(props: ConnectionFormProps) {
         className={startup ? "font-mono text-sm" : "font-mono"}
         value={address}
         error={error}
-        onChange={(event) => edit(event.target.value)}
+        onChange={(event) => {
+          edit(event.target.value);
+        }}
         action={
           startup ? undefined : (
             <ControlTooltip label={t("settings.saveConnection")} className="shrink-0">

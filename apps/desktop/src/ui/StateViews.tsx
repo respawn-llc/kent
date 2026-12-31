@@ -167,7 +167,14 @@ export type ErrorStateProps = Readonly<{
   reveal?: boolean;
 }>;
 
-function ErrorContent({ body = null, details = null, retryLabel, onRetry, children, fullPage }: ErrorStateProps) {
+function ErrorContent({
+  body = null,
+  details = null,
+  retryLabel,
+  onRetry,
+  children,
+  fullPage,
+}: ErrorStateProps) {
   return (
     <>
       {body === null ? null : fullPage === false ? (
@@ -240,7 +247,7 @@ export function ErrorState(props: ErrorStateProps) {
         "flex h-full min-h-0 w-full min-w-0 overflow-auto",
         chromePadding
           ? chromeContentPaddingClassName
-          : (props.inset || props.surface !== "plain") && "p-[var(--space-4)]",
+          : (props.inset === true || props.surface !== "plain") && "p-[var(--space-4)]",
       )}
       data-testid="error-state"
     >

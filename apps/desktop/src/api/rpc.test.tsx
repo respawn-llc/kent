@@ -444,8 +444,7 @@ describe("RpcWebSocketTransport", () => {
     const operation = descriptorCall(socket, 1).operation;
     controller.abort();
 
-    const failure = await search.catch((error: unknown) => error);
-    expect(failure).toBeInstanceOf(TransportError);
+    expect(await search.catch((error: unknown) => error)).toBeInstanceOf(TransportError);
     expect(operation).toBe(operationName(TaskReadService.method.search));
     expect(socket.readyState).toBe(MockWebSocket.CLOSED);
     const nextReadiness = callReadiness(transport);

@@ -168,11 +168,7 @@ function blockedStartup(readiness: ServerReadiness, t: TFunction): StartupState 
   }
 }
 
-function startupError(
-  titleKey: string,
-  body: string,
-  action: "update" | "retry" | "check",
-): StartupState {
+function startupError(titleKey: string, body: string, action: "update" | "retry" | "check"): StartupState {
   return { kind: "error", titleKey, body, action };
 }
 

@@ -67,7 +67,12 @@ function StartupBlocker({
   if (editing) {
     return (
       <ErrorState key="address" icon={Server} title={t("startup.changeServer")}>
-        <ConnectionForm startup={startup.connect} onBack={() => setEditing(false)} />
+        <ConnectionForm
+          startup={startup.connect}
+          onBack={() => {
+            setEditing(false);
+          }}
+        />
       </ErrorState>
     );
   }
@@ -84,7 +89,9 @@ function StartupBlocker({
               <button
                 type="button"
                 className="inline-flex items-center justify-self-center gap-[var(--space-1)] text-[var(--color-primary)] hover:underline"
-                onClick={() => openExternalLink(serverSetupDocsUrl)}
+                onClick={() => {
+                  openExternalLink(serverSetupDocsUrl);
+                }}
               >
                 {t("serverSetup.openDocs")} <ExternalLink size={14} />
               </button>
@@ -123,7 +130,12 @@ function StartupBlocker({
         disabled={checking}
         reason={t("startup.checking")}
       >
-        <Button disabled={checking} onClick={() => setEditing(true)}>
+        <Button
+          disabled={checking}
+          onClick={() => {
+            setEditing(true);
+          }}
+        >
           {t("startup.changeServer")}
         </Button>
         <Button variant="primary" disabled={checking} loading={checking} onClick={startup.retry}>
