@@ -28,7 +28,7 @@ func TestServiceManualMoveNoOpRejectsExplicitBranchWithoutPendingMutation(t *tes
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	taskID := workflow.TaskID(task.Task.Id)
-	service.currentNodeExecution = newRealManualMoveController(t, service)
+	service.currentNodeExecution = newRealManualMoveController(t, service, nil)
 	currentNodes, err := service.store.ListCurrentNodes(ctx, taskID)
 	if err != nil {
 		t.Fatalf("ListCurrentNodes: %v", err)
@@ -69,7 +69,7 @@ func TestServiceManualMoveNonExecutableRejectsExplicitBranchWithoutPendingMutati
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	taskID := workflow.TaskID(task.Task.Id)
-	service.currentNodeExecution = newRealManualMoveController(t, service)
+	service.currentNodeExecution = newRealManualMoveController(t, service, nil)
 	definition, err := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
 	if err != nil {
 		t.Fatalf("GetWorkflow: %v", err)
@@ -126,7 +126,7 @@ func TestServiceManualMoveCarriesBranchAssertionAndDoesNotApplyOnMismatch(t *tes
 	if err != nil {
 		t.Fatalf("ListCurrentNodes before move: %v", err)
 	}
-	service.currentNodeExecution = newRealManualMoveController(t, service)
+	service.currentNodeExecution = newRealManualMoveController(t, service, nil)
 	requestedRef := "HEAD"
 	commitOID := strings.Repeat("d", 40)
 	branchName := "feature/assertion-b"

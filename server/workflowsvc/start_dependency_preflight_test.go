@@ -141,7 +141,7 @@ func TestExecutableMoveWithProceedSkipsDependencyReaderBeforeTargetInfrastructur
 	}
 	reader := &countingTaskDependencyReadModel{}
 	service.readModels.TaskDependencies = reader
-	service.currentNodeExecution = newRealManualMoveController(t, service)
+	service.currentNodeExecution = newRealManualMoveController(t, service, nil)
 	service.executionTargets = nil
 
 	_, err = service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
@@ -177,7 +177,7 @@ func TestExecutableMoveDependencyPreflightRequiresExplicitProceed(t *testing.T) 
 		t.Fatalf("GetWorkflow: %v", err)
 	}
 	targetNodeID := workflowServiceNodeIDByKey(t, definition.Definition, "plan")
-	service.currentNodeExecution = newRealManualMoveController(t, service)
+	service.currentNodeExecution = newRealManualMoveController(t, service, nil)
 	targets := &recordingExecutionTargetInfrastructure{}
 	service.executionTargets = targets
 
@@ -229,7 +229,7 @@ func TestExecutableMoveWithProceedSkipsDependencyReaderBeforeTargetCompatibility
 	}
 	reader := &countingTaskDependencyReadModel{}
 	service.readModels.TaskDependencies = reader
-	service.currentNodeExecution = newRealManualMoveController(t, service)
+	service.currentNodeExecution = newRealManualMoveController(t, service, nil)
 
 	_, err = service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
 		TaskId:                     task.Task.Id,
