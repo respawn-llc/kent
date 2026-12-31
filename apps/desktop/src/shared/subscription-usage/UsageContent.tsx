@@ -25,14 +25,12 @@ export function UsageContent({
   const retry = useAtomSet(model.retry);
   // Opening establishes the viewport. A later catalog or quota result changes
   // its contents without changing the size of the open popover.
-  const [initialRows] = useState(() =>
-    placement === "chrome" ? Math.max(1, Math.min(5, state.rows.length)) : state.hidden ? 0 : 1,
+  const [viewportRows] = useState(() =>
+    placement === "chrome" ? Math.max(1, Math.min(5, state.rows.length)) : 1,
   );
   const showSection = placement === "chrome" || !state.hidden;
-  const visibleRows = showSection ? Math.max(1, initialRows) : initialRows;
-  if (visibleRows === 0) return null;
   const viewportStyle: CSSProperties & Record<"--usage-row-count", number> = {
-    "--usage-row-count": visibleRows,
+    "--usage-row-count": viewportRows,
   };
   return (
     <section
