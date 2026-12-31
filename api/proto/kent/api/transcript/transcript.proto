@@ -498,6 +498,11 @@ message WorktreeContext {
   string effective_cwd = 4 [(buf.validate.field).string.min_len = 1];
 }
 
+message PreservedInstructions {
+  int32 count = 1 [(buf.validate.field).int32.gte = 1];
+  string body = 2 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+}
+
 message NoticeRow {
   optional string step_id = 1 [
     (buf.validate.field).string.uuid = true,
@@ -531,11 +536,11 @@ message NoticeRow {
   optional ConnectionReplacement connection_fallback = 20;
   optional ConnectionsUnavailable connections_unavailable = 21;
   optional string decision_connection_id = 22 [(buf.validate.field).string.(kent.api.shared.connection_id) = true];
-  repeated string preserved_instructions = 23 [(buf.validate.field).repeated.items.string.(kent.api.shared.nonblank) = true];
+  optional PreservedInstructions preserved_instructions = 23;
   option (buf.validate.message).cel = {
     id: "kent.transcript.preserved_instructions_payload"
-    message: "Only a preserved-instructions notice carries a nonempty list of instructions"
-    expression: "(size(this.preserved_instructions) > 0) == (this.reason == 15)"
+    message: "Only a preserved-instructions notice carries a reminder"
+    expression: "has(this.preserved_instructions) == (this.reason == 15)"
   };
   option (buf.validate.message).cel = {
     id: "kent.transcript.decision_connection"
