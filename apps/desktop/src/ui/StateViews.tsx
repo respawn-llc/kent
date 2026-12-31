@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { CircleAlert, Inbox, type LucideIcon } from "lucide-react";
 
+import { AnimatedSwitch } from "./AnimatedReveal";
 import { Button } from "./Button";
 import { chromeContentPaddingClassName } from "./chromePadding";
 import { cx } from "./classes";
@@ -153,6 +154,7 @@ export function EmptyState({
 }
 
 export type ErrorStateProps = Readonly<{
+  contentKey?: string;
   inset?: boolean;
   surface?: "island" | "plain";
   icon?: LucideIcon;
@@ -205,7 +207,12 @@ function ErrorContent({
 }
 
 export function ErrorState(props: ErrorStateProps) {
-  const { icon: Icon = CircleAlert, title = null, chromePadding = false, reveal = true } = props;
+  const {
+    icon: Icon = CircleAlert,
+    title = null,
+    chromePadding = false,
+    reveal = props.contentKey === undefined,
+  } = props;
   if (props.fullPage === false) {
     return (
       <StateIsland
@@ -255,7 +262,7 @@ export function ErrorState(props: ErrorStateProps) {
         <div className={size}>{message}</div>
       ) : (
         <Island className={cx(size, "p-[var(--space-6)]")} unpadded>
-          {message}
+          <AnimatedSwitch contentKey={props.contentKey}>{message}</AnimatedSwitch>
         </Island>
       )}
     </div>

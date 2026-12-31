@@ -66,7 +66,7 @@ function StartupBlocker({
   const [editing, setEditing] = useState(false);
   if (editing) {
     return (
-      <ErrorState key="address" icon={Server} title={t("startup.changeServer")}>
+      <ErrorState contentKey="address" icon={Server} title={t("startup.changeServer")}>
         <ConnectionForm
           startup={startup.connect}
           onBack={() => {
@@ -124,7 +124,12 @@ function StartupBlocker({
   };
   const { Icon, title, body, action } = presentation();
   return (
-    <ErrorState title={title} body={body} icon={Icon}>
+    <ErrorState
+      contentKey={state.kind === "error" ? state.titleKey : state.kind}
+      title={title}
+      body={body}
+      icon={Icon}
+    >
       <DisabledInteractionGuard
         className="flex flex-wrap justify-center gap-[var(--space-2)] pt-[var(--space-2)]"
         disabled={checking}

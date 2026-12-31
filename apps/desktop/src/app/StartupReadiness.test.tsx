@@ -36,7 +36,7 @@ it.each(["onboarding", "protocol"])("rechecks %s before starting live subscripti
       </ChatPromptPresenceProvider>
     </TestAppProviders>,
   );
-  await screen.findByTestId("error-state");
+  const blocker = await screen.findByTestId("error-state");
   const retryLabel = appI18n.t(blockerKind === "protocol" ? "app.retry" : "startup.checkSetup");
   const changeLabel = appI18n.t("startup.changeServer");
   const connectLabel = appI18n.t("settings.connect");
@@ -45,6 +45,8 @@ it.each(["onboarding", "protocol"])("rechecks %s before starting live subscripti
   expect(screen.queryByRole("textbox")).toBeNull();
   fireEvent.click(action(changeLabel));
   const address = screen.getByRole("textbox");
+  expect(screen.getByTestId("error-state")).toBe(blocker);
+  expect(address).toHaveFocus();
   fireEvent.change(address, { target: { value: "http://localhost:1234/rpc" } });
   fireEvent.click(action(connectLabel));
   await screen.findByText(appI18n.t("settings.invalidAddress"));
