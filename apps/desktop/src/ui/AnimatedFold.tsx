@@ -14,11 +14,15 @@ export function AnimatedFold({
     const element = body.current;
     const parent = element?.parentElement;
     if (!element || !parent) return;
-    const measure = () => parent.style.setProperty("--fold-height", `${element.offsetHeight.toString()}px`);
+    const measure = () => {
+      parent.style.setProperty("--fold-height", `${element.offsetHeight.toString()}px`);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+    };
   }, []);
   return (
     <div
