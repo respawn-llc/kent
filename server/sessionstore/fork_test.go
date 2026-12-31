@@ -380,9 +380,6 @@ func TestForkAtUserMessageRebasesTypedHistoryReplacementRollbackCandidate(t *tes
 			reminderWindow.EndOffset,
 		)
 	}
-	if child.Meta().CompactionSoonReminderIssued {
-		t.Fatal("history replacement must clear replay-derived compaction reminder state")
-	}
 }
 
 func TestForkRebasesLatestCandidateAcrossMultipleCandidatesAndFiller(t *testing.T) {
@@ -457,7 +454,7 @@ func TestForkRebasesLatestCandidateAcrossMultipleCandidatesAndFiller(t *testing.
 	}
 }
 
-func TestCloneSessionDerivesLatestHeadlessAndReminderState(t *testing.T) {
+func TestCloneSessionDerivesLatestHeadlessStateAndKeepsReminderEvidence(t *testing.T) {
 	parent := newSessionTestStore(t)
 	parentLog := materializedForkEventLog(t, parent)
 	payloads := []EventRecordPayload{
@@ -497,8 +494,22 @@ func TestCloneSessionDerivesLatestHeadlessAndReminderState(t *testing.T) {
 	if child.Meta().HeadlessActive {
 		t.Fatal("headless exit was not reflected in cloned state")
 	}
-	if !child.Meta().CompactionSoonReminderIssued {
-		t.Fatal("post-compaction reminder was not reflected in cloned state")
+	window, err := materializedForkEventLog(t, child).ReadNewestSegmentBackward(func(record EventRecord) bool {
+		_, ok := mustEventRecordPayload(record).(HistoryReplacementRecord)
+		return ok
+	})
+	if err != nil {
+		t.Fatalf("read cloned active segment: %v", err)
+	}
+	reminders := 0
+	for _, record := range window.Records {
+		message, ok := mustEventRecordPayload(record).(MessageRecord)
+		if ok && message.MessageType != nil && *message.MessageType == MessageTypeCompactionSoonReminder {
+			reminders++
+		}
+	}
+	if reminders != 1 {
+		t.Fatalf("cloned active segment reminder records = %d, want one", reminders)
 	}
 }
 

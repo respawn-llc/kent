@@ -7,7 +7,7 @@ import (
 	"fmt"
 
 	"core/server/metadata/sqlitegen"
-	"core/server/sessionstore"
+	session "core/server/sessionstore"
 	"core/shared/protoapi"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	"core/shared/runtimeids"
@@ -56,22 +56,30 @@ func (s *Store) ResolveSessionTarget(ctx context.Context, target *sharedpb.Sessi
 	return s.ResolveSessionSelector(ctx, selector)
 }
 
-// Both creation paths already hold the metadata write lock in their transaction.
-func persistSessionWithShortID(ctx context.Context, q *sqlitegen.Queries, params sqlitegen.UpsertSessionParams) error {
-	_, err := q.GetSessionShortID(sqlitegen.WithExpectedNoRows(ctx), params.ID)
+// The caller already holds the metadata write lock in its transaction.
+func (i *sessionInsert) insertWithShortID(ctx context.Context, q *sqlitegen.Queries, creationName *session.CreationNameCandidate) error {
+	value, err := q.AllocateSessionShortID(ctx, runtimeids.MaxSessionShortID)
 	if errors.Is(err, sql.ErrNoRows) {
-		value, err := q.AllocateSessionShortID(ctx, runtimeids.MaxSessionShortID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return errors.New("Session short ID sequence exhausted")
-		}
-		if err != nil {
-			return fmt.Errorf("allocate Session short ID: %w", err)
-		}
-		params.ShortID = sql.NullInt64{Int64: value, Valid: true}
-	} else if err != nil {
-		return fmt.Errorf("read Session short ID: %w", err)
+		return errors.New("Session short ID sequence exhausted")
 	}
-	return q.UpsertSession(ctx, params)
+	if err != nil {
+		return fmt.Errorf("allocate Session short ID: %w", err)
+	}
+	i.params.ShortID = sql.NullInt64{Int64: value, Valid: true}
+	if creationName != nil && !i.params.Name.Valid {
+		id, err := runtimeids.ParseSessionID(i.params.ID)
+		if err != nil {
+			return err
+		}
+		shortID, err := runtimeids.NewSessionShortID(value)
+		if err != nil {
+			return err
+		}
+		identity := runtimeids.SessionIdentity{ID: id, ShortID: &shortID}
+		i.params.Name = NullableString(session.FormatAutomaticSessionName(creationName.AgentRole, identity))
+		i.facts.Identity.Name = i.params.Name
+	}
+	return q.InsertSession(ctx, i.params)
 }
 
 func sessionShortID(value sql.NullInt64) (*runtimeids.SessionShortID, error) {

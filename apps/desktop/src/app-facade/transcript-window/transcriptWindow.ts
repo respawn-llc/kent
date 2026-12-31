@@ -5,7 +5,7 @@ import type { TranscriptProvisionalItem } from "./renderSlots";
 import { committedCorrelation, hydratedLive, present, reduceLive } from "./live";
 import { thinkingStatus } from "./thinkingStatus";
 import {
-  beginStage,
+  beginCompaction,
   bindStatus,
   classifyHydration,
   compactionStep,
@@ -46,11 +46,7 @@ type State = Readonly<{
 
 function showsLive(state: State): boolean {
   const tail = state.segments.at(-1);
-  return (
-    tail !== undefined &&
-    !tail.hasMoreBelow &&
-    (state.lifecycle?.kind !== "stage" || state.lifecycle.presentation === "continuous-live")
-  );
+  return tail !== undefined && !tail.hasMoreBelow;
 }
 
 function project(state: State, admitted: readonly CommittedRow[] = []): State {
@@ -91,11 +87,6 @@ function admitRows(state: State, rows: readonly CommittedRow[]): State {
   const batch = rowBatch(rows);
   validateTail(batch);
   rows.forEach(committedCorrelation);
-  const lifecycle = state.lifecycle;
-  if (lifecycle?.kind === "stage") {
-    const shared = shareSegment(batch, [], lifecycle.rows);
-    return { ...state, lifecycle: { ...lifecycle, rows: mergeRows(lifecycle.rows, shared.entries) } };
-  }
   const shared = shareSegment(batch, state.segments, state.pool);
   const pool = mergeRows(state.pool, shared.entries);
   return project({ ...state, pool }, rows);
@@ -107,14 +98,9 @@ function install(
     segments: ResidentSegments;
     operation: "replace" | "insert";
     admitted: readonly CommittedRow[];
-    stagingPresentation: "preserve-live" | "page-only";
   }>,
 ): State {
-  const { segments, operation, admitted, stagingPresentation } = installation;
-  const lifecycle =
-    stagingPresentation === "page-only" && state.lifecycle?.kind === "stage"
-      ? { ...state.lifecycle, presentation: "page-only" as const }
-      : state.lifecycle;
+  const { segments, operation, admitted } = installation;
   function boundary(direction: TranscriptDirection, cursor: number | null): TranscriptBoundary {
     const previous = state.snapshot[direction];
     return operation === "insert" && previous.kind === "error" && previous.cursor === cursor
@@ -126,7 +112,6 @@ function install(
       ...state,
       segments,
       viewport: operation === "replace" ? null : state.viewport,
-      lifecycle,
       pending: null,
       snapshot: {
         ...state.snapshot,
@@ -333,7 +318,6 @@ export class TranscriptWindow {
       segments: [shareSegment(segment, this.state.segments, this.state.pool)],
       operation: "replace",
       admitted: segment.entries,
-      stagingPresentation: "page-only",
     });
     return { kind: "accepted", effects: [] };
   }
@@ -376,13 +360,17 @@ export class TranscriptWindow {
       return { kind: "accepted", effects: [] };
     }
     const page = shareSegment(input.page, segments, this.state.pool);
+    const first = page.entries[0];
+    const pool =
+      !page.hasMoreBelow && first !== undefined
+        ? this.state.pool.filter((row) => compareRows(row, first) >= 0)
+        : this.state.pool;
     this.state = install(
-      { ...this.state, trimEdge },
+      { ...this.state, trimEdge, pool },
       {
         segments: extendHistory(retained, page, older),
         operation: "insert",
         admitted: input.page.entries,
-        stagingPresentation: input.page.hasMoreBelow ? "preserve-live" : "page-only",
       },
     );
     return { kind: "accepted", effects: [] };
@@ -403,7 +391,6 @@ export class TranscriptWindow {
       segments: retained,
       operation: "insert",
       admitted: [],
-      stagingPresentation: "preserve-live",
     });
     return { kind: "accepted", effects: [] };
   }
@@ -499,7 +486,6 @@ export class TranscriptWindow {
       segments: appended ?? [shared],
       operation: appended === null ? "replace" : "insert",
       admitted: segment.entries,
-      stagingPresentation: "preserve-live",
     });
     return {
       kind: "accepted",
@@ -514,7 +500,11 @@ export class TranscriptWindow {
     if (tail === undefined || cursor === null) return null;
     if (tail.hasMoreBelow) return segments;
     if (tail.olderCursor === cursor) return [...segments.slice(0, -1), compacted];
-    const previous = { ...tail, newerCursor: cursor, hasMoreBelow: true };
+    const first = compacted.entries[0];
+    const entries = mergeRows(tail.entries, this.state.pool).filter(
+      (row) => first === undefined || compareRows(row, first) < 0,
+    );
+    const previous = { ...tail, entries, newerCursor: cursor, hasMoreBelow: true };
     const history = [...segments.slice(0, -1), previous];
     return history.length >= residentPageLimit && !this.followingTail
       ? history
@@ -528,13 +518,8 @@ export class TranscriptWindow {
       this.state = project({ ...this.state, activity });
       return { kind: "accepted", effects: [] };
     }
-    const lifecycle = step === null ? null : beginStage(this.state.checkpoint, step);
-    if (previous?.kind === "stage") {
-      const state = admitRows({ ...this.state, lifecycle: null }, previous.rows);
-      this.state = project({ ...state, activity, lifecycle });
-    } else {
-      this.state = project({ ...this.state, activity, lifecycle });
-    }
+    const lifecycle = step === null ? null : beginCompaction(this.state.checkpoint, step);
+    this.state = project({ ...this.state, activity, lifecycle });
     return { kind: "accepted", effects: [] };
   }
 
@@ -550,7 +535,7 @@ export class TranscriptWindow {
       if (status.State === "started") {
         const step = this.state.activity === null ? null : compactionStep(this.state.activity);
         if (step === null) throw new ContractError("Compaction begin requires active Runtime Activity.");
-        lifecycle = beginStage(this.state.checkpoint, step);
+        lifecycle = beginCompaction(this.state.checkpoint, step);
       } else {
         if (!sameCompaction(lifecycle.facts, status)) {
           throw new ContractError("Compaction status does not match the hydration-reflected completion.");
@@ -559,9 +544,9 @@ export class TranscriptWindow {
         return { kind: "accepted", effects: [] };
       }
     }
-    const attempt = bindStatus(lifecycle.attempt, status);
+    lifecycle = bindStatus(lifecycle, status);
     if (status.State === "completed") return this.completeCompaction(status.Count);
-    this.state = { ...this.state, lifecycle: { ...lifecycle, attempt } };
+    this.state = { ...this.state, lifecycle };
     return { kind: "accepted", effects: [] };
   }
 
@@ -570,21 +555,10 @@ export class TranscriptWindow {
     const liveWasVisible = showsLive(this.state);
     let snapshot = this.snapshot;
     if (pending !== null) snapshot = { ...snapshot, [pending.request.direction]: pending.previous };
-    const resident = this.state.segments;
-    const tail = resident.at(-1);
-    const settledTail =
-      tail === undefined ||
-      tail.hasMoreBelow ||
-      this.state.lifecycle?.kind !== "stage" ||
-      this.state.lifecycle.presentation !== "continuous-live"
-        ? null
-        : { ...tail, entries: mergeRows(tail.entries, this.state.pool) };
     const completed = {
       ...this.state,
-      segments: settledTail === null ? resident : [...resident.slice(0, -1), settledTail],
       checkpoint,
       lifecycle: null,
-      pool: [],
       provisional: [],
       pending: null,
       snapshot: { ...snapshot, activeAssistants: [] },

@@ -50,12 +50,10 @@ const (
 	InputKindApproval InputKind = "approval"
 )
 
-type WorkflowTaskID string
-
 type Context struct {
 	SessionID      *runtimeids.SessionID `json:"session_id,omitempty"`
 	SessionTitle   *string               `json:"session_title,omitempty"`
-	WorkflowTaskID *WorkflowTaskID       `json:"workflow_task_id,omitempty"`
+	WorkflowTaskID *runtimeids.TaskID    `json:"workflow_task_id,omitempty"`
 }
 
 type Event struct {

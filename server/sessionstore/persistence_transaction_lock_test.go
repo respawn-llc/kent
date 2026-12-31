@@ -33,9 +33,9 @@ func (o *blockingAfterPersistenceObserver) Arm() {
 
 func (o *blockingAfterPersistenceObserver) ObservePersistedStore(
 	ctx context.Context,
-	snapshot PersistedStoreSnapshot,
+	publication PersistedStorePublication,
 ) (CommitReceipt, error) {
-	receipt, err := o.downstream.ObservePersistedStore(ctx, snapshot)
+	receipt, err := o.downstream.ObservePersistedStore(ctx, publication)
 	if err != nil {
 		return receipt, err
 	}
@@ -70,7 +70,7 @@ func TestTranscriptWriterReleaseWaitsForActiveAppend(t *testing.T) {
 	persistence := &testSessionMetadata{records: map[string]PersistedSessionRecord{}}
 	observer := newBlockingAfterPersistenceObserver(persistence)
 	store, err := Create(t.TempDir(), "workspace-x", "/tmp/work", testSessionCategory,
-		WithPersistenceObserver(observer), WithPersistedSessionResolver(persistence))
+		append(persistence.options(), WithPersistenceObserver(observer))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,8 +120,7 @@ func TestConcurrentOpenCannotRecoverActiveAppendTransaction(t *testing.T) {
 		"workspace-x",
 		"/tmp/work",
 		testSessionCategory,
-		WithPersistenceObserver(observer),
-		WithPersistedSessionResolver(persistence),
+		append(persistence.options(), WithPersistenceObserver(observer))...,
 	)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -154,8 +153,7 @@ func TestConcurrentOpenCannotRecoverActiveAppendTransaction(t *testing.T) {
 	openDone := make(chan openOutcome, 1)
 	go func() {
 		opened, err := OpenByID(root, store.Meta().SessionID,
-			WithPersistenceObserver(observer),
-			WithPersistedSessionResolver(persistence),
+			append(persistence.options(), WithPersistenceObserver(observer))...,
 		)
 		openDone <- openOutcome{store: opened, err: err}
 	}()

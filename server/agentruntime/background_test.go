@@ -149,12 +149,13 @@ func TestTerminalBackgroundUpdateQueuesAcrossClosingOrInterruptedStep(t *testing
 					t.Fatalf("interrupt Step: %v", err)
 				}
 			} else {
-				engine.stepLifecycle.closeActiveStepQueue(stepID)
+				engine.stepLifecycle.closeActiveStepQueueAndTakeRuntimeAbort(stepID)
 			}
 
+			admitted := make(chan error, 1)
 			done := make(chan struct{})
 			go func() {
-				engine.HandleBackgroundShellUpdate(BackgroundShellEvent{
+				admitted <- engine.HandleBackgroundShellUpdate(BackgroundShellEvent{
 					Type:  BackgroundShellEventCompleted,
 					ID:    "shell",
 					State: "completed",
@@ -178,6 +179,9 @@ func TestTerminalBackgroundUpdateQueuesAcrossClosingOrInterruptedStep(t *testing
 			case <-done:
 			case <-time.After(runtimeTestSynchronizationTimeout):
 				t.Fatal("queued background update did not complete after Runtime drain")
+			}
+			if admissionErr := <-admitted; admissionErr != nil {
+				t.Fatalf("open Runtime rejected terminal background update admission: %v", admissionErr)
 			}
 			deadline = time.Now().Add(runtimeTestSynchronizationTimeout)
 			for {
@@ -207,14 +211,14 @@ func TestTerminalBackgroundUpdateDoesNotQueueWhenRuntimeIsClosed(t *testing.T) {
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	engine.closed.Store(true)
 
-	accepted := engine.HandleBackgroundShellUpdate(BackgroundShellEvent{
+	if err := engine.HandleBackgroundShellUpdate(BackgroundShellEvent{
 		Type:  BackgroundShellEventCompleted,
 		ID:    "shell",
 		State: "completed",
-	})
-	if accepted {
-		t.Fatal("closed Runtime acknowledged a rejected completion")
+	}); !errors.Is(err, ErrEngineClosed) {
+		t.Fatalf("closed Runtime admission error = %v, want ErrEngineClosed", err)
 	}
+
 	if engine.backgroundFlow.HasPendingNotices() {
 		t.Fatal("closed Runtime retained a notice for an unrecorded background completion")
 	}

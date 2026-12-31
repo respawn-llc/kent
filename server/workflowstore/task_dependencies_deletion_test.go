@@ -1,10 +1,9 @@
 package workflowstore
 
 import (
+	"core/shared/runtimeids"
 	"testing"
 	"time"
-
-	"core/server/workflow"
 )
 
 func TestDeleteTaskRemovesDependenciesAndTouchesDistinctSurvivorsOnce(t *testing.T) {
@@ -47,4 +46,4 @@ func TestDeleteTaskRemovesDependenciesAndTouchesDistinctSurvivorsOnce(t *testing
 	}
 }
 
-var _ workflow.TaskID
+var _ runtimeids.TaskID

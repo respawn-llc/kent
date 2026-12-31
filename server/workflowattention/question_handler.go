@@ -13,7 +13,7 @@ import (
 )
 
 func TaskQuestionTarget(task workflowstore.TaskRecord, node workflow.CurrentNodeReference, sessionID runtimeids.SessionID, req tools.AskQuestionRequest) (*clientui.AttentionNotificationTarget, error) {
-	if strings.TrimSpace(string(task.ID)) == "" {
+	if task.ID.IsZero() {
 		return nil, errors.New("workflow task id is required")
 	}
 	if err := node.Validate(); err != nil {

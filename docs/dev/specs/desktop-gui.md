@@ -61,6 +61,7 @@ The browser is an unsupported developer fixture for checking shared UI when cont
 - The shortcut must do nothing when the focused text field has no submission action.
 - The shortcut must not change the field's ordinary Enter behavior.
 - Desktop uses localized user-facing text, accessible controls, standard compact loading, error, and empty states, and motion that respects reduced-motion preference. On macOS and Linux, top chrome uses a contrast fade for readability. Windows uses progressive blur without a darkening fade.
+- Shimmer placeholders must crossfade into their content using the UI kit’s fast motion timing. Reduced motion must show the replacement immediately.
 - Dialogs, popups, confirmation flows, and dropdowns only collect an operator result, except for read-only subscription-usage inspection. Result-collecting surfaces close before returning that result to their parent destination. The parent destination owns navigation, server requests, pending state, failures, and retries through its action paths.
 - Project creation and Project and Task deletion use in-window dialogs. Confirmation results that are inapplicable do nothing.
 - Cards are reserved for board Task cards. Navigation, browsing, and selection collections use list rows.
@@ -82,6 +83,10 @@ The browser is an unsupported developer fixture for checking shared UI when cont
 - Refresh must keep loaded rows mounted without a full-list loading state. Successful deletion must remove its row with a smooth exit that settles immediately when reduced motion is enabled.
 - Removing a Worktree must not reset the list's scroll position. Restoring focus after removal must not scroll the list to the focused control.
 - Deletion preparation, deletion, and refresh failures with a loaded list must use temporary error notifications without replacing the list. Failed deletion must restore the affected row's actions. Reopening the popup must permit a new attempt.
+
+## Transcript during compaction
+
+- Desktop must show committed rows at the live end of the transcript as they arrive, including during compaction. Refreshing the transcript after compaction must keep those rows in order across the page boundary.
 
 ## Transcript configuration notices
 
@@ -550,6 +555,7 @@ The browser is an unsupported developer fixture for checking shared UI when cont
 - If the native Desktop app's attention subscription drops transiently, it must resume observation in the background without opening a duplicate subscription. Desktop must log the failure for diagnosis without showing a listener-loss notification. This exception applies only to transient loss of the native attention subscription. Recovery must not affect other requests or replay missed alerts.
 - Inbox lists the global infinite-scrolling attention feed. Task Detail owns Question and Approval actions through its bounded Task attention view.
 - If the native Desktop attention subscription fails to start or ends with a terminal failure, Desktop must show a notice with Retry. While the notice offers Retry, it must stay open until Retry is selected, with no timeout, close button, or swipe dismissal. Retry must clear the notice and start a new attention subscription only when the previous attempt has failed.
+- If the window showing the Retry notice closes before Retry is selected, Desktop must show the same notice in one other suitable window. If none is available, Desktop must show the notice when a suitable window becomes visible and registered, including when a minimized window is restored.
 - Inbox-opened Task Detail can move through the live Inbox order with Previous and Next. After resolution removes the open Task, Next advances to the replacement item. These controls are unavailable outside Inbox.
 - The top Task Detail action opens or focuses the highest-priority unresolved attention. Every unresolved item not awaiting an answer result must offer its applicable inline controls. Preparation failures use the ordinary Task action failure presentation defined by [Workflow Orchestration](workflow-orchestration.md#execution-targets-and-worktrees).
 - Home Inbox shows only task-scoped attention. It has no Workflow-validity badge or section.
@@ -586,6 +592,7 @@ The browser is an unsupported developer fixture for checking shared UI when cont
 - In In-app mode, Desktop must deliver attention alerts as Sonners even when no Desktop window is focused.
 - Selecting an in-app attention notification must open Task Detail or Session Chat through the main window at the relevant attention item, reopening the main window if needed. Selecting the notification in a Chat popup must leave its Chat in place. Every attention alert can be closed regardless of duration. System notification activation must focus the main window and open the matching Task Detail or Session Chat target. Question notifications must select the first unresolved Question in their batch. Approval and error-interruption notifications must select their matching item.
 - Notification batches are server-authoritative. Resolved notifications dismiss matching persistent in-app notifications. Notification delivery never changes Workflow state. Development failures fail immediately with diagnostics, while production proceeds without delivery.
+- Desktop must use the [Session Question batch](core-runtime-tools.md#questions-and-approvals) for both in-app and system notifications. For a batch with several Questions, Desktop must show the Question count in the description, not the title.
 - On Linux, Desktop requests dismissal of a matching system notification through the operating system. Delivery of newer alerts continues if dismissal fails.
 - Notification messages are optional structured context. Desktop owns and localizes fallback copy when a message is absent. The server never supplies fallback UI copy.
 - Desktop must receive global Session turn-end attention through the [Runtime Steering And Model Loop](runtime-steering-loop.md#turn-end-attention) contract, including for Sessions without an open Chat.

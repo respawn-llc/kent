@@ -22,7 +22,7 @@ func questionBarrierAcceptedCalls(t *testing.T, engine *Engine) acceptedResponse
 
 func barrierAcceptedCalls(t *testing.T, engine *Engine, local llm.ToolCall) acceptedResponseCalls {
 	t.Helper()
-	prepared, err := prepareExecutorToolCalls(engine, []llm.ToolCall{local})
+	prepared, err := prepareExecutorToolCalls(engine, []llm.ToolCall{local}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

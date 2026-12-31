@@ -2,6 +2,7 @@ package workflowview
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"errors"
 	"strings"
 	"time"
@@ -57,7 +58,11 @@ func (a *Activity) loadPage(ctx context.Context, req *taskpb.TaskOffsetPageReque
 	if a == nil {
 		return activityPage{}, errors.New("activity is required")
 	}
-	task, err := a.queries.GetTask(ctx, strings.TrimSpace(req.TaskId))
+	taskID, err := runtimeids.TaskIDFromProto(req.TaskId)
+	if err != nil {
+		return activityPage{}, err
+	}
+	task, err := a.queries.GetTask(ctx, taskID)
 	if err != nil {
 		return activityPage{}, err
 	}
@@ -83,7 +88,7 @@ func (a *Activity) loadPage(ctx context.Context, req *taskpb.TaskOffsetPageReque
 	}, nil
 }
 
-func (a *Activity) activityRows(ctx context.Context, taskID string, offset int, limit int) ([]taskActivityRow, error) {
+func (a *Activity) activityRows(ctx context.Context, taskID runtimeids.TaskID, offset int, limit int) ([]taskActivityRow, error) {
 	rows, err := a.queries.ListWorkflowTaskActivityRows(ctx, sqlitegen.ListWorkflowTaskActivityRowsParams{
 		PageLimit:  int64(limit),
 		PageOffset: int64(offset),
@@ -124,7 +129,7 @@ func (a *Activity) itemsFromPage(page activityPage) ([]*taskpb.ActivityItem, err
 	items := make([]*taskpb.ActivityItem, 0, len(page.rows))
 	for _, row := range page.rows {
 		item := &taskpb.ActivityItem{
-			ActivityId: row.activityID, TaskId: page.task.ID,
+			ActivityId: row.activityID, TaskId: page.task.ID.String(),
 			OccurredAt: timestamppb.New(time.UnixMilli(row.occurredAtUnixMs)),
 		}
 		switch row.kind {

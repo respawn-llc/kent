@@ -86,25 +86,26 @@ func (a *Authority) withActivationAdmission(ctx context.Context, id runtimeids.S
 	}
 }
 
-func (a *Authority) retireExactResource(ctx context.Context, resource *agentResource, reason runtime.QueuedUserMessageFailureReason) error {
+func (a *Authority) retireExactResource(ctx context.Context, resource *agentResource, reason runtime.QueuedUserMessageFailureReason, abort error) error {
 	if resource == nil {
 		return nil
 	}
 	sessionID := resource.ref.SessionID()
 	gate := a.lockSessionUntilReady(sessionID)
-	defer gate.unlock()
 
 	a.mu.Lock()
 	admitted := a.resources[sessionID] == resource
 	a.mu.Unlock()
 	resource.mu.Lock()
-	if !admitted || resource.state == AgentResourceClosed {
+	if !admitted || resource.state == AgentResourceClosed || (abort != nil && resource.state == AgentResourceDraining) {
 		resource.mu.Unlock()
+		gate.unlock()
 		return nil
 	}
 	if resource.state != AgentResourceReady {
 		descriptor := resource.descriptorLocked()
 		resource.mu.Unlock()
+		gate.unlock()
 		return fmt.Errorf(
 			"retire resource %s generation %d from state %d",
 			descriptor.Ref.SessionID(),
@@ -112,22 +113,40 @@ func (a *Authority) retireExactResource(ctx context.Context, resource *agentReso
 			descriptor.State,
 		)
 	}
-	// A Worktree transition can abort while the outer Agent Step is ending.
-	// Mark the resource as draining before closeResource waits for that Step.
-	_, err := a.closeAdmittedResourceLocked(ctx, resource, reason)
+	engine := a.beginResourceRetirementLocked(resource)
+	if abort != nil {
+		// A failing Step can still have callbacks that need Session admission
+		// to finish. Draining already excludes a replacement.
+		gate.unlock()
+	} else {
+		defer gate.unlock()
+	}
+	_, err := a.finishAdmittedResourceRetirement(ctx, resource, reason, engine)
 	return err
 }
 
-// closeAdmittedResourceLocked owns the exact transition from a ready resource
-// admitted for closure to its removal from the live authority. The caller must
-// hold the session admission gate and resource.mu.
+// closeAdmittedResourceLocked marks a resource Draining and waits for its
+// existing use to finish. The caller must hold the Session gate and resource.mu.
 func (a *Authority) closeAdmittedResourceLocked(ctx context.Context, resource *agentResource, reason runtime.QueuedUserMessageFailureReason) (bool, error) {
-	sessionID := resource.ref.SessionID()
+	engine := a.beginResourceRetirementLocked(resource)
+	return a.finishAdmittedResourceRetirement(ctx, resource, reason, engine)
+}
+
+func (a *Authority) beginResourceRetirementLocked(resource *agentResource) *runtime.Engine {
 	engine := resource.engine
 	resource.state = AgentResourceDraining
 	resource.signalLocked()
 	resource.mu.Unlock()
+	return engine
+}
 
+func (a *Authority) finishAdmittedResourceRetirement(
+	ctx context.Context,
+	resource *agentResource,
+	reason runtime.QueuedUserMessageFailureReason,
+	engine *runtime.Engine,
+) (bool, error) {
+	sessionID := resource.ref.SessionID()
 	if engine != nil {
 		engine.FailQueuedUserMessages(reason)
 	}
@@ -203,7 +222,8 @@ func (a *Authority) selectResource(
 	}
 	if resource != nil && plan != nil {
 		if err := resource.withStoreUnderAdmission(ctx, func(_ context.Context, store *session.Store) error {
-			return store.AdoptToolSelection(plan.options.ExplicitToolSelection)
+			_, err := store.AdoptToolSelection(plan.options.ExplicitToolSelection)
+			return err
 		}); err != nil {
 			return nil, err
 		}

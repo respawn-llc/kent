@@ -44,9 +44,9 @@ func (o *callbackPersistenceObserver) Arm(callback func()) {
 
 func (o *callbackPersistenceObserver) ObservePersistedStore(
 	ctx context.Context,
-	snapshot session.PersistedStoreSnapshot,
+	publication session.PersistedStorePublication,
 ) (session.CommitReceipt, error) {
-	receipt, err := o.delegate.ObservePersistedStore(ctx, snapshot)
+	receipt, err := o.delegate.ObservePersistedStore(ctx, publication)
 	if err != nil {
 		return receipt, err
 	}
@@ -78,11 +78,14 @@ func prepareSimpleResultGroupCall(
 ) {
 	t.Helper()
 	stepID = runtimeTestStepID(stepID)
-	call := normalizeToolCallForTranscript(llm.ToolCall{
+	call, err := normalizeToolCallForTranscriptChecked(llm.ToolCall{
 		ID:    runtimeids.ToolCallID(callID),
 		Name:  string(toolspec.ToolExecCommand),
 		Input: []byte(`{"cmd":"true"}`),
-	}, engine.transcriptWorkingDir())
+	}, engine.transcriptWorkingDir(), nil)
+	if err != nil {
+		t.Fatalf("normalize result group call %s: %v", callID, err)
+	}
 	if err := seedMessages(engine, &stepID, steeringMessageEventNone, llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}); err != nil {
 		t.Fatalf("persist result group call %s: %v", callID, err)
 	}
@@ -256,7 +259,15 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 	}
 	normalized := make([]llm.ToolCall, len(calls))
 	for index, call := range calls {
-		normalized[index] = normalizeToolCallForTranscript(call, engine.transcriptWorkingDir())
+		normalizedCall, normalizeErr := normalizeToolCallForTranscriptChecked(
+			call,
+			engine.transcriptWorkingDir(),
+			nil,
+		)
+		if normalizeErr != nil {
+			t.Fatalf("normalize result group call %s: %v", call.ID, normalizeErr)
+		}
+		normalized[index] = normalizedCall
 	}
 	if err := seedMessages(engine, &activeStepID, steeringMessageEventNone, llm.Message{Role: llm.RoleAssistant, ToolCalls: normalized}); err != nil {
 		t.Fatalf("persist result group calls: %v", err)

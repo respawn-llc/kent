@@ -189,6 +189,9 @@ func metadataSQLiteDSN(databasePath string) (string, error) {
 		return "", fmt.Errorf("metadata database path %q is not absolute", databasePath)
 	}
 	q := url.Values{}
+	// Reserve the writer before reading. SQLite cannot wait to upgrade a
+	// snapshot once a concurrent writer has invalidated it.
+	q.Set("_txlock", "immediate")
 	q.Add("_pragma", "foreign_keys(1)")
 	q.Add("_pragma", "journal_mode(WAL)")
 	q.Add("_pragma", "synchronous(NORMAL)")

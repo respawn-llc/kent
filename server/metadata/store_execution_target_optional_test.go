@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"core/server/sessionstore"
@@ -15,8 +16,8 @@ func TestResolveOptionalSessionExecutionTargetAllowsUnlinkedSession(t *testing.T
 	store, cfg, binding := newMetadataTestStore(t)
 	session := createMetadataTestSession(t, store, cfg, binding)
 	if _, err := store.db.ExecContext(context.Background(),
-		"UPDATE sessions SET workspace_id = NULL, worktree_id = NULL, cwd_relpath = '.' WHERE id = ?",
-		session.Meta().SessionID,
+		"UPDATE sessions SET workspace_id = NULL, worktree_id = NULL, cwd_relpath = '.', detached_workspace_root = ?, detached_workspace_container = ? WHERE id = ?",
+		binding.CanonicalRoot, filepath.Base(binding.CanonicalRoot), session.Meta().SessionID,
 	); err != nil {
 		t.Fatalf("clear session workspace binding: %v", err)
 	}

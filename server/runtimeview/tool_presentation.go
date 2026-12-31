@@ -7,6 +7,7 @@ import (
 	"core/server/tools"
 	"core/shared/protoapi"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
+	"core/shared/textutil"
 	"core/shared/transcriptmodel"
 	"core/shared/transcriptmodel/patchformat"
 )
@@ -60,6 +61,9 @@ func ToolPresentationToProto(meta *transcript.ToolCallMeta) (*transcriptpb.ToolP
 			*field.target = &value
 		}
 	}
+	out.ShellInput = textutil.Pointer(normalized.ShellInput)
+	out.ShellSessionId = textutil.Pointer(normalized.ShellSessionID)
+	out.ShellPollMs = textutil.Pointer(normalized.ShellPollMs)
 	if normalized.RecommendedOptionIndex != 0 {
 		index, err := protoapi.Int32(normalized.RecommendedOptionIndex, "tool recommended option index")
 		if err != nil {

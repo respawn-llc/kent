@@ -550,9 +550,10 @@ func (s *ResponsesStub) writeResponseEvent(writer http.ResponseWriter, event any
 }
 
 func (s *ResponsesStub) writeResponseDone(writer http.ResponseWriter) bool {
-	written := s.writeSSE(writer, "data: [DONE]\n\n")
-	flushResponseWriter(writer)
-	return written
+	// Let net/http flush [DONE] when the handler returns. The client can
+	// issue its next request as soon as it reads [DONE], so the handler must
+	// first clear the in-flight required operation.
+	return s.writeSSE(writer, "data: [DONE]\n\n")
 }
 
 func flushResponseWriter(writer http.ResponseWriter) {

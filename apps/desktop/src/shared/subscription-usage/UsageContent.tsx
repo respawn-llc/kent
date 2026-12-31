@@ -1,24 +1,14 @@
-import { useMemo, type CSSProperties } from "react";
-import { useAtomValue, useAtomSet, useAtomMount } from "@effect/atom-react";
+import { useState, type CSSProperties } from "react";
+import { useAtomValue, useAtomSet } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Stream from "effect/Stream";
 import * as Clock from "effect/Clock";
 import { RotateCw } from "lucide-react";
-import { AnimatePresence } from "motion/react";
 import { useTranslation } from "react-i18next";
 import { errorMessage, type SubscriptionUsage, type SubscriptionWindow } from "@/api";
 import { formatDuration } from "@/app-facade";
-import {
-  AnimatedChipSummary,
-  AnimatedReveal,
-  AnimatedSize,
-  Button,
-  ErrorState,
-  LinearBar,
-  Spinner,
-  VirtualizedInfiniteList,
-} from "@/ui";
+import { AnimatedSize, Button, ErrorState, LinearBar, Shimmer, Spinner, VirtualizedInfiniteList } from "@/ui";
 import type { createSubscriptionUsageModel } from "./model";
 import { presentUsageWindow } from "./presentation";
 import "./subscriptionUsage.css";
@@ -33,18 +23,18 @@ export function UsageContent({
   const state = useAtomValue(model.state);
   const busy = useAtomValue(model.busy);
   const retry = useAtomSet(model.retry);
-  useAtomMount(model.open);
   const rows = state.rows.filter((row) => row.data !== null || row.error !== null);
+  const showingPlaceholders = rows.some((row) => row.pending);
   const viewportStyle: CSSProperties & Record<"--usage-row-count", number> = {
-    "--usage-row-count": Math.max(1, Math.min(5, rows.length)),
+    "--usage-row-count": Math.min(3, rows.length),
   };
   if (!virtualized && state.hidden) return null;
   return (
-    <AnimatedSize>
+    <AnimatedSize className="justify-start" transition={{ type: "spring", bounce: 0.14 }}>
       <section className="subscription-usage">
         <header className="subscription-usage-header">
           <strong>{t("subscriptionUsage.title")}</strong>
-          {state.failed ? (
+          {showingPlaceholders ? null : state.failed ? (
             <Button
               onClick={() => {
                 retry(undefined);
@@ -62,13 +52,13 @@ export function UsageContent({
         </header>
         {state.error !== null ? (
           <ErrorState surface="plain" fullPage={false} body={errorMessage(state.error)} />
-        ) : virtualized ? (
+        ) : virtualized && rows.length > 0 ? (
           <div className="subscription-usage-viewport" style={viewportStyle}>
             <VirtualizedInfiniteList
               items={rows}
               getItemKey={(row) => row.id}
               renderItem={(row) => <ConnectionUsage row={row} />}
-              estimateSize={() => 112}
+              estimateSize={() => 176}
               hasNextPage={false}
               isFetchingNextPage={false}
               onLoadMore={() => undefined}
@@ -84,46 +74,31 @@ export function UsageContent({
   );
 }
 
-type UsageRow = Readonly<{ id: string; data: SubscriptionUsage | null | undefined; error: unknown }>;
+type UsageRow = Atom.Type<UsageModel["state"]>["rows"][number];
 
 function ConnectionUsage({ row }: Readonly<{ row: UsageRow }>) {
   return (
-    <AnimatedReveal>
-      <AnimatedSize contentClassName="subscription-usage-connection">
-        <div className="subscription-usage-name">
-          <strong title={row.id}>{row.id}</strong>
-          {row.data?.plan != null && (
-            <span title={row.data.plan}>
-              <AnimatedChipSummary text={row.data.plan} />
-            </span>
-          )}
+    <div className="subscription-usage-connection">
+      <div className="subscription-usage-name">
+        <strong title={row.id}>{row.id}</strong>
+        {row.data?.plan != null && <span title={row.data.plan}>{row.data.plan}</span>}
+      </div>
+      <Shimmer loading={row.pending} className="min-h-28 rounded-md">
+        <div className="grid gap-[var(--space-3)]">
+          {row.data != null && <UsageWindows usage={row.data} />}
+          {row.error !== null && <div className="subscription-usage-error">{errorMessage(row.error)}</div>}
         </div>
-        {row.data !== undefined && row.data !== null && <UsageWindows usage={row.data} />}
-        {row.error !== null && (
-          <div className="grid">
-            <AnimatePresence>
-              <AnimatedReveal
-                key={errorMessage(row.error)}
-                className="subscription-usage-error col-start-1 row-start-1"
-                variant="fade"
-              >
-                {errorMessage(row.error)}
-              </AnimatedReveal>
-            </AnimatePresence>
-          </div>
-        )}
-      </AnimatedSize>
-    </AnimatedReveal>
+      </Shimmer>
+    </div>
   );
 }
 
+const clock = Atom.make(Stream.tick("1 second").pipe(Stream.mapEffect(() => Clock.currentTimeMillis)));
+
 function UsageWindows({ usage }: Readonly<{ usage: SubscriptionUsage }>) {
-  const clock = useMemo(
-    () => Atom.make(Stream.tick("1 second").pipe(Stream.mapEffect(() => Clock.currentTimeMillis))),
-    [],
-  );
+  const [initialTime] = useState(Date.now);
   const tick = useAtomValue(clock);
-  const now = AsyncResult.isSuccess(tick) ? tick.value : null;
+  const now = AsyncResult.isSuccess(tick) ? tick.value : initialTime;
   return usage.windows.map((window) => (
     <UsageWindow
       key={JSON.stringify([window.bucket, window.durationSeconds, window.limitName, window.meteredFeature])}
@@ -138,7 +113,7 @@ function UsageWindow({
   window,
   source,
   now,
-}: Readonly<{ window: SubscriptionWindow; source: SubscriptionUsage["source"]; now: number | null }>) {
+}: Readonly<{ window: SubscriptionWindow; source: SubscriptionUsage["source"]; now: number }>) {
   const { t, i18n } = useTranslation();
   const presentation = presentUsageWindow(window, source);
   return (
@@ -154,35 +129,27 @@ function UsageWindow({
           {window.meteredFeature === null ? null : ` · ${window.meteredFeature}`}
         </span>
         <span>
-          <AnimatedChipSummary
-            text={t(
-              presentation.kind === "remaining"
-                ? "subscriptionUsage.remaining"
-                : "subscriptionUsage.consumed",
-              {
-                percent: new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 1 }).format(
-                  presentation.percent,
-                ),
-              },
-            )}
-          />
+          {t(
+            presentation.kind === "remaining" ? "subscriptionUsage.remaining" : "subscriptionUsage.consumed",
+            {
+              percent: new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 1 }).format(
+                presentation.percent,
+              ),
+            },
+          )}
         </span>
       </div>
       <LinearBar segments={presentation.segments} />
-      {((window.resetAt !== null && now !== null) || presentation.contributions !== null) && (
+      {(window.resetAt !== null || presentation.contributions !== null) && (
         <div className="subscription-usage-details">
           {presentation.contributions !== null && (
-            <span>
-              <AnimatedChipSummary text={t("subscriptionUsage.breakdown", presentation.contributions)} />
-            </span>
+            <span>{t("subscriptionUsage.breakdown", presentation.contributions)}</span>
           )}
-          {window.resetAt !== null && now !== null && (
+          {window.resetAt !== null && (
             <span>
-              <AnimatedChipSummary
-                text={t("subscriptionUsage.reset", {
-                  duration: formatDuration(Math.max(0, (window.resetAt - now) / 1000), i18n.language),
-                })}
-              />
+              {t("subscriptionUsage.reset", {
+                duration: formatDuration(Math.max(0, (window.resetAt - now) / 1000), i18n.language),
+              })}
             </span>
           )}
         </div>

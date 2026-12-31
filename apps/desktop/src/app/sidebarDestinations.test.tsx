@@ -83,7 +83,8 @@ await mock.module("@/features/tasks", () => ({
         <button
           data-testid="new-task-success"
           onClick={() => {
-            if (props.navigator.back() === "accepted") void props.onCreated?.("task-created");
+            if (props.navigator.back() === "accepted")
+              void props.onCreated?.("00000000-0000-4000-8000-000000002002");
           }}
         />
       </>
@@ -193,7 +194,7 @@ describe("Sidebar destination completion ownership", () => {
     headerAction.mockClear();
   });
   it("deduplicates only Task Detail destinations", () => {
-    const task = { kind: "taskDetail", taskID: "task-1" } as const;
+    const task = { kind: "taskDetail", taskID: "00000000-0000-4000-8000-000000000001" } as const;
     const custom = { kind: "custom", title: "same", content: () => null } as const;
     expect(sidebarDestinationPolicy.equals(task, { ...task })).toBe(true);
     expect(sidebarDestinationPolicy.equals(custom, { ...custom })).toBe(false);
@@ -212,7 +213,7 @@ describe("Sidebar destination completion ownership", () => {
   it("locks header exit only for a pending Task Detail-originated New Task", () => {
     const initialPreparedDependency = {
       direction: "blocks",
-      taskID: "task-1",
+      taskID: "00000000-0000-4000-8000-000000000001",
       shortID: "KENT-1",
       title: "Origin",
       workflowID: "workflow-1",
@@ -275,7 +276,7 @@ describe("Sidebar destination completion ownership", () => {
     expect(fixture.newTaskProps.mock.lastCall?.[0]).not.toHaveProperty("workflowID");
     fireEvent.click(screen.getByTestId("new-task-success"));
     expect(pageNavigator.back).toHaveBeenCalledTimes(1);
-    expect(onCreated).toHaveBeenCalledWith("task-created");
+    expect(onCreated).toHaveBeenCalledWith("00000000-0000-4000-8000-000000002002");
   });
   it("publishes Link Workflow creation through scoped replace", () => {
     const destination = {
@@ -291,7 +292,7 @@ describe("Sidebar destination completion ownership", () => {
     expect(navigator.replace).toHaveBeenCalledWith({ ...destination, creating: true });
   });
   it("provides Chat entry for main-window Task Detail and suppresses it after a stale close", async () => {
-    const destination = { kind: "taskDetail", taskID: "task-1" } as const;
+    const destination = { kind: "taskDetail", taskID: "00000000-0000-4000-8000-000000000001" } as const;
     const navigator = mountDestination(destination);
     const flow = await screen.findByTestId("task-detail-action-flow");
     fireEvent.click(
@@ -412,7 +413,7 @@ describe("Sidebar destination completion ownership", () => {
     "keeps pop-out completion scoped when close is $outcome",
     async ({ outcome }) => {
       const navigator = createTestSidebarNavigator({ close: vi.fn(() => outcome) });
-      mountDestination({ kind: "taskDetail", taskID: "task-1" }, navigator);
+      mountDestination({ kind: "taskDetail", taskID: "00000000-0000-4000-8000-000000000001" }, navigator);
       const action = headerAction.mock.lastCall?.[0];
       if (!isValidElement(action)) throw new Error("Expected the Task Detail header action.");
       renderHeaderAction(action);
@@ -422,7 +423,10 @@ describe("Sidebar destination completion ownership", () => {
       });
 
       expect(fixture.openWindow).toHaveBeenCalledWith(
-        expect.objectContaining({ params: { taskID: "task-1" }, route: "/native-dialog/task-detail" }),
+        expect.objectContaining({
+          params: { taskID: "00000000-0000-4000-8000-000000000001" },
+          route: "/native-dialog/task-detail",
+        }),
       );
       expect(navigator.close).toHaveBeenCalledTimes(1);
     },

@@ -138,14 +138,14 @@ func insertPendingApproval(ctx context.Context, q *sqlitegen.Queries, approval w
 		sessionID = sql.NullString{String: approval.SourceSessionID.String(), Valid: true}
 	}
 	return q.InsertTaskPendingApproval(ctx, sqlitegen.InsertTaskPendingApprovalParams{
-		ID: approval.ID.String(), SourceTaskID: string(approval.Source.TaskID), SourceNodeID: sourceID,
+		ID: approval.ID.String(), SourceTaskID: approval.Source.TaskID, SourceNodeID: sourceID,
 		SourceTransitionBranchKey: branchKey, SourceSessionID: sessionID,
 		TransitionGroupID: groupID, Commentary: sql.NullString{String: approval.Commentary, Valid: true},
 		MaterializedValuesJson: values, CreatedAtUnixMs: approval.CreatedAt.UnixMilli(),
 	})
 }
 
-func pendingApprovalSourceFromRow(taskID string, node []byte, sourceBranchKey, sourceSessionID sql.NullString) (workflow.CurrentNodeReference, *runtimeids.SessionID, error) {
+func pendingApprovalSourceFromRow(taskID runtimeids.TaskID, node []byte, sourceBranchKey, sourceSessionID sql.NullString) (workflow.CurrentNodeReference, *runtimeids.SessionID, error) {
 	nodeID, err := runtimeids.GraphEntityIDText(node)
 	if err != nil {
 		return workflow.CurrentNodeReference{}, nil, err
@@ -154,7 +154,7 @@ func pendingApprovalSourceFromRow(taskID string, node []byte, sourceBranchKey, s
 	if sourceBranchKey.Valid {
 		branchKey = new(workflow.TransitionBranchKey(sourceBranchKey.String))
 	}
-	source, err := workflow.NewCurrentNodeReference(workflow.TaskID(taskID), workflow.NodeID(nodeID), branchKey)
+	source, err := workflow.NewCurrentNodeReference(taskID, workflow.NodeID(nodeID), branchKey)
 	if err != nil {
 		return workflow.CurrentNodeReference{}, nil, err
 	}
@@ -314,7 +314,7 @@ func currentNodeHasPendingApproval(ctx context.Context, q *sqlitegen.Queries, re
 		key = sql.NullString{String: string(value), Valid: true}
 	}
 	pending, err := q.HasTaskPendingApprovalForCurrentNode(ctx, sqlitegen.HasTaskPendingApprovalForCurrentNodeParams{
-		TaskID: string(reference.TaskID), NodeID: nodeID, TransitionBranchKey: key,
+		TaskID: reference.TaskID, NodeID: nodeID, TransitionBranchKey: key,
 	})
 	return pending, err
 }

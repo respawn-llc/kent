@@ -9,7 +9,7 @@ import type {
   AttentionNotificationTarget,
   AttentionNotificationTaskDetailFocus,
 } from "./attentionNotifications";
-import { enumValue } from "./chatWire";
+import { enumValue, required } from "./chatWire";
 import { interruptionDiagnosticJSON } from "./clientAttention";
 import { timestampMillis } from "./clientTime";
 import { ContractError } from "./errors";
@@ -51,9 +51,10 @@ export function attentionNotifications(transport: RpcTransport, reportOverflow: 
 
 function attentionID(value: pb.AttentionNotificationID): AttentionNotificationID {
   return {
-    uuid: value.uuid,
+    uuid: required(value.value.value),
     kind: enumValue(value.kind, {
       [pb.AttentionNotificationKind.QUESTION]: "question",
+      [pb.AttentionNotificationKind.SESSION_QUESTION_BATCH]: "session_question_batch",
       [pb.AttentionNotificationKind.APPROVAL]: "approval",
       [pb.AttentionNotificationKind.WORKFLOW_APPROVAL]: "workflow_approval",
       [pb.AttentionNotificationKind.INTERRUPTED_CURRENT_NODE]: "interrupted_current_node",

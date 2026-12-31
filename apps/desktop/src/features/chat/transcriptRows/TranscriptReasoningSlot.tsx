@@ -20,15 +20,12 @@ export function TranscriptReasoningSlot({ item }: Readonly<{ item: TranscriptRea
   const text = item.members
     .map((member) => (member.state === "committed" ? member.value.text : member.value.Text))
     .join("\n\n");
-  const summary = live ? (
-    <Shimmer>{t("chatTranscript.thinking")}</Shimmer>
-  ) : duration !== null ? (
-    t("chatTranscript.thoughtDuration", {
-      seconds: new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 1 }).format(duration / 1000),
-    })
-  ) : (
-    compactPreview
-  );
+  const summary =
+    duration !== null
+      ? t("chatTranscript.thoughtDuration", {
+          seconds: new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 1 }).format(duration / 1000),
+        })
+      : compactPreview;
   return (
     <TranscriptDisclosure
       actions={
@@ -50,7 +47,11 @@ export function TranscriptReasoningSlot({ item }: Readonly<{ item: TranscriptRea
       defaultExpanded={false}
       expandLabel={t("app.expand")}
       icon={<Brain className="size-4" />}
-      summary={summary}
+      summary={
+        <Shimmer loading={live} text={t("chatTranscript.thinking")}>
+          {live ? null : summary}
+        </Shimmer>
+      }
     />
   );
 }

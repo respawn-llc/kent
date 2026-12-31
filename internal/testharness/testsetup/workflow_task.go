@@ -18,7 +18,7 @@ func BindSessionToWorkflowTask(t testing.TB, store *metadata.Store, projectID st
 	now := time.Now().UTC().UnixMilli()
 	workflowID := runtimeids.NewWorkflowID()
 	linkID := uuid.NewString()
-	taskID := uuid.NewString()
+	taskID := runtimeids.NewTaskID()
 	if _, err := store.DB().ExecContext(context.Background(), `
 INSERT INTO workflows (id, name, description, version, created_at_unix_ms, updated_at_unix_ms)
 VALUES (?, 'Test workflow', '', 1, ?, ?)`,
@@ -47,7 +47,7 @@ INSERT INTO tasks (
 		taskID,
 		linkID,
 		now,
-		"TEST-"+taskID,
+		"TEST-"+taskID.String(),
 		now,
 		now,
 	); err != nil {
@@ -62,5 +62,5 @@ WHERE id = ?`,
 	); err != nil {
 		t.Fatalf("bind test session to workflow task: %v", err)
 	}
-	return taskID
+	return taskID.String()
 }

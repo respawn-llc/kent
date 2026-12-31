@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 
 import { TranscriptDisclosure, type TranscriptDisclosureIconTone } from "./index";
+import { ReducedMotionContext } from "./motion";
 
 type FixtureProps = Readonly<{
   actions?: ReactNode;
@@ -274,34 +275,17 @@ describe("TranscriptDisclosure", () => {
   });
 
   it("removes the body immediately when reduced motion is requested", async () => {
-    const originalMatchMediaDescriptor = Object.getOwnPropertyDescriptor(window, "matchMedia");
-    try {
-      Object.defineProperty(window, "matchMedia", {
-        configurable: true,
-        value: vi.fn((query: string) => ({
-          matches: query === "(prefers-reduced-motion: reduce)",
-          media: query,
-          onchange: null,
-          addListener: vi.fn(),
-          removeListener: vi.fn(),
-          addEventListener: vi.fn(),
-          removeEventListener: vi.fn(),
-          dispatchEvent: vi.fn(),
-        })),
-      });
-      const user = userEvent.setup();
-      renderDisclosure({ defaultExpanded: true }, { skipAnimations: false });
+    render(
+      <ReducedMotionContext value={true}>
+        <MotionConfig skipAnimations={false}>
+          <DisclosureFixture body={<div data-testid="disclosure-body" />} defaultExpanded />
+        </MotionConfig>
+      </ReducedMotionContext>,
+    );
+    const user = userEvent.setup();
 
-      await user.click(screen.getByRole("button", { name: "Collapse transcript item" }));
-
-      expect(screen.queryByText("Full transcript content")).not.toBeInTheDocument();
-    } finally {
-      if (originalMatchMediaDescriptor === undefined) {
-        Reflect.deleteProperty(window, "matchMedia");
-      } else {
-        Object.defineProperty(window, "matchMedia", originalMatchMediaDescriptor);
-      }
-    }
+    await user.click(screen.getByRole("button", { name: "Collapse transcript item" }));
+    expect(screen.queryByTestId("disclosure-body")).not.toBeInTheDocument();
   });
 
   it("renders the compact identity in both collapsed and expanded states", async () => {

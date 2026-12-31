@@ -50,7 +50,10 @@ func TestSemanticCloseDoesNotRereportCompletedCellAndLeavesNoEmptySlot(t *testin
 		{ID: "needs-interruption", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
 	}
 	for _, call := range calls {
-		normalized := normalizeToolCallForTranscript(call, engine.transcriptWorkingDir())
+		normalized, err := normalizeToolCallForTranscriptChecked(call, engine.transcriptWorkingDir(), nil)
+		if err != nil {
+			t.Fatalf("normalize tool call %q: %v", call.ID, err)
+		}
 		if err := engine.steer(stepID, steering.ToolStarted[*outputReducer](normalized, nil)); err != nil {
 			t.Fatalf("start tool %q: %v", call.ID, err)
 		}
