@@ -621,13 +621,13 @@ func (e *Engine) queueAgentSteer(ctx context.Context, steer AgentSteer, autoStar
 
 // QueueShellInput accepts executable work in the ordinary Steer/Queue owner.
 // Completion is delivered by the Runtime, independently of the admission caller.
-func (e *Engine) QueueShellInput(ctx context.Context, id runtimeids.QueueItemID, command runtimeinput.ShellCommand, lane runtimeinput.PendingWorkLane, accept CommandAcceptance) (QueuedUserMessage, error) {
+func (e *Engine) QueueShellInput(ctx context.Context, id runtimeids.QueueItemID, command runtimeinput.ShellCommand, lane runtimeinput.PendingWorkLane, scope runtimeids.ExecutionScopeID, accept CommandAcceptance) (QueuedUserMessage, error) {
 	if id.IsZero() || strings.TrimSpace(command.Command) == "" {
 		return QueuedUserMessage{}, errors.New("Shell requires a Queue Item identity and command")
 	}
 	return e.queueAction(ctx, lane, QueuedUserMessage{
 		ID: id.String(), Shell: &command, CanonicalPresentation: command.CanonicalInput(),
-	}, nil, true, QueueInputOwner{}, accept)
+	}, nil, true, QueueInputOwner{Scope: &scope}, accept)
 }
 
 func (e *Engine) queueAction(ctx context.Context, lane runtimeinput.PendingWorkLane, liveItem QueuedUserMessage, namingTask *string, autoStart bool, owner QueueInputOwner, accept CommandAcceptance) (QueuedUserMessage, error) {
