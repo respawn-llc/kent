@@ -991,6 +991,17 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 				if projectionErr != nil {
 					fmt.Fprintln(stderr, projectionErr)
 				} else {
+					if len(guidance.Actions) > 0 && guidance.Actions[0].Kind == taskSetupActionRetry {
+						retryArgs := guidance.Actions[0].Args
+						actions := make([]taskSetupAction, 1, len(guidance.Actions))
+						actions[0] = guidance.Actions[0]
+						for _, choice := range guidance.Actions[1:] {
+							if !slices.Equal(retryArgs, choice.Args) {
+								actions = append(actions, choice)
+							}
+						}
+						guidance.Actions = actions
+					}
 					renderTaskSetupGuidance(stderr, guidance)
 				}
 				return 1
@@ -1383,26 +1394,6 @@ func taskTargetActions(
 	return append(actions, choices...), nil
 }
 
-func taskMoveTargetActions(
-	base []string,
-	current *taskpb.ExecutionTargetSelection,
-	branchName *string,
-) ([]taskSetupAction, error) {
-	actions, err := taskTargetActions(base, current, branchName)
-	if err != nil {
-		return nil, err
-	}
-	retryArgs := actions[0].Args
-	moveActions := []taskSetupAction{actions[0]}
-	for _, choice := range actions[1:] {
-		if slices.Equal(retryArgs, choice.Args) {
-			continue
-		}
-		moveActions = append(moveActions, choice)
-	}
-	return moveActions, nil
-}
-
 func taskTargetChoiceActions(base []string, branchName *string) ([]taskSetupAction, error) {
 	choices := []struct {
 		kind   taskSetupActionKind
@@ -1540,7 +1531,7 @@ func projectRetainedSetupGuidance(
 		result.Actions = actions
 		return result, err
 	} else {
-		actions, err := taskMoveTargetActions(base, target, branchName)
+		actions, err := taskTargetActions(base, target, branchName)
 		result.Actions = actions
 		return result, err
 	}

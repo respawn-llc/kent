@@ -579,7 +579,7 @@ func TestTaskMoveSetupRecoveryPreservesStructuredInput(t *testing.T) {
 		*guidance.RetainedRoot != "/tmp/retained" ||
 		guidance.RetainedPreviousRoot == nil ||
 		*guidance.RetainedPreviousRoot != "/tmp/previous" ||
-		len(guidance.Actions) != 4 ||
+		len(guidance.Actions) != 5 ||
 		!slices.Contains(guidance.Actions[0].Args, `{"plan":{"summary":"done"}}`) {
 		t.Fatalf("move setup guidance=%+v err=%v", guidance, err)
 	}
