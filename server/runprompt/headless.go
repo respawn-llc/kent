@@ -118,7 +118,6 @@ func (l *headlessPromptLauncher) prepareContinuation(ctx context.Context, req se
 	}
 	result, err := l.continueSession(ctx, steer, sessionContinuation{
 		itemID: runtimeids.NewQueueItemID(),
-		caller: sessionruntime.HumanLiveSteer,
 		prepare: func(ctx context.Context, selection continuationSelection) (sessionlaunch.PlanResult, error) {
 			if selection.active {
 				identity, err := l.boot.SessionLaunch.PrepareActiveRun(ctx, id, req.CallerSessionID, req.Overrides.ThinkingLevel)
@@ -153,7 +152,6 @@ type continuationResult struct {
 
 type sessionContinuation struct {
 	itemID  runtimeids.QueueItemID
-	caller  sessionruntime.LiveSteerCaller
 	prepare func(context.Context, continuationSelection) (sessionlaunch.PlanResult, error)
 	observe *continuationObservation
 }
@@ -183,12 +181,8 @@ func LiveSteer(ctx context.Context, boot HeadlessBootstrap, req *runtimepb.LiveS
 		return nil, err
 	}
 	id := steer.Identity.ID
-	caller := sessionruntime.HumanLiveSteer
-	if steer.AgentSteer != nil {
-		caller = sessionruntime.AgentLiveSteer
-	}
 	result, err := l.continueSession(ctx, steer, sessionContinuation{
-		itemID: queueID, caller: caller,
+		itemID: queueID,
 		prepare: func(ctx context.Context, selection continuationSelection) (sessionlaunch.PlanResult, error) {
 			if selection.active || selection.workflow != nil {
 				return sessionlaunch.PlanResult{Identity: steer.Identity}, nil
@@ -216,15 +210,35 @@ func LiveSteer(ctx context.Context, boot HeadlessBootstrap, req *runtimepb.LiveS
 	}, nil
 }
 
-func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runtimecontrol.PreparedLiveSteer, request sessionContinuation) (continuationResult, error) {
+func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runtimecontrol.PreparedLiveSteer, request sessionContinuation) (_ continuationResult, err error) {
 	id := steer.Identity.ID
 	authority := l.boot.RuntimeAuthority
 	selection, err := authority.SelectWorkflowSteer(ctx, id)
 	if err != nil {
 		return continuationResult{}, err
 	}
+	caller := sessionruntime.HumanLiveSteer
+	if steer.AgentSteer != nil {
+		caller = sessionruntime.AgentLiveSteer
+	}
+	admissionCtx := ctx
+	var cancel context.CancelFunc
+	startDeadline := func() {
+		if request.observe != nil && cancel == nil && request.observe.timeout > 0 {
+			admissionCtx, cancel = context.WithTimeoutCause(ctx, request.observe.timeout, errContinuationTimeout)
+		}
+	}
+	defer func() {
+		if err != nil && cancel != nil {
+			cancel()
+		}
+	}()
 	for {
-		execution, active := authority.SessionExecution(id)
+		if err := context.Cause(admissionCtx); err != nil {
+			return continuationResult{}, err
+		}
+		execution, published := authority.SessionExecution(id)
+		active := published
 		if selection != nil {
 			execution, active = selection.Live, selection.Live != nil
 		} else if active {
@@ -239,7 +253,12 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 		identity := plan.Identity
 		var target *sessionruntime.WorkflowSteerTarget
 		if selection != nil {
-			target, err = authority.PrepareSelectedWorkflowSteer(ctx, id, request.caller, *selection)
+			// An interrupted Node can still have a published execution. Its
+			// retirement wait shares the active continuation's deadline.
+			if published {
+				startDeadline()
+			}
+			target, err = authority.PrepareSelectedWorkflowSteer(admissionCtx, id, caller, *selection)
 			if err != nil {
 				return continuationResult{}, err
 			}
@@ -250,8 +269,6 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 		candidate := sessionruntime.ContinuationInput{Session: id, Workflow: target, Agent: steer.AgentSteer,
 			Message: runtime.QueuedUserInput{ID: request.itemID.String(), ExecutionText: steer.Text, CanonicalPresentation: steer.Text},
 		}
-		admissionCtx := ctx
-		var cancel context.CancelFunc
 		var progress serverapi.RunPromptProgressSink
 		if request.observe != nil {
 			capture := runtime.NewQueuedInputCapture()
@@ -287,21 +304,22 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 				if err := steer.RecordHistory(ctx); err != nil {
 					return continuationResult{}, err
 				}
-				if request.observe != nil {
-					admissionCtx, cancel = continuationTimeoutContext(ctx, request.observe.timeout)
-				}
 			}
+		}
+		if candidate.Resource != nil {
+			startDeadline()
 		}
 		accepted, changed, err := authority.AcceptContinuation(admissionCtx, candidate)
 		if changed || err != nil {
-			if cancel != nil {
-				cancel()
-			}
 			if accepted != nil && accepted.StopProgress != nil {
 				accepted.StopProgress()
 			}
 			if err != nil {
 				return continuationResult{}, err
+			}
+			if selection != nil {
+				// Revalidate the pinned Node through Resume after cancellation.
+				selection.Live = nil
 			}
 			continue
 		}
@@ -321,7 +339,7 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 			result.observation = &runObservation{
 				identity: identity, waitContext: admissionCtx, cancel: cancel, observer: l.boot.LiveRunObserver,
 				response: response, capture: accepted.Capture,
-				execution: accepted.ExecutionHandle, stopProgress: accepted.StopProgress,
+				execution: accepted.ExecutionHandle, stopProgress: accepted.StopProgress, launched: candidate.Idle,
 			}
 		}
 		return result, nil

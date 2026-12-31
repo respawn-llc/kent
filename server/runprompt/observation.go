@@ -20,13 +20,6 @@ type runCompletion interface {
 
 var errContinuationTimeout = fmt.Errorf("Run continuation timed out: %w", context.DeadlineExceeded)
 
-func continuationTimeoutContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	if timeout > 0 {
-		return context.WithTimeoutCause(ctx, timeout, errContinuationTimeout)
-	}
-	return context.WithCancel(ctx)
-}
-
 func observationContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	if timeout > 0 {
 		return context.WithTimeout(ctx, timeout)
@@ -42,18 +35,16 @@ type runObservation struct {
 	response     *runpromptpb.Success
 	capture      *runtime.QueuedInputCapture
 	execution    sessionruntime.ExecutionHandle
+	launched     bool
 	cancel       context.CancelFunc
 }
 
-func (o *runObservation) Complete(timeout time.Duration) (response *runpromptpb.Success, err error) {
-	waitCtx := o.waitContext
-	stopDeadline := o.cancel
-	if stopDeadline == nil {
-		waitCtx, stopDeadline = observationContext(waitCtx, timeout)
+func (o *runObservation) Complete(_ time.Duration) (response *runpromptpb.Success, err error) {
+	response, err = o.awaitAcceptedInput(o.waitContext)
+	if o.cancel != nil {
+		o.cancel()
 	}
-	response, err = o.awaitAcceptedInput(waitCtx)
-	stopDeadline()
-	if errors.Is(err, errContinuationTimeout) {
+	if o.launched && errors.Is(err, errContinuationTimeout) {
 		err = errors.Join(context.DeadlineExceeded, o.execution.Stop(context.Background()))
 	}
 	if o.stopProgress != nil {

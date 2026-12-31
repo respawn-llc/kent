@@ -589,7 +589,13 @@ func (a *Authority) AcceptContinuation(ctx context.Context, input ContinuationIn
 			continue
 		}
 		if input.Workflow != nil && errors.Is(err, ErrExecutionNoLongerLive) {
-			ref, _ := input.Workflow.workflow.Handle.Scope().Workflow()
+			handle := input.Workflow.workflow.Handle
+			if receipt == nil && input.Capture != nil && input.Workflow.caller == HumanLiveSteer {
+				if selected, ok := handle.(*execution); ok && selected.ctx.Err() != nil {
+					return nil, true, nil
+				}
+			}
+			ref, _ := handle.Scope().Workflow()
 			err = a.rejectSelectedWorkflowSteer(ctx, input.Session, input.Workflow.caller, ref.CurrentNode)
 		}
 		return receipt, changed, err
