@@ -17,6 +17,7 @@ import (
 	"core/server/llm"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
+	runpromptpb "core/shared/protoapi/gen/kent/api/run_prompt"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
@@ -145,12 +146,15 @@ func TestRunContinuationRetainsShortIDAfterWorkflowReactivation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.second.Unblock()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	result, err := run.RunPrompt(ctx, requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
 		Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "resume the interrupted Workflow Session",
-	}), nil)
+	}), serverapi.RunPromptProgressFunc(func(event *runpromptpb.ProgressEvent) {
+		if event.GetActiveSteerAccepted() != nil {
+			f.second.Unblock()
+		}
+	}))
 	if err != nil || result.GetFinalAnswer() == "" || result.GetSessionId() != id.String() || result.GetShortId() != record.ShortID.Int64() {
 		t.Fatalf("continued Session = %v, %v; want %s with Short ID %s", result, err, id, record.ShortID)
 	}
