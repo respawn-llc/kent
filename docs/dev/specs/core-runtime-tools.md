@@ -83,7 +83,7 @@ In `AGENTS.md` and files with the extensions `.md`, `.mdx` or `.markdown`, Kent 
 
 Kent must accept Unicode names, including emoji, and names without extensions. Kent must accept both `@<./path with spaces.md>` and `@./path\ with\ spaces.md`. The closing `>` must occur on the same line.
 
-Unescaped whitespace, control characters and Windows-reserved filename characters must end a bare path. Kent must accept `/` as a path separator on every platform. On Windows, Kent must also recognize drive prefixes and `\` separators. Kent must use Go's `filepath.Abs` behavior for drive-relative paths and paths rooted on the current drive. Kent must treat punctuation such as commas, periods and `#` as literal filename characters.
+Unescaped whitespace, control characters and Windows-reserved filename characters must end a bare path. Kent must accept `/` as a path separator on every platform. On Windows, Kent must also recognize drive prefixes and `\` separators. Kent must treat punctuation such as commas, periods and `#` as literal filename characters.
 
 Kent must accept UTF-8 text without NUL bytes regardless of extension. Kent must not unpack or convert files. Kent must skip mentioned files larger than 272 KiB before reading their contents. For missing, inaccessible, non-regular, binary or individually oversized files, Kent must keep other eligible files and give no user or model warning.
 

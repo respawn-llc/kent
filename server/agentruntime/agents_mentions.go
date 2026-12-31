@@ -388,6 +388,10 @@ func agentMentionDrivePrefix(source []byte, pathStart, colon, width, limit int) 
 	if os.PathSeparator != '\\' || width != 1 || colon != pathStart+1 || colon+width > limit {
 		return false
 	}
+	letter := source[pathStart]
+	if (letter < 'A' || letter > 'Z') && (letter < 'a' || letter > 'z') {
+		return false
+	}
 	return filepath.VolumeName(string(source[pathStart:colon+width])) != ""
 }
 

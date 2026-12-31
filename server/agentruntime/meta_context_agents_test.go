@@ -234,25 +234,33 @@ func TestMetaContextBuildPreservesWindowsNativeMentionPaths(t *testing.T) {
 		t.Skip("temporary target and process current directory do not share a drive-letter volume")
 	}
 	rootedPath := strings.ReplaceAll(strings.TrimPrefix(targetPath, volume), " ", `\ `)
+	bareTargetPath := strings.ReplaceAll(targetPath, " ", `\ `)
 	relativePath, err := filepath.Rel(currentDirectory, targetPath)
 	if err != nil {
 		t.Fatalf("make drive-relative target: %v", err)
 	}
 	tests := []struct {
-		label    string
-		spelling string
-		angled   bool
+		label      string
+		spelling   string
+		targetPath string
+		angled     bool
 	}{
-		{label: "absolute drive", spelling: targetPath, angled: true},
-		{label: "bare absolute followed by colon", spelling: targetPath + ":followup"},
-		{label: "volume rooted", spelling: rootedPath},
-		{label: "drive relative", spelling: volume + strings.ReplaceAll(relativePath, " ", `\ `)},
+		{label: "absolute drive", spelling: targetPath, targetPath: targetPath, angled: true},
+		{label: "bare absolute followed by colon", spelling: bareTargetPath + ":followup", targetPath: targetPath},
+		{label: "non-letter prefix colon", spelling: "1:extra", targetPath: filepath.Join(base, "non-letter prefix colon", "1")},
+		{label: "volume rooted", spelling: rootedPath, targetPath: targetPath},
+		{label: "drive relative", spelling: volume + strings.ReplaceAll(relativePath, " ", `\ `), targetPath: targetPath},
 	}
 	for _, test := range tests {
 		t.Run(test.label, func(t *testing.T) {
 			workspace := filepath.Join(base, test.label)
 			if err := os.MkdirAll(workspace, 0o700); err != nil {
 				t.Fatalf("create workspace: %v", err)
+			}
+			if test.targetPath != targetPath {
+				if err := os.WriteFile(test.targetPath, []byte(targetBody), 0o600); err != nil {
+					t.Fatalf("write native path target: %v", err)
+				}
 			}
 			mention := "@" + test.spelling
 			if test.angled {
@@ -372,7 +380,10 @@ func TestMetaContextBuildFindsAngleMentionAfterMalformedControl(t *testing.T) {
 	tests := []struct {
 		name        string
 		rootContent string
-		sourceBody  string
+		files       []struct {
+			name    string
+			content []byte
+		}
 	}{
 		{
 			name:        "Markdown",
@@ -381,7 +392,12 @@ func TestMetaContextBuildFindsAngleMentionAfterMalformedControl(t *testing.T) {
 		{
 			name:        "plain text",
 			rootContent: "@source.txt\n",
-			sourceBody:  "@<broken\t @<./space name.md>\n",
+			files: []struct {
+				name    string
+				content []byte
+			}{
+				{name: "source.txt", content: []byte("@<broken\t @<./space name.md>\n")},
+			},
 		},
 	}
 	for _, test := range tests {
@@ -390,9 +406,9 @@ func TestMetaContextBuildFindsAngleMentionAfterMalformedControl(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(workspace, agentsFileName), []byte(test.rootContent), 0o600); err != nil {
 				t.Fatalf("write root instructions: %v", err)
 			}
-			if test.sourceBody != "" {
-				if err := os.WriteFile(filepath.Join(workspace, "source.txt"), []byte(test.sourceBody), 0o600); err != nil {
-					t.Fatalf("write plain-text source: %v", err)
+			for _, file := range test.files {
+				if err := os.WriteFile(filepath.Join(workspace, file.name), file.content, 0o600); err != nil {
+					t.Fatalf("write source file %q: %v", file.name, err)
 				}
 			}
 			targetBody := "valid same-line angle mention after malformed control"
