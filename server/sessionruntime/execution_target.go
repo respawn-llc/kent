@@ -254,7 +254,7 @@ func runActiveRuntimeMaintenance(
 	if resource.localTools != nil {
 		previousContext = resource.localTools.FilesystemContext()
 	}
-	currentContext := previousContext.Clone()
+	currentContext := previousContext
 	active := true
 	maintenance := &ActiveRuntimeMaintenance{
 		PreviousFilesystemContext: previousContext,
@@ -265,7 +265,7 @@ func runActiveRuntimeMaintenance(
 			if err := rebindResourceContext(resource, engine, next); err != nil {
 				return err
 			}
-			currentContext = next.Clone()
+			currentContext = next
 			return nil
 		},
 		steerSessionRebindFailureDiagnostic: engine.SteerSessionRebindFailureDiagnostic,

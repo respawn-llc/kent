@@ -1,52 +1,18 @@
 package patch
 
 import (
-	"context"
 	"fmt"
-	"path/filepath"
-	"strings"
 
 	"core/server/tools"
 	"core/shared/config"
 )
 
-type options struct {
-	permissions              *tools.WorkspacePermissions
-	allowOutsideWorkspace    bool
-	outsideWorkspaceApprover tools.FileAccessApprover
-	pathDenyPolicy           tools.PathDenyPolicy
-}
-
-func WithWorkspacePermissions(permissions *tools.WorkspacePermissions) Option {
-	return func(options *options) { options.permissions = permissions }
-}
-
-type Option func(*options)
-
-func WithAllowOutsideWorkspace(allow bool) Option {
-	return func(options *options) {
-		options.allowOutsideWorkspace = allow
-	}
-}
-
-func WithOutsideWorkspaceApprover(approver tools.FileAccessApprover) Option {
-	return func(options *options) {
-		options.outsideWorkspaceApprover = approver
-	}
-}
-
-func WithPathDenyPolicy(policy tools.PathDenyPolicy) Option {
-	return func(options *options) {
-		options.pathDenyPolicy = policy
-	}
-}
-
-func (t *Tool) resolvePath(ctx context.Context, path string, mustExist bool, accessCall *tools.FileAccessCall) (string, error) {
+func (t *Tool) resolvePath(path string, mustExist bool, accessCall *tools.FileAccessCall) (string, error) {
 	real, err := t.resolvePathTarget(path, mustExist)
 	if err != nil {
 		return "", err
 	}
-	outcome := accessCall.Authorize(ctx, path, real)
+	outcome := accessCall.Authorize(path, real)
 	if !outcome.IsAllowed() {
 		return "", fileAccessFailure(outcome)
 	}
@@ -54,29 +20,17 @@ func (t *Tool) resolvePath(ctx context.Context, path string, mustExist bool, acc
 }
 
 func (t *Tool) resolvePathTarget(path string, mustExist bool) (string, error) {
-	if strings.TrimSpace(path) == "" {
-		return "", fmt.Errorf("empty path")
+	candidate, err := t.fileAccess.LexicalPath(path)
+	if err != nil {
+		return "", err
 	}
-	candidate := path
-	if !filepath.IsAbs(candidate) {
-		candidate = filepath.Join(t.fileAccess.WorkingDirectory().LexicalPath, candidate)
-	}
-	candidate = filepath.Clean(candidate)
-
-	real := candidate
+	resolve := config.ResolveExistingAncestorRealPath
 	if mustExist {
-		var err error
-		real, err = config.ResolveExistingPathRealPath(real)
-		if err != nil {
-			return "", fmt.Errorf("resolve path %q: %w", path, err)
-		}
-	} else {
-		var err error
-		real, err = config.ResolveExistingAncestorRealPath(real)
-		if err != nil {
-			return "", fmt.Errorf("resolve path %q: %w", path, err)
-		}
+		resolve = config.ResolveExistingPathRealPath
 	}
-
+	real, err := resolve(candidate)
+	if err != nil {
+		return "", fmt.Errorf("resolve path %q: %w", path, err)
+	}
 	return real, nil
 }

@@ -514,7 +514,7 @@ func nativeBytes(items []json.RawMessage) [][]byte {
 func TestNativeCustomPatchExecutesOnceAndReplaysToGrokAfterReload(t *testing.T) {
 	t.Parallel()
 	workspace := t.TempDir()
-	patch, err := patchtool.New(runtimewirefixture.FilesystemContext(t, workspace))
+	patch, err := patchtool.New(tools.FileAccessPolicyConfig{Context: runtimewirefixture.FilesystemContext(t, workspace)})
 	if err != nil {
 		t.Fatal(err)
 	}

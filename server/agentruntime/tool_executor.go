@@ -170,12 +170,10 @@ func (e *Engine) executePreparedToolCall(
 	batch tools.QuestionBatch,
 ) (tools.Result, bool, error) {
 	call, toolID := prepared.call, prepared.toolID
-	ctx = tools.WithExecutionIdentity(ctx, tools.ExecutionIdentity{
+	ctx, execution := tools.BeginExecution(ctx, tools.ExecutionIdentity{
 		StepID: stepID, ToolCallID: call.ID,
 		SessionShortID: e.store.Identity().ShortID,
 	})
-	approvalLifecycle := tools.NewApprovalLifecycle()
-	ctx = tools.WithApprovalLifecycle(ctx, approvalLifecycle)
 	toolCall := tools.Call{
 		ID: call.ID, Name: toolID, Input: call.Input, StepID: stepID,
 		AskQuestionBatch: batch,
@@ -214,7 +212,7 @@ func (e *Engine) executePreparedToolCall(
 			result = toolErrorResult(toolCall, err.Error())
 		}
 	}
-	if toolID != toolspec.ToolAskQuestion && approvalLifecycle.CountsAsToolActivity() {
+	if toolID != toolspec.ToolAskQuestion && execution.CountsAsToolActivity() {
 		e.recordAgentActivity(stepID, e.transcriptState.now())
 	}
 	result.CallID = call.ID
