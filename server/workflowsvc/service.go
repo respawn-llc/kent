@@ -48,6 +48,7 @@ type Service struct {
 
 type taskExecution interface {
 	StartTaskOperation(context.Context, func(context.Context) error) (<-chan error, error)
+	RunTaskResume(context.Context, runtimeids.TaskID, func(context.Context) error) error
 	StartTask(context.Context, runtimeids.TaskID, *workflowstore.ExecutionTargetCandidate) (workflowstore.StartTaskResult, error)
 	PromoteConcurrencyQueuedTask(context.Context, runtimeids.TaskID) ([]workflow.CurrentNode, bool, error)
 	PreflightTaskResume(context.Context, runtimeids.TaskID) (workflowexecution.TaskResumePreflight, error)
@@ -1426,9 +1427,13 @@ func (s *Service) ResumeWorkflowTask(ctx context.Context, req *taskpb.ResumeRequ
 		return nil, errors.New("current node workflow execution is required")
 	}
 	response, err := observeTaskOperation(ctx, s.currentNodeExecution, func(ctx context.Context) (*taskpb.ResumeSuccess, error) {
-		return workflowexecution.RunTaskMutation(ctx, s.taskMutations, taskID, func(ctx context.Context) (*taskpb.ResumeSuccess, error) {
-			return s.resumeWorkflowTaskAuthorized(ctx, req, taskID)
+		var result *taskpb.ResumeSuccess
+		err := s.currentNodeExecution.RunTaskResume(ctx, taskID, func(ctx context.Context) error {
+			var err error
+			result, err = s.resumeWorkflowTaskAuthorized(ctx, req, taskID)
+			return err
 		})
+		return result, err
 	})
 	return response, workflowContextSelectionError(err)
 }

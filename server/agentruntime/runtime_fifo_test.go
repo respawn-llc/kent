@@ -54,10 +54,7 @@ func TestAgentStepBoundaryDrainsEveryAcceptedSteerBeforeNextRequest(t *testing.T
 		steer := NewAgentSteer(runtimeids.SessionIdentity{ID: runtimeids.NewSessionID()}, text)
 		expectedMessages = append(expectedMessages, messageContent(steer.Message()))
 		go func() {
-			_, _, accepted, err := engine.QueueAgentSteerForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), steer, nil)
-			if err == nil && !accepted {
-				err = errors.New("Agent Steer was not accepted")
-			}
+			_, err := engine.QueueSteerForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "", &steer, QueueInputOwner{}, nil)
 			steerDone <- err
 		}()
 	}
@@ -162,7 +159,7 @@ func TestAgentStepBoundaryDrainsSteersAcceptedWhileFollowingRequestIsPreparing(t
 		done := make(chan error, 1)
 		steer := NewAgentSteer(runtimeids.SessionIdentity{ID: runtimeids.NewSessionID()}, text)
 		go func() {
-			_, _, accepted, queueErr := engine.QueueAgentSteerForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), steer, func(commit func() (bool, error)) (bool, error) {
+			_, queueErr := engine.QueueSteerForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "", &steer, QueueInputOwner{}, func(commit func() (bool, error)) (bool, error) {
 				if beforeQueue != nil {
 					if err := beforeQueue(); err != nil {
 						return false, err
@@ -170,9 +167,6 @@ func TestAgentStepBoundaryDrainsSteersAcceptedWhileFollowingRequestIsPreparing(t
 				}
 				return commit()
 			})
-			if queueErr == nil && !accepted {
-				queueErr = errors.New("Agent Steer was not accepted")
-			}
 			done <- queueErr
 		}()
 		return done, messageContent(steer.Message())
@@ -283,17 +277,14 @@ func TestWorktreeTransitionRunsBeforeQueuedHumanProviderTurn(t *testing.T) {
 	releaseHumanApplication := make(chan struct{})
 	humanDone := make(chan error, 1)
 	go func() {
-		_, _, accepted, err := engine.QueueUserMessageForActiveRun(
-			t.Context(), runtimeids.NewQueueItemID().String(), "queued human turn",
+		_, err := engine.QueueSteerForActiveRun(
+			t.Context(), runtimeids.NewQueueItemID().String(), "queued human turn", nil, QueueInputOwner{},
 			func(commit func() (bool, error)) (bool, error) {
 				close(humanApplying)
 				<-releaseHumanApplication
 				return commit()
 			},
 		)
-		if err == nil && !accepted {
-			err = errors.New("queued Human input was not accepted")
-		}
 		humanDone <- err
 	}()
 	<-humanApplying

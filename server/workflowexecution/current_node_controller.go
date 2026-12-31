@@ -96,8 +96,8 @@ type currentNodeStore interface {
 	CommitTaskResume(context.Context, workflowstore.TaskResumePlan, []workflowstore.PlannedCurrentNodeSession) (workflowstore.TaskResumeCommitResult, error)
 	PlanManualMove(context.Context, workflowstore.ManualMovePreparation, *workflowstore.ExecutionTargetCandidate) (workflowstore.ManualMovePlan, error)
 	CommitManualMove(context.Context, workflowstore.ManualMovePlan, []workflowstore.PlannedCurrentNodeSession) (workflowstore.ManualMoveResult, error)
-	ListCurrentNodes(context.Context, runtimeids.TaskID) ([]workflow.CurrentNode, error)
-	PreflightTaskResume(context.Context, runtimeids.TaskID) ([]workflowstore.CurrentNodeResumeClassification, error)
+	ListCurrentNodes(context.Context, runtimeids.TaskID, ...workflow.CurrentNodeReference) ([]workflow.CurrentNode, error)
+	PreflightTaskResume(context.Context, runtimeids.TaskID, ...workflow.CurrentNodeReference) ([]workflowstore.CurrentNodeResumeClassification, error)
 	AdmitCurrentNode(context.Context, workflow.CurrentNodeReference) (session.CommitReceipt, error)
 	PendingApproval(context.Context, workflow.ApprovalID) (workflow.PendingApproval, error)
 	PlanPendingApproval(context.Context, workflow.ApprovalID) (workflowstore.PendingApprovalPlan, error)
@@ -105,11 +105,12 @@ type currentNodeStore interface {
 	InterruptAdmittedCurrentNode(context.Context, workflow.CurrentNodeReference, workflow.CurrentNodeInterruptionReason, workflow.CurrentNodeInterruptionDetail) error
 	InterruptCurrentNode(context.Context, workflow.CurrentNodeReference, workflow.CurrentNodeInterruptionReason, workflow.CurrentNodeInterruptionDetail) error
 	PublishCurrentNodeInterruption(context.Context, workflow.CurrentNodeReference) error
-	ReconcileTaskResume(context.Context, runtimeids.TaskID) error
+	ReconcileCurrentNodeResume(context.Context, workflow.CurrentNodeReference) error
 	PlanCurrentNodeCompletion(context.Context, workflowstore.CurrentNodeCompletionRequest) (workflowstore.CurrentNodeCompletionPlan, error)
 	CommitCurrentNodeCompletion(context.Context, workflowstore.CurrentNodeCompletionPlan, []workflowstore.PlannedCurrentNodeSession) (workflowstore.CurrentNodeCompletionOutcome, error)
 	ValidateCurrentNodeSessionBinding(context.Context, runtimeids.SessionID, workflow.CurrentNodeReference) error
 	ResolveCurrentSessionNode(context.Context, runtimeids.SessionID) (*workflow.CurrentNode, error)
+	TaskIDForSession(context.Context, runtimeids.SessionID) (*runtimeids.TaskID, error)
 	CurrentNodeAwaitingApproval(context.Context, workflow.CurrentNodeReference) (bool, error)
 	TaskExecutionScope(context.Context, runtimeids.TaskID) (workflowstore.TaskExecutionScope, error)
 }

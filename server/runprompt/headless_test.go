@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -30,6 +31,7 @@ import (
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
 	"core/server/registry"
+	"core/server/runlog"
 	"core/server/runtimecontrol"
 	"core/server/runtimeview"
 	"core/server/sessionlaunch"
@@ -413,7 +415,7 @@ func newObservedTestHeadlessRuntimeAuthority(
 	background *shelltool.Manager,
 	storeOptions ...session.StoreOption,
 ) (*sessionruntime.Authority, *runtimecontrol.Service) {
-	observed := newObservedTestHeadlessRuntime(t, root, sessionStore, metadataStore, authManager, background, storeOptions...)
+	observed := newObservedTestHeadlessRuntime(t, root, sessionStore, metadataStore, authManager, background, nil, storeOptions...)
 	return observed.authority, observed.observer
 }
 
@@ -441,6 +443,7 @@ func newObservedTestHeadlessRuntime(
 	metadataStore *metadata.Store,
 	authManager *auth.Manager,
 	background *shelltool.Manager,
+	openRunLog runlog.OpenSink,
 	storeOptions ...session.StoreOption,
 ) observedHeadlessTestRuntime {
 	if metadataStore == nil {
@@ -465,6 +468,7 @@ func newObservedTestHeadlessRuntime(
 		ProjectWorkspaceContextReader: metadataStore,
 		ResourceLifecycle:             runtimeRegistry,
 		PromptFeed:                    runtimeRegistry,
+		OpenRunLog:                    openRunLog,
 		EventFeed: func(ref runtimeids.SessionResourceRef, event runtime.Event) {
 			if err := runtimeRegistry.PublishAuthorityRuntimeEvent(ref, event); err != nil {
 				panic(err)
@@ -588,6 +592,17 @@ func newSelectedRunPromptFixture(
 	enabledTools ...toolspec.ID,
 ) selectedRunPromptFixture {
 	t.Helper()
+	return newSelectedRunPromptFixtureWithLog(t, providerURL, history, nil, enabledTools...)
+}
+
+func newSelectedRunPromptFixtureWithLog(
+	t *testing.T,
+	providerURL string,
+	history promptHistoryStore,
+	openRunLog runlog.OpenSink,
+	enabledTools ...toolspec.ID,
+) selectedRunPromptFixture {
+	t.Helper()
 	root := t.TempDir()
 	workspace := t.TempDir()
 	containerDir := filepath.Join(root, "projects", "project-a", "sessions")
@@ -600,7 +615,7 @@ func newSelectedRunPromptFixture(
 		t.Fatalf("EnsureDurable: %v", err)
 	}
 	authManager := auth.NewManager(auth.NewMemoryStore(auth.EmptyState()), nil)
-	observed := newObservedTestHeadlessRuntime(t, root, store, nil, authManager, nil, persistence.Options()...)
+	observed := newObservedTestHeadlessRuntime(t, root, store, nil, authManager, nil, openRunLog, persistence.Options()...)
 
 	if len(enabledTools) == 0 {
 		enabledTools = []toolspec.ID{toolspec.ToolAskQuestion}
@@ -630,6 +645,32 @@ func newSelectedRunPromptFixture(
 			PromptHistory:    history,
 			LiveRunObserver:  observed.observer,
 		}),
+	}
+}
+
+type failingRunLogWriter struct{}
+
+func (failingRunLogWriter) Write([]byte) (int, error) {
+	return 0, errors.New("test run log is unwritable")
+}
+
+func TestIdleRunContinuationReportsRunLogFailure(t *testing.T) {
+	provider, err := modelstub.StartScriptedResponsesStub(modelstub.Script{Steps: []modelstub.ScriptStep{modelstub.FinalAnswer("continued")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = provider.Stop() })
+	fixture := newSelectedRunPromptFixtureWithLog(t, provider.URL(), nil, func(string) (io.Writer, io.Closer, error) {
+		return failingRunLogWriter{}, nil, nil
+	})
+	notice := false
+	result, err := fixture.client.RunPrompt(t.Context(), requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
+		Intent: serverapi.OpenExistingSessionLaunchIntent(mustRunPromptSessionID(t, fixture.store.Meta().SessionID)), Prompt: "continue",
+	}), serverapi.RunPromptProgressFunc(func(progress *runpromptpb.ProgressEvent) {
+		notice = notice || progress.GetRunLoggingFailed() != nil
+	}))
+	if err != nil || result.GetFinalAnswer() != "continued" || !notice {
+		t.Fatalf("idle continuation = %v, %v; logging notice = %t", result, err, notice)
 	}
 }
 
@@ -1501,76 +1542,125 @@ func TestInProcessRunPromptClientUsesSelectedSessionConnection(t *testing.T) {
 	}
 }
 
+type gatedRunOutcomeObserver struct {
+	LiveRunObserver
+	gate *testsetup.StartBarrier
+}
+
+func (o gatedRunOutcomeObserver) ObserveLiveRun(ctx context.Context, id runtimeids.SessionID, handle *runtime.LiveRunWaitHandle) (*promptpb.LiveWatchSuccess, error) {
+	result, err := o.LiveRunObserver.ObserveLiveRun(ctx, id, handle)
+	if err == nil {
+		err = o.gate.ArriveAndWait(ctx)
+	}
+	return result, err
+}
+
 func TestInProcessRunPromptTimeoutCoversHistoryAndRunCleanup(t *testing.T) {
-	t.Run("post-final queued model work", func(t *testing.T) {
-		const timeout = 5 * time.Second
-		firstStarted, releaseFirst := make(chan struct{}), make(chan struct{})
-		queuedStarted, releaseQueued := make(chan struct{}), make(chan struct{})
-		var calls atomic.Int32
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if calls.Add(1) == 1 {
-				close(firstStarted)
-				<-releaseFirst
-			} else {
-				close(queuedStarted)
-				<-releaseQueued
+	for _, scenario := range []struct {
+		name      string
+		holdReply bool
+	}{{"post-final queued model work", false}, {"progress stops at first result", true}} {
+		t.Run(scenario.name, func(t *testing.T) {
+			ctx := t.Context()
+			firstStarted, releaseFirst := make(chan struct{}), make(chan struct{})
+			queuedStarted, releaseQueued := make(chan struct{}), make(chan struct{})
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					close(firstStarted)
+					<-releaseFirst
+					modelstub.WriteCompletedResponseStream(w, "first result", 1, 1)
+				} else {
+					close(queuedStarted)
+					<-releaseQueued
+					modelstub.WriteCompletedResponseStream(w, "queued result", 1, 1)
+				}
+			}))
+			var firstOnce sync.Once
+			unblockFirst := func() { firstOnce.Do(func() { close(releaseFirst) }) }
+			unblockQueued := sync.OnceFunc(func() { close(releaseQueued) })
+			defer func() {
+				unblockFirst()
+				unblockQueued()
+				server.Close()
+			}()
+			fixture := newSelectedRunPromptFixture(t, server.URL, nil)
+			var gate *testsetup.StartBarrier
+			if scenario.holdReply {
+				gate = testsetup.NewStartBarrier()
+				defer gate.Unblock()
+				boot := &fixture.client.(*inProcessRunPromptService).launcher.boot
+				boot.LiveRunObserver = gatedRunOutcomeObserver{LiveRunObserver: boot.LiveRunObserver, gate: gate}
 			}
-			modelstub.WriteCompletedResponseStream(w, "done", 1, 1)
-		}))
-		var firstOnce sync.Once
-		unblockFirst := func() { firstOnce.Do(func() { close(releaseFirst) }) }
-		defer func() {
-			unblockFirst()
-			close(releaseQueued)
-			server.Close()
-		}()
-		fixture := newSelectedRunPromptFixture(t, server.URL, nil)
-		id := mustRunPromptSessionID(t, fixture.store.Meta().SessionID)
-		done := make(chan error, 1)
-		go func() {
-			_, err := fixture.client.RunPrompt(t.Context(), requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
-				Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "start", Timeout: timeout,
-			}), nil)
-			done <- err
-		}()
-		select {
-		case <-firstStarted:
-		case <-time.After(10 * time.Second):
-			t.Fatal("first provider request did not start")
-		}
-		descriptor, err := session.NewScopedOpenSessionDescriptor(id, fixture.store.Dir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = fixture.authority.RunCurrentTurn(t.Context(), descriptor,
-			func(commit func() (bool, error)) (bool, error) { return commit() },
-			func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
-				_, err := engine.AdmitUserInput(ctx, runtimeinput.PendingWorkLaneQueue, runtime.QueuedUserInput{
-					ID: runtimeids.NewQueueItemID().String(), ExecutionText: "later", CanonicalPresentation: "later",
-				}, accept)
-				return err
+			var progress []string
+			id := mustRunPromptSessionID(t, fixture.store.Meta().SessionID)
+			done := testsetup.Start(func() (*runpromptpb.Success, error) {
+				return fixture.client.RunPrompt(ctx, requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
+					Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "start",
+				}), serverapi.RunPromptProgressFunc(func(event *runpromptpb.ProgressEvent) {
+					if assistant := event.GetAssistantMessage(); assistant != nil {
+						progress = append(progress, assistant.Content)
+					}
+				}))
 			})
-		if err != nil {
-			t.Fatal(err)
-		}
-		unblockFirst()
-		select {
-		case <-queuedStarted:
-		case <-time.After(10 * time.Second):
-			t.Fatal("queued provider request did not start")
-		}
-		select {
-		case err := <-done:
-			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("RunPrompt error = %v, want deadline exceeded", err)
+			select {
+			case <-firstStarted:
+			case <-time.After(10 * time.Second):
+				t.Fatal("first provider request did not start")
 			}
-		case <-time.After(timeout + 4*time.Second):
-			t.Fatal("RunPrompt did not finish deadline cleanup while waiting for queued model work")
-		}
-		if _, active := fixture.authority.SessionExecution(id); active {
-			t.Fatal("deadline cleanup retained the queued execution")
-		}
-	})
+			descriptor, err := session.NewScopedOpenSessionDescriptor(id, fixture.store.Dir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = fixture.authority.RunCurrentTurn(t.Context(), descriptor,
+				func(commit func() (bool, error)) (bool, error) { return commit() },
+				func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
+					_, err := engine.AdmitUserInput(ctx, runtimeinput.PendingWorkLaneQueue, runtime.QueuedUserInput{
+						ID: runtimeids.NewQueueItemID().String(), ExecutionText: "later", CanonicalPresentation: "later",
+					}, accept)
+					return err
+				})
+			if err != nil {
+				t.Fatal(err)
+			}
+			unblockFirst()
+			select {
+			case <-queuedStarted:
+			case <-time.After(10 * time.Second):
+				t.Fatal("queued provider request did not start")
+			}
+			if gate != nil {
+				select {
+				case <-gate.Entered():
+				case <-time.After(4 * time.Second):
+					t.Fatal("first outcome was not ready")
+				}
+				execution, live := fixture.authority.SessionExecution(id)
+				if !live {
+					t.Fatal("queued execution retired before provider release")
+				}
+				unblockQueued()
+				if err := execution.Wait(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				gate.Unblock()
+			}
+			select {
+			case result := <-done:
+				if result.Err != nil || result.Value.GetFinalAnswer() != "first result" {
+					t.Fatalf("RunPrompt outcome = %+v, %v", result.Value, result.Err)
+				}
+			case <-time.After(4 * time.Second):
+				t.Fatal("RunPrompt waited for the later Queue result")
+			}
+			if !reflect.DeepEqual(progress, []string{"first result"}) {
+				t.Fatalf("RunPrompt progress = %v", progress)
+			}
+			if _, active := fixture.authority.SessionExecution(id); !scenario.holdReply && !active {
+				t.Fatal("RunPrompt stopped the later Queue input")
+			}
+		})
+	}
 
 	t.Run("prompt history", func(t *testing.T) {
 		var providerCalls atomic.Int32
@@ -2367,7 +2457,8 @@ func TestInProcessRunPromptClientUnregistersRuntimeAfterCompletion(t *testing.T)
 		t.Fatal("timed out waiting for /responses request")
 	}
 	sessionID := mustRunPromptSessionID(t, store.Meta().SessionID)
-	if _, active := authority.SessionExecution(sessionID); !active {
+	execution, active := authority.SessionExecution(sessionID)
+	if !active {
 		t.Fatal("expected headless execution active while request is in flight")
 	}
 	releaseOnce.Do(func() { close(release) })
@@ -2378,6 +2469,11 @@ func TestInProcessRunPromptClientUnregistersRuntimeAfterCompletion(t *testing.T)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("RunPrompt did not finish")
+	}
+	retired, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := execution.Wait(retired); err != nil {
+		t.Fatalf("wait for the headless execution: %v", err)
 	}
 	if _, active := authority.SessionExecution(sessionID); active {
 		t.Fatal("expected headless execution to finalize after completion")

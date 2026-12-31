@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"core/server/agentruntime"
+	"core/server/sessionruntime"
 	"core/shared/protoapi"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	runpromptpb "core/shared/protoapi/gen/kent/api/run_prompt"
@@ -14,6 +15,15 @@ import (
 
 type runCompletion interface {
 	Complete(time.Duration) (*runpromptpb.Success, error)
+}
+
+var errContinuationTimeout = errors.New("Run continuation timed out")
+
+func continuationTimeoutContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout > 0 {
+		return context.WithTimeoutCause(ctx, timeout, errContinuationTimeout)
+	}
+	return context.WithCancel(ctx)
 }
 
 func observationContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
@@ -25,27 +35,50 @@ func observationContext(ctx context.Context, timeout time.Duration) (context.Con
 
 type runObservation struct {
 	identity     runtimeids.SessionIdentity
-	handle       *runtime.LiveRunWaitHandle
-	ctx          context.Context
+	waitContext  context.Context
 	stopProgress func()
 	observer     LiveRunObserver
 	response     *runpromptpb.Success
+	capture      *runtime.QueuedInputCapture
+	execution    sessionruntime.ExecutionHandle
+	cancel       context.CancelFunc
 }
 
-func (o *runObservation) Complete(timeout time.Duration) (*runpromptpb.Success, error) {
-	ctx, cancel := observationContext(o.ctx, timeout)
-	defer cancel()
-	return o.observe(ctx)
-}
-
-func (o *runObservation) observe(ctx context.Context) (*runpromptpb.Success, error) {
-	if o.stopProgress != nil {
-		defer o.stopProgress()
+func (o *runObservation) Complete(timeout time.Duration) (response *runpromptpb.Success, err error) {
+	waitCtx := o.waitContext
+	stopDeadline := o.cancel
+	if stopDeadline == nil {
+		waitCtx, stopDeadline = observationContext(waitCtx, timeout)
 	}
+	response, err = o.awaitAcceptedInput(waitCtx)
+	stopDeadline()
+	if errors.Is(err, errContinuationTimeout) {
+		err = errors.Join(context.DeadlineExceeded, o.execution.Stop(context.Background()))
+	}
+	if o.stopProgress != nil {
+		o.stopProgress()
+	}
+	return response, err
+}
+
+func (o *runObservation) awaitAcceptedInput(ctx context.Context) (*runpromptpb.Success, error) {
+	handle, err := o.capture.Wait(ctx, o.execution.Done())
+	if err != nil {
+		if errors.Is(err, runtime.ErrNoActiveLiveRun) {
+			if executionErr := o.execution.Wait(ctx); executionErr != nil {
+				return o.response, executionErr
+			}
+		}
+		return o.response, err
+	}
+	return o.observe(ctx, handle)
+}
+
+func (o *runObservation) observe(ctx context.Context, handle *runtime.LiveRunWaitHandle) (*runpromptpb.Success, error) {
 	if o.observer == nil {
 		return o.response, errors.New("headless live run observer is required")
 	}
-	observed, err := o.observer.ObserveLiveRun(ctx, o.identity.ID, o.handle)
+	observed, err := o.observer.ObserveLiveRun(ctx, o.identity.ID, handle)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			if cause := context.Cause(ctx); cause != nil {
