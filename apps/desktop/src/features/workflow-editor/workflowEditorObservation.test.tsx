@@ -49,10 +49,10 @@ describe("Workflow Editor event effects", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
-    const openRefresh = deferred<void>();
-    const invalidation = vi.spyOn(queryClient, "invalidateQueries").mockImplementationOnce(() => {
-      return openRefresh.promise;
-    });
+    const openRefresh = deferred<undefined>();
+    const invalidation = vi
+      .spyOn(queryClient, "invalidateQueries")
+      .mockImplementationOnce(async () => openRefresh.promise);
     const { api, transport } = createTestServices(startupRoutes);
     const events = projectEventsFixture(transport);
     const observation = workflowEditorObservation({
@@ -85,7 +85,7 @@ describe("Workflow Editor event effects", () => {
     });
     expect(fixture.push).not.toHaveBeenCalled();
     await act(async () => {
-      openRefresh.resolve();
+      openRefresh.resolve(undefined);
       await openRefresh.promise;
     });
     await waitFor(() => {

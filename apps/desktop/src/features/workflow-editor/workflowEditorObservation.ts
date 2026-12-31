@@ -34,7 +34,7 @@ export function workflowEditorObservation({
   });
   const stream = Stream.suspend(() => {
     let pendingNotice = false;
-    return Stream.callback<void, Error>(
+    return Stream.callback<undefined, Error>(
       (queue) =>
         Effect.acquireRelease(
           Effect.try({
