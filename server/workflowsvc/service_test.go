@@ -580,6 +580,36 @@ func TestServiceManualMoveExecutableSelectsTargetThenStartsCurrentNode(t *testin
 	}
 }
 
+func TestServiceManualMoveRetriesAfterTaskWorkReappearsBeforeApply(t *testing.T) {
+	ctx, service, binding := newWorkflowServiceTestContext(t)
+	workflowID := createWorkflowServiceChainedWorkflow(t, ctx, service)
+	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
+	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
+	definition, err := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
+	if err != nil {
+		t.Fatalf("GetWorkflow: %v", err)
+	}
+	targetNodeID := workflowServiceNodeIDByKey(t, definition.Definition, "plan")
+	execution := newManualMoveExecutionStub(service)
+	execution.quiescentErrors = []error{workflowexecution.ErrTaskExecutionNotQuiescent}
+	service.currentNodeExecution = execution
+
+	moved, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
+		TaskId: task.Task.Id, TargetNodeId: targetNodeID,
+		ExecutionTarget: &taskpb.ExecutionTargetSelection{
+			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE,
+		},
+	})
+	if err != nil || moved.GetApplied() == nil {
+		t.Fatalf("Manual Move after Task work reappeared = %+v: %v", moved, err)
+	}
+	if len(execution.interruptTaskIDs) != 2 ||
+		execution.interruptTaskIDs[0] != workflow.TaskID(task.Task.Id) ||
+		execution.interruptTaskIDs[1] != workflow.TaskID(task.Task.Id) {
+		t.Fatalf("Manual Move interruptions = %v, want two attempts for the Task", execution.interruptTaskIDs)
+	}
+}
+
 func TestServicePreviewManualMoveMapsOutcomes(t *testing.T) {
 	ctx, service, binding := newWorkflowServiceTestContext(t)
 	workflowID := createWorkflowServiceChainedWorkflow(t, ctx, service)

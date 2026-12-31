@@ -3,6 +3,7 @@ package workflowexecution
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"reflect"
 	"sync"
 	"testing"
@@ -103,6 +104,145 @@ func TestCurrentNodeControllerStartWaitsForPreparationBeforeAtomicCutover(t *tes
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("delete check did not finish after cutover")
+	}
+}
+
+func TestManualMoveWaitsForFinalizingScriptBeforeApplying(t *testing.T) {
+	shellPath, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skipf("sh executable unavailable: %v", err)
+	}
+	f := newControllerTaskFixture(t, 1)
+	definition, record, err := f.store.GetDefinition(t.Context(), f.task.WorkflowID)
+	if err != nil {
+		t.Fatalf("GetDefinition: %v", err)
+	}
+	graph := workflowstore.NewWorkflowGraphSaveRequest(definition, record.Version)
+	var scriptNode workflow.NodeID
+	for index := range graph.Nodes {
+		if graph.Nodes[index].Key != "seed" {
+			continue
+		}
+		scriptNode = graph.Nodes[index].ID
+		graph.Nodes[index].Kind = workflow.NodeKindScript
+		graph.Nodes[index].SubagentRole = ""
+		graph.Nodes[index].ScriptPath = shellPath
+	}
+	for index := range graph.Edges {
+		if graph.Edges[index].TargetNodeID == scriptNode {
+			graph.Edges[index].PromptTemplate = ""
+		}
+	}
+	saved, err := f.store.SaveWorkflowGraph(t.Context(), graph)
+	if err != nil || !saved.Saved {
+		t.Fatalf("SaveWorkflowGraph: saved=%t error=%v validation=%+v", saved.Saved, err, saved.ValidationResults)
+	}
+	controller := f.controller(t, controllerTaskRunner{fixture: f})
+
+	startPlan, err := f.store.PlanTaskStart(t.Context(), f.task.ID, f.candidate)
+	if err != nil {
+		t.Fatalf("PlanTaskStart: %v", err)
+	}
+	var startSessions []workflowstore.PlannedCurrentNodeSession
+	for _, input := range startPlan.StartContexts() {
+		planned, err := f.prepareSession(t.Context(), input)
+		if err != nil {
+			t.Fatalf("prepare Task Start Session: %v", err)
+		}
+		if planned != nil {
+			startSessions = append(startSessions, *planned)
+		}
+	}
+	started, err := f.store.CommitTaskStart(t.Context(), startPlan, startSessions)
+	if err != nil {
+		t.Fatalf("CommitTaskStart: %v", err)
+	}
+	if len(started.Mutation.Created) != 1 {
+		t.Fatalf("Task Start Current Nodes = %+v, want one", started.Mutation.Created)
+	}
+	source := started.Mutation.Created[0].Reference
+
+	definition, _, err = f.store.GetDefinition(t.Context(), f.task.WorkflowID)
+	if err != nil {
+		t.Fatalf("GetDefinition: %v", err)
+	}
+	var terminal workflow.NodeID
+	for _, node := range definition.Nodes {
+		if node.Kind() == workflow.NodeKindTerminal {
+			terminal = workflow.NodeIDOf(node)
+			break
+		}
+	}
+	if terminal == "" {
+		t.Fatal("workflow has no Terminal Node")
+	}
+	prepared, err := f.store.PrepareManualMove(t.Context(), workflowstore.ManualMoveRequest{
+		TaskID: f.task.ID, TargetNodeID: terminal,
+	})
+	if err != nil {
+		t.Fatalf("PrepareManualMove: %v", err)
+	}
+
+	finalizeEntered := make(chan struct{})
+	releaseFinalize := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseFinalize) }) }
+	handle := startLiveTestWorkflowScript(t, controller.authority, source, sessionruntime.DetachedScriptExecutionRequest{
+		Command: sessionruntime.ScriptCommand{Path: shellPath, Args: []string{"-c", "exit 0"}},
+		Finalize: func(ctx context.Context, scope sessionruntime.ExecutionScope, _ sessionruntime.ScriptResult, runErr error) error {
+			if runErr != nil {
+				return runErr
+			}
+			close(finalizeEntered)
+			<-releaseFinalize
+			_, err := controller.CompleteScriptCurrentNode(ctx, workflowruntime.ScriptCompletionRequest{
+				ScopeID: scope.ID(), TransitionID: "split",
+			})
+			return err
+		},
+	})
+	t.Cleanup(func() {
+		release()
+		if err := handle.Close(context.Background()); err != nil {
+			t.Errorf("close finalizing Script execution: %v", err)
+		}
+	})
+	select {
+	case <-finalizeEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Script did not enter finalization")
+	}
+
+	interrupted := make(chan error, 1)
+	go func() {
+		interrupted <- controller.InterruptForManualMove(t.Context(), f.task.ID, nil)
+	}()
+	select {
+	case err := <-interrupted:
+		t.Fatalf("Manual Move interruption returned before Script finalization: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	release()
+	select {
+	case err := <-interrupted:
+		if err != nil {
+			t.Fatalf("InterruptForManualMove: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Manual Move did not wait for Script finalization")
+	}
+
+	moved, err := controller.ApplyManualMove(t.Context(), prepared, nil)
+	if err != nil {
+		t.Fatalf("ApplyManualMove: %v", err)
+	}
+	nodes, err := f.store.ListCurrentNodes(t.Context(), f.task.ID)
+	if err != nil {
+		t.Fatalf("ListCurrentNodes: %v", err)
+	}
+	if moved.Outcome != workflowstore.ManualMoveResultOutcomeApplied ||
+		len(nodes) != 1 || nodes[0].Reference.NodeID != terminal {
+		t.Fatalf("Manual Move = %+v, Current Nodes = %+v, want applied Terminal move", moved, nodes)
 	}
 }
 

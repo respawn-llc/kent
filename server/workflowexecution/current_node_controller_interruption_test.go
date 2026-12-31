@@ -75,6 +75,84 @@ func TestCurrentNodeControllerInterruptPersistsAfterCallerDeadline(t *testing.T)
 	}
 }
 
+func TestConcurrentManualMovesWaitForExistingTaskInterruption(t *testing.T) {
+	shellPath, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skipf("sh executable unavailable: %v", err)
+	}
+	queue := newControllerQueueFixture(t, 1)
+	reference := queue.tasks[0].reference(t, 0)
+	store := &currentNodeControllerStore{
+		Store:            queue.tasks[0].store,
+		queueFixture:     queue,
+		interruptStarted: make(chan struct{}),
+		interruptRelease: make(chan struct{}),
+	}
+	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
+	runner := &recordingScriptRunner{
+		authority: authority,
+		command: sessionruntime.ScriptCommand{
+			Path: shellPath,
+			Args: []string{"-c", "trap 'exit 0' TERM; while :; do sleep 1; done"},
+		},
+		started: make(chan workflow.CurrentNodeReference, 1),
+	}
+	controller := newCurrentNodeControllerForTest(t, store, runner, authority, 1)
+	var releaseOnce sync.Once
+	releaseInterrupt := func() { releaseOnce.Do(func() { close(store.interruptRelease) }) }
+	t.Cleanup(func() {
+		releaseInterrupt()
+		if err := controller.Close(); err != nil {
+			t.Errorf("close controller: %v", err)
+		}
+		if err := authority.Close(context.Background()); err != nil {
+			t.Errorf("close authority: %v", err)
+		}
+	})
+	if err := queue.approve(context.Background(), controller, reference.TaskID); err != nil {
+		t.Fatalf("start Current Node: %v", err)
+	}
+	select {
+	case <-runner.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Current Node did not start")
+	}
+	waitForRunningCurrentNode(t, authority, reference)
+
+	firstDone := make(chan error, 1)
+	go func() { firstDone <- controller.InterruptForManualMove(t.Context(), reference.TaskID, nil) }()
+	select {
+	case <-store.interruptStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first Manual Move did not begin interruption persistence")
+	}
+
+	secondDone := make(chan error, 1)
+	go func() { secondDone <- controller.InterruptForManualMove(t.Context(), reference.TaskID, nil) }()
+	select {
+	case err := <-secondDone:
+		t.Fatalf("second Manual Move returned before existing interruption completed: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	releaseInterrupt()
+	select {
+	case err := <-firstDone:
+		if err != nil {
+			t.Fatalf("first Manual Move interruption: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("first Manual Move interruption did not finish")
+	}
+	select {
+	case err := <-secondDone:
+		if err != nil {
+			t.Fatalf("second Manual Move interruption: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("second Manual Move did not wait for the existing interruption")
+	}
+}
+
 func TestCurrentNodeControllerTaskInterruptPreservesSiblingPreparation(t *testing.T) {
 	shellPath, err := exec.LookPath("sh")
 	if err != nil {

@@ -1675,49 +1675,61 @@ func (s *Service) moveWorkflowTask(ctx context.Context, req *taskpb.MoveRequest)
 			return moveSelection(required, err)
 		}
 	}
-	err = s.currentNodeExecution.InterruptForManualMove(ctx, taskID, func() error {
-		preview, err := s.store.PreviewManualMove(ctx, moveRequest)
-		if err != nil {
-			return err
-		}
-		if preview.Outcome == workflowstore.ManualMovePreviewOutcomeNoOp {
-			return &manualMoveNoOpBeforeInterruptError{currentNodes: preview.CurrentNodes}
-		}
-		return nil
-	})
-	var noOp *manualMoveNoOpBeforeInterruptError
-	if errors.As(err, &noOp) {
-		if target.pendingBranchReplaced {
-			return nil, workflowexecution.ErrManualMoveLifecycleConflict
-		}
-		return s.moveNoOp(ctx, noOp.currentNodes, nil)
-	}
-	if err != nil {
-		return nil, err
-	}
 	var root preparedInitiatingActionTarget
 	var required *taskpb.SelectionRequired
 	var moved workflowstore.ManualMoveResult
-	err = s.taskMutations.Run(ctx, taskID, func(ctx context.Context) error {
-		if prepared.RequiresExecutionTarget() {
-			fresh, err := s.preflightInitiatingActionTarget(ctx, taskID, selection, target.initialBranchAssertion)
+	for {
+		err = s.currentNodeExecution.InterruptForManualMove(ctx, taskID, func() error {
+			preview, err := s.store.PreviewManualMove(ctx, moveRequest)
 			if err != nil {
 				return err
 			}
-			var snapshot *workflowstore.ExecutionTargetSnapshot
-			snapshot, required, err = s.resolveInitiatingActionTarget(ctx, fresh)
-			if err != nil || required != nil {
-				return err
+			if preview.Outcome == workflowstore.ManualMovePreviewOutcomeNoOp {
+				return &manualMoveNoOpBeforeInterruptError{currentNodes: preview.CurrentNodes}
 			}
-			root, err = s.prepareExistingTaskTarget(ctx, fresh, nil, snapshot)
-			if err != nil {
-				return err
+			return nil
+		})
+		var noOp *manualMoveNoOpBeforeInterruptError
+		if errors.As(err, &noOp) {
+			if target.pendingBranchReplaced {
+				return nil, workflowexecution.ErrManualMoveLifecycleConflict
 			}
+			return s.moveNoOp(ctx, noOp.currentNodes, nil)
 		}
-		var applyErr error
-		moved, applyErr = s.currentNodeExecution.ApplyManualMove(ctx, prepared, root.candidate)
-		return applyErr
-	})
+		if err != nil {
+			return nil, err
+		}
+		required = nil
+		moved = workflowstore.ManualMoveResult{}
+		root = preparedInitiatingActionTarget{}
+		err = s.taskMutations.Run(ctx, taskID, func(ctx context.Context) error {
+			if err := s.currentNodeExecution.EnsureTaskQuiescent(taskID); err != nil {
+				return err
+			}
+			if prepared.RequiresExecutionTarget() {
+				fresh, err := s.preflightInitiatingActionTarget(ctx, taskID, selection, target.initialBranchAssertion)
+				if err != nil {
+					return err
+				}
+				var snapshot *workflowstore.ExecutionTargetSnapshot
+				snapshot, required, err = s.resolveInitiatingActionTarget(ctx, fresh)
+				if err != nil || required != nil {
+					return err
+				}
+				root, err = s.prepareExistingTaskTarget(ctx, fresh, nil, snapshot)
+				if err != nil {
+					return err
+				}
+			}
+			var applyErr error
+			moved, applyErr = s.currentNodeExecution.ApplyManualMove(ctx, prepared, root.candidate)
+			return applyErr
+		})
+		if errors.Is(err, workflowexecution.ErrTaskExecutionNotQuiescent) {
+			continue
+		}
+		break
+	}
 	if required != nil {
 		return moveSelection(required, err)
 	}
