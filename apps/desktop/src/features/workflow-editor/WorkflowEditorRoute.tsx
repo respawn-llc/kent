@@ -499,7 +499,6 @@ function WorkflowEditorNonReadyState({
       <ErrorState
         body={requestFailureMessage(viewState.error, t, t("app.requestFailure.generic"), { surface: "full" })}
         chromePadding
-        contentWidth="full"
         onRetry={onRetryLinks}
         retryLabel={t("app.retry")}
         title={t("workflowEditor.linkLoadFailed")}
@@ -511,7 +510,6 @@ function WorkflowEditorNonReadyState({
       <ErrorState
         body={t("workflowEditor.unlinkedBody")}
         chromePadding
-        contentWidth="full"
         reveal={false}
         title={t("workflowEditor.unlinkedTitle")}
       />
@@ -521,7 +519,6 @@ function WorkflowEditorNonReadyState({
     <ErrorState
       body={requestFailureMessage(viewState.error, t, t("app.requestFailure.generic"), { surface: "full" })}
       chromePadding
-      contentWidth="full"
       onRetry={onRetryLoad}
       retryLabel={t("app.retry")}
       title={t(refreshFailed ? "workflowEditor.refreshFailed" : "workflowEditor.loadFailed")}

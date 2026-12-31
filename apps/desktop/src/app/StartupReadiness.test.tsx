@@ -1,10 +1,11 @@
 import { expect, it, vi } from "bun:test";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { createTestServices, startupRoutes, TestAppProviders } from "@/test-support/app-services";
 import { createAppRouter } from "./routes";
 import { ChatPromptPresenceProvider } from "@/app-facade";
 import { deferred } from "@/test-support/chat-runtime";
+import { appI18n } from "@/i18n";
 
 it.each(["onboarding", "protocol"])("rechecks %s before starting live subscriptions", async (blockerKind) => {
   const services = createTestServices(startupRoutes);
@@ -31,35 +32,51 @@ it.each(["onboarding", "protocol"])("rechecks %s before starting live subscripti
       </ChatPromptPresenceProvider>
     </TestAppProviders>,
   );
-  const blocker = within(await screen.findByTestId("error-state"));
+  await screen.findByTestId("error-state");
+  const retryAction = { name: appI18n.t(blockerKind === "protocol" ? "app.retry" : "startup.checkSetup") };
+  const retry = () => screen.getByRole("button", retryAction);
+  const changeServer = () => screen.getByRole("button", { name: appI18n.t("startup.changeServer") });
+  const submit = () => screen.getByRole("button", { name: appI18n.t("settings.connect") });
+  const back = () => screen.getByRole("button", { name: appI18n.t("app.back") });
   expect(services.transport.descriptorSubscriptionStarts).toHaveLength(0);
-  expect(blocker.getByRole("textbox")).toBeDefined();
-  const button = blocker.getAllByRole("button").find((item) => item.getAttribute("type") === "button");
-  if (!button) throw new Error("Missing setup check");
-  fireEvent.click(button);
+  expect(screen.queryByRole("textbox")).toBeNull();
+  fireEvent.click(changeServer());
+  const address = screen.getByRole("textbox");
+  fireEvent.change(address, { target: { value: "http://localhost:1234/rpc" } });
+  fireEvent.click(submit());
+  await waitFor(() => {
+    expect(address).toBeInvalid();
+  });
+  expect(address).toHaveValue("http://localhost:1234/rpc");
+  fireEvent.click(back());
+  expect(readiness).toHaveBeenCalledTimes(1);
+  fireEvent.click(retry());
   await waitFor(() => {
     expect(readiness).toHaveBeenCalledTimes(2);
   });
   await waitFor(() => {
-    expect(button.hasAttribute("disabled")).toBe(true);
+    expect(retry()).toBeDisabled();
   });
+  expect(changeServer()).toBeDisabled();
   check.resolve(blocked);
   await waitFor(() => {
-    expect(button.hasAttribute("disabled")).toBe(false);
+    expect(retry()).toBeEnabled();
   });
   expect(services.transport.descriptorSubscriptionStarts).toHaveLength(0);
-  const submit = blocker.getAllByRole("button").find((item) => item.getAttribute("type") === "submit");
-  if (!submit) throw new Error("Missing connection action");
-  fireEvent.click(submit);
+  fireEvent.click(changeServer());
+  expect(screen.getByRole("textbox")).toHaveValue(services.initialSettings.saved.serverAddress);
+  fireEvent.click(submit());
+  await waitFor(() => {
+    expect(submit()).toBeDisabled();
+  });
+  expect(back()).toBeDisabled();
   await waitFor(() => {
     expect(readiness).toHaveBeenCalledTimes(3);
   });
-  expect(submit.isConnected && submit.hasAttribute("disabled")).toBe(true);
   connect.resolve(blocked);
-  await waitFor(() => {
-    expect(submit.hasAttribute("disabled")).toBe(false);
-  });
-  fireEvent.click(button);
+  const checkAgain = await screen.findByRole("button", retryAction);
+  expect(screen.queryByRole("textbox")).toBeNull();
+  fireEvent.click(checkAgain);
   await waitFor(() => {
     expect(services.transport.descriptorSubscriptionStarts.length).toBeGreaterThan(0);
   });

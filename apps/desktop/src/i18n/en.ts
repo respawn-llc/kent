@@ -34,7 +34,6 @@ export const englishResources = {
       general: "General",
       help: {
         connection: "Save, then restart Kent to connect to this server.",
-        connect: "Saves this address and tries connecting once.",
         notifications:
           "Choose Native for OS alerts, In-app for Kent alerts, or Automatic to use OS alerts when Kent is unfocused.",
         projectOpening: "Last used restores each Project’s previous tab. Unseen Projects open Tasks.",
@@ -227,11 +226,9 @@ export const englishResources = {
     },
     startup: startupEnglish,
     serverSetup: {
-      title: "Kent needs a running server",
-      body: "The desktop app connects to the Kent server, which installs separately. Follow the setup guide to install and start it, then check again.",
-      checkAgain: "Check again",
-      openDocs: "Open setup guide",
-      detailLabel: "Connection error",
+      title: "Can’t reach the server",
+      body: "Start the Kent server and check your network connection. If the server moved, change its address.",
+      openDocs: "How to start the server",
     },
     home: {
       projectCreateRequestFailed: "Could not complete the Create Project request",

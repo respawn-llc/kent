@@ -1,21 +1,24 @@
 export const startupEnglish = {
-  errorTitle: "Startup blocked",
+  errorTitle: "The server isn’t ready",
+  changeServer: "Change server",
+  checking: "Checking server status…",
+  connecting: "Connecting to the server…",
+  saving: "Saving the server address…",
   readinessCheckFailed: "Could not check server readiness",
   addressSaveFailed: "Could not save the server address",
   updateTitle: "Update Kent",
   setupPending: "Setup is still in progress on the server.",
   onboardingTitle: "Finish setting up Kent",
   onboardingHelp:
-    "Please run <command>kent</command> in a terminal on the server and follow the setup prompts. Then select Check setup status here.",
+    "Run <command>kent</command> in a terminal on the server and follow the setup prompts. Then check the status here.",
   checkSetup: "Check setup status",
-  activationTitle: "Kent could not start",
+  activationTitle: "The server couldn’t start",
   activationHelp:
-    "Please check the server logs for the startup error. After fixing it, restart the Kent server and select Check setup status.",
+    "Check the server logs for the startup error. Fix the problem, then restart the Kent server.",
   authTitle: "Sign in to Kent",
-  authHelp: "Please run kent in a terminal on the server and sign in. Then select Check setup status here.",
-  readinessFailed:
-    "The Kent server is not ready. Check its logs for startup errors or connect to another server.",
-  readFailureHelp: "Kent could not check whether the server is ready. Try again or check the server status.",
+  authHelp: "Run kent in a terminal on the server and sign in. Then check the status here.",
+  readinessFailed: "Check the server logs for startup errors or connect to another server.",
+  readFailureHelp: "Check that the Kent server is running, then try again.",
   protocolMismatch:
-    "Kent Desktop uses protocol {{client}}, but the server requires protocol {{server}}. Please update both to the same build, then select Try again.",
+    "Desktop uses protocol {{client}} and the server uses {{server}}. Update both to the same build, then try again.",
 };

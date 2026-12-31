@@ -14,7 +14,6 @@ import { useTranslation } from "react-i18next";
 
 import {
   queryAtom,
-  mutationPendingAtom,
   queryKeys,
   requestFailureMessage,
   desktopSettingsOptions,
@@ -29,20 +28,18 @@ import { ProtocolMismatchError, RequestTransportError } from "@/api";
 export type StartupState =
   | Readonly<{ kind: "loading" }>
   | Readonly<{ kind: "ready"; readiness: ServerReadiness }>
-  | Readonly<{ kind: "server-missing"; detail: string }>
+  | Readonly<{ kind: "server-missing" }>
   | Readonly<{ kind: "onboarding" }>
   | Readonly<{
       kind: "error";
       titleKey: string;
       body: string;
-      details: string | null;
       action: "update" | "retry" | "check";
     }>;
 
 export type StartupViewModel = Readonly<{
   state: Atom.Atom<StartupState>;
   checking: Atom.Atom<boolean>;
-  connecting: Atom.Atom<boolean>;
   retry: () => void;
   connect: (address: string) => Promise<void>;
   target: () => AppServices;
@@ -91,13 +88,16 @@ function createStartupModel(
     const outcome = projectStartup(result, protocolVersion, t);
     if (outcome.kind === "onboarding") {
       status.push({ id: setupNotice, tone: "info", title: t("startup.setupPending") });
-    } else if (outcome.kind === "error") {
-      status.push({ id: setupNotice, tone: "danger", title: t(outcome.titleKey) });
+    } else if (outcome.kind === "error" || outcome.kind === "server-missing") {
+      status.push({
+        id: setupNotice,
+        tone: "danger",
+        title: t(outcome.kind === "error" ? outcome.titleKey : "serverSetup.title"),
+      });
     } else {
       status.dismiss(setupNotice);
     }
   };
-  const connecting = mutationPendingAtom(client, { mutationKey: queryKeys.readiness });
   const retry = Atom.fn(() =>
     Effect.promise(async () => {
       if (!observer.getCurrentResult().isFetching && !client.isMutating({ mutationKey: queryKeys.readiness }))
@@ -118,7 +118,7 @@ function createStartupModel(
     if (result.isPending && Option.isSome(previous)) return previous.value;
     return projectStartup(result, protocolVersion, t);
   });
-  return { state, checking, connecting, retry, connect, target: () => target } as const;
+  return { state, checking, retry, connect, target: () => target } as const;
 }
 
 function projectStartup(
@@ -135,10 +135,7 @@ function projectStartup(
       return protocolMismatch(t, error.clientProtocolVersion, error.requiredProtocolVersion);
     }
     if (error instanceof RequestTransportError && error.kind === "connection_open") {
-      return {
-        kind: "server-missing",
-        detail: requestFailureMessage(error, t, t("startup.readFailureHelp")),
-      };
+      return { kind: "server-missing" };
     }
     return startupError(
       "startup.readinessCheckFailed",
@@ -175,9 +172,8 @@ function startupError(
   titleKey: string,
   body: string,
   action: "update" | "retry" | "check",
-  details: string | null = null,
 ): StartupState {
-  return { kind: "error", titleKey, body, action, details };
+  return { kind: "error", titleKey, body, action };
 }
 
 function protocolMismatch(t: TFunction, client: string, server: string): StartupState {

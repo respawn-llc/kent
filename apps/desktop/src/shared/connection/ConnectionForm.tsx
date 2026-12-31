@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { useAtomValue, useAtomSet } from "@effect/atom-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -10,13 +10,16 @@ import {
   useStatusController,
   SettingsCommandError,
 } from "@/app-facade";
-import { Button, ControlTooltip, TextInput } from "@/ui";
+import { Button, ControlTooltip, DisabledInteractionGuard, TextInput } from "@/ui";
 import { createConnectionViewModel } from "./ConnectionViewModel";
 
 export function ConnectionForm({
   startup,
-  checking = false,
-}: Readonly<{ startup?: (address: string) => Promise<void>; checking?: boolean }>) {
+  onBack,
+}: Readonly<
+  | { startup: (address: string) => Promise<void>; onBack: () => void }
+  | { startup?: never; onBack?: never }
+>) {
   const services = useAppServices();
   const client = useQueryClient();
   const status = useStatusController();
@@ -31,38 +34,33 @@ export function ConnectionForm({
   const draft = useAtomValue(model.draft);
   const setDraft = useAtomSet(model.draft);
   const action = useQueryAction(model.action);
+  const addressError = action.error instanceof SettingsCommandError && action.error.failure.kind === "address";
+  useEffect(() => {
+    if (action.isSuccess) onBack?.();
+  }, [action.isSuccess, onBack]);
   return (
     <form
-      className="grid min-w-0 gap-[var(--space-3)]"
+      className="grid w-full min-w-0 gap-[var(--space-5)] text-left"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!checking) action.submit(draft ?? snapshot.saved.serverAddress);
+        action.submit(draft ?? snapshot.saved.serverAddress);
       }}
     >
       <TextInput
         label={t("settings.serverAddress")}
-        labelHelp={t(connect ? "settings.help.connect" : "settings.help.connection")}
-        className="font-mono"
+        labelHelp={startup ? undefined : t("settings.help.connection")}
+        hint={startup && !connect ? t("settings.help.connection") : undefined}
+        autoFocus={Boolean(startup)}
+        readOnly={action.isPending && Boolean(startup)}
+        className={startup ? "font-mono text-sm" : "font-mono"}
         value={draft ?? snapshot.saved.serverAddress}
-        error={
-          action.error instanceof SettingsCommandError && action.error.failure.kind === "address"
-            ? t("settings.invalidAddress")
-            : undefined
-        }
+        error={addressError ? t("settings.invalidAddress") : undefined}
         onChange={(event) => {
           setDraft(event.target.value);
+          if (action.isError) action.reset();
         }}
         action={
-          startup ? (
-            <Button
-              type="submit"
-              variant="secondary"
-              disabled={checking || action.isPending}
-              loading={action.isPending}
-            >
-              {t(connect ? "settings.connect" : "settings.saveConnection")}
-            </Button>
-          ) : (
+          startup ? undefined : (
             <ControlTooltip label={t("settings.saveConnection")} className="shrink-0">
               <Button
                 type="submit"
@@ -78,6 +76,20 @@ export function ConnectionForm({
           )
         }
       />
+      {startup ? (
+        <DisabledInteractionGuard
+          className="flex flex-wrap justify-center gap-[var(--space-2)]"
+          disabled={action.isPending}
+          reason={t(connect ? "startup.connecting" : "startup.saving")}
+        >
+          <Button disabled={action.isPending} onClick={onBack}>
+            {t("app.back")}
+          </Button>
+          <Button type="submit" variant="primary" disabled={action.isPending} loading={action.isPending}>
+            {t(connect ? "settings.connect" : "settings.saveConnection")}
+          </Button>
+        </DisabledInteractionGuard>
+      ) : null}
     </form>
   );
 }

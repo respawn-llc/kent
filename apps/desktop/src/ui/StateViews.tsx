@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { CircleAlert, Inbox } from "lucide-react";
+import { CircleAlert, Inbox, type LucideIcon } from "lucide-react";
 
+import { AnimatedReveal } from "./AnimatedReveal";
 import { Button } from "./Button";
 import { chromeContentPaddingClassName } from "./chromePadding";
 import { cx } from "./classes";
@@ -154,6 +155,7 @@ export function EmptyState({
 export type ErrorStateProps = Readonly<{
   inset?: boolean;
   surface?: "island" | "plain";
+  icon?: LucideIcon;
   title?: ReactNode;
   body?: ReactNode;
   details?: ReactNode;
@@ -162,51 +164,28 @@ export type ErrorStateProps = Readonly<{
   children?: ReactNode;
   fullPage?: boolean;
   chromePadding?: boolean;
-  contentWidth?: StateContentWidth;
   reveal?: boolean;
 }>;
 
-export function ErrorState({
-  inset,
-  surface,
-  title = null,
-  body = null,
-  details = null,
-  retryLabel,
-  onRetry,
-  children,
-  fullPage = true,
-  chromePadding = false,
-  contentWidth,
-  reveal = true,
-}: ErrorStateProps) {
+function ErrorContent({ body = null, details = null, retryLabel, onRetry, children, fullPage }: ErrorStateProps) {
   return (
-    <StateIsland
-      inset={inset}
-      surface={surface}
-      chromePadding={chromePadding}
-      contentTestID="error-state-content"
-      contentWidth={contentWidth}
-      fullPage={fullPage}
-      icon={<CircleAlert size={28} strokeWidth={1.5} />}
-      iconClassName="border-[color-mix(in_srgb,var(--color-error)_35%,transparent)] text-[var(--color-error)]"
-      reveal={reveal}
-      testID="error-state"
-      title={title}
-      titleClassName="text-[var(--color-error)]"
-    >
-      {body !== null ? <p className="m-0 max-w-[52ch] text-[var(--color-on-island)]">{body}</p> : null}
+    <>
+      {body === null ? null : fullPage === false ? (
+        <p className="m-0 max-w-[52ch] text-[var(--color-on-island)]">{body}</p>
+      ) : (
+        <div className="grid min-w-0 gap-[var(--space-2)] text-balance leading-relaxed text-[var(--color-muted)] [overflow-wrap:anywhere]">
+          {body}
+        </div>
+      )}
       {details !== null ? (
         <pre
-          className="m-0 max-h-[220px] max-w-full overflow-auto whitespace-pre-wrap rounded-[var(--radius-m)] border border-[var(--color-outline)] bg-[var(--color-island-1)] p-[var(--space-3)] text-left font-mono text-sm text-[var(--color-on-island)]"
+          className="m-0 max-h-[220px] min-w-0 max-w-full overflow-auto whitespace-pre-wrap text-left font-mono text-sm text-[var(--color-muted)] [overflow-wrap:anywhere]"
           data-testid="error-state-details"
         >
           {details}
         </pre>
       ) : null}
-      {children !== undefined ? (
-        <div className="max-w-full text-[var(--color-on-island)]">{children}</div>
-      ) : null}
+      {children}
       {retryLabel !== undefined && onRetry !== undefined ? (
         <StateActions testID="error-state-actions">
           <Button onClick={onRetry} variant="primary">
@@ -214,7 +193,64 @@ export function ErrorState({
           </Button>
         </StateActions>
       ) : null}
-    </StateIsland>
+    </>
+  );
+}
+
+export function ErrorState(props: ErrorStateProps) {
+  const { icon: Icon = CircleAlert, title = null, chromePadding = false, reveal = true } = props;
+  if (props.fullPage === false) {
+    return (
+      <StateIsland
+        inset={props.inset}
+        surface={props.surface}
+        chromePadding={chromePadding}
+        contentTestID="error-state-content"
+        contentWidth={undefined}
+        fullPage={false}
+        icon={<Icon size={28} strokeWidth={1.5} />}
+        iconClassName="border-[color-mix(in_srgb,var(--color-error)_35%,transparent)] text-[var(--color-error)]"
+        reveal={reveal}
+        testID="error-state"
+        title={title}
+        titleClassName="text-[var(--color-error)]"
+      >
+        <ErrorContent {...props} />
+      </StateIsland>
+    );
+  }
+  const message = (
+    <AnimatedReveal
+      variant="fade"
+      enter={reveal}
+      className="grid min-w-0 justify-items-center gap-[var(--space-4)] text-center"
+    >
+      <Icon className="text-[var(--color-primary)]" size={36} strokeWidth={1.5} />
+      {title !== null ? (
+        <h2 className="m-0 min-w-0 text-xl font-semibold text-balance [overflow-wrap:anywhere]">{title}</h2>
+      ) : null}
+      <ErrorContent {...props} />
+    </AnimatedReveal>
+  );
+  const size = "m-auto w-full min-w-0 max-w-[30rem]";
+  return (
+    <div
+      className={cx(
+        "flex h-full min-h-0 w-full min-w-0 overflow-auto",
+        chromePadding
+          ? chromeContentPaddingClassName
+          : (props.inset || props.surface !== "plain") && "p-[var(--space-4)]",
+      )}
+      data-testid="error-state"
+    >
+      {props.surface === "plain" ? (
+        <div className={size}>{message}</div>
+      ) : (
+        <Island className={cx(size, "p-[var(--space-6)]")} unpadded>
+          {message}
+        </Island>
+      )}
+    </div>
   );
 }
 
