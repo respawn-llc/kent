@@ -211,8 +211,8 @@ func TestServiceListWorkflowTasksValidatesAndDelegates(t *testing.T) {
 }
 
 func TestServiceCommentMutationsUpdateActivityAndPublishInvalidations(t *testing.T) {
-	ctx, service, projectID, _, taskID := newWorkflowServiceOrdinaryTaskFixture(t)
-	sub, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{ProjectId: proto.String(projectID)})
+	ctx, service, _, _, taskID := newWorkflowServiceOrdinaryTaskFixture(t)
+	sub, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}
@@ -641,9 +641,7 @@ func TestServiceManualMoveNoOpSkipsInterruptionAttentionAndEvent(t *testing.T) {
 	started := startWorkflowServiceTask(t, ctx, service, task.Summary.Id)
 	recorder := &workflowAttentionRecorder{}
 	service.attentionFinalizer = recorder
-	subscription, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{
-		ProjectId: proto.String(binding.ProjectID),
-	})
+	subscription, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}
@@ -692,9 +690,7 @@ func TestServiceManualMoveStaleFinalRevalidationReturnsNoOpWithoutSideEffects(t 
 	execution.started = nil
 	recorder := &workflowAttentionRecorder{}
 	service.attentionFinalizer = recorder
-	subscription, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{
-		ProjectId: proto.String(binding.ProjectID),
-	})
+	subscription, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}
@@ -1822,7 +1818,7 @@ func TestServiceTaskCreateMapsAmbiguousWorkflowSelectionError(t *testing.T) {
 
 func TestServiceCreatesAndListsProjectLabels(t *testing.T) {
 	ctx, service, binding := newWorkflowServiceTestContext(t)
-	sub, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{ProjectId: proto.String(binding.ProjectID)})
+	sub, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}
@@ -1867,7 +1863,7 @@ func TestServiceRenamesAndDeletesProjectLabels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkflowProjectLabel: %v", err)
 	}
-	sub, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{ProjectId: proto.String(binding.ProjectID)})
+	sub, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}
@@ -1927,7 +1923,7 @@ func TestServiceReordersProjectLabelsAndOnlyPublishesChangedOrder(t *testing.T) 
 	if err != nil {
 		t.Fatalf("CreateWorkflowProjectLabel Second: %v", err)
 	}
-	sub, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{ProjectId: proto.String(binding.ProjectID)})
+	sub, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}
@@ -1978,7 +1974,7 @@ func TestServiceGetsAndUpdatesTaskLabels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkflowProjectLabel alpha: %v", err)
 	}
-	sub, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{ProjectId: proto.String(binding.ProjectID)})
+	sub, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}
@@ -2500,16 +2496,11 @@ func TestServiceWorkflowDeletePreviewsBlocksAndPublishesDeletion(t *testing.T) {
 	if workflowServiceID(t, preview.Impact.WorkflowId) != workflowID || preview.Impact.ProjectCount != 1 || preview.Impact.LinkCount != 1 || preview.Impact.TaskCount != 1 {
 		t.Fatalf("delete preview = %+v, want one project/link/task", preview)
 	}
-	sub, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{ProjectId: proto.String(projectID)})
+	sub, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}
 	defer func() { _ = sub.Close() }()
-	workflowSub, err := service.SubscribeWorkflow(ctx, &pb.WorkflowSubscribeRequest{WorkflowId: workflowID.String()})
-	if err != nil {
-		t.Fatalf("SubscribeWorkflow: %v", err)
-	}
-	defer func() { _ = workflowSub.Close() }()
 
 	blocked, err := service.DeleteWorkflow(ctx, &pb.DeleteRequest{WorkflowId: workflowID.String()})
 	if err != nil {
@@ -2533,18 +2524,17 @@ func TestServiceWorkflowDeletePreviewsBlocksAndPublishesDeletion(t *testing.T) {
 	if !deleted.Deleted || len(deleted.Blockers) != 0 {
 		t.Fatalf("confirmed delete = %+v, want deleted without blockers", deleted)
 	}
-	event := nextWorkflowProjectEvent(t, sub)
-	if !stringPointerEquals(event.ProjectId, projectID) || !workflowIDPointerEquals(event.WorkflowId, workflowID) || event.Resource != pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_WORKFLOW || event.Action != pb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_DELETED || event.PrimaryEntityId != workflowID.String() || len(event.RelatedIds) != 0 {
-		t.Fatalf("event = %+v, want workflow deleted event", event)
+	first, second := nextWorkflowProjectEvent(t, sub), nextWorkflowProjectEvent(t, sub)
+	for _, event := range []*pb.ProjectEvent{first, second} {
+		if !workflowIDPointerEquals(event.WorkflowId, workflowID) || event.Resource != pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_WORKFLOW || event.Action != pb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_DELETED || event.PrimaryEntityId != workflowID.String() || len(event.RelatedIds) != 0 {
+			t.Fatalf("event = %+v, want workflow deleted event", event)
+		}
 	}
-	eventCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	workflowEvent, err := workflowSub.Next(eventCtx)
-	if err != nil {
-		t.Fatalf("workflow subscription delete next: %v", err)
+	if first.ProjectId != nil {
+		first, second = second, first
 	}
-	if workflowEvent.ProjectId != nil || !workflowIDPointerEquals(workflowEvent.WorkflowId, workflowID) || workflowEvent.Resource != pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_WORKFLOW || workflowEvent.Action != pb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_DELETED || workflowEvent.PrimaryEntityId != workflowID.String() || len(workflowEvent.RelatedIds) != 0 {
-		t.Fatalf("workflow-scoped delete event = %+v, want projectless workflow delete event", workflowEvent)
+	if first.ProjectId != nil || !stringPointerEquals(second.ProjectId, projectID) {
+		t.Fatalf("delete events = %v, %v; want one projectless event and one for project %s", first, second, projectID)
 	}
 	if _, err := service.GetWorkflowTask(ctx, &taskpb.GetRequest{TaskId: proto.String(taskID)}); err == nil {
 		t.Fatalf("deleted workflow task should not remain readable")
@@ -2570,9 +2560,14 @@ func hasWorkflowDeleteBlocker(blockers []*pb.DeleteBlocker, code string, count i
 }
 
 func TestServiceWorkflowGraphValidatePreviewAndSave(t *testing.T) {
-	ctx, service, binding := newWorkflowServiceTestContext(t)
+	ctx, service, binding, metadataStore := newWorkflowServiceTestContextWithMetadata(t)
 	workflowID := createWorkflowServiceValidWorkflow(t, ctx, service)
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
+	other, err := metadataStore.CreateProjectForWorkspaceWithKey(ctx, t.TempDir(), "Other", "")
+	if err != nil {
+		t.Fatalf("CreateProjectForWorkspace other: %v", err)
+	}
+	linkDefaultWorkflowServiceProject(t, ctx, service, other.ProjectID, workflowID)
 	source, err := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
 	if err != nil {
 		t.Fatalf("GetWorkflow source: %v", err)
@@ -2621,19 +2616,11 @@ func TestServiceWorkflowGraphValidatePreviewAndSave(t *testing.T) {
 		t.Fatalf("preview mutated workflow definition = %+v", afterPreview.Definition)
 	}
 
-	sub, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{ProjectId: proto.String(binding.ProjectID)})
+	sub, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}
 	defer func() { _ = sub.Close() }()
-	workflowSub, err := service.SubscribeWorkflow(ctx, &pb.WorkflowSubscribeRequest{WorkflowId: workflowID.String()})
-	if err != nil {
-		t.Fatalf("SubscribeWorkflow: %v", err)
-	}
-	defer func() { _ = workflowSub.Close() }()
-	if _, err := service.SubscribeWorkflow(ctx, &pb.WorkflowSubscribeRequest{WorkflowId: runtimeids.NewWorkflowID().String()}); err == nil {
-		t.Fatal("SubscribeWorkflow accepted missing workflow")
-	}
 	customRef := "refs/tags/v1"
 	saved, err := service.SaveWorkflowGraph(ctx, &pb.GraphSaveRequest{
 		WorkflowId:      workflowID.String(),
@@ -2671,19 +2658,21 @@ func TestServiceWorkflowGraphValidatePreviewAndSave(t *testing.T) {
 	if workflowServiceTransitionGroupByID(t, saved.Definition, startGroupID).Description != "Start implementation from the backlog." {
 		t.Fatalf("saved response transition description = %q, want edited transition description", workflowServiceTransitionGroupByID(t, saved.Definition, startGroupID).Description)
 	}
-	for _, event := range waitWorkflowProjectActions(t, sub, pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_WORKFLOW, pb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_GRAPH_SAVED) {
-		if !stringPointerEquals(event.ProjectId, binding.ProjectID) || !workflowIDPointerEquals(event.WorkflowId, workflowID) {
-			t.Fatalf("event = %+v, want linked workflow event", event)
+	projectIDs := make(map[string]bool)
+	projectless := 0
+	for range 3 {
+		event := nextWorkflowProjectEvent(t, sub)
+		if !workflowIDPointerEquals(event.WorkflowId, workflowID) || event.Resource != pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_WORKFLOW || event.Action != pb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_GRAPH_SAVED {
+			t.Fatalf("event = %+v, want graph_saved workflow event", event)
+		}
+		if event.ProjectId == nil {
+			projectless++
+		} else {
+			projectIDs[*event.ProjectId] = true
 		}
 	}
-	eventCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	workflowEvent, err := workflowSub.Next(eventCtx)
-	if err != nil {
-		t.Fatalf("workflow subscription next: %v", err)
-	}
-	if workflowEvent.ProjectId != nil || !workflowIDPointerEquals(workflowEvent.WorkflowId, workflowID) || workflowEvent.Resource != pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_WORKFLOW || workflowEvent.Action != pb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_GRAPH_SAVED {
-		t.Fatalf("workflow-scoped event = %+v, want graph_saved workflow event without project scope", workflowEvent)
+	if projectless != 1 || !projectIDs[binding.ProjectID] || !projectIDs[other.ProjectID] {
+		t.Fatalf("graph_saved events: %d without a project, projects %v; want one projectless event and one per linked project", projectless, projectIDs)
 	}
 	canonical, err := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
 	if err != nil {

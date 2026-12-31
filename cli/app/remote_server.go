@@ -7,15 +7,15 @@ import (
 	"core/shared/client"
 	"core/shared/config"
 	authpb "core/shared/protoapi/gen/kent/api/auth"
-	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/runtimeids"
 	"errors"
 
 	"core/shared/protocol"
 	"core/shared/theme"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
-func (s *remoteAppServer) SubscribeWorkflowProject(ctx context.Context, req *workflowpb.ProjectSubscribeRequest) (apicontract.WorkflowEventSubscription, error) {
+func (s *remoteAppServer) SubscribeWorkflowProject(ctx context.Context, req *emptypb.Empty) (apicontract.WorkflowEventSubscription, error) {
 	return s.remote.SubscribeWorkflowProject(ctx, req)
 }
 

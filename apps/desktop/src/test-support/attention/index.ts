@@ -151,6 +151,7 @@ export function attentionEventsFixture(transport: FakeRpcTransport) {
             case: "resolved",
             value: {
               id: pendingQuestion.id,
+              sessionId: "11111111-1111-4111-8111-111111111111",
               occurredAt: { seconds: 1n, nanos: 0 },
             },
           },

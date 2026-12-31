@@ -7,7 +7,6 @@ import (
 	"sync"
 
 	"core/cli/tui/transcriptrender"
-	"core/shared/clientui"
 
 	xansi "github.com/charmbracelet/x/ansi"
 )
@@ -148,35 +147,23 @@ func newBellHooks(notifier terminalNotifier, title func() string, focused ...fun
 	return &bellHooks{notifier: notifier, title: title, focused: focusedProvider}
 }
 
-func (h *bellHooks) OnAttentionNotification(evt clientui.AttentionNotificationEvent) {
-	h.onAttentionNotification(evt, nil)
-}
-
 func (h *bellHooks) OnSessionTurnEnd(content string) {
 	h.notifyIfUnfocused(turnCompletionNotificationMessage(content))
 }
 
-func (h *bellHooks) onAttentionNotification(evt clientui.AttentionNotificationEvent, projectedBody *string) {
+func (h *bellHooks) onPrompt(approval bool, preview string) {
 	if h == nil {
 		return
 	}
-	if !tuiAcceptsAttentionNotification(evt) {
-		return
+	title, fallback := "Question", "question from agent"
+	if approval {
+		title, fallback = "Action required", "action required"
 	}
-	notification := evt.Pending
-	body := ""
-	if projectedBody != nil {
-		body = strings.TrimSpace(*projectedBody)
-	} else {
-		body = notificationMarkdownPreview(
-			attentionNotificationBody(*notification),
-			currentTerminalCapabilities().MarkdownLinks,
-		)
-	}
+	body := strings.TrimSpace(preview)
 	if body == "" {
-		body = attentionNotificationFallbackBody(*notification)
+		body = fallback
 	}
-	message := h.formatMessage(attentionNotificationTitle(*notification) + ": " + body)
+	message := h.formatMessage(title + ": " + body)
 	if h.focusedForAttention() {
 		h.notifier.Bell()
 		return
@@ -195,51 +182,6 @@ func projectedQuestionNotificationPreview(rows []string) string {
 		return normalized
 	}
 	return string(runes[:terminalNotificationPreviewLimit-3]) + "..."
-}
-
-func attentionNotificationTitle(notification clientui.AttentionNotification) string {
-	if notification.ID.Kind == clientui.AttentionNotificationKindApproval ||
-		notification.ID.Kind == clientui.AttentionNotificationKindWorkflowApproval {
-		return "Action required"
-	}
-	return "Question"
-}
-
-func attentionNotificationBody(notification clientui.AttentionNotification) string {
-	for _, candidate := range []string{
-		attentionNotificationQuestionPreview(notification),
-		attentionNotificationApprovalMessage(notification),
-	} {
-		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
-}
-
-func attentionNotificationFallbackBody(notification clientui.AttentionNotification) string {
-	if notification.ID.Kind == clientui.AttentionNotificationKindApproval ||
-		notification.ID.Kind == clientui.AttentionNotificationKindWorkflowApproval {
-		return "action required"
-	}
-	return "question from agent"
-}
-
-func attentionNotificationQuestionPreview(notification clientui.AttentionNotification) string {
-	if notification.Question == nil {
-		return ""
-	}
-	return notification.Question.Preview
-}
-
-func attentionNotificationApprovalMessage(notification clientui.AttentionNotification) string {
-	if notification.Approval != nil {
-		if notification.Approval.Message != nil {
-			return *notification.Approval.Message
-		}
-		return clientui.FormatFileAccessApprovalMarkdown(notification.Approval.AccessTargets)
-	}
-	return ""
 }
 
 const compactionCompletionNotificationMessage = "Compaction finished"

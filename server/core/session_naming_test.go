@@ -19,7 +19,6 @@ import (
 	"core/server/metadata"
 	"core/shared/config"
 	"core/shared/protoapi"
-	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/runtimeids"
@@ -99,19 +98,12 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 	app := newCoreTestAppWithOptions(t, resolved.Config, auth.EmptyState(), Options{MetadataStore: meta})
 	store := createCoreSettingsSession(t, app, resolved.Config, binding.ProjectID)
 	id := store.Identity().ID.String()
-	desktopAttention, err := app.AttentionNotificationClient().SubscribeAttentionNotifications(t.Context(), &emptypb.Empty{})
+	attention, err := app.AttentionNotificationClient().SubscribeAttentionNotifications(t.Context(), &emptypb.Empty{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer desktopAttention.Close()
-	sessionAttention, err := app.AttentionNotificationClient().SubscribeSessionAttentionNotifications(
-		t.Context(), &attentionpb.SubscribeRequest{SessionId: id},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sessionAttention.Close()
-	catalogChanges, err := app.WorkflowClient().SubscribeWorkflowProject(t.Context(), &workflowpb.ProjectSubscribeRequest{ProjectId: &binding.ProjectID})
+	defer attention.Close()
+	catalogChanges, err := app.WorkflowClient().SubscribeWorkflowProject(t.Context(), &emptypb.Empty{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,26 +169,14 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 		t.Fatalf("initial user preview = %q", preview)
 	}
 	if namingFails {
-		desktopEvent, err := desktopAttention.Next(ctx)
+		event, err := attention.Next(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		sessionEvent, err := sessionAttention.Next(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		desktopFailure := desktopEvent.GetSessionNamingFailure()
-		if desktopFailure == nil || desktopFailure.ProjectId != binding.ProjectID || desktopFailure.SessionId != id ||
-			desktopFailure.GetError().GetCause() == "" {
-			t.Fatalf("desktop naming failure attention = %+v", desktopEvent)
-		}
-		sessionFailure := sessionEvent.GetSessionNamingFailure()
-		if sessionFailure == nil || sessionFailure.ProjectId != binding.ProjectID || sessionFailure.SessionId != id ||
-			sessionFailure.GetError().GetCause() == "" {
-			t.Fatalf("Session naming failure attention = %+v", sessionEvent)
-		}
-		if desktopEvent.Sequence != sessionEvent.Sequence {
-			t.Fatalf("desktop/Session naming failure sequences = %d, %d", desktopEvent.Sequence, sessionEvent.Sequence)
+		failure := event.GetSessionNamingFailure()
+		if failure == nil || failure.ProjectId != binding.ProjectID || failure.SessionId != id ||
+			failure.GetError().GetCause() == "" {
+			t.Fatalf("Session naming failure attention = %+v", event)
 		}
 		record, err := meta.ResolvePersistedSession(ctx, id)
 		if err != nil {
@@ -211,8 +191,8 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 	if err != nil {
 		t.Fatal(err)
 	}
-	if change.Resource != workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG {
-		t.Fatalf("saved name did not invalidate Session catalog: %v", change.Resource)
+	if change.GetProjectId() != binding.ProjectID || change.Resource != workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG {
+		t.Fatalf("saved name did not invalidate the Project's Session catalog: %v", change)
 	}
 	record, err = meta.ResolvePersistedSession(ctx, id)
 	if err != nil {

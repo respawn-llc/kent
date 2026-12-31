@@ -3,9 +3,7 @@ package app
 import (
 	"bytes"
 	"core/cli/tui/transcriptrender"
-	"core/shared/clientui"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
-	"core/shared/textutil"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -83,38 +81,26 @@ func TestOSC9NotifierEncodesFormattedMessageVerbatim(t *testing.T) {
 func TestBellHooksAttentionNotificationPolicy(t *testing.T) {
 	unfocused := &countRinger{}
 	hooks := newUnfocusedBellHooks(unfocused)
-	hooks.OnAttentionNotification(testAttentionPendingEvent("question-1", clientui.AttentionNotificationKindQuestion, "question"))
-	hooks.OnAttentionNotification(testAttentionPendingEvent("approval-1", clientui.AttentionNotificationKindApproval, "approval"))
-	hooks.OnAttentionNotification(testAttentionPendingEvent("interrupted-1", clientui.AttentionNotificationKindInterruptedCurrentNode, "interrupted"))
+	hooks.onPrompt(false, "question")
+	hooks.onPrompt(true, "approval")
 	if unfocused.notifications != 2 || unfocused.bells != 0 {
 		t.Fatalf("unfocused events = notifications %d, bells %d", unfocused.notifications, unfocused.bells)
 	}
 
 	focused := &countRinger{}
-	newBellHooks(focused, nil, func() bool { return true }).OnAttentionNotification(
-		testAttentionPendingEvent("question-2", clientui.AttentionNotificationKindQuestion, "question"),
-	)
+	newBellHooks(focused, nil, func() bool { return true }).onPrompt(false, "question")
 	if focused.notifications != 0 || focused.bells != 1 {
 		t.Fatalf("focused events = notifications %d, bells %d", focused.notifications, focused.bells)
 	}
 }
 
-func TestBellHooksAttentionNotificationsPropagateDynamicMarkdownPreview(t *testing.T) {
+func TestBellHooksPropagateProjectedPreview(t *testing.T) {
 	ringer := &countRinger{}
 	hooks := newUnfocusedBellHooks(ringer)
 	questionPreview := "dynamic-question-preview"
 	approvalPreview := "dynamic-approval-preview"
-
-	hooks.OnAttentionNotification(testAttentionPendingEvent(
-		"question-dynamic",
-		clientui.AttentionNotificationKindQuestion,
-		"**"+questionPreview+"**",
-	))
-	hooks.OnAttentionNotification(testAttentionPendingEvent(
-		"approval-dynamic",
-		clientui.AttentionNotificationKindApproval,
-		"`"+approvalPreview+"`",
-	))
+	hooks.onPrompt(false, questionPreview)
+	hooks.onPrompt(true, approvalPreview)
 
 	if ringer.notifications != 2 || len(ringer.messages) != 2 {
 		t.Fatalf("dynamic attention events = notifications %d, messages %d", ringer.notifications, len(ringer.messages))
@@ -134,16 +120,8 @@ func TestBellHooksTextNotificationsHaveNonEmptyStructuralFallbacks(t *testing.T)
 	title := "dynamic-session"
 	hooks := newBellHooks(ringer, func() string { return title }, func() bool { return false })
 
-	hooks.OnAttentionNotification(testAttentionPendingEvent(
-		"question-empty",
-		clientui.AttentionNotificationKindQuestion,
-		"",
-	))
-	hooks.OnAttentionNotification(testAttentionPendingEvent(
-		"approval-empty",
-		clientui.AttentionNotificationKindApproval,
-		"",
-	))
+	hooks.onPrompt(false, "")
+	hooks.onPrompt(true, "")
 	hooks.OnSessionTurnEnd(" \n\t ")
 
 	if len(ringer.messages) != 3 {
@@ -316,25 +294,6 @@ func TestBellHooksCompactionCompletionPolicy(t *testing.T) {
 			t.Fatalf("focused compaction emitted %d events", ringer.total())
 		}
 	})
-}
-
-func testAttentionPendingEvent(id string, kind clientui.AttentionNotificationKind, body string) clientui.AttentionNotificationEvent {
-	notification := clientui.AttentionNotification{ID: attentionNotificationID(kind, id)}
-	if kind == clientui.AttentionNotificationKindApproval {
-		notification.Approval = &clientui.AttentionNotificationApprovalState{Message: textutil.Value(body)}
-	} else if kind == clientui.AttentionNotificationKindInterruptedCurrentNode {
-		notification.InterruptedCurrentNode = &clientui.AttentionNotificationInterruptedCurrentNodeState{Message: body}
-	} else {
-		notification.Question = &clientui.AttentionNotificationQuestionState{
-			Preview:      body,
-			DisplayCount: 1,
-		}
-	}
-	return clientui.AttentionNotificationEvent{Type: clientui.AttentionNotificationEventPending, Pending: &notification}
-}
-
-func attentionNotificationID(kind clientui.AttentionNotificationKind, uuid string) clientui.AttentionNotificationID {
-	return clientui.AttentionNotificationID{Kind: kind, UUID: uuid}
 }
 
 func bellTestPrompt(id, question string) *transcriptpb.Prompt {

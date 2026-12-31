@@ -145,11 +145,14 @@ describe("ApiClient", () => {
     await expect(client.getWorkflow(prefixedID)).rejects.toThrow();
     await expect(client.previewWorkflowDelete("not-a-workflow-id")).rejects.toThrow();
     expect(() =>
-      client.subscribeWorkflow(prefixedID, {
-        onEvent: () => undefined,
-        onComplete: () => undefined,
-        onError: () => undefined,
-      }),
+      client.subscribeWorkflow(
+        { workflowID: prefixedID, projectID: null },
+        {
+          onEvent: () => undefined,
+          onComplete: () => undefined,
+          onError: () => undefined,
+        },
+      ),
     ).toThrow();
   });
   it("hides workflow join nodes from board columns and groups", async () => {

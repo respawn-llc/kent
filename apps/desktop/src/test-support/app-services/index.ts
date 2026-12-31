@@ -14,7 +14,6 @@ import { ProjectCatalogService } from "@app/server-api-contract/gen/kent/api/pro
 import {
   ProjectLabelService,
   ProjectSubscriptionService,
-  WorkflowSubscriptionService,
 } from "@app/server-api-contract/gen/kent/api/workflow_definition/workflow_definition_pb";
 import {
   AttentionNotificationService,
@@ -185,12 +184,6 @@ export const startupRoutes: readonly FakeRoute[] = [
   {
     subscriptionDescriptor: ProjectSubscriptionService.method.subscribe,
     startResult: create(ProjectSubscriptionService.method.subscribe.output, {
-      outcome: { case: "success", value: {} },
-    }),
-  },
-  {
-    subscriptionDescriptor: WorkflowSubscriptionService.method.subscribe,
-    startResult: create(WorkflowSubscriptionService.method.subscribe.output, {
       outcome: { case: "success", value: {} },
     }),
   },

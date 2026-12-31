@@ -33,6 +33,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"golang.org/x/net/websocket"
 
@@ -670,6 +671,61 @@ func callGatewayAuthStatus(
 		t.Fatalf("GetStatus failed: %+v", result.GetError())
 	}
 	return result.GetSuccess()
+}
+
+func TestGatewayWorkflowBroadcastDeliversProjectAndProjectlessEvents(t *testing.T) {
+	appCore, server := newGatewayTestServer(t)
+	defer func() { _ = appCore.Close() }()
+	defer server.Close()
+	secondProject := testsetup.ProjectForWorkspace(t, appCore.MetadataStore(), t.TempDir())
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	remote, err := remoteclient.DialRemote(ctx, remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = remote.Close() }()
+	sub, err := remote.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sub.Close() }()
+
+	workflows := appCore.WorkflowClient()
+	for _, projectID := range []string{appCore.ProjectID(), secondProject.ProjectID} {
+		created, err := workflows.CreateWorkflowProjectLabel(ctx, &pb.ProjectLabelCreateRequest{ProjectId: projectID, Name: "Priority"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		event, err := sub.Next(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if event.GetProjectId() != projectID || event.GetPrimaryEntityId() != created.Label.Id ||
+			event.GetResource() != pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_LABEL ||
+			event.GetAction() != pb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_CREATED {
+			t.Fatalf("event for Project %q = %v", projectID, event)
+		}
+	}
+
+	workflow, err := workflows.CreateWorkflow(ctx, &pb.CreateRequest{Name: "Unlinked Workflow"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workflowID := workflow.Workflow.Id
+	if _, err := workflows.UpdateWorkflow(ctx, &pb.UpdateRequest{WorkflowId: workflowID, Name: "Renamed Workflow"}); err != nil {
+		t.Fatal(err)
+	}
+	event, err := sub.Next(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if event.ProjectId != nil || event.GetWorkflowId() != workflowID || event.GetPrimaryEntityId() != workflowID ||
+		event.GetResource() != pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_WORKFLOW ||
+		event.GetAction() != pb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_UPDATED {
+		t.Fatalf("event for unlinked Workflow %q = %v", workflowID, event)
+	}
 }
 
 func TestGatewayWorkflowProjectLabelsRoundTrip(t *testing.T) {

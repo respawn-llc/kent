@@ -33,7 +33,8 @@ type EventAction =
   | "question_cleared"
   | "renamed"
   | "graph_saved"
-  | "linked";
+  | "linked"
+  | "unlinked";
 type EventResource = "task" | "label" | "workflow" | "workflow_link";
 
 const actions: Record<EventAction, pb.ProjectEventAction> = {
@@ -47,6 +48,7 @@ const actions: Record<EventAction, pb.ProjectEventAction> = {
   renamed: pb.ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_RENAMED,
   graph_saved: pb.ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_GRAPH_SAVED,
   linked: pb.ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_LINKED,
+  unlinked: pb.ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_UNLINKED,
 };
 
 const resources: Record<EventResource, pb.ProjectEventResource> = {
@@ -85,7 +87,7 @@ export function projectEventsFixture(transport: FakeRpcTransport) {
         action: EventAction;
         entityID?: string;
         resource?: EventResource;
-        projectID?: string;
+        projectID?: string | null;
         workflowID?: string;
         relatedIDs?: readonly string[];
       }>,
@@ -98,7 +100,7 @@ export function projectEventsFixture(transport: FakeRpcTransport) {
           resource: resources[resource],
           action: actions[input.action],
           primaryEntityId: input.entityID ?? "task-1",
-          projectId: input.projectID ?? "project-1",
+          projectId: input.projectID === null ? undefined : (input.projectID ?? "project-1"),
           workflowId:
             resource === "label" ? undefined : (input.workflowID ?? "11111111-1111-4111-8111-111111111111"),
           relatedIds: [...(input.relatedIDs ?? [])],

@@ -7,13 +7,9 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
 import { errorMessage } from "@/api";
 import { queryKeys, type AppServices, type StatusController } from "@/app-facade";
-import {
-  shouldNotifyWorkflowEditorRefresh,
-  shouldRefreshWorkflowDefinition,
-  shouldRefreshWorkflowLink,
-} from "./workflowEditorEvents";
+import { shouldNotifyWorkflowEditorRefresh, shouldRefreshWorkflowEditor } from "./workflowEditorEvents";
 
-export function workflowEditorObservations({
+export function workflowEditorObservation({
   api,
   client,
   workflowID,
@@ -28,6 +24,7 @@ export function workflowEditorObservations({
   t: TFunction;
   push: StatusController["push"];
 }>) {
+  const scope = { workflowID, projectID };
   const refresh = Effect.fn("WorkflowEditor.refresh")(function* (notify: boolean) {
     yield* Effect.tryPromise({
       try: async () => refreshWorkflowEditor(client, projectID, workflowID),
@@ -35,64 +32,54 @@ export function workflowEditorObservations({
     });
     if (notify) push({ id: "workflow-editor-updated", tone: "neutral", title: t("workflowEditor.updated") });
   });
-  const workflowStream = Stream.callback<boolean, Error>(
-    (queue) =>
-      Effect.acquireRelease(
-        Effect.try({
-          try: () =>
-            api.subscribeWorkflow(workflowID, {
-              onOpen: () => {
-                Queue.offerUnsafe(queue, false);
-              },
-              onEvent: (event) => {
-                if (shouldRefreshWorkflowDefinition(event, workflowID)) {
-                  Queue.offerUnsafe(queue, shouldNotifyWorkflowEditorRefresh(event, projectID, workflowID));
-                }
-              },
-              onError: (error) => {
-                Queue.failCauseUnsafe(queue, Cause.fail(error));
-              },
-              onComplete: () => {
-                Queue.failCauseUnsafe(queue, Cause.fail(Cause.Done()));
-              },
+  const stream = Stream.suspend(() => {
+    let pendingNotice = false;
+    return Stream.callback<void, Error>(
+      (queue) =>
+        Effect.acquireRelease(
+          Effect.try({
+            try: () =>
+              api.subscribeWorkflow(scope, {
+                onOpen: () => {
+                  Queue.offerUnsafe(queue, undefined);
+                },
+                onEvent: (event) => {
+                  if (shouldRefreshWorkflowEditor(event, projectID, workflowID)) {
+                    pendingNotice ||= shouldNotifyWorkflowEditorRefresh(event, projectID, workflowID);
+                    Queue.offerUnsafe(queue, undefined);
+                  }
+                },
+                onError: (error) => {
+                  Queue.failCauseUnsafe(queue, Cause.fail(error));
+                },
+                onComplete: (code) => {
+                  if (code === null) Queue.failCauseUnsafe(queue, Cause.fail(Cause.Done()));
+                },
+              }),
+            catch: (cause) => new WorkflowEditorObservationFailure(cause),
+          }),
+          (subscription) =>
+            Effect.sync(() => {
+              subscription.close();
             }),
-          catch: (cause) => new WorkflowEditorObservationFailure(cause),
-        }),
-        (subscription) =>
-          Effect.sync(() => {
-            subscription.close();
-          }),
-      ).pipe(Effect.catch((error) => Queue.fail(queue, error))),
-    { bufferSize: 1, strategy: "sliding" },
-  ).pipe(Stream.mapEffect(refresh));
-  const projectStream =
-    projectID === null
-      ? Stream.empty
-      : api.subscribeProject(projectID).pipe(
-          Stream.filter(
-            (observation) =>
-              observation.kind !== "event" ||
-              shouldRefreshWorkflowLink(observation.event, projectID, workflowID),
-          ),
-          Stream.takeUntil((observation) => observation.kind === "error" || observation.kind === "complete"),
-          Stream.mapEffect((observation) => {
-            if (observation.kind === "error") return Effect.fail(observation.error);
-            if (observation.kind === "open") return refresh(false);
-            if (observation.kind === "event")
-              return refresh(shouldNotifyWorkflowEditorRefresh(observation.event, projectID, workflowID));
-            return Effect.void;
-          }),
-        );
-  const errorAtom = (stream: Stream.Stream<void, Error>) =>
-    Atom.make(
-      stream.pipe(
-        Stream.map((): Error | null => null),
-        Stream.catch((error) => Stream.succeed(error)),
-        Stream.prepend([null]),
-      ),
-      { initialValue: null },
+        ).pipe(Effect.catch((error) => Queue.fail(queue, error))),
+      { bufferSize: 1, strategy: "dropping" },
+    ).pipe(
+      Stream.mapEffect(() => {
+        const notify = pendingNotice;
+        pendingNotice = false;
+        return refresh(notify);
+      }),
     );
-  return { workflow: errorAtom(workflowStream), project: errorAtom(projectStream) };
+  });
+  return Atom.make(
+    stream.pipe(
+      Stream.map((): Error | null => null),
+      Stream.catch((error) => Stream.succeed(error)),
+      Stream.prepend([null]),
+    ),
+    { initialValue: null },
+  );
 }
 
 class WorkflowEditorObservationFailure extends Error {

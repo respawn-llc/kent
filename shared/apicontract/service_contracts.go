@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 
-	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	authpb "core/shared/protoapi/gen/kent/api/auth"
 	capabilitypb "core/shared/protoapi/gen/kent/api/capability"
 	chatpb "core/shared/protoapi/gen/kent/api/chat"
@@ -120,7 +119,6 @@ type ProjectViewService interface {
 
 type AttentionNotificationService interface {
 	SubscribeAttentionNotifications(ctx context.Context, req *emptypb.Empty) (AttentionNotificationSubscription, error)
-	SubscribeSessionAttentionNotifications(ctx context.Context, req *attentionpb.SubscribeRequest) (serverapi.SessionAttentionNotificationSubscription, error)
 }
 
 type AttentionNotificationSubscription interface {
@@ -286,8 +284,7 @@ type WorkflowService interface {
 	ListWorkflowTasks(ctx context.Context, req *taskpb.ListRequest) (*taskpb.ListSuccess, error)
 	GetWorkflowProjectTaskGroupCounts(ctx context.Context, req *taskpb.ProjectTaskGroupCountsRequest) (*taskpb.ProjectTaskGroupCountsSuccess, error)
 	SearchWorkflowTasks(ctx context.Context, req *taskpb.SearchRequest) (*taskpb.SearchSuccess, error)
-	SubscribeWorkflow(ctx context.Context, req *workflowpb.WorkflowSubscribeRequest) (WorkflowEventSubscription, error)
-	SubscribeWorkflowProject(ctx context.Context, req *workflowpb.ProjectSubscribeRequest) (WorkflowEventSubscription, error)
+	SubscribeWorkflowProject(ctx context.Context, req *emptypb.Empty) (WorkflowEventSubscription, error)
 	GetWorkflowBoard(ctx context.Context, req *taskpb.BoardGetRequest) (*taskpb.BoardGetSuccess, error)
 	ListWorkflowBoardNodeCards(ctx context.Context, req *taskpb.BoardNodeCardsListRequest) (*taskpb.BoardNodeCardsListSuccess, error)
 	GetWorkflowTask(ctx context.Context, req *taskpb.GetRequest) (*taskpb.GetSuccess, error)

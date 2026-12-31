@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"core/server/internal/broadcast"
 	"core/server/workflow"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
@@ -117,7 +118,7 @@ type taskObservationWatchFixture struct {
 	detailMu  *sync.RWMutex
 	detail    *taskpb.TaskDetail
 	attention *sequencedObservationAttention
-	events    *workflowProjectEventBroker
+	events    *broadcast.Broker[*pb.ProjectEvent]
 	result    chan taskObservationWatchResult
 }
 
@@ -145,7 +146,7 @@ func newTaskObservationWatchFixture(
 		defer detailMu.RUnlock()
 		return proto.Clone(detail).(*taskpb.TaskDetail), nil
 	}}
-	events := newWorkflowProjectEventBroker()
+	events := broadcast.New[*pb.ProjectEvent](workflowProjectEventBufferSize)
 	service := &Service{readModels: ReadModels{
 		Definitions: observationDefinitionStub{},
 		TaskDetail:  taskDetail,
@@ -189,13 +190,20 @@ func (f *taskObservationWatchFixture) setStatus(status taskpb.TaskStatusKind) {
 	f.detailMu.Unlock()
 }
 
-func (f *taskObservationWatchFixture) publishTaskEvent() {
-	projectID := f.projectID
-	f.events.publish(&pb.ProjectEvent{
-		ProjectId:       &projectID,
+func (f *taskObservationWatchFixture) publishTaskEvent(t *testing.T) {
+	t.Helper()
+	f.publish(t, &pb.ProjectEvent{
+		ProjectId:       &f.projectID,
 		Resource:        pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_TASK,
 		PrimaryEntityId: f.taskID,
 	})
+}
+
+func (f *taskObservationWatchFixture) publish(t *testing.T, event *pb.ProjectEvent) {
+	t.Helper()
+	if err := f.events.Publish(event); err != nil {
+		t.Fatalf("publish workflow event: %v", err)
+	}
 }
 
 func (f *taskObservationWatchFixture) observe(t *testing.T) taskObservationWatchResult {
@@ -259,7 +267,7 @@ func TestObserveWorkflowTaskWaitReturnsCurrentWorkFailuresWhenAttentionUnavailab
 		},
 		Attention: observationAttentionStub{err: errors.New("prompt source unavailable")},
 	}}
-	service.events = newWorkflowProjectEventBroker()
+	service.events = broadcast.New[*pb.ProjectEvent](workflowProjectEventBufferSize)
 	response, err := service.ObserveWorkflowTask(t.Context(), &taskpb.ObserveRequest{
 		TaskId: taskID, ProjectId: projectID, Mode: taskpb.ObservationMode_OBSERVATION_MODE_WAIT,
 	})
@@ -293,7 +301,7 @@ func TestObserveWorkflowTaskWatchReturnsAttentionFailure(t *testing.T) {
 		}},
 		Attention: observationAttentionStub{err: promptErr},
 	}}
-	service.events = newWorkflowProjectEventBroker()
+	service.events = broadcast.New[*pb.ProjectEvent](workflowProjectEventBufferSize)
 
 	response, err := service.ObserveWorkflowTask(t.Context(), &taskpb.ObserveRequest{
 		TaskId: taskID, ProjectId: projectID, Mode: taskpb.ObservationMode_OBSERVATION_MODE_WATCH,
@@ -417,7 +425,7 @@ func TestObserveWorkflowTaskRetainsCompletedQuestionProjection(t *testing.T) {
 		Attention: observationAttentionStub{items: items},
 	}}
 	// Only the completed attention result is available; no live prompt source is needed.
-	service.events = newWorkflowProjectEventBroker()
+	service.events = broadcast.New[*pb.ProjectEvent](workflowProjectEventBufferSize)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	response, err := service.ObserveWorkflowTask(ctx, &taskpb.ObserveRequest{
@@ -478,7 +486,7 @@ func TestObserveWorkflowTaskWatchFiltersMixedPendingPrompts(t *testing.T) {
 				}},
 				Attention: observationAttentionStub{items: items},
 			}}
-			service.events = newWorkflowProjectEventBroker()
+			service.events = broadcast.New[*pb.ProjectEvent](workflowProjectEventBufferSize)
 			response, err := service.ObserveWorkflowTask(t.Context(), &taskpb.ObserveRequest{
 				TaskId: "task-1", ProjectId: "project-1",
 				Mode:                taskpb.ObservationMode_OBSERVATION_MODE_WATCH,
@@ -520,11 +528,11 @@ func TestObserveWorkflowTaskWatchWaitsPastExcludedPromptForEligiblePrompt(t *tes
 		promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_QUESTION,
 	})
 	fixture.setAttention(excluded)
-	fixture.publishTaskEvent()
+	fixture.publishTaskEvent(t)
 	fixture.waitForProjection(t, "newly arrived excluded prompt projection did not complete")
 
 	fixture.setAttention(excluded, eligible)
-	fixture.publishTaskEvent()
+	fixture.publishTaskEvent(t)
 	observed := fixture.observe(t)
 	if observed.err != nil || len(observed.response.GetOutcomes()) != 1 ||
 		observed.response.Outcomes[0].GetQuestion().GetQuestion().GetApproval() == nil {
@@ -554,10 +562,45 @@ func TestObserveWorkflowTaskWatchReturnsDoneAfterBothPromptKindsExcluded(t *test
 	}
 	fixture := newTaskObservationWatchFixture(t, items, kindFilters)
 	fixture.setStatus(taskpb.TaskStatusKind_TASK_STATUS_KIND_DONE)
-	fixture.publishTaskEvent()
+	fixture.publish(t, &pb.ProjectEvent{
+		ProjectId:       &fixture.projectID,
+		Resource:        pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_TASK,
+		PrimaryEntityId: "other-task",
+		RelatedIds:      []string{fixture.taskID},
+	})
 	observed := fixture.observe(t)
 	if observed.err != nil || len(observed.response.GetOutcomes()) != 1 ||
 		observed.response.Outcomes[0].GetDone() == nil {
-		t.Fatalf("observe = %+v, err=%v; want Task Done", observed.response, observed.err)
+		t.Fatalf("observe = %+v, err=%v; want Task Done after the related Task event", observed.response, observed.err)
+	}
+}
+
+func TestObserveWorkflowTaskWatchIgnoresUnrelatedEventsAndReportsStreamGap(t *testing.T) {
+	fixture := newTaskObservationWatchFixture(t, nil, nil)
+	fixture.setStatus(taskpb.TaskStatusKind_TASK_STATUS_KIND_DONE)
+	fixture.publish(t, &pb.ProjectEvent{
+		Resource:        pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_TASK,
+		PrimaryEntityId: fixture.taskID,
+	})
+	fixture.publish(t, &pb.ProjectEvent{
+		ProjectId:       proto.String("other-project"),
+		Resource:        pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_TASK,
+		PrimaryEntityId: fixture.taskID,
+	})
+	fixture.publish(t, &pb.ProjectEvent{
+		ProjectId:       &fixture.projectID,
+		Resource:        pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_TASK,
+		PrimaryEntityId: "other-task",
+	})
+	fixture.publish(t, &pb.ProjectEvent{
+		ProjectId:       &fixture.projectID,
+		Resource:        pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_WORKFLOW,
+		PrimaryEntityId: fixture.taskID,
+	})
+	fixture.events.Close(serverapi.ErrStreamGap)
+
+	observed := fixture.observe(t)
+	if observed.response != nil || !errors.Is(observed.err, serverapi.ErrStreamGap) {
+		t.Fatalf("observe = %+v, err=%v; want stream gap without projecting unrelated events", observed.response, observed.err)
 	}
 }

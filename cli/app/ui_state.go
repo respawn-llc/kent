@@ -149,7 +149,7 @@ type uiConversationFeatureState struct {
 	ask                                uiAskState
 	questionProjector                  questionProjector
 	promptAnswers                      *transcriptPromptAnswerer
-	promptAttention                    promptAttentionSink
+	promptAttention                    *bellHooks
 	startupSubmit                      string
 	startupSubmitPromptHistoryRecorded bool
 }

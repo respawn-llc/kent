@@ -114,7 +114,10 @@ describe("attention notification API", () => {
       service.event,
       create(pb.AttentionNotificationEventSchema, {
         sequence: 2n,
-        payload: { case: "resolved", value: { id: question.id, occurredAt } },
+        payload: {
+          case: "resolved",
+          value: { id: question.id, sessionId: "11111111-1111-4111-8111-111111111111", occurredAt },
+        },
       }),
     );
     await waitFor(() => {

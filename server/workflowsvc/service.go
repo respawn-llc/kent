@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"core/server/internal/broadcast"
 	"core/server/metadata"
 	"core/server/sessionruntime"
 	"core/server/workflow"
@@ -39,7 +40,7 @@ type Service struct {
 	roleResolver         workflow.RoleResolver
 	executionTargets     executionTargetInfrastructure
 	taskWorktreeCleanup  taskWorktreeDeleter
-	events               *workflowProjectEventBroker
+	events               *broadcast.Broker[*pb.ProjectEvent]
 	attentionFinalizer   workflowAttentionFinalizer
 	taskMutations        *workflowexecution.TaskMutationCoordinator
 	currentNodeExecution taskExecution
@@ -148,8 +149,8 @@ func New(store *workflowstore.Store, metadataStore *metadata.Store, readModels R
 	if err := readModels.validate(); err != nil {
 		return nil, err
 	}
-	events := newWorkflowProjectEventBroker()
-	store.SetWorkflowEventPublisher(events)
+	events := broadcast.New[*pb.ProjectEvent](workflowProjectEventBufferSize)
+	store.SetWorkflowEventPublisher(workflowProjectEventPublisher{events: events})
 	service := &Service{store: store, metadata: metadataStore, readModels: readModels, roleResolver: roleResolver, events: events, taskMutations: taskMutations}
 	for _, opt := range opts {
 		opt(service)
@@ -2089,19 +2090,8 @@ func (s *Service) ListWorkflowBoardNodeCards(ctx context.Context, req *taskpb.Bo
 	return s.readModels.Board.ListNodeCards(ctx, req)
 }
 
-func (s *Service) SubscribeWorkflowProject(ctx context.Context, req *pb.ProjectSubscribeRequest) (apicontract.WorkflowEventSubscription, error) {
-	return s.events.subscribe(req.ProjectId, nil), nil
-}
-
-func (s *Service) SubscribeWorkflow(ctx context.Context, req *pb.WorkflowSubscribeRequest) (apicontract.WorkflowEventSubscription, error) {
-	if _, err := s.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: req.WorkflowId}); err != nil {
-		return nil, err
-	}
-	workflowID, err := runtimeids.WorkflowIDFromProto(req.WorkflowId)
-	if err != nil {
-		return nil, err
-	}
-	return s.events.subscribe(nil, &workflowID), nil
+func (s *Service) SubscribeWorkflowProject(context.Context, *emptypb.Empty) (apicontract.WorkflowEventSubscription, error) {
+	return s.events.Subscribe(), nil
 }
 
 func (s *Service) GetWorkflowTask(ctx context.Context, req *taskpb.GetRequest) (*taskpb.GetSuccess, error) {

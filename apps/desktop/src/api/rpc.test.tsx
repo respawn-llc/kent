@@ -23,7 +23,7 @@ import {
   StreamCompletionSchema,
   StreamFailureCode,
 } from "@app/server-api-contract/gen/kent/api/shared/foundation_pb";
-import { subscribeWorkflowProject, type WorkflowProjectEventHandler } from "./workflowProjectEvents";
+import { subscribeWorkflowEvents, type WorkflowProjectEventHandler } from "./workflowProjectEvents";
 import {
   AttachSessionResultSchema,
   ConnectionService,
@@ -972,7 +972,7 @@ function projectEvent(
 
 function subscribeProject(handler: Partial<WorkflowProjectEventHandler>) {
   const transport = createRpcTransport("ws://127.0.0.1:53082/rpc");
-  const subscription = subscribeWorkflowProject(transport, "project-1", {
+  const subscription = subscribeWorkflowEvents(transport, {
     onEvent() {
       return;
     },

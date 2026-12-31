@@ -44,6 +44,34 @@ func (quietPickerSubscription) Next(context.Context) (*workflowpb.ProjectEvent, 
 }
 func (quietPickerSubscription) Close() error { return nil }
 
+type pickerBroadcastSubscription struct {
+	events []*workflowpb.ProjectEvent
+}
+
+func (s *pickerBroadcastSubscription) Next(context.Context) (*workflowpb.ProjectEvent, error) {
+	if len(s.events) == 0 {
+		return nil, io.EOF
+	}
+	event := s.events[0]
+	s.events = s.events[1:]
+	return event, nil
+}
+
+func (*pickerBroadcastSubscription) Close() error { return nil }
+
+func TestSessionPickerIgnoresCatalogChangesForOtherProjects(t *testing.T) {
+	lifecycle := newTestSessionPickerLifecycle(t, &recordingSessionPageLoader{})
+	otherProject := "other-project"
+	subscription := &pickerBroadcastSubscription{events: []*workflowpb.ProjectEvent{
+		{ProjectId: &otherProject, Resource: workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG},
+	}}
+	_, observe := lifecycle.Update(sessionPickerSubscribedMsg{subscription: subscription})
+	_, next := lifecycle.Update(observe())
+	if next != nil {
+		t.Fatal("the picker scheduled a refresh for another Project's catalog change")
+	}
+}
+
 func (*recordingSessionPageLoader) ProjectID() string {
 	return "picker-test-project"
 }

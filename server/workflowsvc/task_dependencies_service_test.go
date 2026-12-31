@@ -12,6 +12,7 @@ import (
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func TestServiceTaskDependencyMutationEventsAreTypedAndIdempotent(t *testing.T) {
@@ -34,7 +35,7 @@ func TestServiceTaskDependencyMutationEventsAreTypedAndIdempotent(t *testing.T) 
 	if err != nil {
 		t.Fatalf("create blocked: %v", err)
 	}
-	sub, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{ProjectId: proto.String(projectID)})
+	sub, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("subscribe project: %v", err)
 	}
@@ -123,7 +124,7 @@ func TestServiceTaskCreatePublishesOneDependencyEventForEveryAffectedTask(t *tes
 	if err != nil {
 		t.Fatalf("create blocker: %v", err)
 	}
-	sub, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{ProjectId: proto.String(projectID)})
+	sub, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("subscribe project: %v", err)
 	}

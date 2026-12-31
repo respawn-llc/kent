@@ -21,7 +21,6 @@ import (
 	askquestion "core/server/tools"
 	"core/shared/clientui"
 	"core/shared/protoapi"
-	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
@@ -950,12 +949,12 @@ func TestResourceDrainingResolvesPendingPromptBeforeClosingStreams(t *testing.T)
 	transcriptSub := subscribeTranscriptForTest(t, registry, engine.SessionID())
 	defer func() { _ = transcriptSub.Close() }()
 	_ = nextTranscriptMessage(t, transcriptSub)
-	attentionSub, err := registry.SubscribeSessionAttentionNotifications(
+	attentionSub, err := registry.SubscribeAttentionNotifications(
 		context.Background(),
-		&attentionpb.SubscribeRequest{SessionId: engine.SessionID()},
+		&emptypb.Empty{},
 	)
 	if err != nil {
-		t.Fatalf("subscribe session attention notifications: %v", err)
+		t.Fatalf("subscribe attention notifications: %v", err)
 	}
 	defer func() { _ = attentionSub.Close() }()
 
@@ -987,13 +986,8 @@ func TestResourceDrainingResolvesPendingPromptBeforeClosingStreams(t *testing.T)
 		resolvedPrompt.GetQuestion().ToolCallId != "ask-draining" {
 		t.Fatalf("resolved transcript prompt = %+v", resolvedPrompt)
 	}
-	resolvedAttention, err := attentionSub.Next(t.Context())
-	if err != nil {
-		t.Fatalf("next resolved attention event: %v", err)
-	}
-	if resolvedAttention.GetResolved() == nil ||
-		resolvedAttention.GetResolved().Id.Kind != attentionpb.Kind_ATTENTION_KIND_QUESTION ||
-		resolvedAttention.GetResolved().Id.Uuid != "ask-draining" {
+	resolvedAttention := nextRegistryAttentionEvent(t, attentionSub)
+	if !resolvedQuestionIDMatches(resolvedAttention, "ask-draining") || resolvedAttention.GetResolved().GetSessionId() != engine.SessionID() {
 		t.Fatalf("resolved attention event = %+v", resolvedAttention)
 	}
 	if prompts := registry.ListPendingPrompts(engine.SessionID()); len(prompts) != 0 {
