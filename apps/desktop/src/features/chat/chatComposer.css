@@ -12,9 +12,13 @@
   padding-block-start: var(--space-4);
 }
 
-.chat-composer-fold-shell {
+.chat-composer-island {
   position: relative;
-  min-width: 0;
+  background-color: rgb(from var(--color-island-0) r g b / 1);
+}
+
+.chat-prompt-picker-toggle button {
+  background-color: rgb(from var(--color-island-1) r g b / 1);
 }
 
 .chat-composer-input {
@@ -23,39 +27,18 @@
   flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-2);
-  --chat-composer-editor-min-height: calc(1lh + var(--space-2));
-  --chat-composer-form-max-height: max(
-    var(--chat-composer-editor-min-height),
-    calc(
-      var(--chat-composer-available-height) / 3 - var(--chat-composer-controls-height, 0px) - var(--space-2) -
-        var(--space-2) - var(--space-2)
-    )
-  );
+  /* Keep one editor line, the action row and their spacing inside short windows. */
+  max-height: max(calc(1lh + 4 * var(--space-2) + 2.25rem), calc(var(--chat-composer-available-height) / 3));
 }
 
 .chat-composer-input:has(.chat-prompt-picker) {
-  gap: 0;
-  padding-block-start: 0;
-  --chat-composer-form-max-height: max(
-    0px,
-    calc(
-      var(--chat-composer-available-height) - var(--chat-composer-controls-height, 0px) - var(--space-2) -
-        var(--space-2) - var(--space-2)
-    )
+  max-height: calc(
+    var(--chat-composer-available-height) - var(--space-4) - var(--space-2) - 2px - var(--fold-offset)
   );
 }
 
-.chat-composer-measured-content {
-  display: flex;
-  min-width: 0;
-  min-height: 0;
-  flex: 0 0 auto;
-  flex-direction: column;
-  max-height: var(--chat-composer-form-max-height);
-}
-
 .chat-composer-editor {
-  min-height: var(--chat-composer-editor-min-height);
+  min-height: calc(1lh + var(--space-2));
   flex-shrink: 1;
   resize: none;
   overflow-y: auto;
@@ -68,11 +51,31 @@
 }
 
 .chat-composer-controls {
+  container: composer-controls / inline-size;
   display: flex;
   flex-wrap: wrap;
   flex-shrink: 0;
   align-items: center;
   gap: var(--space-1);
+}
+
+@container composer-controls (width < 40rem) {
+  .chat-composer-chip {
+    justify-content: center;
+    width: var(--space-6);
+    padding-inline: 0;
+    gap: 0;
+  }
+
+  .chat-composer-chip > span {
+    width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .chat-composer-actions {
+    gap: var(--space-1);
+  }
 }
 
 .chat-composer-controls > :not(.chat-composer-settings, .chat-composer-actions),

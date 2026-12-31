@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { spring } from "motion/react";
 import { prefersReducedMotion } from "@app/ui-kit";
 export {
   prefersReducedMotion,
@@ -9,6 +10,8 @@ export {
 
 const motionFastVarName = "--motion-fast";
 const fallbackMotionFastMs = 140;
+
+export const quickSpring = spring({ keyframes: [0, 1], stiffness: 620, damping: 40, mass: 0.65 }).toString();
 
 export const shimmerMotion = {
   durationVarName: "--motion-shimmer-duration",

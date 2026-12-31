@@ -1,44 +1,39 @@
-@keyframes prompt-picker-enter {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .prompt-picker-content {
-    animation: prompt-picker-enter var(--motion-fast) ease-out;
-  }
-}
-
 .chat-prompt-picker {
   position: relative;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
-  flex: 0 1 auto;
-  transition: transform var(--motion-reveal);
 }
 
 .chat-prompt-picker-layout {
   display: flex;
   min-width: 0;
   min-height: 0;
-  flex: 0 0 auto;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: var(--space-2);
-  max-height: var(--chat-composer-form-max-height);
 }
 
 .chat-prompt-picker-scroll-region {
-  margin-inline-end: calc(var(--space-5) + var(--space-1));
+  padding-inline: var(--space-2);
+  padding-block-start: var(--space-1);
+  padding-block-end: var(--space-4);
+  mask-image: linear-gradient(black calc(100% - var(--space-4)), transparent);
 }
 
-.chat-prompt-picker[data-collapsed="true"] {
-  height: calc(3.5lh + var(--space-2));
-  flex: 0 0 calc(3.5lh + var(--space-2));
-  transform: translateY(var(--space-2));
+@media (height < 22lh) {
+  .chat-prompt-picker-layout {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .chat-prompt-picker-scroll-region {
+    flex: none;
+    overflow: visible;
+    padding-block-end: 0;
+    mask-image: none;
+  }
 }
 
 .chat-prompt-picker-loading {
@@ -49,47 +44,11 @@
   pointer-events: none;
 }
 
-.chat-prompt-picker-size {
-  position: relative;
-  min-height: 0;
-  flex: 0 1 auto;
-  justify-content: flex-start;
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    black 0,
-    black calc(100% - 2lh - var(--space-2)),
-    transparent 100%
-  );
-  mask-image: linear-gradient(to bottom, black 0, black calc(100% - 2lh - var(--space-2)), transparent 100%);
-  -webkit-mask-repeat: no-repeat;
-  mask-repeat: no-repeat;
-  -webkit-mask-size: 100% 200%;
-  mask-size: 100% 200%;
-  transition:
-    -webkit-mask-size var(--motion-reveal),
-    mask-size var(--motion-reveal);
-}
-
-.chat-prompt-picker-size-folded {
-  -webkit-mask-size: 100% 100%;
-  mask-size: 100% 100%;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .chat-prompt-picker-size {
-    transition: none;
-  }
-
-  .chat-prompt-picker {
-    transition: none;
-  }
-}
-
 .chat-prompt-picker-toggle {
   display: flex;
   position: absolute;
   z-index: 1;
-  top: var(--space-2);
-  right: var(--space-2);
+  top: 0;
+  right: var(--space-3);
   transform: translateY(-50%);
 }

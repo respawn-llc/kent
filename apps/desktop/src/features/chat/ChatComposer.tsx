@@ -12,6 +12,7 @@ import { useTranslation } from "react-i18next";
 import { useAppServices } from "@/app-facade";
 
 import {
+  AnimatedFold,
   AnimatedReveal,
   AnimatedSize,
   ErrorState,
@@ -33,13 +34,6 @@ import type { ChatSettingsFeature } from "./useChatSettings";
 import "./chatComposer.css";
 import { useChatClipboard } from "./ChatClipboard";
 
-const promptPickerSizeTransition = {
-  type: "spring",
-  stiffness: 620,
-  damping: 30,
-  mass: 0.65,
-} as const;
-
 export type ChatComposerProps = Readonly<{
   settings: ChatSettingsFeature;
   settingsChip?: ReactNode;
@@ -60,9 +54,9 @@ export function ChatComposer({
   const { t } = useTranslation();
   const { nativeBridge } = useAppServices();
   const clipboard = useChatClipboard();
-  const { composer, activity, stoppable, promptPicker, speech, onEditorKeyDown } = useComposerSurface();
+  const { composer, activity, stoppable, promptPicker, pickerCollapsed, speech, onEditorKeyDown } =
+    useComposerSurface();
   const root = useRef<HTMLDivElement>(null);
-  const controlsRef = useRef<HTMLDivElement>(null);
   const localEditor = useRef<HTMLTextAreaElement>(null);
   const editor = editorRef ?? localEditor;
   useImperativeHandle(
@@ -101,11 +95,6 @@ export function ChatComposer({
     let previous: number | null = null;
     function measure() {
       if (element === null) return;
-      const controlsHeight = controlsRef.current?.getBoundingClientRect().height ?? 0;
-      const controlsHeightStyle = `${controlsHeight.toString()}px`;
-      if (element.style.getPropertyValue("--chat-composer-controls-height") !== controlsHeightStyle) {
-        element.style.setProperty("--chat-composer-controls-height", controlsHeightStyle);
-      }
       const height = element.getBoundingClientRect().height;
       if (height === previous) return;
       previous = height;
@@ -114,11 +103,10 @@ export function ChatComposer({
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
-    if (controlsRef.current !== null) observer.observe(controlsRef.current);
     return () => {
       observer.disconnect();
     };
-  }, [onHeightChange, composer.draft.kind, controlsRef]);
+  }, [onHeightChange, composer.draft.kind]);
   const editorRegion = (
     <textarea
       ref={editor}
@@ -136,6 +124,14 @@ export function ChatComposer({
           ? t("chatComposer.queuePlaceholder", { context: nativeBridge.capabilities.platform })
           : undefined
       }
+    />
+  );
+  const footer = (
+    <ComposerControls
+      composer={composer}
+      settings={settings}
+      settingsChip={settingsChip}
+      controls={controls}
     />
   );
   return (
@@ -182,74 +178,45 @@ export function ChatComposer({
           </AnimatedReveal>
         )}
       </AnimatePresence>
-      <ComposerFoldSurface
-        promptVisible={promptVisible}
-        controls={
-          <ComposerControls
-            composer={composer}
-            settings={settings}
-            settingsChip={settingsChip}
-            controls={controls}
-            controlsRef={controlsRef}
-          />
-        }
-      >
-        <div hidden={promptVisible} className={promptVisible ? "hidden" : "flex min-h-0 min-w-0 flex-col"}>
-          {editorRegion}
-          <div hidden={!clipboard.pending}>
-            <Spinner size="sm" />
-          </div>
+      <Island className="chat-composer-island" unpadded>
+        <div hidden={promptVisible}>
+          <AnimatedSize>
+            <div className="chat-composer-input">
+              <div className="flex min-h-0 flex-col">
+                {editorRegion}
+                <div hidden={!clipboard.pending}>
+                  <Spinner size="sm" />
+                </div>
+              </div>
+              {!promptVisible && footer}
+            </div>
+          </AnimatedSize>
         </div>
-        {promptPicker !== null && <ChatPromptPicker picker={promptPicker} />}
-      </ComposerFoldSurface>
+        {promptVisible && (
+          <>
+            <AnimatedFold className="chat-composer-input" collapsed={pickerCollapsed} footer={footer}>
+              <ChatPromptPicker picker={promptPicker} />
+            </AnimatedFold>
+            <PromptPickerFoldButton />
+          </>
+        )}
+      </Island>
     </div>
   );
 }
 
 type Composer = ReturnType<typeof useChatComposer>;
 
-function ComposerFoldSurface({
-  promptVisible,
-  children,
-  controls,
-}: Readonly<{
-  promptVisible: boolean;
-  children: ReactNode;
-  controls: ReactNode;
-}>) {
-  const { pickerCollapsed } = useComposerSurface();
-  const pickerSizeClassName = pickerCollapsed
-    ? "chat-prompt-picker-size chat-prompt-picker-size-folded justify-start"
-    : "chat-prompt-picker-size justify-start";
-  return (
-    <Island className={promptVisible ? "overflow-visible" : "overflow-hidden"} unpadded>
-      <div className="chat-composer-fold-shell">
-        <div className="chat-composer-input">
-          <AnimatedSize
-            className={promptVisible ? pickerSizeClassName : "chat-composer-size"}
-            contentClassName="chat-composer-measured-content"
-            {...(promptVisible ? { transition: promptPickerSizeTransition } : {})}
-          >
-            {children}
-          </AnimatedSize>
-          {controls}
-        </div>
-        <PromptPickerFoldButton />
-      </div>
-    </Island>
-  );
-}
-
 function PromptPickerFoldButton() {
   const { t } = useTranslation();
-  const { promptPicker, pickerCollapsed, togglePromptPicker } = useComposerSurface();
-  if (promptPicker?.state.current == null) return null;
+  const { pickerCollapsed, togglePromptPicker } = useComposerSurface();
   return (
     <div className="chat-prompt-picker-toggle">
       <IconTooltipButton
         label={t(pickerCollapsed ? "app.expand" : "app.collapse")}
         onClick={togglePromptPicker}
         size="icon-sm"
+        variant="secondary"
       >
         {pickerCollapsed ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
       </IconTooltipButton>
@@ -307,17 +274,15 @@ function ComposerControls({
   settings,
   settingsChip,
   controls,
-  controlsRef,
 }: Readonly<{
   composer: Composer;
   settings: ChatSettingsFeature;
   settingsChip?: ReactNode;
   controls?: ReactNode;
-  controlsRef: RefObject<HTMLDivElement | null>;
 }>) {
   const { speech } = useComposerSurface();
   return (
-    <div className="chat-composer-controls" ref={controlsRef}>
+    <div className="chat-composer-controls">
       <div className="chat-composer-settings">
         {settingsChip ?? ("settingsChip" in settings ? settings.settingsChip : null)}
       </div>

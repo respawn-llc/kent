@@ -61,7 +61,7 @@ function PromptPickerContent({
   const previousCurrent = useRef(state.current);
   const field = editorRef ?? localField;
   useLayoutEffect(() => {
-    answerArea.current?.focus();
+    answerArea.current?.focus({ preventScroll: true });
   }, []);
   useLayoutEffect(() => {
     if (!collapsed) return;
@@ -76,7 +76,7 @@ function PromptPickerContent({
         focusedAnswerElement.current !== null && !focusedAnswerElement.current.isConnected && focusWasLost;
       previousCurrent.current = state.current;
       focusedAnswerElement.current = null;
-      if (removedAnswerFocus) answerArea.current?.focus();
+      if (removedAnswerFocus) answerArea.current?.focus({ preventScroll: true });
     }
   }, [state]);
   const disabled = isPending || draft.status === "declined";
@@ -97,16 +97,12 @@ function PromptPickerContent({
     promptPickerKeyboard(event, { answerArea, field, options, selected, disabled, act });
   };
   return (
-    <div
-      className="chat-prompt-picker"
-      data-collapsed={collapsed ? "true" : undefined}
-      onKeyDownCapture={keyDown}
-    >
+    <div className="chat-prompt-picker" onKeyDownCapture={keyDown}>
       <div className="chat-prompt-picker-layout" ref={form} inert={collapsed}>
         <ScrollRegion className="chat-prompt-picker-scroll-region flex-1">
           <div className="grid min-w-0 gap-[var(--space-3)]">
             <div
-              className="prompt-picker-content"
+              className="animate-[surface-reveal_var(--motion-fast)]"
               key={prompt.toolCallID}
               ref={questionRef}
               data-question-number-shortcuts
