@@ -394,7 +394,7 @@ func TestDiscardDuringWorktreeBoundarySkipsQueuedProviderRequest(t *testing.T) {
 	input, err := engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput("discard before provider"), nil)
 	pendingWorkTestNoError(t, err)
 	pendingWorkTestWait(t, started, "model Step admission")
-	_, err = engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), runtimeinput.ShellCommand{Command: "pwd"}, runtimeinput.PendingWorkLaneQueue, nil)
+	_, err = engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), runtimeinput.ShellCommand{Command: "pwd"}, runtimeinput.PendingWorkLaneQueue, runtimeids.NewExecutionScopeID(), nil)
 	pendingWorkTestNoError(t, err)
 	discarded := make(chan error, 1)
 	_, err = engine.ScheduleWorktreeTransition(t.Context(), clientui.NewWorktreeTransitionID(),
@@ -438,7 +438,7 @@ func TestDiscardedShellCannotStartModelWorkUnderShellStep(t *testing.T) {
 		},
 	})
 	id := runtimeids.NewQueueItemID()
-	_, err := engine.QueueShellInput(t.Context(), id, runtimeinput.ShellCommand{Command: "pwd"}, runtimeinput.PendingWorkLaneQueue, nil)
+	_, err := engine.QueueShellInput(t.Context(), id, runtimeinput.ShellCommand{Command: "pwd"}, runtimeinput.PendingWorkLaneQueue, runtimeids.NewExecutionScopeID(), nil)
 	pendingWorkTestNoError(t, err)
 	pendingWorkTestWait(t, started, "Shell Step admission")
 	_, err = engine.RemovePendingWork(t.Context(), id)

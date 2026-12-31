@@ -142,8 +142,8 @@ func (a *Authority) AdmitShellInput(
 	accept runtime.CommandAcceptance,
 ) (runtime.QueuedUserMessage, error) {
 	return a.submitAgentInput(ctx, descriptor, accept, lane,
-		func(ctx context.Context, engine *runtime.Engine, _ runtimeids.ExecutionScopeID, accept runtime.CommandAcceptance) (runtime.QueuedUserMessage, error) {
-			return engine.QueueShellInput(ctx, id, command, lane, accept)
+		func(ctx context.Context, engine *runtime.Engine, scope runtimeids.ExecutionScopeID, accept runtime.CommandAcceptance) (runtime.QueuedUserMessage, error) {
+			return engine.QueueShellInput(ctx, id, command, lane, scope, accept)
 		})
 }
 
