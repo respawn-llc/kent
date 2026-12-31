@@ -250,17 +250,14 @@ func TestServiceManualMoveAcceptedBranchReturnsConflictWhenFinalRevalidationBeco
 				},
 			},
 		}
-		moved, err := execution.currentNodeCompletionExecutionStub.ManualMove(ctx, prepared, func(context.Context) (workflowexecution.ManualMoveTargetPreparation, error) {
-			return workflowexecution.ManualMoveTargetPreparation{
-				Outcome:   workflowexecution.ManualMoveTargetPreparationReady,
-				Candidate: candidate,
-			}, nil
+		moved, err := execution.currentNodeCompletionExecutionStub.ManualMove(ctx, prepared, func(context.Context) (*workflowstore.ExecutionTargetCandidate, error) {
+			return candidate, nil
 		})
 		if err != nil {
 			t.Errorf("apply concurrent Manual Move: %v", err)
 			return
 		}
-		if moved.Outcome != workflowexecution.ManualMoveRunApplied {
+		if moved.Outcome != workflowstore.ManualMoveResultOutcomeApplied {
 			t.Errorf("concurrent Manual Move outcome = %q, want applied", moved.Outcome)
 		}
 	}

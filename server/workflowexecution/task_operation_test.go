@@ -293,7 +293,7 @@ func TestManualMoveWaitsForFinalizingScriptBeforeApplying(t *testing.T) {
 	}
 }
 
-func TestManualMoveReturnsTargetSelectionRequiredOutcome(t *testing.T) {
+func TestManualMoveDoesNotApplyWhenTargetPreparationReturnsAnError(t *testing.T) {
 	f := newControllerTaskFixture(t, 1)
 	prepared, err := f.store.PrepareManualMove(t.Context(), workflowstore.ManualMoveRequest{
 		TaskID:       f.task.ID,
@@ -315,14 +315,12 @@ func TestManualMoveReturnsTargetSelectionRequiredOutcome(t *testing.T) {
 	}
 
 	controller := f.controller(t, controllerTaskRunner{fixture: f})
-	result, err := controller.ManualMove(t.Context(), prepared, func(context.Context) (ManualMoveTargetPreparation, error) {
-		return ManualMoveTargetPreparation{Outcome: ManualMoveTargetPreparationSelectionRequired}, nil
+	cause := errors.New("target selection is required")
+	_, err = controller.ManualMove(t.Context(), prepared, func(context.Context) (*workflowstore.ExecutionTargetCandidate, error) {
+		return nil, cause
 	})
-	if err != nil {
-		t.Fatalf("ManualMove: %v", err)
-	}
-	if result.Outcome != ManualMoveRunSelectionRequired {
-		t.Fatalf("ManualMove outcome = %d, want target selection required", result.Outcome)
+	if !errors.Is(err, cause) {
+		t.Fatalf("ManualMove error = %v, want target selection error", err)
 	}
 	afterTask, err := f.store.GetTaskExecutionTargetContext(t.Context(), f.task.ID)
 	if err != nil {
@@ -395,7 +393,7 @@ func TestManualMoveWaitsForTaskInterruptThenApplies(t *testing.T) {
 	}
 
 	type moveResult struct {
-		result ManualMoveRunResult
+		result workflowstore.ManualMoveResult
 		err    error
 	}
 	secondDone := make(chan moveResult, 1)
@@ -422,8 +420,7 @@ func TestManualMoveWaitsForTaskInterruptThenApplies(t *testing.T) {
 		if result.err != nil {
 			t.Fatalf("Manual Move after Task Interrupt: %v", result.err)
 		}
-		if result.result.Outcome != ManualMoveRunApplied ||
-			result.result.Move.Outcome != workflowstore.ManualMoveResultOutcomeApplied {
+		if result.result.Outcome != workflowstore.ManualMoveResultOutcomeApplied {
 			t.Fatalf("Manual Move result = %+v, want applied", result.result)
 		}
 	case <-time.After(3 * time.Second):
@@ -508,7 +505,7 @@ func TestManualMoveWaitsForPreparingAdmissionBeforeApplying(t *testing.T) {
 	)
 
 	moveDone := make(chan error, 1)
-	var moved ManualMoveRunResult
+	var moved workflowstore.ManualMoveResult
 	go func() {
 		var err error
 		moved, err = controller.ManualMove(t.Context(), prepared, nil)
@@ -533,8 +530,7 @@ func TestManualMoveWaitsForPreparingAdmissionBeforeApplying(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListCurrentNodes: %v", err)
 	}
-	if moved.Outcome != ManualMoveRunApplied ||
-		moved.Move.Outcome != workflowstore.ManualMoveResultOutcomeApplied ||
+	if moved.Outcome != workflowstore.ManualMoveResultOutcomeApplied ||
 		len(nodes) != 1 || nodes[0].Reference.NodeID != terminal {
 		t.Fatalf("Manual Move = %+v, Current Nodes = %+v, want applied Terminal move", moved, nodes)
 	}
@@ -584,7 +580,7 @@ func TestManualMoveWaitsForAgentPublicationAndStopsThePublishedScope(t *testing.
 	)
 
 	moveDone := make(chan error, 1)
-	var moved ManualMoveRunResult
+	var moved workflowstore.ManualMoveResult
 	go func() {
 		var err error
 		moved, err = controller.ManualMove(t.Context(), prepared, nil)
@@ -608,8 +604,7 @@ func TestManualMoveWaitsForAgentPublicationAndStopsThePublishedScope(t *testing.
 	if err != nil {
 		t.Fatalf("ListCurrentNodes: %v", err)
 	}
-	if moved.Outcome != ManualMoveRunApplied ||
-		moved.Move.Outcome != workflowstore.ManualMoveResultOutcomeApplied ||
+	if moved.Outcome != workflowstore.ManualMoveResultOutcomeApplied ||
 		len(nodes) != 1 || nodes[0].Reference.NodeID != terminal {
 		t.Fatalf("Manual Move = %+v, Current Nodes = %+v, want applied Terminal move", moved, nodes)
 	}

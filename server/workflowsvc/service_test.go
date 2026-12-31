@@ -573,6 +573,60 @@ func TestServiceManualMoveExecutableSelectsTargetThenStartsCurrentNode(t *testin
 	}
 }
 
+func TestServiceManualMoveReturnsLateTargetSelectionRequirement(t *testing.T) {
+	ctx, service, binding := newWorkflowServiceTestContext(t)
+	workflowID := createWorkflowServiceChainedWorkflow(t, ctx, service)
+	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
+	setWorkflowServiceExecutionTargetPolicy(t, ctx, service, workflowID, &pb.ExecutionTargetConfiguration{
+		Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE,
+	})
+	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
+	definition, err := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
+	if err != nil {
+		t.Fatalf("GetWorkflow: %v", err)
+	}
+	targetNodeID := workflowServiceNodeIDByKey(t, definition.Definition, "plan")
+	before, err := service.store.GetTaskExecutionTargetContext(ctx, workflow.TaskID(task.Task.Id))
+	if err != nil {
+		t.Fatalf("GetTaskExecutionTargetContext before move: %v", err)
+	}
+	beforeNodes, err := service.store.ListCurrentNodes(ctx, workflow.TaskID(task.Task.Id))
+	if err != nil {
+		t.Fatalf("ListCurrentNodes before move: %v", err)
+	}
+	execution := newManualMoveExecutionStub(service)
+	execution.interruptHook = func() {
+		setWorkflowServiceExecutionTargetPolicy(t, ctx, service, workflowID, &pb.ExecutionTargetConfiguration{
+			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_ASK_ON_FIRST_EXECUTION,
+		})
+	}
+	service.currentNodeExecution = execution
+
+	result, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
+		TaskId: task.Task.Id, TargetNodeId: targetNodeID,
+	})
+	if err != nil {
+		t.Fatalf("MoveWorkflowTask: %v", err)
+	}
+	if result.GetSelectionRequired() == nil ||
+		result.GetSelectionRequired().GetPolicyRequiresSelection() == nil ||
+		result.GetApplied() != nil {
+		t.Fatalf("MoveWorkflowTask result = %+v, want late target selection requirement", result)
+	}
+	after, err := service.store.GetTaskExecutionTargetContext(ctx, workflow.TaskID(task.Task.Id))
+	if err != nil {
+		t.Fatalf("GetTaskExecutionTargetContext after move: %v", err)
+	}
+	nodes, err := service.store.ListCurrentNodes(ctx, workflow.TaskID(task.Task.Id))
+	if err != nil {
+		t.Fatalf("ListCurrentNodes after move: %v", err)
+	}
+	if before.Task.Version != after.Task.Version || !reflect.DeepEqual(beforeNodes, nodes) {
+		t.Fatalf("selection-required move changed Task: before=%+v Current Nodes=%+v after=%+v Current Nodes=%+v",
+			before.Task, beforeNodes, after.Task, nodes)
+	}
+}
+
 func TestServicePreviewManualMoveMapsOutcomes(t *testing.T) {
 	ctx, service, binding := newWorkflowServiceTestContext(t)
 	workflowID := createWorkflowServiceChainedWorkflow(t, ctx, service)
@@ -2264,14 +2318,14 @@ func (s *manualMoveExecutionStub) ApplyPendingApproval(ctx context.Context, appr
 func (s *manualMoveExecutionStub) ManualMove(
 	ctx context.Context,
 	prepared workflowstore.ManualMovePreparation,
-	prepareTarget func(context.Context) (workflowexecution.ManualMoveTargetPreparation, error),
-) (workflowexecution.ManualMoveRunResult, error) {
+	prepareTarget func(context.Context) (*workflowstore.ExecutionTargetCandidate, error),
+) (workflowstore.ManualMoveResult, error) {
 	if s.interruptHook != nil {
 		s.interruptHook()
 	}
 	moved, err := s.currentNodeCompletionExecutionStub.ManualMove(ctx, prepared, prepareTarget)
-	if err == nil && moved.Outcome == workflowexecution.ManualMoveRunApplied {
-		s.recordStarted(moved.Move.Mutation.Created)
+	if err == nil && moved.Outcome == workflowstore.ManualMoveResultOutcomeApplied {
+		s.recordStarted(moved.Mutation.Created)
 	}
 	return moved, err
 }
