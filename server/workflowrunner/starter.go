@@ -443,6 +443,10 @@ func (s *Starter) compactCompletedWorkflowSession(
 		return nil
 	}
 	_, err := engine.CompactContextForWorkflowPostCompletion(ctx)
+	if err != nil && completed.SessionReuseClassification == workflow.SessionReuseThresholdPossibleReuse {
+		slog.Warn("Workflow Pre-Compaction failed; continuing without it", "session_id", engine.SessionID(), "error", err)
+		return nil
+	}
 	return err
 }
 
