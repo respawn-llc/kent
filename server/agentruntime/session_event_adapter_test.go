@@ -70,6 +70,37 @@ func TestSessionMessageRecordAdapterRoundTrip(t *testing.T) {
 	}
 }
 
+func TestNonNativeSessionCallKeepsCanonicalInput(t *testing.T) {
+	meta := transcript.NormalizeToolCallMeta(transcript.ToolCallMeta{
+		ToolName:       string(toolspec.ToolWriteStdin),
+		Presentation:   transcript.ToolPresentationShell,
+		RenderBehavior: transcript.ToolCallRenderBehaviorShell,
+		IsShell:        true,
+	})
+	message := llm.Message{
+		Role: llm.RoleAssistant,
+		ToolCalls: []llm.ToolCall{{
+			ID: "call-stdin", Name: string(toolspec.ToolWriteStdin),
+			Input: []byte(`{"chars":"accepted text"}`), Presentation: transcript.EncodeToolCallMeta(meta),
+		}},
+	}
+	record, err := sessionMessageRecordFromLLM(message)
+	if err != nil {
+		t.Fatalf("adapt non-native Session call: %v", err)
+	}
+	restored, err := llmMessageFromSessionRecord(record)
+	if err != nil {
+		t.Fatalf("restore non-native Session call: %v", err)
+	}
+	if len(restored.ToolCalls) != 1 || string(restored.ToolCalls[0].Input) != `{"chars":"accepted text"}` {
+		t.Fatalf("restored non-native call = %+v", restored.ToolCalls)
+	}
+	restoredMeta := transcript.DecodeAcceptedToolCallMeta(restored.ToolCalls[0].Presentation).Meta
+	if restoredMeta == nil || restoredMeta.ShellInput != nil {
+		t.Fatalf("restored non-native Shell input metadata = %+v, want no duplicated input", restoredMeta)
+	}
+}
+
 func TestNativeResponseRecordKeepsLocalCallPresentationWithoutDuplicatingArguments(t *testing.T) {
 	t.Parallel()
 	raw := []byte(`{"type":"function_call","id":"native_item","call_id":"native_call","name":"exec_command","arguments":"{\"cmd\":\"pwd\"}"}`)

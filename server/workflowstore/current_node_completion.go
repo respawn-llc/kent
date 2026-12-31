@@ -252,7 +252,7 @@ type transitionTargetMaterializationRequest struct {
 	Edge                 workflow.Edge
 	Source               workflow.Node
 	Target               workflow.Node
-	ContextTaskID        workflow.TaskID
+	ContextTaskID        runtimeids.TaskID
 	ContextCurrentSource *workflow.CurrentNode
 	ManualMoveContext    bool
 	PriorValues          workflow.MaterializedPriorValues
@@ -273,7 +273,7 @@ func (s *Store) materializeTransitionTargetCurrentNode(
 	edge := request.Edge
 	source := request.Source
 	target := request.Target
-	if strings.TrimSpace(string(request.ContextTaskID)) == "" {
+	if request.ContextTaskID.IsZero() {
 		if request.ManualMoveContext {
 			return transitionTargetMaterialization{}, ErrManualMoveTransitionNotUsable
 		}
@@ -643,7 +643,7 @@ func currentNodeEnteringTransitionParameterValue(
 }
 
 func completionTargetCurrentNode(
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	target workflow.Node,
 	transitionBranchKey *workflow.TransitionBranchKey,
 	currentInputValues map[string]string,

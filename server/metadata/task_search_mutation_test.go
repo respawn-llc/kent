@@ -9,7 +9,7 @@ func TestTaskSearchDocumentTriggersCreateAndSynchronizeCanonicalSources(t *testi
 	insertTaskSearchTestTask(t, store.db, "task-mutation", 1, "KNT-1", "task create title koala", "task create body llama", now)
 	if _, err := store.db.Exec(`
 INSERT INTO task_comments (id, task_id, body, author_kind, author_id, created_at_unix_ms, updated_at_unix_ms)
-VALUES ('comment-mutation', 'task-mutation', 'comment create otter', 'user', 'operator', ?, ?)`, now, now); err != nil {
+VALUES ('comment-mutation', X'0076a80d32e94f8fbc24d185c6ca3f87', 'comment create otter', 'user', 'operator', ?, ?)`, now, now); err != nil {
 		t.Fatalf("insert task comment: %v", err)
 	}
 	assertTaskSearchShortIDSearchable(t, store.db, "knt-1", "task-mutation")
@@ -18,7 +18,7 @@ VALUES ('comment-mutation', 'task-mutation', 'comment create otter', 'user', 'op
 	assertTaskSearchSourceSearchable(t, store.db, "create otter", "comment", "comment-mutation")
 	assertTaskSearchInvariants(t, store.db)
 
-	if _, err := store.db.Exec(`UPDATE tasks SET title = 'task update title mongoose', body = 'task update body narwhal' WHERE id = 'task-mutation'`); err != nil {
+	if _, err := store.db.Exec(`UPDATE tasks SET title = 'task update title mongoose', body = 'task update body narwhal' WHERE id = X'0076a80d32e94f8fbc24d185c6ca3f87'`); err != nil {
 		t.Fatalf("update task sources: %v", err)
 	}
 	if _, err := store.db.Exec(`UPDATE task_comments SET body = 'comment update puffin' WHERE id = 'comment-mutation'`); err != nil {
@@ -36,7 +36,7 @@ VALUES ('comment-mutation', 'task-mutation', 'comment create otter', 'user', 'op
 	}
 	assertTaskSearchSourceNotSearchable(t, store.db, "update puffin")
 	assertTaskSearchInvariants(t, store.db)
-	if _, err := store.db.Exec(`DELETE FROM tasks WHERE id = 'task-mutation'`); err != nil {
+	if _, err := store.db.Exec(`DELETE FROM tasks WHERE id = X'0076a80d32e94f8fbc24d185c6ca3f87'`); err != nil {
 		t.Fatalf("delete Task: %v", err)
 	}
 	assertTaskSearchShortIDNotSearchable(t, store.db, "knt-1")
@@ -53,16 +53,16 @@ func TestTaskSearchMappingRejectsInvalidOrDuplicateCanonicalSources(t *testing.T
 	insertTaskSearchTestTask(t, store.db, "task-1", 1, "KNT-1", "title", "body", now)
 	if _, err := store.db.Exec(`
 INSERT INTO task_comments (id, task_id, body, author_kind, author_id, created_at_unix_ms, updated_at_unix_ms)
-VALUES ('comment-1', 'task-1', 'comment', 'user', 'operator', ?, ?)`, now, now); err != nil {
+VALUES ('comment-1', X'7afaa346b4bf42bf9dc21e9ae8098874', 'comment', 'user', 'operator', ?, ?)`, now, now); err != nil {
 		t.Fatalf("insert Comment: %v", err)
 	}
 	for _, statement := range []string{
-		`INSERT INTO task_search_documents (source_kind, task_id, comment_id) VALUES ('title', 'task-1', 'comment-1')`,
-		`INSERT INTO task_search_documents (source_kind, task_id) VALUES ('comment', 'task-1')`,
+		`INSERT INTO task_search_documents (source_kind, task_id, comment_id) VALUES ('title', X'7afaa346b4bf42bf9dc21e9ae8098874', 'comment-1')`,
+		`INSERT INTO task_search_documents (source_kind, task_id) VALUES ('comment', X'7afaa346b4bf42bf9dc21e9ae8098874')`,
 		`INSERT INTO task_search_documents (source_kind, comment_id) VALUES ('body', 'comment-1')`,
-		`INSERT INTO task_search_documents (source_kind, task_id) VALUES ('short_id', 'task-1')`,
-		`INSERT INTO task_search_documents (source_kind, task_id) VALUES ('title', 'task-1')`,
-		`INSERT INTO task_search_documents (source_kind, task_id) VALUES ('body', 'task-1')`,
+		`INSERT INTO task_search_documents (source_kind, task_id) VALUES ('short_id', X'7afaa346b4bf42bf9dc21e9ae8098874')`,
+		`INSERT INTO task_search_documents (source_kind, task_id) VALUES ('title', X'7afaa346b4bf42bf9dc21e9ae8098874')`,
+		`INSERT INTO task_search_documents (source_kind, task_id) VALUES ('body', X'7afaa346b4bf42bf9dc21e9ae8098874')`,
 		`INSERT INTO task_search_documents (source_kind, comment_id) VALUES ('comment', 'comment-1')`,
 	} {
 		assertTaskSearchConstraint(t, store.db, statement)
@@ -88,13 +88,13 @@ END`); err != nil {
 	if _, err := store.db.Exec(`INSERT INTO tasks (
     id, project_workflow_link_id, workflow_revision_seen, task_seq, short_id, title, body,
     created_at_unix_ms, updated_at_unix_ms, metadata_json
-) VALUES ('task-mapping-failure', 'link-1', 1, 2, 'KNT-2', 'mapping failure title', 'mapping failure body', ?, ?, '{}')`, now, now); err == nil {
+) VALUES (X'ce3b873330ba4831bd1d536056ad2ed7', 'link-1', 1, 2, 'KNT-2', 'mapping failure title', 'mapping failure body', ?, ?, '{}')`, now, now); err == nil {
 		t.Fatal("Task create succeeded despite mapping failure")
 	}
 	assertTaskSearchTaskAbsent(t, store.db, "task-mapping-failure")
 	if _, err := store.db.Exec(`
 INSERT INTO task_comments (id, task_id, body, author_kind, author_id, created_at_unix_ms, updated_at_unix_ms)
-VALUES ('comment-mapping-failure', 'task-stable', 'mapping failure comment', 'user', 'operator', ?, ?)`, now, now); err == nil {
+VALUES ('comment-mapping-failure', X'541b1d5ec5f54f75b64f67f2f02ae800', 'mapping failure comment', 'user', 'operator', ?, ?)`, now, now); err == nil {
 		t.Fatal("Comment create succeeded despite mapping failure")
 	}
 	assertTaskSearchCommentAbsent(t, store.db, "comment-mapping-failure")
@@ -119,7 +119,7 @@ func TestTaskSearchShortIDFTSFailuresRollBackTaskMutations(t *testing.T) {
 		if _, err := tx.Exec(`INSERT INTO tasks (
     id, project_workflow_link_id, workflow_revision_seen, task_seq, short_id, title, body,
     created_at_unix_ms, updated_at_unix_ms, metadata_json
-) VALUES ('task-short-id-create-failure', 'link-1', 1, 2, 'KNT-2', 'title', 'body', ?, ?, '{}')`, now, now); err == nil {
+) VALUES (X'258eb1029a0f466db8b9b1a05e482048', 'link-1', 1, 2, 'KNT-2', 'title', 'body', ?, ?, '{}')`, now, now); err == nil {
 			_ = tx.Rollback()
 			t.Fatal("Task create succeeded despite missing Short ID FTS")
 		}
@@ -138,7 +138,7 @@ func TestTaskSearchShortIDFTSFailuresRollBackTaskMutations(t *testing.T) {
 			_ = tx.Rollback()
 			t.Fatalf("drop Short ID FTS table: %v", err)
 		}
-		if _, err := tx.Exec(`DELETE FROM tasks WHERE id = 'task-short-id-stable'`); err == nil {
+		if _, err := tx.Exec(`DELETE FROM tasks WHERE id = X'140255d0a3484666a764dc92dee9f34d'`); err == nil {
 			_ = tx.Rollback()
 			t.Fatal("Task delete succeeded despite missing Short ID FTS")
 		}
@@ -156,18 +156,18 @@ func TestTaskSearchFTSFailuresRollBackCanonicalMutations(t *testing.T) {
 	insertTaskSearchTestTask(t, store.db, "task-fts-failure", 1, "KNT-1", "fts original title", "fts original body", now)
 	if _, err := store.db.Exec(`
 INSERT INTO task_comments (id, task_id, body, author_kind, author_id, created_at_unix_ms, updated_at_unix_ms)
-VALUES ('comment-fts-failure', 'task-fts-failure', 'fts original comment', 'user', 'operator', ?, ?)`, now, now); err != nil {
+VALUES ('comment-fts-failure', X'7dd5860bf81a4c5ba466b2f9a69499e1', 'fts original comment', 'user', 'operator', ?, ?)`, now, now); err != nil {
 		t.Fatalf("create FTS failure Comment: %v", err)
 	}
 	for _, mutation := range []struct {
 		name      string
 		statement string
 	}{
-		{name: "Task title update", statement: `UPDATE tasks SET title = 'fts changed title' WHERE id = 'task-fts-failure'`},
-		{name: "Task body update", statement: `UPDATE tasks SET body = 'fts changed body' WHERE id = 'task-fts-failure'`},
+		{name: "Task title update", statement: `UPDATE tasks SET title = 'fts changed title' WHERE id = X'7dd5860bf81a4c5ba466b2f9a69499e1'`},
+		{name: "Task body update", statement: `UPDATE tasks SET body = 'fts changed body' WHERE id = X'7dd5860bf81a4c5ba466b2f9a69499e1'`},
 		{name: "Comment body update", statement: `UPDATE task_comments SET body = 'fts changed comment' WHERE id = 'comment-fts-failure'`},
 		{name: "Comment delete", statement: `DELETE FROM task_comments WHERE id = 'comment-fts-failure'`},
-		{name: "Task delete", statement: `DELETE FROM tasks WHERE id = 'task-fts-failure'`},
+		{name: "Task delete", statement: `DELETE FROM tasks WHERE id = X'7dd5860bf81a4c5ba466b2f9a69499e1'`},
 	} {
 		t.Run(mutation.name, func(t *testing.T) {
 			tx, err := store.db.BeginTx(t.Context(), nil)

@@ -543,7 +543,11 @@ type failOnHistoryReplacementAgentResetObservation struct {
 	failed bool
 }
 
-func (o *failOnHistoryReplacementAgentResetObservation) ObservePersistedStore(_ context.Context, snapshot session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
+func (o *failOnHistoryReplacementAgentResetObservation) ObservePersistedStore(
+	_ context.Context,
+	publication session.PersistedStorePublication,
+) (session.CommitReceipt, error) {
+	snapshot := publication.Snapshot
 	if !o.failed && snapshot.Meta.LastSequence >= 2 {
 		o.failed = true
 		return session.CommitReceipt{}, errors.New("persist observer failed after history replacement append")

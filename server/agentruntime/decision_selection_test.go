@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -225,8 +226,10 @@ func TestDecisionRetriesThenUsesConfiguredNano(t *testing.T) {
 	d := testCompactionDecision()
 	setDecisionTestTarget(d)
 	calls := 0
-	d.Request = func(context.Context, llm.DecisionBatch, func([]byte) error) (llm.DecisionResult, error) {
+	var candidates []llm.DecisionCandidate
+	d.Request = func(_ context.Context, batch llm.DecisionBatch, _ func([]byte) error) (llm.DecisionResult, error) {
 		calls++
+		candidates = batch.State.Messages
 		return llm.DecisionResult{}, errors.New("fixture transport")
 	}
 	nano := 0
@@ -240,6 +243,18 @@ func TestDecisionRetriesThenUsesConfiguredNano(t *testing.T) {
 			}
 			if req.StructuredOutput == nil || req.ObserveAttempt == nil {
 				t.Fatal("expected observed structured fallback")
+			}
+			input := llm.MessagesFromItems(req.Items)
+			if len(input) != 1 || input[0].Role != llm.RoleUser || input[0].Content == nil || req.SystemPrompt == "" {
+				t.Fatal("expected a system policy and a single user data payload")
+			}
+			var payload struct {
+				Messages []llm.DecisionCandidate `json:"messages"`
+			}
+			decoder := json.NewDecoder(strings.NewReader(*input[0].Content))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&payload); err != nil || !slices.Equal(payload.Messages, candidates) {
+				t.Fatalf("Nano must receive only the original named candidates: %+v, %v", payload, err)
 			}
 			return llm.Response{Assistant: llm.Message{Content: textutil.Value(`{"m1":0,"m2":1,"m3":0.8}`)}}, &id, nil
 		}, nil

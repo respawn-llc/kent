@@ -1,6 +1,6 @@
 {{.Indent}}live_task_states AS (
 {{.Indent}}    SELECT
-{{.Indent}}        CAST(json_extract(value, '$.task_id') AS TEXT) AS task_id,
+{{.Indent}}        kent_graph_entity_id_blob_v1(json_extract(value, '$.task_id')) AS task_id,
 {{.Indent}}        CAST(json_extract(value, '$.has_running') AS INTEGER) AS has_running,
 {{.Indent}}        CAST(json_extract(value, '$.has_queued') AS INTEGER) AS has_queued,
 {{.Indent}}        CAST(json_extract(value, '$.waiting_question') AS INTEGER) AS waiting_question,

@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"core/shared/runtimeids"
 	"database/sql"
 	"path/filepath"
 	"testing"
@@ -40,7 +41,7 @@ INSERT INTO sessions (
 )`, now, now)
 	seedWorkflowGraph(t, db, "project-main-cutover", now)
 	execSeed(t, db, "task", workflowSeedTaskSQL,
-		"task-main-cutover", "link-1", 1, "CUT-1", now, now)
+		"task-7a833cb9-e419-4178-8278-8633e2a34d89", "link-1", 1, "CUT-1", now, now)
 	execSeed(t, db, "task source and target", `
 UPDATE tasks
 SET source_workspace_id = 'workspace-main-cutover',
@@ -50,10 +51,10 @@ SET source_workspace_id = 'workspace-main-cutover',
     execution_target_resolved_ref = 'refs/heads/main',
     execution_target_commit_oid = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     execution_target_provenance = 'resolved'
-WHERE id = 'task-main-cutover'`)
+WHERE id = 'task-7a833cb9-e419-4178-8278-8633e2a34d89'`)
 	execSeed(t, db, "session task owner", `
 UPDATE sessions
-SET task_id = 'task-main-cutover'
+SET task_id = 'task-7a833cb9-e419-4178-8278-8633e2a34d89'
 WHERE id = 'session-main-cutover'`)
 	store := migrateMetadataTestStore(t, root, db)
 
@@ -91,13 +92,13 @@ WHERE id = 'session-main-cutover'`).Scan(&reminderType); err != nil {
 	}
 
 	var managedID, mode, requestedRef, resolvedRef, commitOID, provenance sql.NullString
-	var taskOwner string
+	var taskOwner runtimeids.TaskID
 	if err := store.DB().QueryRowContext(t.Context(), `
 SELECT managed_worktree_id, execution_target_mode, execution_target_requested_ref,
        execution_target_resolved_ref, execution_target_commit_oid,
        execution_target_provenance
 FROM tasks
-WHERE id = 'task-main-cutover'`).Scan(
+WHERE id = X'7a833cb9e419417882788633e2a34d89'`).Scan(
 		&managedID, &mode, &requestedRef, &resolvedRef, &commitOID, &provenance,
 	); err != nil {
 		t.Fatalf("read converted Task target: %v", err)
@@ -115,7 +116,7 @@ FROM sessions
 WHERE id = 'session-main-cutover'`).Scan(&taskOwner); err != nil {
 		t.Fatalf("read preserved Session Task association: %v", err)
 	}
-	if taskOwner != "task-main-cutover" {
+	if taskOwner.String() != "7a833cb9-e419-4178-8278-8633e2a34d89" {
 		t.Fatalf("Session Task association = %q, want preserved Task", taskOwner)
 	}
 }

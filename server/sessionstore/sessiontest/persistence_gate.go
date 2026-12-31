@@ -104,10 +104,23 @@ func (g *PersistenceGate) arm(step *persistenceGateStep) {
 	g.next = step
 }
 
-func (g *PersistenceGate) ObservePersistedStore(ctx context.Context, snapshot session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
+func (g *PersistenceGate) ObservePersistedStore(
+	ctx context.Context,
+	publication session.PersistedStorePublication,
+) (session.CommitReceipt, error) {
+	return g.observePersistedStore(ctx, publication, func() (session.CommitReceipt, error) {
+		return g.delegate.ObservePersistedStore(ctx, publication)
+	})
+}
+
+func (g *PersistenceGate) observePersistedStore(
+	ctx context.Context,
+	publication session.PersistedStorePublication,
+	commit func() (session.CommitReceipt, error),
+) (session.CommitReceipt, error) {
 	g.mu.Lock()
 	step := g.next
-	if step != nil && (step.match == nil || step.match(snapshot)) {
+	if step != nil && (step.match == nil || step.match(publication.Snapshot)) {
 		g.next = nil
 	} else {
 		step = nil
@@ -124,13 +137,13 @@ func (g *PersistenceGate) ObservePersistedStore(ctx context.Context, snapshot se
 		}
 		if step.err != nil {
 			if step.afterCommit {
-				receipt, err := g.delegate.ObservePersistedStore(ctx, snapshot)
+				receipt, err := commit()
 				return receipt, errors.Join(err, step.err)
 			}
 			return session.CommitReceipt{}, session.DefinitelyUncommittedMutation(step.err)
 		}
 	}
-	return g.delegate.ObservePersistedStore(ctx, snapshot)
+	return commit()
 }
 
 func (g *PersistenceGate) ObserveEventLogReconciliation(ctx context.Context, reconciliation session.PersistedEventLogReconciliation) error {

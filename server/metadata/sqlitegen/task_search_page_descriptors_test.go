@@ -2,6 +2,7 @@ package sqlitegen
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -31,7 +32,7 @@ func TestListTaskSearchPageDescriptorsAllocatesSourceOrdinalsFromOneFTSRelation(
 		t.Fatalf("literal page rows = %+v, want title, two body occurrences, and Comment", rows)
 	}
 	for index, row := range rows {
-		if row.TaskID != "task-1" ||
+		if row.TaskID != idfixture.TaskID("task-1") ||
 			row.TotalHitCount != 4 ||
 			row.Ordinal != int64(index+1) ||
 			row.SourceOrdinal < 1 {
@@ -129,7 +130,7 @@ func TestListTaskSearchPageDescriptorsFiltersShortIDIndexBeforeSourceRelations(t
 		t.Fatalf("ListTaskSearchPageDescriptors Short ID: %v", err)
 	}
 	if len(rows) != 1 ||
-		rows[0].TaskID != "task-1" ||
+		rows[0].TaskID != idfixture.TaskID("task-1") ||
 		rows[0].DocumentID != 100 ||
 		rows[0].SourceKind != "short_id" {
 		t.Fatalf("Short ID descriptors = %+v, want indexed task-1 Short ID", rows)
@@ -198,10 +199,10 @@ func TestListTaskSearchPageDescriptorsFiltersCanonicalDocumentsBeforeTaskWinnerS
 		{taskID: "task-strong", sourceKind: "body", ordinal: 2},
 	} {
 		got := rows[index]
-		if got.TaskID != want.taskID || got.SourceKind != want.sourceKind || got.Ordinal != want.ordinal {
+		if got.TaskID != idfixture.TaskID(want.taskID) || got.SourceKind != want.sourceKind || got.Ordinal != want.ordinal {
 			t.Fatalf("canonical literal descriptor %d = %+v, want %+v", index, got, want)
 		}
-		if got.TaskID == "task-false-positive" {
+		if got.TaskID == idfixture.TaskID("task-false-positive") {
 			t.Fatal("case-insensitive FTS candidate without a canonical case-sensitive match survived")
 		}
 	}
@@ -212,7 +213,7 @@ func TestListTaskSearchPageDescriptorsFiltersCanonicalDocumentsBeforeTaskWinnerS
 	if err != nil {
 		t.Fatalf("ListTaskSearchPageDescriptors canonical first page: %v", err)
 	}
-	if len(firstPage) != 1 || firstPage[0].TaskID != "task-strong" || firstPage[0].SourceKind != "title" || firstPage[0].Ordinal != 1 {
+	if len(firstPage) != 1 || firstPage[0].TaskID != idfixture.TaskID("task-strong") || firstPage[0].SourceKind != "title" || firstPage[0].Ordinal != 1 {
 		t.Fatalf("canonical first page = %+v, want task-strong title ordinal 1", firstPage)
 	}
 	secondPageParams := firstPageParams
@@ -221,7 +222,7 @@ func TestListTaskSearchPageDescriptorsFiltersCanonicalDocumentsBeforeTaskWinnerS
 	if err != nil {
 		t.Fatalf("ListTaskSearchPageDescriptors canonical continuation: %v", err)
 	}
-	if len(secondPage) != 1 || secondPage[0].TaskID != "task-body" || secondPage[0].SourceKind != "body" || secondPage[0].Ordinal != 1 {
+	if len(secondPage) != 1 || secondPage[0].TaskID != idfixture.TaskID("task-body") || secondPage[0].SourceKind != "body" || secondPage[0].Ordinal != 1 {
 		t.Fatalf("canonical continuation = %+v, want task-body body ordinal 1", secondPage)
 	}
 	thirdPageParams := secondPageParams
@@ -230,7 +231,7 @@ func TestListTaskSearchPageDescriptorsFiltersCanonicalDocumentsBeforeTaskWinnerS
 	if err != nil {
 		t.Fatalf("ListTaskSearchPageDescriptors canonical second continuation: %v", err)
 	}
-	if len(thirdPage) != 1 || thirdPage[0].TaskID != "task-strong" || thirdPage[0].SourceKind != "body" || thirdPage[0].Ordinal != 2 {
+	if len(thirdPage) != 1 || thirdPage[0].TaskID != idfixture.TaskID("task-strong") || thirdPage[0].SourceKind != "body" || thirdPage[0].Ordinal != 2 {
 		t.Fatalf("canonical second continuation = %+v, want task-strong body ordinal 2", thirdPage)
 	}
 
@@ -266,8 +267,8 @@ func TestListTaskSearchPageDescriptorsRanksAndPaginatesShortIDMatches(t *testing
 		sourceCount int64
 		totalCount  int64
 	}{
-		{taskID: "task-exact", sourceKind: "short_id", ordinal: 1, sourceCount: 1, totalCount: 5},
 		{taskID: "task-other-exact", sourceKind: "short_id", ordinal: 1, sourceCount: 1, totalCount: 1},
+		{taskID: "task-exact", sourceKind: "short_id", ordinal: 1, sourceCount: 1, totalCount: 5},
 		{taskID: "task-partial", sourceKind: "short_id", ordinal: 1, sourceCount: 1, totalCount: 1},
 		{taskID: "task-text", sourceKind: "title", ordinal: 1, sourceCount: 1, totalCount: 1},
 		{taskID: "task-exact", sourceKind: "title", ordinal: 2, sourceCount: 1, totalCount: 5},
@@ -280,7 +281,7 @@ func TestListTaskSearchPageDescriptorsRanksAndPaginatesShortIDMatches(t *testing
 	}
 	for index, expected := range want {
 		got := rows[index]
-		if got.TaskID != expected.taskID ||
+		if got.TaskID != idfixture.TaskID(expected.taskID) ||
 			got.SourceKind != expected.sourceKind ||
 			got.Ordinal != expected.ordinal ||
 			got.SourceOrdinal != expected.sourceCount ||
@@ -296,7 +297,7 @@ func TestListTaskSearchPageDescriptorsRanksAndPaginatesShortIDMatches(t *testing
 		t.Fatalf("ListTaskSearchPageDescriptors scoped numeric Short ID: %v", err)
 	}
 	for _, row := range scoped {
-		if row.ProjectID != "project-1" || row.StatusKind != "backlog" || row.TaskID == "task-partial" {
+		if row.ProjectID != "project-1" || row.StatusKind != "backlog" || row.TaskID == idfixture.TaskID("task-partial") {
 			t.Fatalf("scoped numeric Short ID descriptor = %+v", row)
 		}
 	}
@@ -310,7 +311,7 @@ func TestListTaskSearchPageDescriptorsRanksAndPaginatesShortIDMatches(t *testing
 		t.Fatalf("ListTaskSearchPageDescriptors numeric continuation: %v", err)
 	}
 	if len(continuation) != 1 ||
-		continuation[0].TaskID != "task-exact" ||
+		continuation[0].TaskID != idfixture.TaskID("task-exact") ||
 		continuation[0].SourceKind != "title" ||
 		continuation[0].Ordinal != 2 {
 		t.Fatalf("numeric Short ID continuation = %+v, want task-exact title ordinal 2", continuation)
@@ -348,7 +349,7 @@ func TestListTaskSearchPageDescriptorsFiltersProjectAndStatusBeforeAllocatingNew
 		{sourceKind: "comment", commentID: "comment-old", ordinal: 3, sourceOrdinal: 1},
 	} {
 		got := rows[index]
-		if got.TaskID != "task-a" ||
+		if got.TaskID != idfixture.TaskID("task-a") ||
 			got.SourceKind != want.sourceKind ||
 			got.Ordinal != want.ordinal ||
 			got.SourceOrdinal != want.sourceOrdinal ||
@@ -370,7 +371,7 @@ func TestListTaskSearchPageDescriptorsFiltersProjectAndStatusBeforeAllocatingNew
 		t.Fatalf("ListTaskSearchPageDescriptors without Comments: %v", err)
 	}
 	if len(withoutComments) != 1 ||
-		withoutComments[0].TaskID != "task-a" ||
+		withoutComments[0].TaskID != idfixture.TaskID("task-a") ||
 		withoutComments[0].SourceKind != "body" ||
 		withoutComments[0].TotalHitCount != 1 {
 		t.Fatalf("Comment-excluded descriptors = %+v, want task-a body only", withoutComments)
@@ -383,7 +384,7 @@ func TestListTaskSearchPageDescriptorsFiltersProjectAndStatusBeforeAllocatingNew
 		t.Fatalf("ListTaskSearchPageDescriptors project-b: %v", err)
 	}
 	if len(projectB) != 1 ||
-		projectB[0].TaskID != "task-c" ||
+		projectB[0].TaskID != idfixture.TaskID("task-c") ||
 		projectB[0].SourceKind != "body" ||
 		projectB[0].TotalHitCount != 1 {
 		t.Fatalf("project-b descriptors = %+v, want task-c body only", projectB)
@@ -396,7 +397,7 @@ func TestListTaskSearchPageDescriptorsFiltersProjectAndStatusBeforeAllocatingNew
 	if err != nil {
 		t.Fatalf("ListTaskSearchPageDescriptors offset first page: %v", err)
 	}
-	if len(first) != 1 || first[0].TaskID != "task-a" || first[0].Ordinal != 1 {
+	if len(first) != 1 || first[0].TaskID != idfixture.TaskID("task-a") || first[0].Ordinal != 1 {
 		t.Fatalf("offset first page = %+v, want task-a ordinal 1", first)
 	}
 	params.OffsetRows = 1
@@ -404,7 +405,7 @@ func TestListTaskSearchPageDescriptorsFiltersProjectAndStatusBeforeAllocatingNew
 	if err != nil {
 		t.Fatalf("ListTaskSearchPageDescriptors offset second page: %v", err)
 	}
-	if len(second) != 1 || second[0].TaskID != "task-c" || second[0].Ordinal != 1 {
+	if len(second) != 1 || second[0].TaskID != idfixture.TaskID("task-c") || second[0].Ordinal != 1 {
 		t.Fatalf("offset second page = %+v, want task-c ordinal 1", second)
 	}
 }
@@ -489,7 +490,7 @@ func TestListTaskSearchPageDescriptorsKeepsSelectiveStatusPageWorkNearLinear(t *
 					params.LimitRows = 1
 					rows, cacheHits := executeTaskSearchDescriptorPageWithCacheMeasurement(t, db, params)
 					if len(rows) != 1 ||
-						rows[0].TaskID != "task-0000" ||
+						rows[0].TaskID != idfixture.TaskID("task-0000") ||
 						rows[0].Ordinal != 1 ||
 						rows[0].TotalHitCount != 1 {
 						t.Fatalf("selective status page = %+v, want one bounded done Task descriptor", rows)
@@ -540,7 +541,7 @@ func TestListTaskSearchPageDescriptorsKeepsSelectiveShortIDPageWorkBounded(t *te
 			params.LimitRows = 1
 			rows, cacheHits := executeTaskSearchDescriptorPageWithCacheMeasurement(t, db, params)
 			if len(rows) != 1 ||
-				rows[0].TaskID != "task-0000" ||
+				rows[0].TaskID != idfixture.TaskID("task-0000") ||
 				rows[0].SourceKind != "short_id" ||
 				rows[0].Ordinal != 1 ||
 				rows[0].TotalHitCount != 1 {
@@ -603,11 +604,11 @@ func createTaskSearchPageDescriptorFixture(t *testing.T, db *sql.DB) {
 	createCurrentNodeStatusFixture(t, db)
 	if _, err := db.Exec(`
 CREATE TABLE projects (
-    id TEXT PRIMARY KEY,
+    id BLOB PRIMARY KEY,
     project_key TEXT NOT NULL
 );
 CREATE TABLE task_records (
-    id TEXT PRIMARY KEY,
+    id BLOB PRIMARY KEY,
     project_id TEXT NOT NULL,
     task_seq INTEGER NOT NULL,
     short_id TEXT NOT NULL,
@@ -615,7 +616,7 @@ CREATE TABLE task_records (
     title TEXT NOT NULL
 );
 CREATE TABLE workflow_task_status_records (
-    task_id TEXT PRIMARY KEY,
+    task_id BLOB PRIMARY KEY,
     is_done INTEGER NOT NULL,
     kind TEXT NOT NULL,
     node_ids_json TEXT NOT NULL,
@@ -623,8 +624,8 @@ CREATE TABLE workflow_task_status_records (
     attention_types_json TEXT NOT NULL
 );
 CREATE TABLE task_comments (
-    id TEXT PRIMARY KEY,
-    task_id TEXT NOT NULL,
+    id BLOB PRIMARY KEY,
+    task_id BLOB NOT NULL,
     created_at_unix_ms INTEGER NOT NULL
 );
 CREATE TABLE task_search_documents (
@@ -653,7 +654,7 @@ CREATE VIRTUAL TABLE task_search_short_id_fts USING fts5(
 
 INSERT INTO projects (id, project_key) VALUES ('project-1', 'TAS');
 INSERT INTO task_records (id, project_id, task_seq, short_id, workflow_id, title)
-VALUES ('task-1', 'project-1', 1, 'TAS-1', X'550E8400E29B41D4A716446655440001', 'needle title');
+VALUES (X'7afaa346b4bf42bf9dc21e9ae8098874', 'project-1', 1, 'TAS-1', X'550E8400E29B41D4A716446655440001', 'needle title');
 INSERT INTO workflow_task_status_records (
     task_id,
     is_done,
@@ -661,13 +662,13 @@ INSERT INTO workflow_task_status_records (
     node_ids_json,
     primary_status_rank,
     attention_types_json
-) VALUES ('task-1', 0, 'backlog', '[]', 7, '[]');
+) VALUES (X'7afaa346b4bf42bf9dc21e9ae8098874', 0, 'backlog', '[]', 7, '[]');
 INSERT INTO task_comments (id, task_id, created_at_unix_ms)
-VALUES ('comment-1', 'task-1', 1);
+VALUES ('comment-1', X'7afaa346b4bf42bf9dc21e9ae8098874', 1);
 INSERT INTO task_search_documents (document_id, task_id, comment_id, source_kind) VALUES
-    (100, 'task-1', NULL, 'short_id'),
-    (1, 'task-1', NULL, 'title'),
-    (2, 'task-1', NULL, 'body'),
+    (100, X'7afaa346b4bf42bf9dc21e9ae8098874', NULL, 'short_id'),
+    (1, X'7afaa346b4bf42bf9dc21e9ae8098874', NULL, 'title'),
+    (2, X'7afaa346b4bf42bf9dc21e9ae8098874', NULL, 'body'),
     (3, NULL, 'comment-1', 'comment');
 INSERT INTO task_search_content (document_id, short_id, title, body, comment) VALUES
     (100, 'TAS-1', NULL, NULL, NULL),
@@ -689,11 +690,11 @@ func createTaskSearchPageDescriptorFilteringFixture(t *testing.T, db *sql.DB) {
 	createCurrentNodeStatusFixture(t, db)
 	if _, err := db.Exec(`
 CREATE TABLE projects (
-    id TEXT PRIMARY KEY,
+    id BLOB PRIMARY KEY,
     project_key TEXT NOT NULL
 );
 CREATE TABLE task_records (
-    id TEXT PRIMARY KEY,
+    id BLOB PRIMARY KEY,
     project_id TEXT NOT NULL,
     task_seq INTEGER NOT NULL,
     short_id TEXT NOT NULL,
@@ -701,7 +702,7 @@ CREATE TABLE task_records (
     title TEXT NOT NULL
 );
 CREATE TABLE workflow_task_status_records (
-    task_id TEXT PRIMARY KEY,
+    task_id BLOB PRIMARY KEY,
     is_done INTEGER NOT NULL,
     kind TEXT NOT NULL,
     node_ids_json TEXT NOT NULL,
@@ -709,8 +710,8 @@ CREATE TABLE workflow_task_status_records (
     attention_types_json TEXT NOT NULL
 );
 CREATE TABLE task_comments (
-    id TEXT PRIMARY KEY,
-    task_id TEXT NOT NULL,
+    id BLOB PRIMARY KEY,
+    task_id BLOB NOT NULL,
     created_at_unix_ms INTEGER NOT NULL
 );
 CREATE TABLE task_search_documents (
@@ -742,12 +743,12 @@ INSERT INTO projects (id, project_key) VALUES
     ('project-b', 'BBB'),
     ('project-c', 'CCC');
 INSERT INTO task_records (id, project_id, task_seq, short_id, workflow_id, title) VALUES
-    ('task-a', 'project-a', 1, 'AAA-1', X'550E8400E29B41D4A716446655440001', 'Task A'),
-    ('task-b', 'project-a', 2, 'AAA-2', X'550E8400E29B41D4A716446655440001', 'Task B'),
-    ('task-c', 'project-b', 1, 'BBB-1', X'550E8400E29B41D4A716446655440001', 'Task C'),
-    ('task-strong', 'project-c', 1, 'CCC-1', X'550E8400E29B41D4A716446655440001', 'Strong Task'),
-    ('task-body', 'project-c', 2, 'CCC-2', X'550E8400E29B41D4A716446655440001', 'Body Task'),
-    ('task-false-positive', 'project-c', 3, 'CCC-3', X'550E8400E29B41D4A716446655440001', 'False Positive Task');
+    (X'37bbbbed5fd84cbc8c1b2084b1c48b52', 'project-a', 1, 'AAA-1', X'550E8400E29B41D4A716446655440001', 'Task A'),
+    (X'b977da3c7aa3491289718c37e6bc5830', 'project-a', 2, 'AAA-2', X'550E8400E29B41D4A716446655440001', 'Task B'),
+    (X'853d57cfb6b441d5b46efd37e86ade01', 'project-b', 1, 'BBB-1', X'550E8400E29B41D4A716446655440001', 'Task C'),
+    (X'3492acc1b3ae492fbcaac0c1a7eb7322', 'project-c', 1, 'CCC-1', X'550E8400E29B41D4A716446655440001', 'Strong Task'),
+    (X'a78d2119bbdf469eb5dd62d23758b6c6', 'project-c', 2, 'CCC-2', X'550E8400E29B41D4A716446655440001', 'Body Task'),
+    (X'd77b12ab2186407e9c36d6fb4a9ad334', 'project-c', 3, 'CCC-3', X'550E8400E29B41D4A716446655440001', 'False Positive Task');
 INSERT INTO workflow_task_status_records (
     task_id,
     is_done,
@@ -756,32 +757,32 @@ INSERT INTO workflow_task_status_records (
     primary_status_rank,
     attention_types_json
 ) VALUES
-    ('task-a', 1, 'done', '[]', 1, '[]'),
-    ('task-b', 0, 'backlog', '[]', 7, '[]'),
-    ('task-c', 1, 'done', '[]', 1, '[]'),
-    ('task-strong', 0, 'backlog', '[]', 7, '[]'),
-    ('task-body', 0, 'backlog', '[]', 7, '[]'),
-    ('task-false-positive', 0, 'backlog', '[]', 7, '[]');
+    (X'37bbbbed5fd84cbc8c1b2084b1c48b52', 1, 'done', '[]', 1, '[]'),
+    (X'b977da3c7aa3491289718c37e6bc5830', 0, 'backlog', '[]', 7, '[]'),
+    (X'853d57cfb6b441d5b46efd37e86ade01', 1, 'done', '[]', 1, '[]'),
+    (X'3492acc1b3ae492fbcaac0c1a7eb7322', 0, 'backlog', '[]', 7, '[]'),
+    (X'a78d2119bbdf469eb5dd62d23758b6c6', 0, 'backlog', '[]', 7, '[]'),
+    (X'd77b12ab2186407e9c36d6fb4a9ad334', 0, 'backlog', '[]', 7, '[]');
 INSERT INTO task_comments (id, task_id, created_at_unix_ms) VALUES
-    ('comment-old', 'task-a', 1),
-    ('comment-new', 'task-a', 2);
+    ('comment-old', X'37bbbbed5fd84cbc8c1b2084b1c48b52', 1),
+    ('comment-new', X'37bbbbed5fd84cbc8c1b2084b1c48b52', 2);
 INSERT INTO task_search_documents (document_id, task_id, comment_id, source_kind) VALUES
-    (101, 'task-a', NULL, 'short_id'),
-    (102, 'task-b', NULL, 'short_id'),
-    (103, 'task-c', NULL, 'short_id'),
-    (104, 'task-strong', NULL, 'short_id'),
-    (105, 'task-body', NULL, 'short_id'),
-    (106, 'task-false-positive', NULL, 'short_id'),
-    (1, 'task-a', NULL, 'body'),
+    (101, X'37bbbbed5fd84cbc8c1b2084b1c48b52', NULL, 'short_id'),
+    (102, X'b977da3c7aa3491289718c37e6bc5830', NULL, 'short_id'),
+    (103, X'853d57cfb6b441d5b46efd37e86ade01', NULL, 'short_id'),
+    (104, X'3492acc1b3ae492fbcaac0c1a7eb7322', NULL, 'short_id'),
+    (105, X'a78d2119bbdf469eb5dd62d23758b6c6', NULL, 'short_id'),
+    (106, X'd77b12ab2186407e9c36d6fb4a9ad334', NULL, 'short_id'),
+    (1, X'37bbbbed5fd84cbc8c1b2084b1c48b52', NULL, 'body'),
     (2, NULL, 'comment-old', 'comment'),
     (3, NULL, 'comment-new', 'comment'),
-    (4, 'task-b', NULL, 'body'),
-    (5, 'task-c', NULL, 'body'),
-    (6, 'task-strong', NULL, 'title'),
-    (7, 'task-strong', NULL, 'body'),
-    (8, 'task-body', NULL, 'title'),
-    (9, 'task-body', NULL, 'body'),
-    (10, 'task-false-positive', NULL, 'title');
+    (4, X'b977da3c7aa3491289718c37e6bc5830', NULL, 'body'),
+    (5, X'853d57cfb6b441d5b46efd37e86ade01', NULL, 'body'),
+    (6, X'3492acc1b3ae492fbcaac0c1a7eb7322', NULL, 'title'),
+    (7, X'3492acc1b3ae492fbcaac0c1a7eb7322', NULL, 'body'),
+    (8, X'a78d2119bbdf469eb5dd62d23758b6c6', NULL, 'title'),
+    (9, X'a78d2119bbdf469eb5dd62d23758b6c6', NULL, 'body'),
+    (10, X'd77b12ab2186407e9c36d6fb4a9ad334', NULL, 'title');
 INSERT INTO task_search_content (document_id, short_id, title, body, comment) VALUES
     (101, 'AAA-1', NULL, NULL, NULL),
     (102, 'AAA-2', NULL, NULL, NULL),
@@ -827,10 +828,10 @@ func createTaskSearchShortIDRankingFixture(t *testing.T, db *sql.DB) {
 	if _, err := db.Exec(`
 INSERT INTO projects (id, project_key) VALUES ('project-2', 'OTH');
 INSERT INTO task_records (id, project_id, task_seq, short_id, workflow_id, title) VALUES
-    ('task-exact', 'project-1', 345, 'TAS-345', X'550E8400E29B41D4A716446655440001', '345 title'),
-    ('task-partial', 'project-1', 1345, 'TAS-1345', X'550E8400E29B41D4A716446655440001', 'Partial Task'),
-    ('task-text', 'project-1', 999, 'TAS-999', X'550E8400E29B41D4A716446655440001', '345 text Task'),
-    ('task-other-exact', 'project-2', 345, 'OTH-345', X'550E8400E29B41D4A716446655440001', 'Other Task');
+    (X'e9d8527e89e64fb08bd47ae31ba2eb68', 'project-1', 345, 'TAS-345', X'550E8400E29B41D4A716446655440001', '345 title'),
+    (X'd43cc542850347049f7fc2fb145ec08c', 'project-1', 1345, 'TAS-1345', X'550E8400E29B41D4A716446655440001', 'Partial Task'),
+    (X'71eb2b4d533640ac88d9b63cb9bbe1ab', 'project-1', 999, 'TAS-999', X'550E8400E29B41D4A716446655440001', '345 text Task'),
+    (X'b74bfb2e2c4740a9a0b1d29fa4be39e6', 'project-2', 345, 'OTH-345', X'550E8400E29B41D4A716446655440001', 'Other Task');
 INSERT INTO workflow_task_status_records (
     task_id,
     is_done,
@@ -839,21 +840,21 @@ INSERT INTO workflow_task_status_records (
     primary_status_rank,
     attention_types_json
 ) VALUES
-    ('task-exact', 0, 'backlog', '[]', 7, '[]'),
-    ('task-partial', 1, 'done', '[]', 1, '[]'),
-    ('task-text', 0, 'backlog', '[]', 7, '[]'),
-    ('task-other-exact', 0, 'backlog', '[]', 7, '[]');
+    (X'e9d8527e89e64fb08bd47ae31ba2eb68', 0, 'backlog', '[]', 7, '[]'),
+    (X'd43cc542850347049f7fc2fb145ec08c', 1, 'done', '[]', 1, '[]'),
+    (X'71eb2b4d533640ac88d9b63cb9bbe1ab', 0, 'backlog', '[]', 7, '[]'),
+    (X'b74bfb2e2c4740a9a0b1d29fa4be39e6', 0, 'backlog', '[]', 7, '[]');
 INSERT INTO task_comments (id, task_id, created_at_unix_ms)
-VALUES ('comment-exact', 'task-exact', 1);
+VALUES ('comment-exact', X'e9d8527e89e64fb08bd47ae31ba2eb68', 1);
 INSERT INTO task_search_documents (document_id, task_id, comment_id, source_kind) VALUES
-    (201, 'task-exact', NULL, 'short_id'),
-    (202, 'task-exact', NULL, 'title'),
-    (203, 'task-exact', NULL, 'body'),
+    (201, X'e9d8527e89e64fb08bd47ae31ba2eb68', NULL, 'short_id'),
+    (202, X'e9d8527e89e64fb08bd47ae31ba2eb68', NULL, 'title'),
+    (203, X'e9d8527e89e64fb08bd47ae31ba2eb68', NULL, 'body'),
     (204, NULL, 'comment-exact', 'comment'),
-    (211, 'task-partial', NULL, 'short_id'),
-    (221, 'task-text', NULL, 'short_id'),
-    (222, 'task-text', NULL, 'title'),
-    (231, 'task-other-exact', NULL, 'short_id');
+    (211, X'd43cc542850347049f7fc2fb145ec08c', NULL, 'short_id'),
+    (221, X'71eb2b4d533640ac88d9b63cb9bbe1ab', NULL, 'short_id'),
+    (222, X'71eb2b4d533640ac88d9b63cb9bbe1ab', NULL, 'title'),
+    (231, X'b74bfb2e2c4740a9a0b1d29fa4be39e6', NULL, 'short_id');
 INSERT INTO task_search_content (document_id, short_id, title, body, comment) VALUES
     (201, 'TAS-345', NULL, NULL, NULL),
     (202, NULL, '345 title', NULL, NULL),
@@ -882,11 +883,11 @@ func createTaskSearchHighCardinalityFixture(t *testing.T, db *sql.DB, taskCount 
 	createCurrentNodeStatusFixture(t, db)
 	if _, err := db.Exec(`
 CREATE TABLE projects (
-    id TEXT PRIMARY KEY,
+    id BLOB PRIMARY KEY,
     project_key TEXT NOT NULL
 );
 CREATE TABLE task_records (
-    id TEXT PRIMARY KEY,
+    id BLOB PRIMARY KEY,
     project_id TEXT NOT NULL,
     task_seq INTEGER NOT NULL,
     short_id TEXT NOT NULL,
@@ -894,7 +895,7 @@ CREATE TABLE task_records (
     title TEXT NOT NULL
 );
 CREATE TABLE workflow_task_status_records (
-    task_id TEXT PRIMARY KEY,
+    task_id BLOB PRIMARY KEY,
     is_done INTEGER NOT NULL,
     kind TEXT NOT NULL,
     node_ids_json TEXT NOT NULL,
@@ -902,8 +903,8 @@ CREATE TABLE workflow_task_status_records (
     attention_types_json TEXT NOT NULL
 );
 CREATE TABLE task_comments (
-    id TEXT PRIMARY KEY,
-    task_id TEXT NOT NULL,
+    id BLOB PRIMARY KEY,
+    task_id BLOB NOT NULL,
     created_at_unix_ms INTEGER NOT NULL
 );
 CREATE TABLE task_search_documents (
@@ -1005,7 +1006,7 @@ VALUES (?, ?)`)
 		if index == 0 {
 			shortID = "HIG-TARGET-999"
 		}
-		if _, err := insertTask.ExecContext(t.Context(), taskID, index+1, shortID, taskID); err != nil {
+		if _, err := insertTask.ExecContext(t.Context(), idfixture.TaskID(taskID), index+1, shortID, taskID); err != nil {
 			t.Fatalf("insert high-cardinality Task %d: %v", index, err)
 		}
 		isDone, status := 0, "backlog"
@@ -1016,11 +1017,11 @@ VALUES (?, ?)`)
 		if isDone != 0 {
 			primaryStatusRank = 1
 		}
-		if _, err := insertStatus.ExecContext(t.Context(), taskID, isDone, status, primaryStatusRank); err != nil {
+		if _, err := insertStatus.ExecContext(t.Context(), idfixture.TaskID(taskID), isDone, status, primaryStatusRank); err != nil {
 			t.Fatalf("insert high-cardinality Task status %d: %v", index, err)
 		}
 		documentID := index + 1
-		if _, err := insertDocument.ExecContext(t.Context(), documentID, taskID); err != nil {
+		if _, err := insertDocument.ExecContext(t.Context(), documentID, idfixture.TaskID(taskID)); err != nil {
 			t.Fatalf("insert high-cardinality Task document %d: %v", index, err)
 		}
 		if _, err := insertContent.ExecContext(t.Context(), documentID); err != nil {
@@ -1030,7 +1031,7 @@ VALUES (?, ?)`)
 			t.Fatalf("insert high-cardinality Task FTS document %d: %v", index, err)
 		}
 		shortIDDocumentID := taskCount + index + 1
-		if _, err := insertShortIDDocument.ExecContext(t.Context(), shortIDDocumentID, taskID); err != nil {
+		if _, err := insertShortIDDocument.ExecContext(t.Context(), shortIDDocumentID, idfixture.TaskID(taskID)); err != nil {
 			t.Fatalf("insert high-cardinality Short ID document %d: %v", index, err)
 		}
 		if _, err := insertShortIDContent.ExecContext(t.Context(), shortIDDocumentID, shortID); err != nil {

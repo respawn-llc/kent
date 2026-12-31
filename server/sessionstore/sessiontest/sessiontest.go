@@ -103,7 +103,11 @@ func (p *Persistence) OpenRecordSnapshot(location session.RecordLocation) (sessi
 	return p.recordStorage.OpenSnapshot(location)
 }
 
-func (p *Persistence) ObservePersistedStore(_ context.Context, snapshot session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
+func (p *Persistence) ObservePersistedStore(
+	_ context.Context,
+	publication session.PersistedStorePublication,
+) (session.CommitReceipt, error) {
+	snapshot := publication.Snapshot
 	p.observeMu.Lock()
 	defer p.observeMu.Unlock()
 	contextFacts := snapshot.ContextFacts.Clone()

@@ -5,6 +5,16 @@ import (
 	"strings"
 )
 
+type StarterNode struct {
+	Key  ModelKey
+	Kind NodeKind
+	Name string
+}
+
+func StarterNodes() [2]StarterNode {
+	return [2]StarterNode{{"backlog", NodeKindStart, "Backlog"}, {"done", NodeKindTerminal, "Done"}}
+}
+
 // AuthoredNodeSettings retains field presence until a candidate has been
 // checked against its Node kind. NewNode projects only applicable fields.
 type AuthoredNodeSettings struct {
