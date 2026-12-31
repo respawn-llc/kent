@@ -254,10 +254,11 @@ func (p *diagnosticCopyPersistence) ResolvePersistedSession(
 
 func (p *diagnosticCopyPersistence) ObservePersistedStore(
 	_ context.Context,
-	snapshot PersistedStoreSnapshot,
+	publication PersistedStorePublication,
 ) (CommitReceipt, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	snapshot := publication.Snapshot
 	p.record = PersistedSessionRecord{
 		SessionDir: snapshot.SessionDir,
 		Meta:       diagnosticCopyMeta(&snapshot.Meta),

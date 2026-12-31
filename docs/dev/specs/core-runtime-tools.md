@@ -372,17 +372,20 @@ Idle-resume reminder behavior is defined in [Idle Resume Reminder](idle-resume-r
 
 - When nano is configured and `nano.features.session_naming` is true, Kent must automatically name unnamed interactive main Sessions, headless Sessions, and subagent Sessions, including subagents launched by Workflow agents.
 - Kent must not automatically rename the Workflow agent Session whose execution was started by the Workflow.
+- When Nano is not configured or Nano Session naming is disabled, Kent must save a formatted name at creation for a new, unnamed interactive main Session or standalone headless Session. This creation-time naming rule excludes Workflow agent Sessions and model-spawned subagents.
+- If a Nano naming attempt fails to produce a usable title for an interactive main Session or standalone headless Session, Kent must save the formatted name when the Session has no name. This failure rule excludes Workflow agent Sessions and model-spawned subagents.
+- The formatted name must contain the capitalized Agent role, a colon and space, and the Session Short ID. Configured Agent role names must contain at least one letter or digit; Kent must reject configured role names composed only of underscores and hyphens. Kent must treat runs of underscores and hyphens in the role as single word breaks and capitalize each word, as in `Coder Low: 138` for `coder_low`. For a Session without a Short ID, Kent must use its full UUID.
 - Unnamed subagents must display as `Subagent <short_id>`, using the existing Session Short ID. When a generated title is saved while the Session is a subagent, Kent must save the complete name as `Subagent <short_id>: <summary>`. If it has already been promoted to an interactive Session, Kent must save the summary without the prefix.
 - Clients must display saved names exactly as saved, including manually entered names. They must not add generated-title prefixes at display time. The server may use the fixed prefix when creating persisted generated names.
 - Promotion must not change a saved name. Open Session lists must reflect asynchronous saved-name changes without manual refresh.
 - New subagents must not save synthetic placeholder names. Kent must treat every existing saved name as named, including synthetic names, without migration or text-based classification.
-- For a new Session, naming must start in parallel after the first completed Agent Step following its first contentful input, including that Step's caused tools and committed results. Kent must not wait for the Turn to finish.
+- For a new Session, Nano naming must start in parallel after the first completed Agent Step following its first contentful input, including that Step's caused tools and committed results. Kent must not wait for the Turn to finish.
 - Contentful input must mean the first nonblank user input or initial subagent assignment or Goal. Tool output, reminders, and other server-generated context must not qualify.
 - Naming must include commentary from that Step when present. A tool-calling Step without commentary must qualify.
 - Kent must name an existing unnamed Session only when the user submits further input, after the continuation's first completed Agent Step. Opening a Session or restarting the server must not trigger historical naming.
 - Continued Sessions must use the existing first-prompt preview, limited to its first nonblank line and 120 characters, plus commentary from the continuation's first Step when present. Naming must not add a historical transcript read.
 - Initial delegated assignments must populate the existing first-prompt preview. Continued Sessions without a saved preview must skip automatic naming.
-- Naming must use text input and text output through one nano Step. Its work must have a server-wide lifetime with the nano inference timeout.
+- Nano naming must use text input and text output through one Nano Step. Its work must have a server-wide lifetime with the Nano inference timeout.
 - Naming must use at most 85% of the configured nano context window for its input, including prompt overhead, leaving room for output. Kent must middle-truncate the initial input and optional commentary as necessary, retaining their beginning and ending without changing Session history.
 - If the minimal naming prompt cannot fit, Kent must report a naming failure.
 - The naming prompt must include initial user-turn or Goal text and include model commentary only when available.

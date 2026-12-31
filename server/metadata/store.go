@@ -2080,7 +2080,11 @@ func boolToInt64(value bool) int64 {
 }
 
 func (s *Store) ImportSessionSnapshot(ctx context.Context, snapshot session.PersistedStoreSnapshot) error {
-	return s.upsertSessionSnapshot(ctx, snapshot, nil)
+	return s.upsertSessionPublication(
+		ctx,
+		session.PersistedStorePublication{Snapshot: snapshot},
+		nil,
+	)
 }
 
 func (s *Store) reconcileSessionEventLog(ctx context.Context, reconciliation session.PersistedEventLogReconciliation) error {
@@ -2137,7 +2141,11 @@ func (s *Store) reconcileSessionEventLog(ctx context.Context, reconciliation ses
 	return nil
 }
 
-func (s *Store) upsertSessionSnapshot(ctx context.Context, snapshot session.PersistedStoreSnapshot, projectID *string) error {
+func (s *Store) upsertSessionPublication(
+	ctx context.Context,
+	publication session.PersistedStorePublication,
+	projectID *string,
+) error {
 	if s == nil || s.queries == nil {
 		return session.DefinitelyUncommittedMutation(errors.New("metadata store is required"))
 	}
@@ -2149,7 +2157,7 @@ func (s *Store) upsertSessionSnapshot(ctx context.Context, snapshot session.Pers
 	expected, err := s.upsertSessionSnapshotWithQueries(
 		ctx,
 		s.queries.WithTx(tx),
-		snapshot,
+		publication,
 		projectID,
 	)
 	if err != nil {
@@ -2173,9 +2181,10 @@ func (s *Store) upsertSessionSnapshot(ctx context.Context, snapshot session.Pers
 func (s *Store) upsertSessionSnapshotWithQueries(
 	ctx context.Context,
 	q *sqlitegen.Queries,
-	snapshot session.PersistedStoreSnapshot,
+	publication session.PersistedStorePublication,
 	projectID *string,
 ) (sqlitegen.UpsertSessionParams, error) {
+	snapshot := publication.Snapshot
 	if _, err := q.AcquireWorkspaceRegistrationLock(ctx); err != nil {
 		return sqlitegen.UpsertSessionParams{}, fmt.Errorf("lock session snapshot import: %w", err)
 	}
@@ -2242,9 +2251,11 @@ func (s *Store) upsertSessionSnapshotWithQueries(
 	params.WorkspaceID = sql.NullString{String: binding.WorkspaceID, Valid: binding.WorkspaceID != ""}
 	params.WorktreeID = worktreeID
 	params.CwdRelpath = cwdRelpath
-	if err := persistSessionWithShortID(ctx, q, params); err != nil {
+	inserted, err := persistSessionWithShortID(ctx, q, params, publication.CreationName)
+	if err != nil {
 		return sqlitegen.UpsertSessionParams{}, fmt.Errorf("upsert session snapshot: %w", err)
 	}
+	expected.Name = inserted.Name
 	return expected, nil
 }
 
@@ -2817,13 +2828,14 @@ type sessionObserver struct {
 	projectID *string
 }
 
-func (o sessionObserver) ObservePersistedStore(ctx context.Context, snapshot session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
-	if o.store == nil {
-		return session.CommitReceipt{}, session.DefinitelyUncommittedMutation(errors.New("metadata store is required"))
-	}
-	if err := o.store.upsertSessionSnapshot(ctx, snapshot, o.projectID); err != nil {
+func (o sessionObserver) ObservePersistedStore(
+	ctx context.Context,
+	publication session.PersistedStorePublication,
+) (session.CommitReceipt, error) {
+	if err := o.store.upsertSessionPublication(ctx, publication, o.projectID); err != nil {
 		return session.CommitReceipt{}, err
 	}
+	snapshot := publication.Snapshot
 	status, err := goalProjection(&snapshot.Meta)
 	if err != nil {
 		log.Printf("publish Goal observation for Session %q: %v", snapshot.Meta.SessionID, err)
