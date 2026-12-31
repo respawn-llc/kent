@@ -696,7 +696,7 @@ Idle-resume reminder behavior is defined in [Idle Resume Reminder](idle-resume-r
 - Another eligible answer is skipped rather than queued while review is active.
 - The Reviewer receives shorter tool output than the main agent and returns minimal JSON `{"suggestions":["..."]}`.
 - Invalid Reviewer payloads are ignored non-fatally.
-- A Reviewer generation failure creates one later Reviewer error row when the Runtime can receive it.
+- A Reviewer generation failure creates one later transcript row when the Runtime can receive it. TUI and Desktop must present the row as a warning without collapsing the main answer. The compact warning must show `Supervisor failed: ` followed by the first line of the failure detail, truncated as needed to fit on one line.
 - Reviewer phase changes and completion create no transcript row.
 - Nonempty suggestions create one later Reviewer feedback row and request one ordinary main-agent follow-up at the next available model boundary.
 - A follow-up that returns a nonblank final answer reports the suggestions as applied.

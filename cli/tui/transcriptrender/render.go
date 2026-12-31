@@ -168,7 +168,26 @@ func renderCommittedRow(
 		}
 		return Row{Group: GroupReviewerFeedback, Lines: renderMarkdownTextBlock(StyleRoleNoticeReviewer, text, width, mode, toolMeta{}, textBlockOptions{}, linkPresentation)}
 	case *transcriptpb.CommittedRow_ReviewerError:
-		return Row{Group: GroupReviewerError, Lines: renderTextBlock(StyleRoleError, row.GetReviewerError().Detail, width, mode)}
+		detail := row.GetReviewerError().Detail
+		detail = strings.ReplaceAll(safeTranscriptText(detail), "\r\n", "\n")
+		firstLine, _, _ := strings.Cut(detail, "\n")
+		summary := "Supervisor failed: " + firstLine
+		lines := textLines(StyleRoleWarning, []string{summary}, toolMeta{}, mode)
+		if mode == ModeDetailExpanded {
+			lines = append(
+				lines,
+				textLines(
+					StyleRoleWarning,
+					wrapLines(detail, contentWidth(StyleRoleWarning, width)),
+					toolMeta{},
+					mode,
+				)...,
+			)
+		}
+		return Row{
+			Group: GroupReviewerError,
+			Lines: attachPrefixWithTree(StyleRoleWarning, lines, width, mode, toolMeta{}),
+		}
 	default:
 		return Row{Group: GroupNotice, Lines: renderTextBlock(StyleRoleNotice, "unknown transcript row", width, mode)}
 	}

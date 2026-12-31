@@ -615,8 +615,8 @@ message CommittedRow {
   }
   option (buf.validate.message).cel = {
     id: "kent.transcript.reviewer_error_visibility"
-    message: "reviewer error rows must use ongoing visibility"
-    expression: "!has(this.reviewer_error) || this.visibility == 1"
+    message: "reviewer error rows must use collapsed visibility"
+    expression: "!has(this.reviewer_error) || this.visibility == 2"
   };
 }
 

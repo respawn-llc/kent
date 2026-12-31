@@ -365,7 +365,7 @@ func transcriptCommittedRowFactFromChatEntry(entry ChatEntry) (TranscriptCommitt
 	if entry.ReviewerError != nil {
 		return TranscriptCommittedRowFact{
 			StepID:     entry.StepID,
-			Visibility: transcript.EntryVisibilityOngoing,
+			Visibility: visibility,
 			Kind:       TranscriptCommittedRowFactReviewerError,
 			ReviewerError: &TranscriptReviewerErrorRowFact{
 				ID:     entry.ReviewerError.ID,
