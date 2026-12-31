@@ -4,7 +4,7 @@ import * as Atom from "effect/reactivity/Atom";
 import { useQueryClient } from "@tanstack/react-query";
 import { errorMessage, type ChatSettingsTarget } from "@/api";
 import {
-  ChatQuestionBatchLocation,
+  ChatQuestionBatchRoute,
   chatQuestionBatchSelection,
   useAppServices,
   useOptionalChatRuntimeOwner,
@@ -62,7 +62,7 @@ export function useChatPromptPicker(
   );
   const editCommentary = useAtomSet(commentary);
   const picker = useAtomValue(presentation);
-  const location = useContext(ChatQuestionBatchLocation);
+  const route = useContext(ChatQuestionBatchRoute);
   const intent = useAtomValue(chatQuestionBatchSelection);
   const selectBatchQuestion = useMemo(
     () =>
@@ -70,24 +70,25 @@ export function useChatPromptPicker(
         const current = get(presentation);
         if (current === null || get(chatQuestionBatchSelection) !== selection) return;
         get.set(chatQuestionBatchSelection, null);
+        route?.reveal();
         get.set(current.dispatch, {
           action: { kind: "select-notified-question", uuid: selection.uuid },
         });
       }),
-    [presentation],
+    [presentation, route],
   );
   const select = useAtomSet(selectBatchQuestion);
   useLayoutEffect(() => {
     if (
       intent === null ||
       picker === null ||
-      intent.location !== location ||
+      intent.location !== route?.location ||
       intent.target.projectID !== picker.target.projectID ||
       intent.target.sessionID !== picker.target.sessionID ||
       (picker.transcript === "loading" && picker.prompts.length === 0)
     )
       return;
     select(intent);
-  }, [intent, location, picker, select]);
+  }, [intent, route, picker, select]);
   return picker === null ? null : { ...picker, editCommentary };
 }
