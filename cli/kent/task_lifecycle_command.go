@@ -466,9 +466,16 @@ func writeWorkflowExecutionTargetSelectionRequiredForCommand(
 		return
 	}
 	fmt.Fprintln(stderr, "Rerun with one of:")
-	choices := taskTargetChoiceActions(baseArgs, branchName)
+	var choices []taskSetupAction
+	var err error
 	if requirement.GetOriginalTargetUnavailable() != nil {
-		choices = taskFreshTargetChoiceActions(baseArgs)
+		choices, err = taskFreshTargetChoiceActions(baseArgs)
+	} else {
+		choices, err = taskTargetChoiceActions(baseArgs, branchName)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "Could not build the move retry command: %v\n", err)
+		return
 	}
 	for _, choice := range choices {
 		fmt.Fprintf(stderr, "  %s\n", commandString(choice.Args))
@@ -1083,10 +1090,8 @@ func writeTaskMoveOutcome(
 					recoveryArgs,
 					executionTarget,
 					branchName,
+					taskMoveRecoverySameRequest,
 				)
-			}
-			if recoveryErr == nil {
-				recoveryArgs = append(recoveryArgs, "--ignore-dependencies")
 			}
 			recoveryCommand := ""
 			if recoveryErr == nil {
@@ -1334,16 +1339,17 @@ func projectTaskSetupGuidance(action taskSetupObservedActionKind, taskRef string
 		}
 		if failed.RecoveryDisposition == worktreepb.SetupRecoveryDisposition_SETUP_RECOVERY_DISPOSITION_FRESH_REPLACEMENT {
 			result.Outcome = taskSetupOutcomeReplacementSetupFailure
-			result.Actions = taskFreshTargetChoiceActions(base)
-			return result, nil
+			actions, err := taskFreshTargetChoiceActions(base)
+			result.Actions = actions
+			return result, err
 		}
-		selector, err := taskExecutionTargetSelector(failed.ExecutionTarget.Mode, failed.ExecutionTarget.CustomRef)
-		if err != nil {
-			return taskSetupGuidance{}, err
+		target := &taskpb.ExecutionTargetSelection{
+			Mode:      failed.ExecutionTarget.Mode,
+			CustomRef: failed.ExecutionTarget.CustomRef,
 		}
-		allowsBranch := failed.ExecutionTarget.Mode != workflowpb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE
-		result.Actions = taskTargetActions(base, &selector, nil, allowsBranch)
-		return result, nil
+		actions, err := taskTargetActions(base, target, nil)
+		result.Actions = actions
+		return result, err
 	default:
 		return taskSetupGuidance{}, errors.New("Worktree Setup observation returned a non-terminal phase")
 	}
@@ -1362,65 +1368,113 @@ func setupRoot(worktree *worktreepb.RegisteredFacts) *string {
 	return &worktree.Git.CanonicalRoot
 }
 
-func taskTargetActions(base []string, current, branchName *string, allowsBranch bool) []taskSetupAction {
-	retry := []taskSetupAction{{
-		Kind: taskSetupActionRetry,
-		Args: taskMoveRecoveryArgsWithTarget(base, current, branchName, allowsBranch),
-	}}
-	return append(retry, taskTargetChoiceActions(base, branchName)...)
+func taskTargetActions(
+	base []string,
+	current *taskpb.ExecutionTargetSelection,
+	branchName *string,
+) ([]taskSetupAction, error) {
+	retryArgs, err := taskMoveRecoveryArgsWithExecutionOptions(
+		base,
+		current,
+		branchName,
+		taskMoveRecoverySameRequest,
+	)
+	if err != nil {
+		return nil, err
+	}
+	choices, err := taskTargetChoiceActions(base, branchName)
+	if err != nil {
+		return nil, err
+	}
+	actions := []taskSetupAction{{Kind: taskSetupActionRetry, Args: retryArgs}}
+	return append(actions, choices...), nil
 }
 
-func taskTargetChoiceActions(base []string, branchName *string) []taskSetupAction {
+func taskTargetChoiceActions(base []string, branchName *string) ([]taskSetupAction, error) {
 	choices := []struct {
-		kind     taskSetupActionKind
-		selector string
-		managed  bool
+		kind   taskSetupActionKind
+		target taskpb.ExecutionTargetSelection
 	}{
-		{taskSetupActionChooseNone, "none", false},
-		{taskSetupActionChooseHead, "head", true},
-		{taskSetupActionChooseDefault, "default-branch", true},
-		{taskSetupActionChooseRef, "ref:<revision>", true},
+		{
+			kind: taskSetupActionChooseNone,
+			target: taskpb.ExecutionTargetSelection{
+				Mode: workflowpb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE,
+			},
+		},
+		{
+			kind: taskSetupActionChooseHead,
+			target: taskpb.ExecutionTargetSelection{
+				Mode: workflowpb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD,
+			},
+		},
+		{
+			kind: taskSetupActionChooseDefault,
+			target: taskpb.ExecutionTargetSelection{
+				Mode: workflowpb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_DEFAULT_BRANCH,
+			},
+		},
+		{
+			kind: taskSetupActionChooseRef,
+			target: taskpb.ExecutionTargetSelection{
+				Mode:      workflowpb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_CUSTOM_REF,
+				CustomRef: proto.String("<revision>"),
+			},
+		},
 	}
 	actions := make([]taskSetupAction, 0, len(choices))
 	for _, choice := range choices {
-		selector := choice.selector
-		args := taskMoveRecoveryArgsWithTarget(base, &selector, branchName, choice.managed)
+		args, err := taskMoveRecoveryArgsWithExecutionOptions(
+			base,
+			&choice.target,
+			branchName,
+			taskMoveRecoveryTargetChoice,
+		)
+		if err != nil {
+			return nil, err
+		}
 		actions = append(actions, taskSetupAction{Kind: choice.kind, Args: args})
 	}
-	return actions
+	return actions, nil
 }
 
-func taskFreshTargetChoiceActions(base []string) []taskSetupAction {
+func taskFreshTargetChoiceActions(base []string) ([]taskSetupAction, error) {
 	return taskTargetChoiceActions(base, proto.String("<new-branch-name>"))
 }
+
+type taskMoveRecoveryOptionMode uint8
+
+const (
+	taskMoveRecoverySameRequest taskMoveRecoveryOptionMode = iota
+	taskMoveRecoveryTargetChoice
+)
 
 func taskMoveRecoveryArgsWithExecutionOptions(
 	base []string,
 	executionTarget *taskpb.ExecutionTargetSelection,
 	branchName *string,
+	mode taskMoveRecoveryOptionMode,
 ) ([]string, error) {
-	var selector *string
+	args := append([]string(nil), base...)
 	if executionTarget != nil {
-		value, err := taskExecutionTargetSelector(executionTarget.Mode, executionTarget.CustomRef)
+		selector, err := taskExecutionTargetSelector(executionTarget.Mode, executionTarget.CustomRef)
 		if err != nil {
 			return nil, err
 		}
-		selector = &value
+		args = append(args, "--execution-target", selector)
 	}
-	allowsBranch := executionTarget == nil ||
-		executionTarget.Mode != workflowpb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE
-	return taskMoveRecoveryArgsWithTarget(base, selector, branchName, allowsBranch), nil
-}
-
-func taskMoveRecoveryArgsWithTarget(base []string, selector, branchName *string, allowsBranch bool) []string {
-	args := append([]string(nil), base...)
-	if selector != nil {
-		args = append(args, "--execution-target", *selector)
+	// Same-request retries preserve the exact user intent for server validation.
+	// Alternatives carry a branch only when their typed target manages a Worktree.
+	keepBranch := mode == taskMoveRecoverySameRequest ||
+		(mode == taskMoveRecoveryTargetChoice &&
+			executionTarget != nil &&
+			executionTarget.Mode != workflowpb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE)
+	if mode != taskMoveRecoverySameRequest && mode != taskMoveRecoveryTargetChoice {
+		return nil, fmt.Errorf("invalid Task move recovery option mode %d", mode)
 	}
-	if branchName != nil && allowsBranch {
+	if branchName != nil && keepBranch {
 		args = append(args, "--branch-name", *branchName)
 	}
-	return args
+	return args, nil
 }
 
 func taskAlreadyStartedGuidance(taskRef string, project *string) taskSetupGuidance {
@@ -1490,22 +1544,15 @@ func projectRetainedSetupGuidance(
 		result.RecoveryUnavailable = proto.String(recoveryErr.Error())
 		return result, nil
 	}
-	var selector *string
-	if target != nil {
-		value, err := taskExecutionTargetSelector(target.Mode, target.CustomRef)
-		if err != nil {
-			return taskSetupGuidance{}, err
-		}
-		selector = &value
-	}
 	if freshReplacement {
-		result.Actions = taskFreshTargetChoiceActions(base)
+		actions, err := taskFreshTargetChoiceActions(base)
+		result.Actions = actions
+		return result, err
 	} else {
-		allowsBranch := target == nil ||
-			target.Mode != workflowpb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE
-		result.Actions = taskTargetActions(base, selector, branchName, allowsBranch)
+		actions, err := taskTargetActions(base, target, branchName)
+		result.Actions = actions
+		return result, err
 	}
-	return result, nil
 }
 
 func writeTaskSetupFailure(stderr io.Writer, action taskSetupObservedActionKind, taskRef string, project *string, target *taskpb.ExecutionTargetSelection, err error) bool {
