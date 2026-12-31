@@ -284,7 +284,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 			return stepLoopResult{FinalAnswer: textutil.Value(assistantMsg), ExecutedToolCall: executedToolCall}, nil
 		case responseEndTurn:
 			answer := input.answerBeforeReminder
-			if answer == nil && !silentFinalAnswer && decision != headlessFinishEmptyExit {
+			if answer == nil && !silentFinalAnswer && decision != headlessFinishSilentRetry {
 				answer = textutil.Value(assistantMsg)
 				if !assistantEventEmitted {
 					if err := e.steer(stepID, steerCommittedAssistantMessageIntent(assistantMsg, assistantProvenance)); err != nil {

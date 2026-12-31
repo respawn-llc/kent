@@ -705,6 +705,30 @@ func assertSupersededStreamPrecedesFinalContinuation(t *testing.T, events []Even
 	}
 }
 
+func TestHeadlessRunLeaseAcceptsRetryAfterTools(t *testing.T) {
+	store := mustCreateTestSession(t)
+	owner := leases.New()
+	t.Cleanup(owner.Close)
+	owner.Claim(store.Identity(), "held", leases.Options{})
+	const answer = "finished after checking"
+	client := scriptedllm.NewClient(scriptedllm.Script{Steps: []scriptedllm.Step{
+		scriptedllm.FinalAnswer("premature"),
+		scriptedllm.ToolBatch("", llm.ToolCall{ID: "check", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"cmd":"true"}`)}),
+		scriptedllm.FinalAnswer(answer),
+	}})
+	events := &liveRunEventCollector{}
+	engine := mustNewExecTestEngine(t, store, client, Config{
+		Model: "gpt-6-sol", Leases: owner, OnEvent: events.accept,
+	})
+	if err := engine.SubmitHeadlessPrompt(t.Context(), "finish", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	result := events.single(t)
+	if result.Status != RunStatusCompleted || messageContent(result.AssistantMessage) != answer || owner.Inspect("held") != nil {
+		t.Fatalf("retry result = %+v; lease = %+v", result, owner.Inspect("held"))
+	}
+}
+
 func TestHeadlessRunLeaseEscapeAfterFinalAnswerWithTools(t *testing.T) {
 	store := mustCreateTestSession(t)
 	owner := leases.New()

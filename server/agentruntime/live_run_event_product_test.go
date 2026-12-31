@@ -324,7 +324,7 @@ func testHeadlessGoalLeaseEscape(t *testing.T, deferred bool) {
 			}
 		}
 	}
-	blankCall, firstWarning := 5, 4
+	blankCall, firstWarning := 4, 4
 	if deferred {
 		blankCall, firstWarning = 3, 3
 	}
@@ -374,6 +374,10 @@ func testHeadlessGoalLeaseEscape(t *testing.T, deferred bool) {
 		t.Fatalf("Run result = %+v, %v", result, err)
 	}
 	waitEngineLifecycleTasks(t, eng)
+	if result.Cleanup == nil || len(result.Cleanup.Released) != 1 || result.Cleanup.Released[0] != "held" ||
+		len(result.Cleanup.Canceled) != 1 || result.Cleanup.Canceled[0] != "queued" {
+		t.Fatalf("Run cleanup = %+v", result.Cleanup)
+	}
 	if event := events.single(t); event.GroupID != result.GroupID || messageContent(event.AssistantMessage) != want {
 		t.Fatalf("observed Run result = %+v", event)
 	}

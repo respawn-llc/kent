@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"core/server/leases"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/shared/invariant"
@@ -90,6 +91,7 @@ type LiveRunResult struct {
 	NoFinalReason    LiveRunNoFinalAnswerReason
 	AssistantMessage llm.Message
 	EscapeProvenance *TranscriptCommittedRowProvenance
+	Cleanup          *leases.ClearedClaims
 	Error            error
 	StartedAt        time.Time
 	FinishedAt       time.Time
@@ -442,7 +444,7 @@ func (c *liveRunCoordinator) sealLocked() func() {
 	}
 	if group.step.Status == RunStatusCompleted && group.err == nil && group.headless &&
 		group.finishDecision == headlessFinishUndecided {
-		blockers := c.decideHeadlessFinishLocked(group, false)
+		blockers := c.decideHeadlessFinishLocked(group)
 		if blockers != nil {
 			group.finishRefusal = blockers
 			return func() { c.engine.resumeHeadlessRun(group) }
@@ -459,7 +461,8 @@ func (c *liveRunCoordinator) sealLocked() func() {
 		StartedAt:     group.startedAt,
 		FinishedAt:    group.step.FinishedAt,
 	}
-	if result.Status == RunStatusCompleted && group.err == nil && group.finishDecision == headlessFinishEmptyExit {
+	if result.Status == RunStatusCompleted && group.err == nil && group.finishWarned {
+		result.Cleanup = c.engine.cfg.Leases.Clear(c.sessionID)
 		result.NoFinalReason = LiveRunNoFinalAnswerReasonUnknown
 		if group.candidate != nil {
 			result.ResultKind = LiveRunResultAssistantFinalAnswer

@@ -83,7 +83,10 @@ func (c *liveRunCoordinator) resolveResponse(stepID string, message llm.Message,
 	}
 	var refusal *serverapi.ResourceBlockers
 	if disposition == finishRun && !c.queue.hasSteerFor(group) {
-		refusal = c.decideHeadlessFinishLocked(group, silent)
+		refusal = c.decideHeadlessFinishLocked(group)
+		if group.finishWarned && silent {
+			return headlessFinishSilentRetry, nil, false
+		}
 	}
 	return group.finishDecision, refusal, nonblankFinal
 }
@@ -93,26 +96,22 @@ type headlessFinishDecision uint8
 const (
 	headlessFinishUndecided headlessFinishDecision = iota
 	headlessFinishAccepted
-	headlessFinishEmptyExit
+	headlessFinishSilentRetry
 	headlessFinishRefused
 )
 
-func (c *liveRunCoordinator) decideHeadlessFinishLocked(group *liveRunGroup, silent bool) *serverapi.ResourceBlockers {
-	e := c.engine
-	if silent && group.finishWarned {
-		e.cfg.Leases.Clear(c.sessionID)
-		group.finishDecision = headlessFinishEmptyExit
-		return nil
+func (c *liveRunCoordinator) decideHeadlessFinishLocked(group *liveRunGroup) *serverapi.ResourceBlockers {
+	if !group.finishWarned {
+		if blockers := c.engine.cfg.Leases.CheckCompletion(c.sessionID); blockers != nil {
+			return blockers
+		}
 	}
-	blockers := e.cfg.Leases.CheckCompletion(c.sessionID)
-	if blockers == nil {
-		group.finishDecision = headlessFinishAccepted
-	}
-	return blockers
+	group.finishDecision = headlessFinishAccepted
+	return nil
 }
 
 func (c *liveRunCoordinator) warnHeadlessFinish(stepID string, blockers *serverapi.ResourceBlockers) error {
-	notice := resourceCompletionGuidance(blockers) + "\nTo end this run and let Kent clear the claims, send an empty final answer."
+	notice := resourceCompletionGuidance(blockers) + "\nContinue working if needed. Your next finish will release all remaining grants and cancel pending claims. Independent background work will keep running."
 	if err := c.engine.steer(stepID, steering.ModelFeedback[*outputReducer](notice)); err != nil {
 		return err
 	}

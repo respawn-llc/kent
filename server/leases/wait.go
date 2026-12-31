@@ -100,10 +100,14 @@ type ClearedClaims struct {
 	Canceled []string
 }
 
-func (o *Owner) Clear(s runtimeids.SessionID) {
+func (o *Owner) Clear(s runtimeids.SessionID) *ClearedClaims {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.clearClaims([]runtimeids.SessionID{s})
+	cleared := o.clearClaims([]runtimeids.SessionID{s})
+	if len(cleared.Released)+len(cleared.Canceled) == 0 {
+		return nil
+	}
+	return &cleared
 }
 
 func (o *Owner) Interrupt(s runtimeids.SessionID) {
