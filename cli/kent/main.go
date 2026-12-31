@@ -576,7 +576,7 @@ func runLiveSteerSubcommand(args []string) int {
 		var resume *serverapi.WorkflowSteerResumeRequired
 		switch {
 		case errors.As(err, &resume):
-			command := commandString([]string{config.Command, "task", "resume", resume.TaskID})
+			command := commandString([]string{config.Command, "task", "resume", resume.TaskID.String()})
 			if root := continueCommandPersistenceRoot(*persistenceRoot); root != "" {
 				command = config.PersistenceRootEnvName + "=" + commandString([]string{root}) + " " + command
 			}
@@ -594,7 +594,7 @@ func runLiveSteerSubcommand(args []string) int {
 	case runtimepb.LiveSteerDisposition_LIVE_STEER_DISPOSITION_STARTED:
 		target := receipt.GetSession()
 		identity := protoapi.SessionIdentityFromProto(target.GetSessionId(), target.ShortId)
-		emitWarnings(os.Stderr, []string{fmt.Sprintf("Warning: started a new run in the same Session (%s).", identity.String())})
+		emitWarnings(os.Stderr, []string{fmt.Sprintf("Warning: Session %s was idle, so Kent started a new run and steered it instead.", identity.String())})
 		fmt.Fprintf(os.Stdout, "Resumed %s and sent\n", identity.String())
 	default:
 		fmt.Fprintln(os.Stderr, "The server did not confirm how the message was accepted.")

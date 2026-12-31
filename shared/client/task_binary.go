@@ -17,8 +17,6 @@ type TaskListError struct {
 
 func taskEntityGeneratedError(code string, detail proto.Message) error {
 	switch typed := detail.(type) {
-	case *taskpb.ResumeStoppingDetails:
-		return &serverapi.WorkflowTaskResumeStoppingError{TaskID: typed.TaskId}
 	case *taskpb.TaskNotFoundDetails:
 		return serverapi.ErrWorkflowTaskNotFound
 	case *taskpb.TaskShortIDAmbiguousDetails:

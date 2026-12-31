@@ -27,7 +27,7 @@ func registerRuntimeLiveGatewayBinaryBindings(bindings map[string]gatewayBinaryB
 				}
 				if resume != nil {
 					return &runtimepb.LiveSteerError{Code: "workflow_resume_required", Detail: &runtimepb.LiveSteerError_WorkflowResumeRequired{
-						WorkflowResumeRequired: &runtimepb.WorkflowSteerResumeRequiredDetails{Session: identity, TaskId: resume.TaskID},
+						WorkflowResumeRequired: &runtimepb.WorkflowSteerResumeRequiredDetails{Session: identity, TaskId: resume.TaskID.String()},
 					}}
 				}
 				return &runtimepb.LiveSteerError{Code: "workflow_scope_closed", Detail: &runtimepb.LiveSteerError_WorkflowScopeClosed{WorkflowScopeClosed: identity}}

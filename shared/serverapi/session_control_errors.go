@@ -3,6 +3,8 @@ package serverapi
 import (
 	"errors"
 	"fmt"
+
+	"core/shared/runtimeids"
 )
 
 var ErrRuntimeUnavailable = errors.New("session runtime is unavailable")
@@ -15,7 +17,7 @@ var ErrRuntimeNoFinalAnswer = errors.New("session runtime live run completed wit
 
 var ErrSessionRunStarting = errors.New("session runtime is being recreated; try again once it is ready")
 
-type WorkflowSteerResumeRequired struct{ TaskID string }
+type WorkflowSteerResumeRequired struct{ TaskID runtimeids.TaskID }
 
 func (e *WorkflowSteerResumeRequired) Error() string {
 	return fmt.Sprintf("Workflow Task %s requires Resume before steering", e.TaskID)

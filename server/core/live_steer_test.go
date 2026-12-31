@@ -186,7 +186,7 @@ func TestAgentLiveSteerInterruptedAfterSelection(t *testing.T) {
 		Message: runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "stale input"},
 	})
 	var rejected *serverapi.WorkflowSteerResumeRequired
-	if handle != nil || changed || !errors.As(err, &rejected) || rejected.TaskID != f.task.ID.String() {
+	if handle != nil || changed || !errors.As(err, &rejected) || rejected.TaskID != f.task.ID {
 		t.Fatalf("agent admission after interrupt = %v, %t, %v", handle, changed, err)
 	}
 	if _, live := a.SessionExecution(id); live {
@@ -259,7 +259,7 @@ func TestAgentLiveSteerRequiresWorkflowTaskResume(t *testing.T) {
 		CallerSessionId: &caller, Text: "agent follow-up",
 	})
 	var rejected *serverapi.WorkflowSteerResumeRequired
-	if receipt != nil || !errors.As(err, &rejected) || rejected.TaskID != f.task.ID.String() {
+	if receipt != nil || !errors.As(err, &rejected) || rejected.TaskID != f.task.ID {
 		t.Fatalf("agent steer = %v, %v; want Resume required for %s", receipt, err, f.task.ID)
 	}
 	if _, live := f.app.runtimeAuthority.SessionExecution(*node.SessionID); live {

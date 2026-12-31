@@ -218,25 +218,18 @@ func (a *Authority) ExecutionByScope(id runtimeids.ExecutionScopeID) (ExecutionH
 	return execution, true
 }
 
-func (a *Authority) ExecutionStopping(scopeID runtimeids.ExecutionScopeID) bool {
+// WorkflowRetirement returns the completion signal of a canceled execution
+// that still owns its scope. Active siblings do not delay Resume.
+func (a *Authority) WorkflowRetirement(taskID runtimeids.TaskID, selected *workflow.CurrentNodeReference) <-chan struct{} {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return executionStopping(a.byScope[scopeID])
-}
-
-func (a *Authority) WorkflowNodeStopping(ref workflow.CurrentNodeReference) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for _, execution := range a.byScope {
-		if scope, ok := execution.scope.Workflow(); ok && scope.CurrentNode.Equal(ref) && executionStopping(execution) {
-			return true
+	for _, execution := range a.workflowTaskExecutionsLocked(taskID) {
+		scope, _ := execution.scope.Workflow()
+		if execution.ctx.Err() != nil && (selected == nil || scope.CurrentNode.Equal(*selected)) {
+			return execution.Done()
 		}
 	}
-	return false
-}
-
-func executionStopping(execution *execution) bool {
-	return execution != nil && context.Cause(execution.ctx) != nil
+	return nil
 }
 
 func lockExactExecutions(executions []*execution) {

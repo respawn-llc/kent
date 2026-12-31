@@ -176,7 +176,7 @@ func newTaskRecoveryFixtureWithRetirementGate(t *testing.T, retirement *testsetu
 	return f
 }
 
-func TestWorkflowResumeReportsStoppingUntilInterruptedExecutionRetires(t *testing.T) {
+func TestWorkflowResumeWaitsForInterruptedExecutionToRetire(t *testing.T) {
 	for _, sessionOnly := range []bool{false, true} {
 		t.Run(fmt.Sprintf("session_only=%t", sessionOnly), func(t *testing.T) {
 			retirement := testsetup.NewStartBarrier()
@@ -218,12 +218,20 @@ func TestWorkflowResumeReportsStoppingUntilInterruptedExecutionRetires(t *testin
 			case <-time.After(10 * time.Second):
 				t.Fatal("execution did not reach retirement barrier")
 			}
-			response, err := remote.ResumeWorkflowTask(t.Context(), &taskpb.ResumeRequest{
-				TaskId: f.task.ID.String(), SetupOperationId: worktreecontract.NewSetupOperationID().String(),
-			})
-			var stopping *serverapi.WorkflowTaskResumeStoppingError
-			if response != nil || !errors.As(err, &stopping) || stopping.TaskID != f.task.ID.String() {
-				t.Fatalf("Resume while stopping = %+v, %v", response, err)
+			resumed := make(chan error, 1)
+			go func() {
+				response, err := remote.ResumeWorkflowTask(t.Context(), &taskpb.ResumeRequest{
+					TaskId: f.task.ID.String(), SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+				})
+				if err == nil && response.GetApplied() == nil {
+					err = fmt.Errorf("expected applied Resume, got %+v", response)
+				}
+				resumed <- err
+			}()
+			select {
+			case err := <-resumed:
+				t.Fatalf("Resume returned before retirement: %v", err)
+			case <-time.After(100 * time.Millisecond):
 			}
 			if current, _ := f.app.runtimeAuthority.SessionExecution(id); current != old {
 				t.Fatal("Resume replaced the stopping execution")
@@ -232,8 +240,13 @@ func TestWorkflowResumeReportsStoppingUntilInterruptedExecutionRetires(t *testin
 			if err := <-finished; err != nil {
 				t.Fatal(err)
 			}
-			if result := f.resume(t, nil, nil); result.GetApplied() == nil {
-				t.Fatalf("explicit retry after retirement = %+v", result)
+			select {
+			case err := <-resumed:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("Resume blocked after retirement")
 			}
 			waitRecoveryModel(t, f.second, f.store, f.task.ID)
 		})

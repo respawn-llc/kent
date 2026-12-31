@@ -337,7 +337,7 @@ func TestEnsureSessionExecutionReturnsAdmissionFailure(t *testing.T) {
 	}
 	_, err = controller.authority.PrepareSelectedWorkflowSteer(t.Context(), *nodes[0].SessionID, sessionruntime.AgentLiveSteer, *selected)
 	var rejected *serverapi.WorkflowSteerResumeRequired
-	if !errors.As(err, &rejected) || rejected.TaskID != f.task.ID.String() {
+	if !errors.As(err, &rejected) || rejected.TaskID != f.task.ID {
 		t.Fatalf("agent steer after restart: %v", err)
 	}
 	afterAgent, err := f.store.ListCurrentNodes(t.Context(), f.task.ID)
@@ -394,7 +394,7 @@ func TestTaskResumeStartsSavedBranchBesideLiveSibling(t *testing.T) {
 	}
 	_, err = live.authority.PrepareSelectedWorkflowSteer(t.Context(), *saved.SessionID, sessionruntime.AgentLiveSteer, *selected)
 	var rejection *serverapi.WorkflowSteerResumeRequired
-	if !errors.As(err, &rejection) || rejection.TaskID != f.task.ID.String() {
+	if !errors.As(err, &rejection) || rejection.TaskID != f.task.ID {
 		t.Fatalf("steer rejection = %v", err)
 	}
 	resumed, err := controller.ResumeTask(t.Context(), f.task.ID, nil)
@@ -443,15 +443,6 @@ func TestWorkflowSteerRequiresTaskResumeWhileInterruptedExecutionRetires(t *test
 		t.Fatalf("select Workflow execution: %v", err)
 	}
 	handle.RequestStop()
-	assertResumeStopping := func() {
-		t.Helper()
-		var stopping *serverapi.WorkflowTaskResumeStoppingError
-		if result, err := controller.ResumeTask(t.Context(), f.task.ID, nil); !errors.As(err, &stopping) || stopping.TaskID != f.task.ID.String() {
-			t.Fatalf("Resume while execution retires = %+v, %v", result, err)
-		}
-	}
-	// Session-targeted Interrupt requests cancellation before saving the interruption.
-	assertResumeStopping()
 	reason := workflow.CurrentNodeInterruptionReasonUserInterrupt
 	if err := f.store.InterruptCurrentNode(t.Context(), node.Reference, reason, workflow.NewCurrentNodeInterruptionDetail(string(reason), nil)); err != nil {
 		t.Fatal(err)
@@ -463,13 +454,12 @@ func TestWorkflowSteerRequiresTaskResumeWhileInterruptedExecutionRetires(t *test
 		Message: runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "stale input"},
 	})
 	var resume *serverapi.WorkflowSteerResumeRequired
-	if !errors.As(err, &resume) || resume.TaskID != f.task.ID.String() {
+	if !errors.As(err, &resume) || resume.TaskID != f.task.ID {
 		t.Fatalf("steer during interrupted execution retirement: %v", err)
 	}
-	assertResumeStopping()
 }
 
-func TestTaskResumeReportsStoppingBeforePublishedStartupReturns(t *testing.T) {
+func TestTaskResumeReleasesMutationLaneWhilePublishedStartupStops(t *testing.T) {
 	live := newCurrentNodeQuestionFixture(t)
 	f := controllerTaskFixtureInStore(t, live.metadata, live.cfg.WorkspaceRoot, 1)
 	node := f.interruptBranches(t, f.branchPlan(t))[0]
@@ -509,12 +499,29 @@ func TestTaskResumeReportsStoppingBeforePublishedStartupReturns(t *testing.T) {
 	if stopped, err := live.authority.InterruptSession(t.Context(), id); err != nil || !stopped {
 		t.Fatalf("Stop published execution: %t, %v", stopped, err)
 	}
-	if !live.authority.ExecutionStopping(handle.Scope().ID()) {
+	if current, ok := live.authority.SessionExecution(id); !ok || current != handle {
 		t.Fatal("stopped execution retired before Resume")
 	}
-	var stopping *serverapi.WorkflowTaskResumeStoppingError
-	if result, err := controller.ResumeTask(t.Context(), f.task.ID, nil); !errors.As(err, &stopping) || stopping.TaskID != f.task.ID.String() {
-		t.Fatalf("Resume while published startup stops: %+v, %v", result, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() {
+		_, err := controller.ResumeTask(ctx, f.task.ID, nil)
+		finished <- err
+	}()
+	select {
+	case err := <-finished:
+		t.Fatalf("Resume returned before retirement: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	laneCtx, release := context.WithTimeout(t.Context(), 3*time.Second)
+	defer release()
+	if err := f.mutations.Run(laneCtx, f.task.ID, func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if err := <-finished; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled wait: %v", err)
 	}
 }
 

@@ -412,6 +412,10 @@ type currentNodeCompletionExecutionStub struct {
 	manualMoveAssignments func(context.Context, []workflowstore.CurrentNodeStartContext) ([]workflowstore.PlannedCurrentNodeSession, error)
 }
 
+func (s *currentNodeCompletionExecutionStub) RunTaskResume(ctx context.Context, _ runtimeids.TaskID, operation func(context.Context) error) error {
+	return operation(ctx)
+}
+
 func (s *currentNodeCompletionExecutionStub) PromoteConcurrencyQueuedTask(
 	context.Context,
 	runtimeids.TaskID,

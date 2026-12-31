@@ -48,10 +48,8 @@ func (c *TaskMutationCoordinator) Run(
 		return errors.New("workflow task id is required")
 	}
 	active, _ := ctx.Value(taskMutationContextKey{}).(*activeTaskMutation)
-	for current := active; current != nil; current = current.parent {
-		if current.coordinator == c && current.taskID == taskID {
-			return operation(ctx)
-		}
+	if active.owns(c, taskID) {
+		return operation(ctx)
 	}
 	if c.lanes == nil {
 		return errors.New("task mutation coordinator is uninitialized")
@@ -66,6 +64,15 @@ func (c *TaskMutationCoordinator) Run(
 		taskID:      taskID,
 		parent:      active,
 	}))
+}
+
+func (m *activeTaskMutation) owns(c *TaskMutationCoordinator, taskID runtimeids.TaskID) bool {
+	for current := m; current != nil; current = current.parent {
+		if current.coordinator == c && current.taskID == taskID {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *TaskMutationCoordinator) RunMany(

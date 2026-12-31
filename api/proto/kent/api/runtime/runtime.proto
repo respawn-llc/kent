@@ -952,7 +952,10 @@ message CompactContextError {
 
 message WorkflowSteerResumeRequiredDetails {
   kent.api.shared.SessionIdentity session = 1 [(buf.validate.field).required = true];
-  string task_id = 2 [(buf.validate.field).string.min_len = 1];
+  string task_id = 2 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
 }
 
 message LiveSteerError {

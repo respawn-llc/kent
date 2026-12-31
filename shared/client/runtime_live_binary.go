@@ -8,6 +8,7 @@ import (
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
+	"core/shared/runtimeids"
 	"core/shared/serverapi"
 
 	"google.golang.org/protobuf/proto"
@@ -78,7 +79,11 @@ func runtimeLiveGeneratedError(code string, detail proto.Message) error {
 			return protoapi.SessionTargetErrorFromProto(typed, serverapi.ErrWorkflowSteerScopeClosed)
 		}
 	case *runtimepb.WorkflowSteerResumeRequiredDetails:
-		return protoapi.SessionTargetErrorFromProto(typed.Session, &serverapi.WorkflowSteerResumeRequired{TaskID: typed.TaskId})
+		taskID, err := runtimeids.TaskIDFromProto(typed.TaskId)
+		if err != nil {
+			return err
+		}
+		return protoapi.SessionTargetErrorFromProto(typed.Session, &serverapi.WorkflowSteerResumeRequired{TaskID: taskID})
 	case *sharedpb.InternalFailureDetails:
 		return errors.Join(serverapi.ErrStreamFailed, protoapi.InternalFailureFromProto(typed))
 	}

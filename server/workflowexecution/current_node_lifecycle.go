@@ -136,7 +136,12 @@ type TaskResumePreflight struct {
 }
 
 func (c *CurrentNodeController) ResumeTask(ctx context.Context, taskID runtimeids.TaskID, candidate *workflowstore.ExecutionTargetCandidate) (TaskResumeResult, error) {
-	result, _, err := c.resumeTask(ctx, taskID, candidate, nil, nil)
+	var result TaskResumeResult
+	err := c.RunTaskResume(ctx, taskID, func(ctx context.Context) error {
+		var err error
+		result, _, err = c.resumeTask(ctx, taskID, candidate, nil, nil)
+		return err
+	})
 	return result, err
 }
 
@@ -376,24 +381,41 @@ type taskResumeClassification struct {
 	validationErr  error
 }
 
-func (c *CurrentNodeController) ensureResumeAvailable(taskID runtimeids.TaskID) error {
-	c.mu.Lock()
-	err := c.ensureTaskAvailableLocked(taskID)
-	var scopes []runtimeids.ExecutionScopeID
-	if errors.Is(err, ErrTaskExecutionNotQuiescent) {
-		for id, fence := range c.interrupts.byScope {
-			if fence.taskID == taskID {
-				scopes = append(scopes, id)
+// RunTaskResume admits the whole operation, including target preparation, once
+// Interrupt has finished. Cleanup needs the same mutation lane to make progress.
+func (c *CurrentNodeController) RunTaskResume(ctx context.Context, taskID runtimeids.TaskID, operation func(context.Context) error) error {
+	if c == nil {
+		return errors.New("current node workflow controller is required")
+	}
+	active, _ := ctx.Value(taskMutationContextKey{}).(*activeTaskMutation)
+	if active.owns(c.mutations, taskID) {
+		return operation(ctx)
+	}
+	for {
+		var done <-chan struct{}
+		err := c.runTaskMutation(ctx, taskID, func(ctx context.Context) error {
+			c.mu.Lock()
+			if fence := c.interrupts.taskFence(taskID); fence != nil {
+				done = fence.done
 			}
+			c.mu.Unlock()
+			if done == nil {
+				done = c.authority.WorkflowRetirement(taskID, nil)
+			}
+			if done != nil {
+				return nil
+			}
+			return operation(ctx)
+		})
+		if err != nil || done == nil {
+			return err
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return context.Cause(ctx)
 		}
 	}
-	c.mu.Unlock()
-	for _, scope := range scopes {
-		if c.authority.ExecutionStopping(scope) {
-			return &serverapi.WorkflowTaskResumeStoppingError{TaskID: taskID.String()}
-		}
-	}
-	return err
 }
 
 func (c *CurrentNodeController) classifyTaskResume(
@@ -401,11 +423,17 @@ func (c *CurrentNodeController) classifyTaskResume(
 	taskID runtimeids.TaskID,
 	selected *workflow.CurrentNodeReference,
 ) (taskResumeClassification, error) {
-	if err := c.ensureResumeAvailable(taskID); err != nil {
+	c.mu.Lock()
+	err := c.ensureTaskAvailableLocked(taskID)
+	c.mu.Unlock()
+	if err != nil {
 		return taskResumeClassification{}, err
 	}
 	var targets []workflow.CurrentNodeReference
 	if selected != nil {
+		if c.authority.WorkflowRetirement(taskID, selected) != nil {
+			return taskResumeClassification{}, sessionruntime.ErrExecutionNoLongerLive
+		}
 		targets = append(targets, *selected)
 	}
 	nodes, err := c.store.ListCurrentNodes(ctx, taskID, targets...)
@@ -414,7 +442,6 @@ func (c *CurrentNodeController) classifyTaskResume(
 	}
 	var result taskResumeClassification
 	var candidates []workflow.CurrentNodeReference
-	var stopping bool
 	for _, node := range nodes {
 		if node.Scheduling == nil {
 			continue
@@ -422,10 +449,6 @@ func (c *CurrentNodeController) classifyTaskResume(
 		switch node.Scheduling.State {
 		case workflow.CurrentNodeSchedulingReady, workflow.CurrentNodeSchedulingAdmitted, workflow.CurrentNodeSchedulingInterrupted:
 		default:
-			continue
-		}
-		if c.authority.WorkflowNodeStopping(node.Reference) {
-			stopping = true
 			continue
 		}
 		live, admission, err := c.currentNodeExecution(ctx, node)
@@ -459,9 +482,6 @@ func (c *CurrentNodeController) classifyTaskResume(
 				result.resumable = append(result.resumable, classification.CurrentNode)
 			}
 		}
-	}
-	if len(result.resumable) == 0 && stopping && result.validationErr == nil {
-		return taskResumeClassification{}, &serverapi.WorkflowTaskResumeStoppingError{TaskID: taskID.String()}
 	}
 	if len(result.resumable) != 0 || len(result.alreadyResumed) != 0 || result.validationErr != nil {
 		return result, nil

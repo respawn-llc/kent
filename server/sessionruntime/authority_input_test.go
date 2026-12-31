@@ -252,8 +252,9 @@ func TestWorkflowSteerDoesNotFollowSuccessorInSameSession(t *testing.T) {
 	id := lifecycleSessionID(t, fixture)
 	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 	resource := openLifecycleRuntime(t, a, id, &plan)
-	original := workflowExecutionRefForTest(t, "steer-task", "original-node", nil)
-	successor := workflowExecutionRefForTest(t, "steer-task", "successor-node", nil)
+	taskID := idfixture.TaskID("steer-task")
+	original := workflowExecutionRefForTest(t, taskID, "original-node", nil)
+	successor := workflowExecutionRefForTest(t, taskID, "successor-node", nil)
 	descriptor := mustOpenSessionDescriptor(t, id)
 	start := func(reference WorkflowExecutionRef) ExecutionHandle {
 		t.Helper()
@@ -308,7 +309,7 @@ func TestOrdinarySteerRejectsNewWorkflowBindingBeforePublication(t *testing.T) {
 	if target != nil || err != nil {
 		t.Fatalf("ordinary candidate selection = %v, %v", target, err)
 	}
-	reference := workflowExecutionRefForTest(t, "steer-task", "successor", nil).CurrentNode
+	reference := workflowExecutionRefForTest(t, idfixture.TaskID("steer-task"), "successor", nil).CurrentNode
 	a.SetWorkflowSessionExecutionOwner(preparedWorkflowSession{
 		node: &workflow.CurrentNode{Reference: reference, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingAdmitted}},
 	})
