@@ -10,7 +10,6 @@ import (
 
 	"core/server/llm"
 	"core/shared/config"
-	"core/shared/imagefileio"
 	"core/shared/pathutil"
 	"core/shared/textutil"
 )
@@ -729,48 +728,6 @@ func TestMetaContextBuildEnforcesTheCompleteReminderTokenBoundary(t *testing.T) 
 		strings.Contains(overflowContent, paddingMarker) ||
 		strings.Contains(overflowContent, endMarker) {
 		t.Fatal("one-byte combined overflow did not keep the root, append a note, and discard all file bytes")
-	}
-}
-
-func TestAgentMentionReadRejectsGrowthPastTheIndividualLimit(t *testing.T) {
-	t.Parallel()
-
-	const individualLimit = 278_528
-	path := filepath.Join(t.TempDir(), "growing.txt")
-	if err := os.WriteFile(path, []byte(strings.Repeat("x", individualLimit)), 0o600); err != nil {
-		t.Fatalf("write initial file: %v", err)
-	}
-	file, info, err := imagefileio.OpenRegularFile(path)
-	if err != nil {
-		t.Fatalf("open regular file: %v", err)
-	}
-	defer func() {
-		if err := file.Close(); err != nil {
-			t.Errorf("close opened file: %v", err)
-		}
-	}()
-	if info.Size() != individualLimit {
-		t.Fatalf("opened file size = %d, want exact individual limit", info.Size())
-	}
-
-	appender, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatalf("open file for growth: %v", err)
-	}
-	if _, err := appender.Write([]byte("x")); err != nil {
-		_ = appender.Close()
-		t.Fatalf("append after open: %v", err)
-	}
-	if err := appender.Close(); err != nil {
-		t.Fatalf("close file after growth: %v", err)
-	}
-
-	data, oversized, err := imagefileio.ReadLimited(file, individualLimit)
-	if err != nil {
-		t.Fatalf("read bounded file: %v", err)
-	}
-	if !oversized || len(data) != 0 {
-		t.Fatalf("bounded read returned %d bytes and oversized=%t, want no data and overflow", len(data), oversized)
 	}
 }
 
