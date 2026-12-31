@@ -1,7 +1,7 @@
 import { transcriptSource, type ChatTranscriptHandler } from "@/test-support/chat-runtime";
 import { expect, it, vi } from "bun:test";
 import { useAtomSet } from "@effect/atom-react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { ChatRuntimeProvider, queryKeys, useChatRuntimeOwner } from "@/app-facade";
@@ -27,7 +27,7 @@ import { createChatComposerViewModel } from "./ChatComposerViewModel";
 import type { ChatSettingsTarget, SubscriptionBinding, SubscriptionUsage } from "@/api";
 import type { ComposerSubmission } from "./ComposerInputViewModel";
 
-it("keeps the quota slot and Compact control mounted while subscription availability changes", async () => {
+it("keeps the same popup and Compact control while subscription availability changes", async () => {
   const services = createTestServices([]);
   const queryClient = new QueryClient();
   const connectionID = "subscription-test-connection";
@@ -59,13 +59,11 @@ it("keeps the quota slot and Compact control mounted while subscription availabi
   const compactButton = await screen.findByRole("button", { name: compactName });
   expect(compactButton).toBeEnabled();
   const popup = screen.getByRole("dialog");
-  const slot = popup.querySelector("section");
-  expect(slot).toBeInTheDocument();
-  expect(screen.queryByTitle(connectionID)).toBeNull();
+  expect(within(popup).queryByTitle(connectionID)).toBeNull();
   await act(async () => {
     binding.resolve({ connectionID, supported: true });
   });
-  expect((await screen.findByTitle(connectionID)).closest("section")).toBe(slot);
+  expect(await within(popup).findByTitle(connectionID)).toBeInTheDocument();
   expect(readQuota).toHaveBeenCalledWith(connectionID);
   await act(async () => {
     quota.resolve(null);
@@ -73,7 +71,8 @@ it("keeps the quota slot and Compact control mounted while subscription availabi
   await waitFor(() => {
     expect(screen.queryByText(appI18n.t("subscriptionUsage.title"))).toBeNull();
   });
-  expect(popup.querySelector("section")).toBe(slot);
+  expect(screen.getByRole("dialog")).toBe(popup);
+  expect(within(popup).queryByTitle(connectionID)).toBeNull();
   expect(screen.getByRole("button", { name: compactName })).toBe(compactButton);
   await user.click(compactButton);
   expect(compact).toHaveBeenCalledTimes(1);
