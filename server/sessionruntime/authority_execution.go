@@ -247,7 +247,7 @@ func (e *execution) awaitModelWorkAndLockAdmission() (release func(), workErr er
 	}
 	// Admission and removal share the resource's turn lock. A callback that joins
 	// this execution may start more model work as the prior worker ends.
-	e.resource.turnMu.Lock()
+	e.resource.lockTurn()
 	engine := e.resource.engine
 	for e.hasScheduledModelWork() {
 		waitCtx := e.ctx
@@ -255,22 +255,22 @@ func (e *execution) awaitModelWorkAndLockAdmission() (release func(), workErr er
 			// Scheduled model work uses the runtime lifecycle, so stop its
 			// continuations before joining the canceled execution.
 			engine.CancelScheduledModelWork()
-			_, interruptErr := engine.TryInterruptActiveRun()
+			_, interruptErr := engine.TryInterruptActiveRunForExecution(e.scope.ID())
 			workErr = errors.Join(workErr, interruptErr)
 			waitCtx = context.WithoutCancel(e.ctx)
 		}
-		e.resource.turnMu.Unlock()
+		e.resource.unlockTurn()
 		waitErr := engine.WaitForScheduledQueuedUserWork(waitCtx)
 		if waitErr == nil {
 			waitErr = engine.WaitForGoalLoop(waitCtx)
 		}
 		workErr = errors.Join(workErr, waitErr)
-		e.resource.turnMu.Lock()
+		e.resource.lockTurn()
 		if waitErr != nil && context.Cause(e.ctx) == nil {
 			break
 		}
 	}
-	return e.resource.turnMu.Unlock, workErr
+	return e.resource.unlockTurn, workErr
 }
 
 func (e *execution) cleanup() error {
