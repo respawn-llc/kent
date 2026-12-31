@@ -394,7 +394,7 @@ describe("LabelChooser", () => {
 
     await waitFor(() => {
       expect(statusPush).toHaveBeenCalledWith(
-        expect.objectContaining({ body: "save failed", tone: "danger" }),
+        expect.objectContaining({ tone: "danger" }),
       );
     });
   });

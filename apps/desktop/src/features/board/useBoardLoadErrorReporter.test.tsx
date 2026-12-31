@@ -34,10 +34,10 @@ describe("useBoardLoadErrorReporter", () => {
 
     expect(push).toHaveBeenCalledWith(
       expect.objectContaining({
-        body: "refresh failed",
         tone: "danger",
       }),
     );
+    expect(push.mock.lastCall?.[0].body).not.toContain(failure.message);
   });
 
   it("does not surface query cancellation", () => {
