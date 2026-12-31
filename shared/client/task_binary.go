@@ -19,6 +19,8 @@ func taskEntityGeneratedError(code string, detail proto.Message) error {
 	switch typed := detail.(type) {
 	case *taskpb.TaskNotFoundDetails:
 		return serverapi.ErrWorkflowTaskNotFound
+	case *taskpb.TaskShortIDAmbiguousDetails:
+		return fmt.Errorf("%w: %q", serverapi.ErrWorkflowTaskShortIDAmbiguous, typed.ShortId)
 	case *taskpb.SelfTargetDetails:
 		return &serverapi.WorkflowTaskMutationSelfTargetError{TaskID: typed.TaskId}
 	case *taskpb.StartConflictDetails:

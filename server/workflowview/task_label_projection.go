@@ -2,6 +2,7 @@ package workflowview
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"fmt"
 
 	"core/server/metadata/sqlitegen"
@@ -10,10 +11,10 @@ import (
 )
 
 type taskLabelAssignmentReader interface {
-	ListTaskAssignedLabelsByTasks(context.Context, []string) ([]sqlitegen.ListTaskAssignedLabelsByTasksRow, error)
+	ListTaskAssignedLabelsByTasks(context.Context, []runtimeids.TaskID) ([]sqlitegen.ListTaskAssignedLabelsByTasksRow, error)
 }
 
-func loadTaskLabelsByTask(ctx context.Context, queries taskLabelAssignmentReader, taskIDs []string) (map[string][]*pb.ProjectLabel, error) {
+func loadTaskLabelsByTask(ctx context.Context, queries taskLabelAssignmentReader, taskIDs []runtimeids.TaskID) (map[runtimeids.TaskID][]*pb.ProjectLabel, error) {
 	if len(taskIDs) > serverapi.WorkflowPaginationMaxLimit {
 		return nil, fmt.Errorf(
 			"task label projection requires at most %d task ids, got %d",
@@ -21,7 +22,7 @@ func loadTaskLabelsByTask(ctx context.Context, queries taskLabelAssignmentReader
 			len(taskIDs),
 		)
 	}
-	labelsByTaskID := make(map[string][]*pb.ProjectLabel, len(taskIDs))
+	labelsByTaskID := make(map[runtimeids.TaskID][]*pb.ProjectLabel, len(taskIDs))
 	for _, taskID := range taskIDs {
 		labelsByTaskID[taskID] = []*pb.ProjectLabel{}
 	}
@@ -48,8 +49,8 @@ func loadTaskLabelsByTask(ctx context.Context, queries taskLabelAssignmentReader
 	return labelsByTaskID, nil
 }
 
-func taskLabelIDsByTask(labelsByTaskID map[string][]*pb.ProjectLabel) map[string][]string {
-	labelIDsByTaskID := make(map[string][]string, len(labelsByTaskID))
+func taskLabelIDsByTask(labelsByTaskID map[runtimeids.TaskID][]*pb.ProjectLabel) map[runtimeids.TaskID][]string {
+	labelIDsByTaskID := make(map[runtimeids.TaskID][]string, len(labelsByTaskID))
 	for taskID, labels := range labelsByTaskID {
 		labelIDs := make([]string, 0, len(labels))
 		for _, label := range labels {

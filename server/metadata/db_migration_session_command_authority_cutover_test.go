@@ -27,7 +27,7 @@ VALUES ('project-session-command-cutover', 'Project', ?, ?, '{}')`, now, now)
 	)
 	seedWorkflowGraph(t, db, "project-session-command-cutover", now)
 	execSeed(t, db, "task", workflowSeedTaskSQL,
-		"task-session-command-cutover",
+		"task-7bd0e08e-59ab-4bd5-8e90-efd197a8a69b",
 		"link-1",
 		1,
 		"CUT-1",
@@ -36,7 +36,7 @@ VALUES ('project-session-command-cutover', 'Project', ?, ?, '{}')`, now, now)
 	)
 	execSeed(t, db, "session owner", `
 UPDATE sessions
-SET task_id = 'task-session-command-cutover'
+SET task_id = 'task-7bd0e08e-59ab-4bd5-8e90-efd197a8a69b'
 WHERE id = 'session-session-command-cutover'`)
 	execSeed(t, db, "current node", `
 INSERT INTO task_current_nodes (
@@ -46,7 +46,7 @@ INSERT INTO task_current_nodes (
     prior_node_values_json,
     scheduling_state
 ) VALUES (
-    'task-session-command-cutover',
+    'task-7bd0e08e-59ab-4bd5-8e90-efd197a8a69b',
     'node-start',
     '{}',
     '{"transition_parameters":{}}',
@@ -121,7 +121,7 @@ WHERE node_key = 'backlog'`).Scan(&nodeStorage, &nodeID); err != nil {
 	if err := store.db.QueryRow(`
 SELECT kent_graph_entity_id_text_v1(node_id)
 FROM task_current_nodes
-WHERE task_id = 'task-session-command-cutover'`).Scan(&currentNodeID); err != nil {
+WHERE task_id = X'7bd0e08e59ab4bd58e90efd197a8a69b'`).Scan(&currentNodeID); err != nil {
 		t.Fatalf("read upgraded Current Node: %v", err)
 	}
 	if err := store.db.QueryRow(`

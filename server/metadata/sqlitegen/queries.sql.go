@@ -45,7 +45,7 @@ WHERE task_id = ?1
 `
 
 type AcquireCurrentNodeResumeWriteLockParams struct {
-	TaskID              string
+	TaskID              runtimeids.TaskID
 	NodeID              []byte
 	TransitionBranchKey any
 }
@@ -65,7 +65,7 @@ SET updated_at_unix_ms = updated_at_unix_ms
 WHERE id = ?1
 `
 
-func (q *Queries) AcquireManualMoveTaskWriteLock(ctx context.Context, taskID string) (int64, error) {
+func (q *Queries) AcquireManualMoveTaskWriteLock(ctx context.Context, taskID runtimeids.TaskID) (int64, error) {
 	result, err := q.db.ExecContext(ctx, acquireManualMoveTaskWriteLock, taskID)
 	err = recordQueryError(ctx, err, acquireManualMoveTaskWriteLock, 1)
 	if err != nil {
@@ -100,7 +100,7 @@ WHERE id = (
 RETURNING id
 `
 
-func (q *Queries) AcquireTaskDependencyWriteLock(ctx context.Context, taskID string) (string, error) {
+func (q *Queries) AcquireTaskDependencyWriteLock(ctx context.Context, taskID runtimeids.TaskID) (string, error) {
 	row := q.db.QueryRowContext(ctx, acquireTaskDependencyWriteLock, taskID)
 	var id string
 	err := recordQueryError(ctx, row.Scan(&id), acquireTaskDependencyWriteLock, 1)
@@ -119,7 +119,7 @@ WHERE id = (
 RETURNING id
 `
 
-func (q *Queries) AcquireTaskLabelWriteLock(ctx context.Context, taskID string) (string, error) {
+func (q *Queries) AcquireTaskLabelWriteLock(ctx context.Context, taskID runtimeids.TaskID) (string, error) {
 	row := q.db.QueryRowContext(ctx, acquireTaskLabelWriteLock, taskID)
 	var id string
 	err := recordQueryError(ctx, row.Scan(&id), acquireTaskLabelWriteLock, 1)
@@ -214,7 +214,7 @@ WHERE task_id = ?1
 `
 
 type AdmitBranchCurrentNodeParams struct {
-	TaskID              string
+	TaskID              runtimeids.TaskID
 	NodeID              []byte
 	TransitionBranchKey sql.NullString
 }
@@ -245,7 +245,7 @@ WHERE task_id = ?1
 `
 
 type AdmitSerialCurrentNodeParams struct {
-	TaskID string
+	TaskID runtimeids.TaskID
 	NodeID []byte
 }
 
@@ -269,7 +269,7 @@ WHERE id = ?2
 
 type AdvanceTaskUpdatedAtParams struct {
 	UpdatedAtUnixMs any
-	TaskID          string
+	TaskID          runtimeids.TaskID
 }
 
 func (q *Queries) AdvanceTaskUpdatedAt(ctx context.Context, arg AdvanceTaskUpdatedAtParams) (int64, error) {
@@ -379,7 +379,7 @@ WHERE id = ?3
 type BindInitialTaskManagedWorktreeParams struct {
 	ManagedWorktreeID sql.NullString
 	UpdatedAtUnixMs   int64
-	TaskID            string
+	TaskID            runtimeids.TaskID
 }
 
 func (q *Queries) BindInitialTaskManagedWorktree(ctx context.Context, arg BindInitialTaskManagedWorktreeParams) (int64, error) {
@@ -409,7 +409,7 @@ WHERE task_id = ?2
 
 type BindSessionToBranchCurrentNodeParams struct {
 	SessionID                sql.NullString
-	TaskID                   string
+	TaskID                   runtimeids.TaskID
 	NodeID                   []byte
 	TransitionBranchKey      sql.NullString
 	ExpectedCurrentSessionID sql.NullString
@@ -449,7 +449,7 @@ WHERE task_id = ?2
 
 type BindSessionToSerialCurrentNodeParams struct {
 	SessionID                sql.NullString
-	TaskID                   string
+	TaskID                   runtimeids.TaskID
 	NodeID                   []byte
 	ExpectedCurrentSessionID sql.NullString
 }
@@ -486,7 +486,7 @@ WHERE sessions.id = ?2
 `
 
 type BindSessionToTaskParams struct {
-	TaskID    sql.NullString
+	TaskID    *runtimeids.TaskID
 	SessionID string
 }
 
@@ -702,7 +702,7 @@ WHERE t.managed_worktree_id = ?1
 
 type CountOtherNonTerminalTasksByManagedWorktreeParams struct {
 	ManagedWorktreeID sql.NullString
-	TaskID            string
+	TaskID            runtimeids.TaskID
 }
 
 func (q *Queries) CountOtherNonTerminalTasksByManagedWorktree(ctx context.Context, arg CountOtherNonTerminalTasksByManagedWorktreeParams) (int64, error) {
@@ -722,7 +722,7 @@ args AS (
 ),
 live_task_states AS (
     SELECT
-        CAST(json_extract(value, '$.task_id') AS TEXT) AS task_id,
+        kent_graph_entity_id_blob_v1(json_extract(value, '$.task_id')) AS task_id,
         CAST(json_extract(value, '$.has_running') AS INTEGER) AS has_running,
         CAST(json_extract(value, '$.has_queued') AS INTEGER) AS has_queued,
         CAST(json_extract(value, '$.waiting_question') AS INTEGER) AS waiting_question,
@@ -868,7 +868,7 @@ FROM task_comments
 WHERE task_id = ?1
 `
 
-func (q *Queries) CountTaskComments(ctx context.Context, taskID string) (int64, error) {
+func (q *Queries) CountTaskComments(ctx context.Context, taskID runtimeids.TaskID) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countTaskComments, taskID)
 	var column_1 int64
 	err := recordQueryError(ctx, row.Scan(&column_1), countTaskComments, 1)
@@ -882,7 +882,7 @@ FROM task_dependencies
 WHERE blocked_task_id = ?1
 `
 
-func (q *Queries) CountTaskDependenciesByBlocked(ctx context.Context, blockedTaskID string) (int64, error) {
+func (q *Queries) CountTaskDependenciesByBlocked(ctx context.Context, blockedTaskID runtimeids.TaskID) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countTaskDependenciesByBlocked, blockedTaskID)
 	var dependency_count int64
 	err := recordQueryError(ctx, row.Scan(&dependency_count), countTaskDependenciesByBlocked, 1)
@@ -896,7 +896,7 @@ FROM task_dependencies
 WHERE blocker_task_id = ?1
 `
 
-func (q *Queries) CountTaskDependenciesByBlocker(ctx context.Context, blockerTaskID string) (int64, error) {
+func (q *Queries) CountTaskDependenciesByBlocker(ctx context.Context, blockerTaskID runtimeids.TaskID) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countTaskDependenciesByBlocker, blockerTaskID)
 	var dependency_count int64
 	err := recordQueryError(ctx, row.Scan(&dependency_count), countTaskDependenciesByBlocker, 1)
@@ -953,7 +953,7 @@ FROM sessions
 WHERE task_id = ?1
 `
 
-func (q *Queries) CountTaskSessions(ctx context.Context, taskID sql.NullString) (int64, error) {
+func (q *Queries) CountTaskSessions(ctx context.Context, taskID *runtimeids.TaskID) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countTaskSessions, taskID)
 	var session_count int64
 	err := recordQueryError(ctx, row.Scan(&session_count), countTaskSessions, 1)
@@ -1172,7 +1172,7 @@ WHERE task_id = ?1
 `
 
 type DeleteSerialTaskCurrentNodeParams struct {
-	TaskID string
+	TaskID runtimeids.TaskID
 	NodeID []byte
 }
 
@@ -1204,7 +1204,7 @@ DELETE FROM tasks
 WHERE id = ?1
 `
 
-func (q *Queries) DeleteTask(ctx context.Context, id string) (int64, error) {
+func (q *Queries) DeleteTask(ctx context.Context, id runtimeids.TaskID) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteTask, id)
 	err = recordQueryError(ctx, err, deleteTask, 1)
 	if err != nil {
@@ -1218,7 +1218,7 @@ DELETE FROM task_active_fanouts
 WHERE task_id = ?1
 `
 
-func (q *Queries) DeleteTaskActiveFanout(ctx context.Context, taskID string) (int64, error) {
+func (q *Queries) DeleteTaskActiveFanout(ctx context.Context, taskID runtimeids.TaskID) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteTaskActiveFanout, taskID)
 	err = recordQueryError(ctx, err, deleteTaskActiveFanout, 1)
 	if err != nil {
@@ -1246,7 +1246,7 @@ DELETE FROM task_comments
 WHERE task_id = ?1
 `
 
-func (q *Queries) DeleteTaskCommentsByTask(ctx context.Context, taskID string) (int64, error) {
+func (q *Queries) DeleteTaskCommentsByTask(ctx context.Context, taskID runtimeids.TaskID) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteTaskCommentsByTask, taskID)
 	err = recordQueryError(ctx, err, deleteTaskCommentsByTask, 1)
 	if err != nil {
@@ -1266,7 +1266,7 @@ WHERE task_id = ?1
 `
 
 type DeleteTaskCurrentNodeParams struct {
-	TaskID              string
+	TaskID              runtimeids.TaskID
 	NodeID              []byte
 	TransitionBranchKey any
 }
@@ -1285,7 +1285,7 @@ DELETE FROM task_current_nodes
 WHERE task_id = ?1
 `
 
-func (q *Queries) DeleteTaskCurrentNodes(ctx context.Context, taskID string) (int64, error) {
+func (q *Queries) DeleteTaskCurrentNodes(ctx context.Context, taskID runtimeids.TaskID) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteTaskCurrentNodes, taskID)
 	err = recordQueryError(ctx, err, deleteTaskCurrentNodes, 1)
 	if err != nil {
@@ -1300,7 +1300,7 @@ WHERE blocker_task_id = ?1
    OR blocked_task_id = ?1
 `
 
-func (q *Queries) DeleteTaskDependenciesByTask(ctx context.Context, taskID string) (int64, error) {
+func (q *Queries) DeleteTaskDependenciesByTask(ctx context.Context, taskID runtimeids.TaskID) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteTaskDependenciesByTask, taskID)
 	err = recordQueryError(ctx, err, deleteTaskDependenciesByTask, 1)
 	if err != nil {
@@ -1316,8 +1316,8 @@ WHERE blocker_task_id = ?1
 `
 
 type DeleteTaskDependencyParams struct {
-	BlockerTaskID string
-	BlockedTaskID string
+	BlockerTaskID runtimeids.TaskID
+	BlockedTaskID runtimeids.TaskID
 }
 
 func (q *Queries) DeleteTaskDependency(ctx context.Context, arg DeleteTaskDependencyParams) (int64, error) {
@@ -1336,7 +1336,7 @@ WHERE task_id = ?1
 `
 
 type DeleteTaskLabelAssignmentParams struct {
-	TaskID  string
+	TaskID  runtimeids.TaskID
 	LabelID string
 }
 
@@ -1354,7 +1354,7 @@ DELETE FROM task_label_assignments
 WHERE task_id = ?1
 `
 
-func (q *Queries) DeleteTaskLabelAssignmentsByTask(ctx context.Context, taskID string) (int64, error) {
+func (q *Queries) DeleteTaskLabelAssignmentsByTask(ctx context.Context, taskID runtimeids.TaskID) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteTaskLabelAssignmentsByTask, taskID)
 	err = recordQueryError(ctx, err, deleteTaskLabelAssignmentsByTask, 1)
 	if err != nil {
@@ -1382,7 +1382,7 @@ DELETE FROM task_pending_approvals
 WHERE source_task_id = ?1
 `
 
-func (q *Queries) DeleteTaskPendingApprovalsByTask(ctx context.Context, taskID string) (int64, error) {
+func (q *Queries) DeleteTaskPendingApprovalsByTask(ctx context.Context, taskID runtimeids.TaskID) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteTaskPendingApprovalsByTask, taskID)
 	err = recordQueryError(ctx, err, deleteTaskPendingApprovalsByTask, 1)
 	if err != nil {
@@ -1748,7 +1748,7 @@ type FindTaskByProjectSourceURLParams struct {
 }
 
 type FindTaskByProjectSourceURLRow struct {
-	ID        string
+	ID        runtimeids.TaskID
 	ShortID   string
 	ProjectID string
 }
@@ -1840,7 +1840,7 @@ LIMIT 1
 `
 
 type GetLatestBranchTaskSessionAssociationForNodeParams struct {
-	TaskID              sql.NullString
+	TaskID              *runtimeids.TaskID
 	NodeID              []byte
 	TransitionBranchKey sql.NullString
 }
@@ -1873,7 +1873,7 @@ LIMIT 1
 `
 
 type GetLatestSerialTaskSessionAssociationForNodeParams struct {
-	TaskID sql.NullString
+	TaskID *runtimeids.TaskID
 	NodeID []byte
 }
 
@@ -2139,7 +2139,7 @@ LIMIT 1
 `
 
 type GetSessionChatSettingsTaskIdentityRow struct {
-	TaskID      string
+	TaskID      runtimeids.TaskID
 	TaskShortID string
 }
 
@@ -2413,7 +2413,7 @@ WHERE id = ?1
 LIMIT 1
 `
 
-func (q *Queries) GetTask(ctx context.Context, id string) (TaskRecord, error) {
+func (q *Queries) GetTask(ctx context.Context, id runtimeids.TaskID) (TaskRecord, error) {
 	row := q.db.QueryRowContext(ctx, getTask, id)
 	var i TaskRecord
 	err := recordQueryError(ctx, row.Scan(
@@ -2450,9 +2450,9 @@ FROM task_active_fanouts
 WHERE task_id = ?1
 `
 
-func (q *Queries) GetTaskActiveFanout(ctx context.Context, taskID string) (string, error) {
+func (q *Queries) GetTaskActiveFanout(ctx context.Context, taskID runtimeids.TaskID) (runtimeids.TaskID, error) {
 	row := q.db.QueryRowContext(ctx, getTaskActiveFanout, taskID)
-	var task_id string
+	var task_id runtimeids.TaskID
 	err := recordQueryError(ctx, row.Scan(&task_id), getTaskActiveFanout, 1)
 
 	return task_id, err
@@ -2467,8 +2467,8 @@ LIMIT 1
 `
 
 type GetTaskDependencyParams struct {
-	BlockerTaskID string
-	BlockedTaskID string
+	BlockerTaskID runtimeids.TaskID
+	BlockedTaskID runtimeids.TaskID
 }
 
 func (q *Queries) GetTaskDependency(ctx context.Context, arg GetTaskDependencyParams) (TaskDependency, error) {
@@ -2486,9 +2486,9 @@ WHERE id = ?1
 LIMIT 1
 `
 
-func (q *Queries) GetTaskID(ctx context.Context, id string) (string, error) {
+func (q *Queries) GetTaskID(ctx context.Context, id runtimeids.TaskID) (runtimeids.TaskID, error) {
 	row := q.db.QueryRowContext(ctx, getTaskID, id)
-	var id_2 string
+	var id_2 runtimeids.TaskID
 	err := recordQueryError(ctx, row.Scan(&id_2), getTaskID, 1)
 
 	return id_2, err
@@ -2507,9 +2507,9 @@ type GetTaskIDByProjectShortIDParams struct {
 	ShortID   string
 }
 
-func (q *Queries) GetTaskIDByProjectShortID(ctx context.Context, arg GetTaskIDByProjectShortIDParams) (string, error) {
+func (q *Queries) GetTaskIDByProjectShortID(ctx context.Context, arg GetTaskIDByProjectShortIDParams) (runtimeids.TaskID, error) {
 	row := q.db.QueryRowContext(ctx, getTaskIDByProjectShortID, arg.ProjectID, arg.ShortID)
-	var id string
+	var id runtimeids.TaskID
 	err := recordQueryError(ctx, row.Scan(&id), getTaskIDByProjectShortID, 2)
 
 	return id, err
@@ -2524,7 +2524,7 @@ LIMIT 1
 `
 
 type GetTaskIdentityForCommentRow struct {
-	TaskID     string
+	TaskID     runtimeids.TaskID
 	ProjectID  string
 	WorkflowID runtimeids.WorkflowID
 }
@@ -2582,7 +2582,7 @@ type GetTaskProjectWorkflowIDsRow struct {
 	WorkflowID runtimeids.WorkflowID
 }
 
-func (q *Queries) GetTaskProjectWorkflowIDs(ctx context.Context, taskID string) (GetTaskProjectWorkflowIDsRow, error) {
+func (q *Queries) GetTaskProjectWorkflowIDs(ctx context.Context, taskID runtimeids.TaskID) (GetTaskProjectWorkflowIDsRow, error) {
 	row := q.db.QueryRowContext(ctx, getTaskProjectWorkflowIDs, taskID)
 	var i GetTaskProjectWorkflowIDsRow
 	err := recordQueryError(ctx, row.Scan(&i.ProjectID, &i.WorkflowID), getTaskProjectWorkflowIDs, 1)
@@ -3038,7 +3038,7 @@ SELECT EXISTS (
 `
 
 type HasTaskPendingApprovalForCurrentNodeParams struct {
-	TaskID              string
+	TaskID              runtimeids.TaskID
 	NodeID              []byte
 	TransitionBranchKey any
 }
@@ -3210,7 +3210,7 @@ INSERT INTO tasks (
 `
 
 type InsertTaskParams struct {
-	ID                              string
+	ID                              runtimeids.TaskID
 	ProjectWorkflowLinkID           string
 	WorkflowRevisionSeen            int64
 	TaskSeq                         int64
@@ -3253,7 +3253,7 @@ INSERT INTO task_active_fanouts (task_id)
 VALUES (?1)
 `
 
-func (q *Queries) InsertTaskActiveFanout(ctx context.Context, taskID string) error {
+func (q *Queries) InsertTaskActiveFanout(ctx context.Context, taskID runtimeids.TaskID) error {
 	_, err := q.db.ExecContext(ctx, insertTaskActiveFanout, taskID)
 	err = recordQueryError(ctx, err, insertTaskActiveFanout, 1)
 	return err
@@ -3274,7 +3274,7 @@ INSERT INTO task_active_fanout_branches (
 `
 
 type InsertTaskActiveFanoutBranchParams struct {
-	TaskID              string
+	TaskID              runtimeids.TaskID
 	TransitionBranchKey string
 }
 
@@ -3306,7 +3306,7 @@ INSERT INTO task_comments (
 
 type InsertTaskCommentParams struct {
 	ID              string
-	TaskID          string
+	TaskID          runtimeids.TaskID
 	Body            string
 	AuthorKind      string
 	AuthorID        string
@@ -3364,7 +3364,7 @@ INSERT INTO task_current_nodes (
 `
 
 type InsertTaskCurrentNodeParams struct {
-	TaskID                 string
+	TaskID                 runtimeids.TaskID
 	NodeID                 []byte
 	TransitionBranchKey    sql.NullString
 	EnteredByEdgeID        []byte
@@ -3408,8 +3408,8 @@ VALUES (?1, ?2)
 `
 
 type InsertTaskDependencyParams struct {
-	BlockerTaskID string
-	BlockedTaskID string
+	BlockerTaskID runtimeids.TaskID
+	BlockedTaskID runtimeids.TaskID
 }
 
 func (q *Queries) InsertTaskDependency(ctx context.Context, arg InsertTaskDependencyParams) error {
@@ -3425,7 +3425,7 @@ ON CONFLICT(task_id, label_id) DO NOTHING
 `
 
 type InsertTaskLabelAssignmentParams struct {
-	TaskID  string
+	TaskID  runtimeids.TaskID
 	LabelID string
 }
 
@@ -3461,7 +3461,7 @@ INSERT INTO task_pending_approvals (
 
 type InsertTaskPendingApprovalParams struct {
 	ID                        string
-	SourceTaskID              string
+	SourceTaskID              runtimeids.TaskID
 	SourceNodeID              []byte
 	SourceTransitionBranchKey sql.NullString
 	SourceSessionID           sql.NullString
@@ -3751,7 +3751,7 @@ type InterruptBranchAdmittedCurrentNodeParams struct {
 	InterruptionReason     sql.NullString
 	InterruptionDetailJson sql.NullString
 	InterruptedAtUnixMs    sql.NullInt64
-	TaskID                 string
+	TaskID                 runtimeids.TaskID
 	NodeID                 []byte
 	TransitionBranchKey    sql.NullString
 }
@@ -3789,7 +3789,7 @@ type InterruptBranchCurrentNodeParams struct {
 	InterruptionReason     sql.NullString
 	InterruptionDetailJson sql.NullString
 	InterruptedAtUnixMs    sql.NullInt64
-	TaskID                 string
+	TaskID                 runtimeids.TaskID
 	NodeID                 []byte
 	TransitionBranchKey    sql.NullString
 }
@@ -3827,7 +3827,7 @@ type InterruptSerialAdmittedCurrentNodeParams struct {
 	InterruptionReason     sql.NullString
 	InterruptionDetailJson sql.NullString
 	InterruptedAtUnixMs    sql.NullInt64
-	TaskID                 string
+	TaskID                 runtimeids.TaskID
 	NodeID                 []byte
 }
 
@@ -3863,7 +3863,7 @@ type InterruptSerialCurrentNodeParams struct {
 	InterruptionReason     sql.NullString
 	InterruptionDetailJson sql.NullString
 	InterruptedAtUnixMs    sql.NullInt64
-	TaskID                 string
+	TaskID                 runtimeids.TaskID
 	NodeID                 []byte
 }
 
@@ -3914,7 +3914,7 @@ WHERE session.task_id = ?2
 
 type ListActiveWorkflowTaskSessionsParams struct {
 	SessionIdsJson string
-	TaskID         sql.NullString
+	TaskID         *runtimeids.TaskID
 }
 
 type ListActiveWorkflowTaskSessionsRow struct {
@@ -4264,7 +4264,7 @@ type ListBoardNodeTasksParams struct {
 	OffsetRows           int64
 }
 
-func (q *Queries) ListBoardNodeTasks(ctx context.Context, arg ListBoardNodeTasksParams) ([]string, error) {
+func (q *Queries) ListBoardNodeTasks(ctx context.Context, arg ListBoardNodeTasksParams) ([]runtimeids.TaskID, error) {
 	rows, err := q.db.QueryContext(ctx, listBoardNodeTasks,
 		arg.ProjectID,
 		arg.WorkflowID,
@@ -4285,9 +4285,9 @@ func (q *Queries) ListBoardNodeTasks(ctx context.Context, arg ListBoardNodeTasks
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []runtimeids.TaskID
 	for rows.Next() {
-		var id string
+		var id runtimeids.TaskID
 		if err := recordQueryError(ctx, rows.Scan(&id), listBoardNodeTasks, 12); err != nil {
 			return nil, err
 		}
@@ -4339,7 +4339,7 @@ OFFSET ?4
 `
 
 type ListIdleWorkflowTaskSessionsParams struct {
-	TaskID                 sql.NullString
+	TaskID                 *runtimeids.TaskID
 	ExcludedSessionIdsJson string
 	PageLimit              int64
 	PageOffset             int64
@@ -4397,16 +4397,16 @@ WHERE project_workflow_link_id = ?1
 ORDER BY id
 `
 
-func (q *Queries) ListLinkedWorkflowTaskIDs(ctx context.Context, linkID string) ([]string, error) {
+func (q *Queries) ListLinkedWorkflowTaskIDs(ctx context.Context, linkID string) ([]runtimeids.TaskID, error) {
 	rows, err := q.db.QueryContext(ctx, listLinkedWorkflowTaskIDs, linkID)
 	err = recordQueryError(ctx, err, listLinkedWorkflowTaskIDs, 1)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []runtimeids.TaskID
 	for rows.Next() {
-		var id string
+		var id runtimeids.TaskID
 		if err := recordQueryError(ctx, rows.Scan(&id), listLinkedWorkflowTaskIDs, 1); err != nil {
 			return nil, err
 		}
@@ -4519,7 +4519,7 @@ WHERE approval.id IN (
     SELECT by_id.id FROM task_pending_approvals by_id WHERE by_id.id = ?1
     UNION ALL
     SELECT by_task.id FROM task_pending_approvals by_task WHERE by_task.source_task_id IN (
-        SELECT CAST(value AS TEXT) FROM json_each(?2)
+        SELECT kent_graph_entity_id_blob_v1(value) FROM json_each(?2)
     )
 )
 ORDER BY approval.source_task_id, approval.created_at_unix_ms, approval.id
@@ -4532,7 +4532,7 @@ type ListPendingApprovalAttentionFactsParams struct {
 
 type ListPendingApprovalAttentionFactsRow struct {
 	ID                        string
-	SourceTaskID              string
+	SourceTaskID              runtimeids.TaskID
 	SourceNodeID              []byte
 	SourceTransitionBranchKey sql.NullString
 	SourceSessionID           sql.NullString
@@ -4659,7 +4659,8 @@ LEFT JOIN workflow_nodes source INDEXED BY sqlite_autoindex_workflow_nodes_1
 LEFT JOIN workflow_transition_groups transition INDEXED BY sqlite_autoindex_workflow_transition_groups_1
   ON transition.id = approval.transition_group_id AND transition.source_node_id = source.id
 WHERE approval.id IN (
-    SELECT by_task.id FROM task_pending_approvals by_task WHERE by_task.source_task_id = ?1
+    SELECT by_task.id FROM task_pending_approvals by_task
+    WHERE ?1 IS NOT NULL AND by_task.source_task_id = ?1
     UNION ALL
     SELECT CAST(value AS TEXT) FROM json_each(?2)
 )
@@ -4667,7 +4668,7 @@ ORDER BY approval.created_at_unix_ms, approval.id
 `
 
 type ListPendingApprovalPresentationHeadersParams struct {
-	TaskID          sql.NullString
+	TaskID          any
 	ApprovalIdsJson any
 }
 
@@ -5036,16 +5037,16 @@ FROM task_records
 WHERE project_id = ?1
 `
 
-func (q *Queries) ListProjectTaskIDs(ctx context.Context, projectID string) ([]string, error) {
+func (q *Queries) ListProjectTaskIDs(ctx context.Context, projectID string) ([]runtimeids.TaskID, error) {
 	rows, err := q.db.QueryContext(ctx, listProjectTaskIDs, projectID)
 	err = recordQueryError(ctx, err, listProjectTaskIDs, 1)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []runtimeids.TaskID
 	for rows.Next() {
-		var id string
+		var id runtimeids.TaskID
 		if err := recordQueryError(ctx, rows.Scan(&id), listProjectTaskIDs, 1); err != nil {
 			return nil, err
 		}
@@ -5077,7 +5078,7 @@ type ListProjectWorkflowLinkTaskReferencesParams struct {
 }
 
 type ListProjectWorkflowLinkTaskReferencesRow struct {
-	ID      string
+	ID      runtimeids.TaskID
 	ShortID string
 	Title   string
 }
@@ -5572,16 +5573,16 @@ WHERE id = ?1
 ORDER BY task_id ASC
 `
 
-func (q *Queries) ListSessionWorkflowTaskIDs(ctx context.Context, sessionID string) ([]sql.NullString, error) {
+func (q *Queries) ListSessionWorkflowTaskIDs(ctx context.Context, sessionID string) ([]*runtimeids.TaskID, error) {
 	rows, err := q.db.QueryContext(ctx, listSessionWorkflowTaskIDs, sessionID)
 	err = recordQueryError(ctx, err, listSessionWorkflowTaskIDs, 1)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []sql.NullString
+	var items []*runtimeids.TaskID
 	for rows.Next() {
-		var task_id sql.NullString
+		var task_id *runtimeids.TaskID
 		if err := recordQueryError(ctx, rows.Scan(&task_id), listSessionWorkflowTaskIDs, 1); err != nil {
 			return nil, err
 		}
@@ -5695,7 +5696,7 @@ WHERE task_id = ?1
 ORDER BY transition_branch_key
 `
 
-func (q *Queries) ListTaskActiveFanoutBranches(ctx context.Context, taskID string) ([]TaskActiveFanoutBranch, error) {
+func (q *Queries) ListTaskActiveFanoutBranches(ctx context.Context, taskID runtimeids.TaskID) ([]TaskActiveFanoutBranch, error) {
 	rows, err := q.db.QueryContext(ctx, listTaskActiveFanoutBranches, taskID)
 	err = recordQueryError(ctx, err, listTaskActiveFanoutBranches, 1)
 	if err != nil {
@@ -5733,12 +5734,12 @@ ORDER BY tla.task_id ASC, pl.ordinal ASC, pl.id ASC
 `
 
 type ListTaskAssignedLabelsByTasksRow struct {
-	TaskID    string
+	TaskID    runtimeids.TaskID
 	LabelID   string
 	LabelName string
 }
 
-func (q *Queries) ListTaskAssignedLabelsByTasks(ctx context.Context, taskIds []string) ([]ListTaskAssignedLabelsByTasksRow, error) {
+func (q *Queries) ListTaskAssignedLabelsByTasks(ctx context.Context, taskIds []runtimeids.TaskID) ([]ListTaskAssignedLabelsByTasksRow, error) {
 	query := listTaskAssignedLabelsByTasks
 	var queryParams []any
 	if len(taskIds) > 0 {
@@ -5789,7 +5790,7 @@ OFFSET ?3
 `
 
 type ListTaskCommentsParams struct {
-	TaskID     string
+	TaskID     runtimeids.TaskID
 	LimitRows  int64
 	OffsetRows int64
 }
@@ -5907,7 +5908,7 @@ ORDER BY
 `
 
 type ListTaskCurrentNodesRow struct {
-	TaskID                 string
+	TaskID                 runtimeids.TaskID
 	NodeID                 []byte
 	TransitionBranchKey    sql.NullString
 	EnteredByEdgeID        []byte
@@ -5924,7 +5925,7 @@ type ListTaskCurrentNodesRow struct {
 	NodeKind               string
 }
 
-func (q *Queries) ListTaskCurrentNodes(ctx context.Context, taskID string) ([]ListTaskCurrentNodesRow, error) {
+func (q *Queries) ListTaskCurrentNodes(ctx context.Context, taskID runtimeids.TaskID) ([]ListTaskCurrentNodesRow, error) {
 	rows, err := q.db.QueryContext(ctx, listTaskCurrentNodes, taskID)
 	err = recordQueryError(ctx, err, listTaskCurrentNodes, 1)
 	if err != nil {
@@ -5991,7 +5992,7 @@ ORDER BY
 `
 
 type ListTaskCurrentNodesByTasksRow struct {
-	TaskID                 string
+	TaskID                 runtimeids.TaskID
 	NodeID                 []byte
 	TransitionBranchKey    sql.NullString
 	EnteredByEdgeID        []byte
@@ -6008,7 +6009,7 @@ type ListTaskCurrentNodesByTasksRow struct {
 	NodeKind               string
 }
 
-func (q *Queries) ListTaskCurrentNodesByTasks(ctx context.Context, taskIds []string) ([]ListTaskCurrentNodesByTasksRow, error) {
+func (q *Queries) ListTaskCurrentNodesByTasks(ctx context.Context, taskIds []runtimeids.TaskID) ([]ListTaskCurrentNodesByTasksRow, error) {
 	query := listTaskCurrentNodesByTasks
 	var queryParams []any
 	if len(taskIds) > 0 {
@@ -6059,28 +6060,31 @@ func (q *Queries) ListTaskCurrentNodesByTasks(ctx context.Context, taskIds []str
 }
 
 const listTaskDependencyNeighborIDs = `-- name: ListTaskDependencyNeighborIDs :many
-SELECT DISTINCT
-    CAST(CASE
-        WHEN td.blocker_task_id = ?1 THEN td.blocked_task_id
-        ELSE td.blocker_task_id
-    END AS TEXT) AS task_id
-FROM task_dependencies td
-WHERE td.blocker_task_id = ?1
-   OR td.blocked_task_id = ?1
+WITH neighbors AS (
+    SELECT DISTINCT
+        CAST(CASE
+            WHEN td.blocker_task_id = ?1 THEN td.blocked_task_id
+            ELSE td.blocker_task_id
+        END AS BLOB) AS task_id
+    FROM task_dependencies td
+    WHERE td.blocker_task_id = ?1
+       OR td.blocked_task_id = ?1
+)
+SELECT task_id FROM neighbors
 ORDER BY task_id ASC
 LIMIT 100
 `
 
-func (q *Queries) ListTaskDependencyNeighborIDs(ctx context.Context, taskID string) ([]string, error) {
+func (q *Queries) ListTaskDependencyNeighborIDs(ctx context.Context, taskID runtimeids.TaskID) ([]runtimeids.TaskID, error) {
 	rows, err := q.db.QueryContext(ctx, listTaskDependencyNeighborIDs, taskID)
 	err = recordQueryError(ctx, err, listTaskDependencyNeighborIDs, 1)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []runtimeids.TaskID
 	for rows.Next() {
-		var task_id string
+		var task_id runtimeids.TaskID
 		if err := recordQueryError(ctx, rows.Scan(&task_id), listTaskDependencyNeighborIDs, 1); err != nil {
 			return nil, err
 		}
@@ -6111,12 +6115,12 @@ GROUP BY td.blocked_task_id
 `
 
 type ListTaskDependencyProgressByTasksRow struct {
-	TaskID                   string
+	TaskID                   runtimeids.TaskID
 	DependencyTotalCount     int64
 	DependencySatisfiedCount int64
 }
 
-func (q *Queries) ListTaskDependencyProgressByTasks(ctx context.Context, taskIds []string) ([]ListTaskDependencyProgressByTasksRow, error) {
+func (q *Queries) ListTaskDependencyProgressByTasks(ctx context.Context, taskIds []runtimeids.TaskID) ([]ListTaskDependencyProgressByTasksRow, error) {
 	query := listTaskDependencyProgressByTasks
 	var queryParams []any
 	if len(taskIds) > 0 {
@@ -6157,7 +6161,7 @@ args AS (
 ),
 live_task_states AS (
     SELECT
-        CAST(json_extract(value, '$.task_id') AS TEXT) AS task_id,
+        kent_graph_entity_id_blob_v1(json_extract(value, '$.task_id')) AS task_id,
         CAST(json_extract(value, '$.has_running') AS INTEGER) AS has_running,
         CAST(json_extract(value, '$.has_queued') AS INTEGER) AS has_queued,
         CAST(json_extract(value, '$.waiting_question') AS INTEGER) AS waiting_question,
@@ -6218,7 +6222,7 @@ neighbors AS (
         CAST(CASE
             WHEN td.blocked_task_id = ?2 THEN td.blocker_task_id
             ELSE td.blocked_task_id
-        END AS TEXT) AS task_id
+        END AS BLOB) AS task_id
     FROM task_dependencies td
     WHERE td.blocker_task_id = ?2
        OR td.blocked_task_id = ?2
@@ -6244,12 +6248,12 @@ ORDER BY neighbors.direction, related.short_id, neighbors.task_id
 
 type ListTaskDependencyProjectionRowsParams struct {
 	LiveTaskStatesJson string
-	TaskID             string
+	TaskID             runtimeids.TaskID
 }
 
 type ListTaskDependencyProjectionRowsRow struct {
 	Direction          string
-	TaskID             string
+	TaskID             runtimeids.TaskID
 	ShortID            sql.NullString
 	Title              sql.NullString
 	WorkflowID         *runtimeids.WorkflowID
@@ -6298,16 +6302,16 @@ WHERE short_id = ?1
 LIMIT 2
 `
 
-func (q *Queries) ListTaskIDsByShortID(ctx context.Context, shortID string) ([]string, error) {
+func (q *Queries) ListTaskIDsByShortID(ctx context.Context, shortID string) ([]runtimeids.TaskID, error) {
 	rows, err := q.db.QueryContext(ctx, listTaskIDsByShortID, shortID)
 	err = recordQueryError(ctx, err, listTaskIDsByShortID, 1)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []runtimeids.TaskID
 	for rows.Next() {
-		var id string
+		var id runtimeids.TaskID
 		if err := recordQueryError(ctx, rows.Scan(&id), listTaskIDsByShortID, 1); err != nil {
 			return nil, err
 		}
@@ -6338,7 +6342,7 @@ WHERE source_task_id = ?1
 ORDER BY created_at_unix_ms, id
 `
 
-func (q *Queries) ListTaskPendingApprovals(ctx context.Context, taskID string) ([]TaskPendingApproval, error) {
+func (q *Queries) ListTaskPendingApprovals(ctx context.Context, taskID runtimeids.TaskID) ([]TaskPendingApproval, error) {
 	rows, err := q.db.QueryContext(ctx, listTaskPendingApprovals, taskID)
 	err = recordQueryError(ctx, err, listTaskPendingApprovals, 1)
 	if err != nil {
@@ -6406,11 +6410,11 @@ WHERE task.id IN (/*SLICE:task_ids*/?)
 `
 
 type ListTaskStageNamesByTasksRow struct {
-	TaskID    string
+	TaskID    runtimeids.TaskID
 	StageName string
 }
 
-func (q *Queries) ListTaskStageNamesByTasks(ctx context.Context, taskIds []string) ([]ListTaskStageNamesByTasksRow, error) {
+func (q *Queries) ListTaskStageNamesByTasks(ctx context.Context, taskIds []runtimeids.TaskID) ([]ListTaskStageNamesByTasksRow, error) {
 	query := listTaskStageNamesByTasks
 	var queryParams []any
 	if len(taskIds) > 0 {
@@ -6566,7 +6570,7 @@ WITH durable_attention (
     SELECT
         'interrupted' AS kind,
         CAST('interrupted:' || json_object(
-            'task_id', current_node.task_id,
+            'task_id', kent_graph_entity_id_text_v1(current_node.task_id),
             'node_id', kent_graph_entity_id_text_v1(current_node.node_id),
             'transition_branch_key', current_node.transition_branch_key
         ) AS TEXT) AS id,
@@ -6597,7 +6601,7 @@ WITH durable_attention (
               current_node.interrupted_at_unix_ms = ?3
               AND (
                   'interrupted:' || json_object(
-                      'task_id', current_node.task_id,
+                      'task_id', kent_graph_entity_id_text_v1(current_node.task_id),
                       'node_id', kent_graph_entity_id_text_v1(current_node.node_id),
                       'transition_branch_key', current_node.transition_branch_key
                   )
@@ -6646,7 +6650,7 @@ type ListWorkflowDurableAttentionCandidatesRow struct {
 	ID                     string
 	ProjectID              string
 	WorkflowID             runtimeids.WorkflowID
-	TaskID                 string
+	TaskID                 runtimeids.TaskID
 	ShortID                string
 	Title                  string
 	ApprovalID             sql.NullString
@@ -7263,7 +7267,7 @@ OFFSET ?3
 `
 
 type ListWorkflowTaskActivityRowsParams struct {
-	TaskID     string
+	TaskID     runtimeids.TaskID
 	PageLimit  int64
 	PageOffset int64
 }
@@ -7312,16 +7316,16 @@ FROM task_records
 WHERE workflow_id = ?1
 `
 
-func (q *Queries) ListWorkflowTaskIDs(ctx context.Context, workflowID runtimeids.WorkflowID) ([]string, error) {
+func (q *Queries) ListWorkflowTaskIDs(ctx context.Context, workflowID runtimeids.WorkflowID) ([]runtimeids.TaskID, error) {
 	rows, err := q.db.QueryContext(ctx, listWorkflowTaskIDs, workflowID)
 	err = recordQueryError(ctx, err, listWorkflowTaskIDs, 1)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []runtimeids.TaskID
 	for rows.Next() {
-		var id string
+		var id runtimeids.TaskID
 		if err := recordQueryError(ctx, rows.Scan(&id), listWorkflowTaskIDs, 1); err != nil {
 			return nil, err
 		}
@@ -7418,7 +7422,7 @@ column_facts AS (
 ),
 live_task_states AS (
     SELECT
-        CAST(json_extract(value, '$.task_id') AS TEXT) AS task_id,
+        kent_graph_entity_id_blob_v1(json_extract(value, '$.task_id')) AS task_id,
         CAST(json_extract(value, '$.has_running') AS INTEGER) AS has_running,
         CAST(json_extract(value, '$.has_queued') AS INTEGER) AS has_queued,
         CAST(json_extract(value, '$.waiting_question') AS INTEGER) AS waiting_question,
@@ -7827,7 +7831,7 @@ type ListWorkflowTaskListRowsParams struct {
 }
 
 type ListWorkflowTaskListRowsRow struct {
-	ID                    sql.NullString
+	ID                    *runtimeids.TaskID
 	WorkflowID            *runtimeids.WorkflowID
 	WorkflowName          sql.NullString
 	ShortID               sql.NullString
@@ -7917,7 +7921,7 @@ func (q *Queries) ListWorkflowTaskListRows(ctx context.Context, arg ListWorkflow
 const listWorkflowTaskStatusProjectionByTasks = `-- name: ListWorkflowTaskStatusProjectionByTasks :many
 WITH
 requested_task_ids AS (
-    SELECT CAST(key AS INTEGER) AS position, CAST(value AS TEXT) AS task_id
+    SELECT CAST(key AS INTEGER) AS position, kent_graph_entity_id_blob_v1(value) AS task_id
     FROM json_each(?1)
 ),
 approvals AS (
@@ -7931,7 +7935,7 @@ args AS (
 ),
 live_task_states AS (
     SELECT
-        CAST(json_extract(value, '$.task_id') AS TEXT) AS task_id,
+        kent_graph_entity_id_blob_v1(json_extract(value, '$.task_id')) AS task_id,
         CAST(json_extract(value, '$.has_running') AS INTEGER) AS has_running,
         CAST(json_extract(value, '$.has_queued') AS INTEGER) AS has_queued,
         CAST(json_extract(value, '$.waiting_question') AS INTEGER) AS waiting_question,
@@ -8339,7 +8343,7 @@ type LockTaskExecutionTargetParams struct {
 	ExecutionTargetCommitOid    sql.NullString
 	ExecutionTargetProvenance   sql.NullString
 	UpdatedAtUnixMs             int64
-	TaskID                      string
+	TaskID                      runtimeids.TaskID
 	ExpectedManagedWorktreeID   sql.NullString
 }
 
@@ -8390,7 +8394,7 @@ WHERE id = ?3
 type MoveTaskToWorkflowParams struct {
 	ProjectWorkflowLinkID string
 	WorkflowRevisionSeen  int64
-	ID                    string
+	ID                    runtimeids.TaskID
 }
 
 func (q *Queries) MoveTaskToWorkflow(ctx context.Context, arg MoveTaskToWorkflowParams) error {
@@ -8457,7 +8461,7 @@ type OngoingBranchSessionParams struct {
 
 type OngoingBranchSessionRow struct {
 	SessionID string
-	TaskID    string
+	TaskID    runtimeids.TaskID
 }
 
 func (q *Queries) OngoingBranchSession(ctx context.Context, arg OngoingBranchSessionParams) (OngoingBranchSessionRow, error) {
@@ -8598,7 +8602,7 @@ type ReconcileTaskResumeParams struct {
 	InterruptionReason     sql.NullString
 	InterruptionDetailJson sql.NullString
 	InterruptedAtUnixMs    sql.NullInt64
-	TaskID                 string
+	TaskID                 runtimeids.TaskID
 }
 
 func (q *Queries) ReconcileTaskResume(ctx context.Context, arg ReconcileTaskResumeParams) (int64, error) {
@@ -8698,7 +8702,7 @@ WHERE id = ?3
 type ReplacePendingInitialManagedBranchNameParams struct {
 	PendingInitialManagedBranchName sql.NullString
 	UpdatedAtUnixMs                 int64
-	TaskID                          string
+	TaskID                          runtimeids.TaskID
 }
 
 func (q *Queries) ReplacePendingInitialManagedBranchName(ctx context.Context, arg ReplacePendingInitialManagedBranchNameParams) (int64, error) {
@@ -8735,7 +8739,7 @@ type ReplaceTaskExecutionTargetParams struct {
 	ExecutionTargetCommitOid    sql.NullString
 	ExecutionTargetProvenance   sql.NullString
 	UpdatedAtUnixMs             int64
-	TaskID                      string
+	TaskID                      runtimeids.TaskID
 	ExpectedManagedWorktreeID   sql.NullString
 }
 
@@ -8777,7 +8781,7 @@ WHERE task_id = ?3
 type ReplaceUserInterruptionWithAssignmentFailureParams struct {
 	InterruptionDetailJson sql.NullString
 	InterruptedAtUnixMs    sql.NullInt64
-	TaskID                 string
+	TaskID                 runtimeids.TaskID
 	NodeID                 []byte
 	TransitionBranchKey    any
 }
@@ -8818,7 +8822,7 @@ WHERE task_id = ?1
 `
 
 type ResumeBranchCurrentNodeParams struct {
-	TaskID              string
+	TaskID              runtimeids.TaskID
 	NodeID              []byte
 	TransitionBranchKey sql.NullString
 }
@@ -8852,7 +8856,7 @@ WHERE task_id = ?1
 `
 
 type ResumeSerialCurrentNodeParams struct {
-	TaskID string
+	TaskID runtimeids.TaskID
 	NodeID []byte
 }
 
@@ -9144,7 +9148,7 @@ WHERE id = ?2
 
 type TouchTaskUpdatedAtParams struct {
 	UpdatedAtUnixMs int64
-	TaskID          string
+	TaskID          runtimeids.TaskID
 }
 
 func (q *Queries) TouchTaskUpdatedAt(ctx context.Context, arg TouchTaskUpdatedAtParams) (int64, error) {
@@ -9167,7 +9171,7 @@ WHERE id IN (/*SLICE:task_ids*/?)
 
 type TouchTasksUpdatedAtParams struct {
 	UpdatedAtUnixMs any
-	TaskIds         []string
+	TaskIds         []runtimeids.TaskID
 }
 
 func (q *Queries) TouchTasksUpdatedAt(ctx context.Context, arg TouchTasksUpdatedAtParams) (int64, error) {
@@ -9202,7 +9206,7 @@ WHERE id IN (
                 WHERE task_records.workflow_id = ?2
             ) THEN td.blocked_task_id
             ELSE td.blocker_task_id
-        END AS TEXT
+        END AS BLOB
     ) AS task_id
     FROM task_dependencies td
     WHERE (
@@ -9370,7 +9374,7 @@ WHERE task_id = ?2
 
 type UpdateTaskActiveFanoutBranchArrivalParams struct {
 	ArrivalValuesJson   sql.NullString
-	TaskID              string
+	TaskID              runtimeids.TaskID
 	TransitionBranchKey string
 }
 
@@ -9425,7 +9429,7 @@ type UpdateTaskEditableFieldsParams struct {
 	SourceWorkspaceID sql.NullString
 	MetadataJson      string
 	UpdatedAtUnixMs   int64
-	ID                string
+	ID                runtimeids.TaskID
 }
 
 func (q *Queries) UpdateTaskEditableFields(ctx context.Context, arg UpdateTaskEditableFieldsParams) (int64, error) {
@@ -9457,7 +9461,7 @@ WHERE id = ?3
 type UpdateTaskManagedWorktreeParams struct {
 	ManagedWorktreeID sql.NullString
 	UpdatedAtUnixMs   int64
-	ID                string
+	ID                runtimeids.TaskID
 }
 
 func (q *Queries) UpdateTaskManagedWorktree(ctx context.Context, arg UpdateTaskManagedWorktreeParams) (int64, error) {
@@ -9604,7 +9608,7 @@ UPDATE task_current_nodes SET prior_node_values_json = ? WHERE task_id = ? AND n
 
 type UpdateWorkflowPriorParametersParams struct {
 	PriorNodeValuesJson string
-	TaskID              string
+	TaskID              runtimeids.TaskID
 	NodeID              []byte
 	TransitionBranchKey sql.NullString
 }
@@ -10327,7 +10331,7 @@ WHERE t.workflow_id = ? ORDER BY b.task_id
 `
 
 type WorkflowActiveBranchKeysRow struct {
-	TaskID              string
+	TaskID              runtimeids.TaskID
 	TransitionBranchKey string
 	ArrivalState        string
 }
@@ -10362,7 +10366,7 @@ WHERE task_id = ? AND transition_branch_key = ? AND arrival_state = 'arrived'
 `
 
 type WorkflowBranchArrivalParams struct {
-	TaskID              string
+	TaskID              runtimeids.TaskID
 	TransitionBranchKey string
 }
 
@@ -10408,7 +10412,7 @@ type WorkflowPriorParametersParams struct {
 }
 
 type WorkflowPriorParametersRow struct {
-	TaskID              string
+	TaskID              runtimeids.TaskID
 	NodeID              []byte
 	TransitionBranchKey sql.NullString
 	PriorNodeValuesJson string
@@ -10524,9 +10528,9 @@ type WorkflowUnresolvedBranchScopeParams struct {
 	WorkflowID runtimeids.WorkflowID
 }
 
-func (q *Queries) WorkflowUnresolvedBranchScope(ctx context.Context, arg WorkflowUnresolvedBranchScopeParams) (string, error) {
+func (q *Queries) WorkflowUnresolvedBranchScope(ctx context.Context, arg WorkflowUnresolvedBranchScopeParams) (runtimeids.TaskID, error) {
 	row := q.db.QueryRowContext(ctx, workflowUnresolvedBranchScope, arg.BranchKey, arg.WorkflowID)
-	var id string
+	var id runtimeids.TaskID
 	err := recordQueryError(ctx, row.Scan(&id), workflowUnresolvedBranchScope, 2)
 
 	return id, err

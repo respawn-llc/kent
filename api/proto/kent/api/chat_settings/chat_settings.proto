@@ -268,10 +268,8 @@ message SessionFacts {
     (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
   optional string task_id = 3 [
-    (buf.validate.field).string.min_len = 6,
-    (buf.validate.field).string.prefix = "task-",
-    (buf.validate.field).string.(kent.api.shared.nonblank) = true,
-    (buf.validate.field).string.(kent.api.shared.trimmed) = true
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
   optional string task_short_id = 4 [
     (buf.validate.field).string.min_len = 1,

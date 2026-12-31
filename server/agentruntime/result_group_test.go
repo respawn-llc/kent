@@ -44,9 +44,9 @@ func (o *callbackPersistenceObserver) Arm(callback func()) {
 
 func (o *callbackPersistenceObserver) ObservePersistedStore(
 	ctx context.Context,
-	snapshot session.PersistedStoreSnapshot,
+	publication session.PersistedStorePublication,
 ) (session.CommitReceipt, error) {
-	receipt, err := o.delegate.ObservePersistedStore(ctx, snapshot)
+	receipt, err := o.delegate.ObservePersistedStore(ctx, publication)
 	if err != nil {
 		return receipt, err
 	}

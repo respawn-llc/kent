@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -115,7 +116,7 @@ type fakeTaskAwarenessSource struct {
 	calls     atomic.Int64
 }
 
-func (c *fakeTaskAwarenessSource) TaskAwareness(context.Context, workflow.TaskID) (workflowruntime.TaskAwareness, error) {
+func (c *fakeTaskAwarenessSource) TaskAwareness(context.Context, runtimeids.TaskID) (workflowruntime.TaskAwareness, error) {
 	c.calls.Add(1)
 	if c.err != nil {
 		return workflowruntime.TaskAwareness{}, c.err
@@ -351,7 +352,7 @@ func testWorkflowConfig(controller workflowruntime.Controller, mode config.Workf
 			CompletionMode: workflowruntime.CompletionMode(mode),
 			Instructions: workflowruntime.TaskInstructions{
 				CurrentNode: workflow.CurrentNodeReference{
-					TaskID: "task-1",
+					TaskID: idfixture.TaskID("task-1"),
 					NodeID: "node-1",
 				},
 				TaskShortID:      "BUI-1",

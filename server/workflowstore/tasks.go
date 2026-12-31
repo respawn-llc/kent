@@ -19,7 +19,7 @@ import (
 type (
 	TaskStartConflictReason string
 	TaskStartConflictError  struct {
-		TaskID workflow.TaskID
+		TaskID runtimeids.TaskID
 		Reason TaskStartConflictReason
 	}
 )
@@ -48,14 +48,14 @@ type preparedTaskCreate struct {
 	body              string
 	sourceURL         string
 	sourceWorkspaceID string
-	taskID            string
+	taskID            runtimeids.TaskID
 	labelIDs          []label.ID
 	dependencyIntents []workflow.TaskDependencyCreateIntent
 	nowUnixMs         int64
 }
 
 type UpdateTaskRequest struct {
-	TaskID            workflow.TaskID
+	TaskID            runtimeids.TaskID
 	Title             *string
 	Body              *string
 	SourceWorkspaceID string
@@ -75,8 +75,8 @@ type TaskExecutionScope struct {
 	WorkflowID runtimeids.WorkflowID
 }
 
-func (s *Store) TaskExecutionScope(ctx context.Context, taskID workflow.TaskID) (TaskExecutionScope, error) {
-	row, err := s.queries.GetTaskProjectWorkflowIDs(ctx, string(taskID))
+func (s *Store) TaskExecutionScope(ctx context.Context, taskID runtimeids.TaskID) (TaskExecutionScope, error) {
+	row, err := s.queries.GetTaskProjectWorkflowIDs(ctx, taskID)
 	if err != nil {
 		return TaskExecutionScope{}, err
 	}
@@ -122,7 +122,7 @@ type DeleteTaskResult struct {
 }
 
 type ManualMoveRequest struct {
-	TaskID        workflow.TaskID
+	TaskID        runtimeids.TaskID
 	TargetNodeID  workflow.NodeID
 	TransitionKey *workflow.TransitionID
 	Values        map[workflow.ModelKey]map[string]string
@@ -158,7 +158,7 @@ func (s *Store) CreateTask(ctx context.Context, req CreateTaskRequest) (TaskReco
 	prepared := preparedTaskCreate{
 		projectID: projectID, workflowID: workflowID, title: strings.TrimSpace(req.Title),
 		body: req.Body, sourceURL: strings.TrimSpace(req.SourceURL),
-		sourceWorkspaceID: strings.TrimSpace(req.SourceWorkspaceID), taskID: prefixedID("task"),
+		sourceWorkspaceID: strings.TrimSpace(req.SourceWorkspaceID), taskID: runtimeids.NewTaskID(),
 		labelIDs: labelIDs, dependencyIntents: dependencyIntents, nowUnixMs: s.now().UnixMilli(),
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -193,7 +193,7 @@ func createTaskWithQueries(ctx context.Context, q *sqlitegen.Queries, prepared p
 	if err != nil {
 		return TaskRecord{}, err
 	}
-	if err := validateTaskLabelReferences(ctx, q, workflow.TaskID(prepared.taskID), prepared.projectID, prepared.labelIDs); err != nil {
+	if err := validateTaskLabelReferences(ctx, q, prepared.taskID, prepared.projectID, prepared.labelIDs); err != nil {
 		return TaskRecord{}, err
 	}
 	allocated, err := q.AllocateProjectTaskSequence(ctx, sqlitegen.AllocateProjectTaskSequenceParams{ProjectID: prepared.projectID, UpdatedAtUnixMs: prepared.nowUnixMs})
@@ -217,7 +217,7 @@ func createTaskWithQueries(ctx context.Context, q *sqlitegen.Queries, prepared p
 	}); err != nil {
 		return TaskRecord{}, fmt.Errorf("insert task: %w", err)
 	}
-	currentNode, err := newBacklogCurrentNode(workflow.TaskID(prepared.taskID), workflow.NodeIDOf(start))
+	currentNode, err := newBacklogCurrentNode(prepared.taskID, workflow.NodeIDOf(start))
 	if err != nil {
 		return TaskRecord{}, err
 	}
@@ -231,27 +231,27 @@ func createTaskWithQueries(ctx context.Context, q *sqlitegen.Queries, prepared p
 	}
 	for _, intent := range prepared.dependencyIntents {
 		dependencyRequest := TaskDependencyAddRequest{
-			BlockerTaskID: workflow.TaskID(prepared.taskID),
+			BlockerTaskID: prepared.taskID,
 			BlockedTaskID: intent.RelatedTaskID,
 		}
 		if intent.NewTaskRole == workflow.TaskDependencyRoleBlocked {
 			dependencyRequest.BlockerTaskID = intent.RelatedTaskID
-			dependencyRequest.BlockedTaskID = workflow.TaskID(prepared.taskID)
+			dependencyRequest.BlockedTaskID = prepared.taskID
 		}
 		decision, err := attachTaskDependencyWithQueries(ctx, q, dependencyRequest)
 		if err != nil {
 			return TaskRecord{}, fmt.Errorf("attach task dependency during task creation: %w", err)
 		}
 		if decision == workflow.TaskDependencyAttachAdded {
-			for _, taskID := range []workflow.TaskID{dependencyRequest.BlockerTaskID, dependencyRequest.BlockedTaskID} {
-				if err := touchTaskUpdatedAt(ctx, q, string(taskID), prepared.nowUnixMs); err != nil {
+			for _, taskID := range []runtimeids.TaskID{dependencyRequest.BlockerTaskID, dependencyRequest.BlockedTaskID} {
+				if err := touchTaskUpdatedAt(ctx, q, taskID, prepared.nowUnixMs); err != nil {
 					return TaskRecord{}, fmt.Errorf("touch task %q after dependency creation: %w", taskID, err)
 				}
 			}
 		}
 	}
 	return TaskRecord{
-		ID: workflow.TaskID(prepared.taskID), ProjectID: prepared.projectID, WorkflowID: link.WorkflowID,
+		ID: prepared.taskID, ProjectID: prepared.projectID, WorkflowID: link.WorkflowID,
 		LinkID: link.ID, ShortID: shortID, Title: prepared.title, Body: prepared.body,
 		SourceURL: prepared.sourceURL, SourceWorkspaceID: sourceWorkspaceID,
 		PendingInitialManagedBranchName: metadata.OptionalString(nullableString(shortID)),
@@ -266,7 +266,7 @@ func (s *Store) UpdateTask(ctx context.Context, req UpdateTaskRequest) (TaskReco
 	}
 	defer func() { _ = tx.Rollback() }()
 	q := s.queries.WithTx(tx)
-	task, err := q.GetTask(ctx, string(req.TaskID))
+	task, err := q.GetTask(ctx, req.TaskID)
 	if err != nil {
 		return TaskRecord{}, err
 	}
@@ -287,7 +287,7 @@ func (s *Store) UpdateTask(ctx context.Context, req UpdateTaskRequest) (TaskReco
 	sourceWorkspaceID := strings.TrimSpace(task.SourceWorkspaceID.String)
 	metadataJSON := task.MetadataJson
 	if requested := strings.TrimSpace(req.SourceWorkspaceID); requested != "" && requested != sourceWorkspaceID {
-		backlog, err := taskCurrentPositionIsBacklog(ctx, q, workflow.TaskID(task.ID))
+		backlog, err := taskCurrentPositionIsBacklog(ctx, q, task.ID)
 		if err != nil {
 			return TaskRecord{}, err
 		}
@@ -297,7 +297,7 @@ func (s *Store) UpdateTask(ctx context.Context, req UpdateTaskRequest) (TaskReco
 		if task.ManagedWorktreeID.Valid && strings.TrimSpace(task.ManagedWorktreeID.String) != "" {
 			return TaskRecord{}, ErrSourceWorkspaceAfterAutomation
 		}
-		sessions, err := q.CountTaskSessions(ctx, sql.NullString{String: task.ID, Valid: true})
+		sessions, err := q.CountTaskSessions(ctx, &task.ID)
 		if err != nil {
 			return TaskRecord{}, err
 		}
@@ -333,14 +333,14 @@ func (s *Store) UpdateTask(ctx context.Context, req UpdateTaskRequest) (TaskReco
 	return taskRecordFromTask(row)
 }
 
-func (s *Store) DeleteTask(ctx context.Context, taskID workflow.TaskID) (DeleteTaskResult, error) {
+func (s *Store) DeleteTask(ctx context.Context, taskID runtimeids.TaskID) (DeleteTaskResult, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return DeleteTaskResult{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	q := s.queries.WithTx(tx)
-	task, err := q.GetTask(ctx, string(taskID))
+	task, err := q.GetTask(ctx, taskID)
 	if err != nil {
 		return DeleteTaskResult{}, err
 	}
@@ -348,14 +348,14 @@ func (s *Store) DeleteTask(ctx context.Context, taskID workflow.TaskID) (DeleteT
 	if err != nil {
 		return DeleteTaskResult{}, err
 	}
-	if _, err := q.AcquireTaskDependencyWriteLock(ctx, string(taskID)); err != nil {
+	if _, err := q.AcquireTaskDependencyWriteLock(ctx, taskID); err != nil {
 		return DeleteTaskResult{}, fmt.Errorf("lock task dependency project for task deletion: %w", err)
 	}
-	neighbors, err := q.ListTaskDependencyNeighborIDs(ctx, string(taskID))
+	neighbors, err := q.ListTaskDependencyNeighborIDs(ctx, taskID)
 	if err != nil {
 		return DeleteTaskResult{}, fmt.Errorf("list task dependency neighbors for task deletion: %w", err)
 	}
-	if _, err := q.DeleteTaskDependenciesByTask(ctx, string(taskID)); err != nil {
+	if _, err := q.DeleteTaskDependenciesByTask(ctx, taskID); err != nil {
 		return DeleteTaskResult{}, fmt.Errorf("delete task dependencies for task deletion: %w", err)
 	}
 	if len(neighbors) > 0 {
@@ -374,22 +374,22 @@ func (s *Store) DeleteTask(ctx context.Context, taskID workflow.TaskID) (DeleteT
 	if err != nil {
 		return DeleteTaskResult{}, err
 	}
-	if _, err := q.DeleteTaskPendingApprovalsByTask(ctx, string(taskID)); err != nil {
+	if _, err := q.DeleteTaskPendingApprovalsByTask(ctx, taskID); err != nil {
 		return DeleteTaskResult{}, err
 	}
-	if _, err := q.DeleteTaskLabelAssignmentsByTask(ctx, string(taskID)); err != nil {
+	if _, err := q.DeleteTaskLabelAssignmentsByTask(ctx, taskID); err != nil {
 		return DeleteTaskResult{}, err
 	}
-	if _, err := q.DeleteTaskCurrentNodes(ctx, string(taskID)); err != nil {
+	if _, err := q.DeleteTaskCurrentNodes(ctx, taskID); err != nil {
 		return DeleteTaskResult{}, err
 	}
-	if _, err := q.DeleteTaskActiveFanout(ctx, string(taskID)); err != nil {
+	if _, err := q.DeleteTaskActiveFanout(ctx, taskID); err != nil {
 		return DeleteTaskResult{}, err
 	}
-	if _, err := q.DeleteTaskCommentsByTask(ctx, string(taskID)); err != nil {
+	if _, err := q.DeleteTaskCommentsByTask(ctx, taskID); err != nil {
 		return DeleteTaskResult{}, err
 	}
-	deleted, err := q.DeleteTask(ctx, string(taskID))
+	deleted, err := q.DeleteTask(ctx, taskID)
 	if err != nil {
 		return DeleteTaskResult{}, err
 	}
@@ -421,7 +421,7 @@ func (s *Store) materializeTaskStart(ctx context.Context, prepared preparedTaskS
 			Edge:                target.Edge,
 			Source:              prepared.start,
 			Target:              target.Node,
-			ContextTaskID:       workflow.TaskID(prepared.task.ID),
+			ContextTaskID:       prepared.task.ID,
 			PriorValues:         workflow.MaterializedPriorValues{},
 			Value:               noStartValues,
 			TransitionBranchKey: branchKey,
@@ -434,7 +434,7 @@ func (s *Store) materializeTaskStart(ctx context.Context, prepared preparedTaskS
 	return targets, nil
 }
 
-func (s *Store) ValidateTaskStart(ctx context.Context, taskID workflow.TaskID) error {
+func (s *Store) ValidateTaskStart(ctx context.Context, taskID runtimeids.TaskID) error {
 	_, err := s.prepareTaskStart(ctx, taskID)
 	return err
 }
@@ -449,8 +449,8 @@ type preparedTaskStart struct {
 	startCurrentNode workflow.CurrentNode
 }
 
-func (s *Store) prepareTaskStart(ctx context.Context, taskID workflow.TaskID) (preparedTaskStart, error) {
-	task, err := s.queries.GetTask(ctx, string(taskID))
+func (s *Store) prepareTaskStart(ctx context.Context, taskID runtimeids.TaskID) (preparedTaskStart, error) {
+	task, err := s.queries.GetTask(ctx, taskID)
 	if err != nil {
 		return preparedTaskStart{}, err
 	}
@@ -497,7 +497,7 @@ func (s *Store) preflightInitialExecution(definition workflow.Definition) error 
 	return WorkflowValidationError{Diagnostics: validation.BlockingErrors()}
 }
 
-func touchTaskUpdatedAt(ctx context.Context, q *sqlitegen.Queries, taskID string, now int64) error {
+func touchTaskUpdatedAt(ctx context.Context, q *sqlitegen.Queries, taskID runtimeids.TaskID, now int64) error {
 	updated, err := q.TouchTaskUpdatedAt(ctx, sqlitegen.TouchTaskUpdatedAtParams{UpdatedAtUnixMs: now, TaskID: taskID})
 	if err != nil {
 		return fmt.Errorf("update task timestamp: %w", err)
@@ -508,7 +508,7 @@ func touchTaskUpdatedAt(ctx context.Context, q *sqlitegen.Queries, taskID string
 	return nil
 }
 
-func advanceTaskUpdatedAt(ctx context.Context, q *sqlitegen.Queries, taskID string, now int64) error {
+func advanceTaskUpdatedAt(ctx context.Context, q *sqlitegen.Queries, taskID runtimeids.TaskID, now int64) error {
 	updated, err := q.AdvanceTaskUpdatedAt(ctx, sqlitegen.AdvanceTaskUpdatedAtParams{UpdatedAtUnixMs: now, TaskID: taskID})
 	if err != nil {
 		return fmt.Errorf("advance task timestamp: %w", err)
@@ -526,7 +526,7 @@ func taskRecordFromTask(row sqlitegen.TaskRecord) (TaskRecord, error) {
 	}
 	managedWorktreeID := metadata.OptionalString(row.ManagedWorktreeID)
 	return TaskRecord{
-		ID: workflow.TaskID(row.ID), ProjectID: row.ProjectID, WorkflowID: row.WorkflowID,
+		ID: row.ID, ProjectID: row.ProjectID, WorkflowID: row.WorkflowID,
 		LinkID: row.ProjectWorkflowLinkID, ShortID: row.ShortID, Title: row.Title, Body: row.Body,
 		SourceURL: row.SourceUrl, SourceWorkspaceID: strings.TrimSpace(row.SourceWorkspaceID.String),
 		PRURL:                           metadata.OptionalString(row.PrUrl),
@@ -554,8 +554,8 @@ func resolveTaskSourceWorkspaceWithQueries(ctx context.Context, q *sqlitegen.Que
 	return metadata.ResolveProjectSourceWorkspaceID(ctx, q, projectID)
 }
 
-func taskCurrentPositionIsBacklog(ctx context.Context, q *sqlitegen.Queries, taskID workflow.TaskID) (bool, error) {
-	currentNodes, err := q.ListTaskCurrentNodes(ctx, string(taskID))
+func taskCurrentPositionIsBacklog(ctx context.Context, q *sqlitegen.Queries, taskID runtimeids.TaskID) (bool, error) {
+	currentNodes, err := q.ListTaskCurrentNodes(ctx, taskID)
 	if err != nil {
 		return false, err
 	}

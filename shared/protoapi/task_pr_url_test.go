@@ -26,15 +26,15 @@ func TestTaskPRURLRequestValidation(t *testing.T) {
 		{"https://git.example/%zz", false},
 	} {
 		t.Run(tc.url, func(t *testing.T) {
-			req := &taskpb.UpdateRequest{TaskId: "task-1", PrUrlChange: &taskpb.UpdateRequest_PrUrl{PrUrl: tc.url}}
+			req := &taskpb.UpdateRequest{TaskId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", PrUrlChange: &taskpb.UpdateRequest_PrUrl{PrUrl: tc.url}}
 			if err := protoapi.Validate(req); (err == nil) != tc.valid {
 				t.Fatalf("valid=%v: %v", tc.valid, err)
 			}
 		})
 	}
 	for _, req := range []*taskpb.UpdateRequest{
-		{TaskId: "task-1"},
-		{TaskId: "task-1", PrUrlChange: &taskpb.UpdateRequest_ClearPrUrl{ClearPrUrl: &emptypb.Empty{}}},
+		{TaskId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
+		{TaskId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", PrUrlChange: &taskpb.UpdateRequest_ClearPrUrl{ClearPrUrl: &emptypb.Empty{}}},
 	} {
 		if err := protoapi.Validate(req); err != nil {
 			t.Fatal(err)

@@ -39,7 +39,7 @@ func (p ManualMovePreparation) CurrentNodes() []workflow.CurrentNode {
 	return append([]workflow.CurrentNode(nil), p.currentNodes...)
 }
 
-func (p ManualMovePreparation) TaskID() workflow.TaskID {
+func (p ManualMovePreparation) TaskID() runtimeids.TaskID {
 	return p.request.TaskID
 }
 
@@ -48,7 +48,7 @@ func (s *Store) PrepareManualMove(ctx context.Context, req ManualMoveRequest) (p
 		reportWorkflowInvariantError(s.invariantPolicy, resultErr)
 	}()
 	req.Commentary = strings.TrimSpace(req.Commentary)
-	task, err := s.queries.GetTask(ctx, string(req.TaskID))
+	task, err := s.queries.GetTask(ctx, req.TaskID)
 	if err != nil {
 		return ManualMovePreparation{}, err
 	}
@@ -108,7 +108,7 @@ func (s *Store) PrepareManualMove(ctx context.Context, req ManualMoveRequest) (p
 	}
 }
 
-func taskCurrentNodesAreCompleted(ctx context.Context, q *sqlitegen.Queries, taskID workflow.TaskID, nodes []workflow.CurrentNode) (bool, error) {
+func taskCurrentNodesAreCompleted(ctx context.Context, q *sqlitegen.Queries, taskID runtimeids.TaskID, nodes []workflow.CurrentNode) (bool, error) {
 	for _, current := range nodes {
 		node, err := currentNodeDefinitionNodeFromTask(ctx, q, taskID, current.Reference.NodeID)
 		if err != nil {
@@ -121,8 +121,8 @@ func taskCurrentNodesAreCompleted(ctx context.Context, q *sqlitegen.Queries, tas
 	return false, nil
 }
 
-func currentNodeDefinitionNodeFromTask(ctx context.Context, q *sqlitegen.Queries, taskID workflow.TaskID, nodeID workflow.NodeID) (workflow.Node, error) {
-	task, err := q.GetTask(ctx, string(taskID))
+func currentNodeDefinitionNodeFromTask(ctx context.Context, q *sqlitegen.Queries, taskID runtimeids.TaskID, nodeID workflow.NodeID) (workflow.Node, error) {
+	task, err := q.GetTask(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}

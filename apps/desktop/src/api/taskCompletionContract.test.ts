@@ -10,7 +10,7 @@ describe("Task completion commentary", () => {
   it("limits UTF-8 bytes rather than UTF-16 units", () => {
     for (const overflow of [false, true]) {
       const request = create(CompleteRequestSchema, {
-        taskId: "task-1",
+        taskId: "00000000-0000-4000-8000-000000000001",
         actorKind: CompleteActorKind.USER,
         force: true,
         commentary: "é".repeat(32768) + (overflow ? "x" : ""),
@@ -28,7 +28,7 @@ describe("Task move commentary", () => {
   it("limits raw UTF-8 bytes before trimming", () => {
     for (const overflow of [false, true]) {
       const request = create(MoveRequestSchema, {
-        taskId: "task-1",
+        taskId: "00000000-0000-4000-8000-000000000001",
         targetNodeId: "node-1",
         commentary: "é".repeat(32768) + (overflow ? " " : ""),
       });

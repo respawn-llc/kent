@@ -103,24 +103,28 @@ describe("Project label event effects", () => {
     const failure = new Error("assignment refresh failed");
     let refreshFails = false;
     const observer = new QueryObserver(queryClient, {
-      queryKey: queryKeys.taskLabels("task-1"),
+      queryKey: queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"),
       queryFn: async () => {
         if (refreshFails) {
           throw failure;
         }
-        return { taskID: "task-1", labelIDs: [] };
+        return { taskID: "00000000-0000-4000-8000-000000000001", labelIDs: [] };
       },
     });
     const unsubscribe = observer.subscribe(() => undefined);
     await waitFor(() => {
-      expect(queryClient.getQueryData<TaskLabelAssignment>(queryKeys.taskLabels("task-1"))).toEqual({
-        taskID: "task-1",
+      expect(
+        queryClient.getQueryData<TaskLabelAssignment>(
+          queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"),
+        ),
+      ).toEqual({
+        taskID: "00000000-0000-4000-8000-000000000001",
         labelIDs: [],
       });
     });
 
     refreshFails = true;
-    effects.scheduleTaskAssignmentRefresh("task-1");
+    effects.scheduleTaskAssignmentRefresh("00000000-0000-4000-8000-000000000001");
 
     await waitFor(() => {
       expect(onBackgroundError).toHaveBeenCalledWith(failure);
@@ -151,12 +155,12 @@ describe("Project label event effects", () => {
         { id: betaID, name: "Beta" },
       ],
     });
-    queryClient.setQueryData(queryKeys.taskLabels("task-1"), {
-      taskID: "task-1",
+    queryClient.setQueryData(queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"), {
+      taskID: "00000000-0000-4000-8000-000000000001",
       labelIDs: [alphaID, betaID],
     });
-    queryClient.setQueryData(queryKeys.task("task-1"), {
-      id: "task-1",
+    queryClient.setQueryData(queryKeys.task("00000000-0000-4000-8000-000000000001"), {
+      id: "00000000-0000-4000-8000-000000000001",
       labelIDs: [alphaID, betaID],
     });
     const filterAction = vi.fn();
@@ -167,19 +171,25 @@ describe("Project label event effects", () => {
     expect(
       queryClient.getQueryData<ProjectLabelCatalog>(queryKeys.projectLabels("project-1"))?.labels,
     ).toEqual([{ id: betaID, name: "Beta" }]);
-    expect(queryClient.getQueryData<TaskLabelAssignment>(queryKeys.taskLabels("task-1"))).toEqual({
-      taskID: "task-1",
+    expect(
+      queryClient.getQueryData<TaskLabelAssignment>(
+        queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"),
+      ),
+    ).toEqual({
+      taskID: "00000000-0000-4000-8000-000000000001",
       labelIDs: [betaID],
     });
-    expect(queryClient.getQueryData<CachedTask>(queryKeys.task("task-1"))).toEqual({
-      id: "task-1",
+    expect(
+      queryClient.getQueryData<CachedTask>(queryKeys.task("00000000-0000-4000-8000-000000000001")),
+    ).toEqual({
+      id: "00000000-0000-4000-8000-000000000001",
       labelIDs: [betaID],
     });
     expect(filterAction).toHaveBeenCalledWith({ type: "label.deleted", labelID: alphaID });
     await consumed;
     await waitFor(() => {
-      expectInvalidated(queryClient, queryKeys.taskLabels("task-1"));
-      expectInvalidated(queryClient, queryKeys.task("task-1"));
+      expectInvalidated(queryClient, queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"));
+      expectInvalidated(queryClient, queryKeys.task("00000000-0000-4000-8000-000000000001"));
       expectInvalidated(queryClient, queryKeys.projectBoardsRoot("project-1"));
       expectInvalidated(queryClient, queryKeys.projectBoardNodeCardsRoot("project-1"));
       expectInvalidated(queryClient, queryKeys.projectTaskListsRoot("project-1"));
@@ -273,49 +283,58 @@ describe("Project label event effects", () => {
 
     const failure = new Error("event refresh failed");
     refresh.reject(failure);
-    const observedFailure = await consumed.catch((error: unknown) => error);
-    expect(observedFailure).toBe(failure);
+    expect(await consumed.catch((error: unknown) => error)).toBe(failure);
     expect(settled).toHaveBeenCalledTimes(1);
   });
 
   it("invalidates exact assignment and Project membership without duplicating Task detail refresh", async () => {
     const queryClient = queryClientWithMembership();
-    queryClient.setQueryData(queryKeys.taskLabels("task-1"), {
-      taskID: "task-1",
+    queryClient.setQueryData(queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"), {
+      taskID: "00000000-0000-4000-8000-000000000001",
       labelIDs: [alphaID],
     });
-    queryClient.setQueryData(queryKeys.task("task-1"), { id: "task-1", labelIDs: [alphaID] });
-    queryClient.setQueryData(queryKeys.taskLabels("task-2"), {
-      taskID: "task-2",
+    queryClient.setQueryData(queryKeys.task("00000000-0000-4000-8000-000000000001"), {
+      id: "00000000-0000-4000-8000-000000000001",
+      labelIDs: [alphaID],
+    });
+    queryClient.setQueryData(queryKeys.taskLabels("00000000-0000-4000-8000-000000000002"), {
+      taskID: "00000000-0000-4000-8000-000000000002",
       labelIDs: [betaID],
     });
     const effects = createEffects(queryClient);
 
-    await effects.consumeProjectEvent(taskEvent("labels_changed", "task-1"));
+    await effects.consumeProjectEvent(taskEvent("labels_changed", "00000000-0000-4000-8000-000000000001"));
 
     await waitFor(() => {
-      expectInvalidated(queryClient, queryKeys.taskLabels("task-1"));
+      expectInvalidated(queryClient, queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"));
       expectInvalidated(queryClient, queryKeys.projectBoardsRoot("project-1"));
       expectInvalidated(queryClient, queryKeys.projectBoardNodeCardsRoot("project-1"));
       expectInvalidated(queryClient, queryKeys.projectTaskListsRoot("project-1"));
     });
-    expectInvalidated(queryClient, queryKeys.task("task-1"), false);
-    expectInvalidated(queryClient, queryKeys.taskLabels("task-2"), false);
+    expectInvalidated(queryClient, queryKeys.task("00000000-0000-4000-8000-000000000001"), false);
+    expectInvalidated(queryClient, queryKeys.taskLabels("00000000-0000-4000-8000-000000000002"), false);
   });
 
   it("removes deleted Task caches before scheduling membership refresh", async () => {
     const queryClient = queryClientWithMembership();
-    queryClient.setQueryData(queryKeys.taskLabels("task-1"), {
-      taskID: "task-1",
+    queryClient.setQueryData(queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"), {
+      taskID: "00000000-0000-4000-8000-000000000001",
       labelIDs: [alphaID],
     });
-    queryClient.setQueryData(queryKeys.task("task-1"), { id: "task-1", labelIDs: [alphaID] });
+    queryClient.setQueryData(queryKeys.task("00000000-0000-4000-8000-000000000001"), {
+      id: "00000000-0000-4000-8000-000000000001",
+      labelIDs: [alphaID],
+    });
     const effects = createEffects(queryClient);
 
-    const consumed = effects.consumeProjectEvent(taskEvent("deleted", "task-1"));
+    const consumed = effects.consumeProjectEvent(
+      taskEvent("deleted", "00000000-0000-4000-8000-000000000001"),
+    );
 
-    const deletedAssignment = queryClient.getQueryData(queryKeys.taskLabels("task-1"));
-    const deletedTask = queryClient.getQueryData(queryKeys.task("task-1"));
+    const deletedAssignment = queryClient.getQueryData(
+      queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"),
+    );
+    const deletedTask = queryClient.getQueryData(queryKeys.task("00000000-0000-4000-8000-000000000001"));
     expect(deletedAssignment).toBeUndefined();
     expect(deletedTask).toBeUndefined();
     await consumed;
@@ -326,12 +345,12 @@ describe("Project label event effects", () => {
 
   it("refreshes catalog, all retained assignments, and Project membership at subscription boundaries", async () => {
     const queryClient = queryClientWithMembership();
-    queryClient.setQueryData(queryKeys.taskLabels("task-1"), {
-      taskID: "task-1",
+    queryClient.setQueryData(queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"), {
+      taskID: "00000000-0000-4000-8000-000000000001",
       labelIDs: [alphaID],
     });
-    queryClient.setQueryData(queryKeys.taskLabels("task-2"), {
-      taskID: "task-2",
+    queryClient.setQueryData(queryKeys.taskLabels("00000000-0000-4000-8000-000000000002"), {
+      taskID: "00000000-0000-4000-8000-000000000002",
       labelIDs: [betaID],
     });
     const effects = createEffects(queryClient);
@@ -340,8 +359,8 @@ describe("Project label event effects", () => {
 
     await waitFor(() => {
       expectInvalidated(queryClient, queryKeys.projectLabels("project-1"));
-      expectInvalidated(queryClient, queryKeys.taskLabels("task-1"));
-      expectInvalidated(queryClient, queryKeys.taskLabels("task-2"));
+      expectInvalidated(queryClient, queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"));
+      expectInvalidated(queryClient, queryKeys.taskLabels("00000000-0000-4000-8000-000000000002"));
       expectInvalidated(queryClient, queryKeys.projectBoardsRoot("project-1"));
       expectInvalidated(queryClient, queryKeys.projectBoardNodeCardsRoot("project-1"));
       expectInvalidated(queryClient, queryKeys.projectTaskListsRoot("project-1"));
@@ -358,21 +377,24 @@ describe("Project label event effects", () => {
       ],
     };
     queryClient.setQueryData(queryKeys.projectLabels("project-1"), projectedCatalog);
-    queryClient.setQueryData(queryKeys.taskLabels("task-1"), {
-      taskID: "task-1",
+    queryClient.setQueryData(queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"), {
+      taskID: "00000000-0000-4000-8000-000000000001",
       labelIDs: [alphaID],
     });
-    queryClient.setQueryData(queryKeys.task("task-1"), { id: "task-1", labelIDs: [alphaID] });
-    queryClient.setQueryData(queryKeys.taskLabels("task-2"), {
-      taskID: "task-2",
+    queryClient.setQueryData(queryKeys.task("00000000-0000-4000-8000-000000000001"), {
+      id: "00000000-0000-4000-8000-000000000001",
+      labelIDs: [alphaID],
+    });
+    queryClient.setQueryData(queryKeys.taskLabels("00000000-0000-4000-8000-000000000002"), {
+      taskID: "00000000-0000-4000-8000-000000000002",
       labelIDs: [betaID],
     });
     const effects = createEffects(queryClient);
 
-    effects.scheduleTaskAssignmentRefresh("task-1");
+    effects.scheduleTaskAssignmentRefresh("00000000-0000-4000-8000-000000000001");
 
     await waitFor(() => {
-      expectInvalidated(queryClient, queryKeys.taskLabels("task-1"));
+      expectInvalidated(queryClient, queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"));
       expectInvalidated(queryClient, queryKeys.projectBoardsRoot("project-1"));
       expectInvalidated(queryClient, queryKeys.projectBoardNodeCardsRoot("project-1"));
       expectInvalidated(queryClient, queryKeys.projectTaskListsRoot("project-1"));
@@ -381,8 +403,8 @@ describe("Project label event effects", () => {
       projectedCatalog,
     );
     expectInvalidated(queryClient, queryKeys.projectLabels("project-1"), false);
-    expectInvalidated(queryClient, queryKeys.task("task-1"), false);
-    expectInvalidated(queryClient, queryKeys.taskLabels("task-2"), false);
+    expectInvalidated(queryClient, queryKeys.task("00000000-0000-4000-8000-000000000001"), false);
+    expectInvalidated(queryClient, queryKeys.taskLabels("00000000-0000-4000-8000-000000000002"), false);
   });
 
   it("ignores events for another Project", async () => {

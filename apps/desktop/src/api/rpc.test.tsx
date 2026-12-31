@@ -384,8 +384,7 @@ describe("RpcWebSocketTransport", () => {
     const operation = descriptorCall(socket, 1).operation;
     controller.abort();
 
-    const cancellation = await search.catch((cause: unknown) => cause);
-    expect(cancellation).toBeInstanceOf(TransportError);
+    expect(await search.catch((error: unknown) => error)).toBeInstanceOf(TransportError);
     expect(operation).toBe(operationName(TaskReadService.method.search));
     expect(socket.readyState).toBe(MockWebSocket.CLOSED);
     const nextReadiness = callReadiness(transport);
@@ -399,7 +398,9 @@ describe("RpcWebSocketTransport", () => {
   it("retains the typed Worktree blocker through Task deletion without closing control", async () => {
     const transport = createRpcTransport("ws://127.0.0.1:53082/rpc");
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    const deletion = client.deleteTask("task-1").catch((error: unknown) => error);
+    const deletion = client
+      .deleteTask("00000000-0000-4000-8000-000000000001")
+      .catch((error: unknown) => error);
     const socket = sockets[0] ?? failTest("control socket missing");
     await setupMockSocket(socket);
     const method = TaskLifecycleService.method.delete;
@@ -506,7 +507,7 @@ describe("RpcWebSocketTransport", () => {
     await flushPromises();
 
     expect(opens).toEqual(["open"]);
-    expect(events).toEqual(["task-1"]);
+    expect(events).toEqual(["00000000-0000-4000-8000-000000000001"]);
   });
 
   it("rejects subscriptions on handshake protocol mismatch before sending the subscribe method", async () => {
@@ -962,7 +963,7 @@ function projectEvent(
       create(ProjectEventSchema, {
         projectId: "project-1",
         workflowId: "11111111-1111-4111-8111-111111111111",
-        primaryEntityId: "task-1",
+        primaryEntityId: "00000000-0000-4000-8000-000000000001",
         action,
         resource: ProjectEventResource.WORKFLOW_PROJECT_EVENT_RESOURCE_TASK,
         occurredAt: { seconds: 1n, nanos: 0 },

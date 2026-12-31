@@ -66,7 +66,8 @@ func taskLabelAssignmentSubcommand(args []string, stdout io.Writer, stderr io.Wr
 		commandName = "remove"
 	}
 	fs := newCommandFlagSet(config.Command+" task label "+commandName, stderr, usage)
-	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
+	var projectRef *string
+	registerOptionalStringFlag(fs, "project", taskProjectFlagHelp, &projectRef)
 	var selectors repeatedStringFlag
 	fs.Var(&selectors, "label", "label name or canonical UUIDv4; repeat for multiple labels")
 	jsonOut := fs.Bool("json", false, "write the authoritative task label assignment as JSON")
@@ -79,7 +80,7 @@ func taskLabelAssignmentSubcommand(args []string, stdout io.Writer, stderr io.Wr
 		return 2
 	}
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
-		task, err := resolveWorkflowTask(context.Background(), cfg, remote, remote, *projectRef, positionals[0])
+		task, err := resolveWorkflowTask(context.Background(), cfg, remote, remote, projectRef, positionals[0])
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
