@@ -1,7 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { CircleAlert, Inbox, type LucideIcon } from "lucide-react";
 
-import { AnimatedReveal } from "./AnimatedReveal";
 import { Button } from "./Button";
 import { chromeContentPaddingClassName } from "./chromePadding";
 import { cx } from "./classes";
@@ -21,6 +20,7 @@ export type LoadingStateProps = Readonly<{
 }>;
 
 const defaultLoadingAppearanceDelayMs = 500;
+const surfaceRevealClassName = "animate-[surface-reveal_var(--motion-normal)]";
 const defaultLoadingAppearanceDelayKey = "global";
 const delayedLoadingAppearanceKeys = new Set<string>();
 
@@ -220,17 +220,18 @@ export function ErrorState(props: ErrorStateProps) {
     );
   }
   const message = (
-    <AnimatedReveal
-      variant="fade"
-      enter={reveal}
-      className="grid min-w-0 justify-items-center gap-[var(--space-4)] text-center"
+    <div
+      className={cx(
+        "grid min-w-0 justify-items-center gap-[var(--space-4)] text-center",
+        reveal && surfaceRevealClassName,
+      )}
     >
       <Icon className="text-[var(--color-primary)]" size={36} strokeWidth={1.5} />
       {title !== null ? (
         <h2 className="m-0 min-w-0 text-xl font-semibold text-balance [overflow-wrap:anywhere]">{title}</h2>
       ) : null}
       <ErrorContent {...props} />
-    </AnimatedReveal>
+    </div>
   );
   const size = "m-auto w-full min-w-0 max-w-[30rem]";
   return (
@@ -325,7 +326,7 @@ function StateSurface({
   testID,
   tone = "floating",
 }: Omit<StateIslandProps, "contentTestID" | "icon" | "iconClassName" | "title" | "titleClassName">) {
-  const revealClassName = reveal && "animate-[surface-reveal_var(--motion-normal)]";
+  const revealClassName = reveal && surfaceRevealClassName;
   if (surface === "plain") {
     return (
       <div
