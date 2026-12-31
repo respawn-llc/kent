@@ -51,7 +51,9 @@ function SidebarSurface() {
 }
 
 it("reveals a delivered New Chat and selects the first batch Question while retaining both drafts", async () => {
-  onTestFinished(() => vi.restoreAllMocks());
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+  });
   const services = createTestServices([
     attentionSubscriptionRoute(),
     sessionSettingsSubscriptionRoute(),
@@ -59,7 +61,7 @@ it("reveals a delivered New Chat and selects the first batch Question while reta
   ]);
   const activation = deferred<NativeNotificationActivation>();
   vi.spyOn(services.nativeBridge.notifications, "activations").mockReturnValue(
-    Stream.fromEffect(Effect.promise(() => activation.promise)),
+    Stream.fromEffect(Effect.promise(async () => activation.promise)),
   );
   vi.spyOn(services.nativeBridge.window, "focusMain").mockResolvedValue();
   vi.spyOn(services.api.chat, "getSettings").mockResolvedValue(sessionSettingsRead());
