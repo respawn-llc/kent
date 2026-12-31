@@ -119,6 +119,7 @@ func (e *agentMentionExpansion) walk(source []byte, containingDirectory string, 
 			log.Printf("resolve AGENTS.md mention %q: %v", requestedPath, err)
 			continue
 		}
+		// Eligibility depends on the bytes, not the extension. Only open regular files.
 		file, info, err := imagefileio.OpenRegularFile(resolvedPath)
 		if err != nil {
 			log.Printf("open AGENTS.md mention %q: %v", resolvedPath, err)
@@ -169,19 +170,16 @@ func (e *agentMentionExpansion) walk(source []byte, containingDirectory string, 
 }
 
 func (e *agentMentionExpansion) requestPath(mention, containingDirectory string) (string, error) {
+	if relative, ok := strings.CutPrefix(mention, "~/"); ok {
+		return filepath.Abs(filepath.Join(e.home, filepath.FromSlash(relative)))
+	}
 	path := filepath.FromSlash(mention)
-	if strings.HasPrefix(mention, "~/") {
-		path = filepath.Join(e.home, filepath.FromSlash(strings.TrimPrefix(mention, "~/")))
-	} else if !filepath.IsAbs(path) &&
+	if !filepath.IsAbs(path) &&
 		filepath.VolumeName(path) == "" &&
 		!(os.PathSeparator == '\\' && len(path) > 0 && path[0] == '\\') {
 		path = filepath.Join(containingDirectory, path)
 	}
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Clean(absolute), nil
+	return filepath.Abs(path)
 }
 
 func (e *agentMentionExpansion) wasIncluded(info os.FileInfo) bool {
@@ -240,8 +238,10 @@ func isAgentMentionMarkdown(path string) bool {
 	}
 }
 
+var agentMentionMarkdownParser = goldmark.DefaultParser()
+
 func agentMarkdownCodeRanges(source []byte) []agentMentionRange {
-	document := goldmark.New().Parser().Parse(text.NewReader(source))
+	document := agentMentionMarkdownParser.Parse(text.NewReader(source))
 	var ranges []agentMentionRange
 	_ = ast.Walk(document, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
