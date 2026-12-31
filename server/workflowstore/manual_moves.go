@@ -43,10 +43,30 @@ func (p ManualMovePreparation) TaskID() workflow.TaskID {
 	return p.request.TaskID
 }
 
+func (p ManualMovePreparation) Request() ManualMoveRequest {
+	return cloneManualMoveRequest(p.request)
+}
+
+func cloneManualMoveRequest(req ManualMoveRequest) ManualMoveRequest {
+	if req.TransitionKey != nil {
+		transition := *req.TransitionKey
+		req.TransitionKey = &transition
+	}
+	if req.Values != nil {
+		values := make(map[workflow.ModelKey]map[string]string, len(req.Values))
+		for nodeKey, outputs := range req.Values {
+			values[nodeKey] = maps.Clone(outputs)
+		}
+		req.Values = values
+	}
+	return req
+}
+
 func (s *Store) PrepareManualMove(ctx context.Context, req ManualMoveRequest) (preparation ManualMovePreparation, resultErr error) {
 	defer func() {
 		reportWorkflowInvariantError(s.invariantPolicy, resultErr)
 	}()
+	req = cloneManualMoveRequest(req)
 	req.Commentary = strings.TrimSpace(req.Commentary)
 	task, err := s.queries.GetTask(ctx, string(req.TaskID))
 	if err != nil {

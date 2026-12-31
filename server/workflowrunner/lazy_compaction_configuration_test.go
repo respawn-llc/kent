@@ -597,7 +597,7 @@ func prepareLazyCompactionManualMove(t *testing.T, f *currentNodeRunnerFixture, 
 		t.Fatalf("prepare Manual Move: %v", err)
 	}
 	return func() error {
-		_, err := applyManualMoveForTest(context.Background(), f.controller, prepared, nil)
+		_, err := f.controller.ManualMove(context.Background(), prepared, nil)
 		return err
 	}
 }

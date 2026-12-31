@@ -313,11 +313,16 @@ func (c *CurrentNodeController) runAdmissions() {
 
 func (c *CurrentNodeController) runAdmission(admission *currentNodeAdmission) {
 	defer c.admissionWG.Done()
-	defer c.finishAdmissionWorker(admission)
-	handle, admitted, err := c.admit(c.workerContext, admission)
+	var (
+		handle   sessionruntime.ExecutionHandle
+		admitted bool
+		err      error
+	)
 	defer func() {
 		admission.completion.resolve(handle, err)
 	}()
+	defer c.finishAdmissionWorker(admission)
+	handle, admitted, err = c.admit(c.workerContext, admission)
 	if err != nil {
 		c.mu.Lock()
 		interrupted := c.interrupts.currentNodeFenced(admission.key)

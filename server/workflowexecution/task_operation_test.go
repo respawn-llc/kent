@@ -17,6 +17,55 @@ import (
 	"core/shared/runtimeids"
 )
 
+type blockedManualMoveAgentRunner struct {
+	t          *testing.T
+	fixture    controllerTaskFixture
+	questions  currentNodeQuestionFixture
+	publishing workflow.CurrentNodeReference
+	published  chan struct{}
+	release    <-chan struct{}
+}
+
+func (*blockedManualMoveAgentRunner) UsesScriptPublication(workflow.CurrentNodeReference) bool {
+	return false
+}
+
+func (r *blockedManualMoveAgentRunner) PublishCurrentNode(
+	reference workflow.CurrentNodeReference,
+	_ *CurrentNodeController,
+) (sessionruntime.ExecutionHandle, error) {
+	association, err := r.fixture.store.LatestTaskSessionForNode(context.Background(), reference)
+	if err != nil {
+		return nil, err
+	}
+	creation, exists := r.fixture.creations[association.SessionID]
+	if !exists {
+		return nil, errors.New("Agent admission has no prepared Session creation")
+	}
+	if _, err := session.MaterializeCommittedCreation(
+		context.Background(),
+		creation,
+		r.fixture.metadata.AuthoritativeSessionStoreOptions()...,
+	); err != nil {
+		return nil, err
+	}
+	handle, _, _ := r.questions.startAgentExecutionForSession(
+		r.t,
+		reference,
+		association.SessionID,
+		currentNodeQuestionLLMClient{},
+		func(ctx context.Context, _ sessionruntime.ExecutionScope, _ sessionruntime.AgentRuntimeBridge) error {
+			<-ctx.Done()
+			return context.Cause(ctx)
+		},
+	)
+	if reference.Equal(r.publishing) {
+		close(r.published)
+		<-r.release
+	}
+	return handle, nil
+}
+
 func TestCurrentNodeControllerStartWaitsForPreparationBeforeAtomicCutover(t *testing.T) {
 	f := newControllerTaskFixture(t, 1)
 	before, err := f.store.ListCurrentNodes(t.Context(), f.task.ID)
@@ -216,13 +265,9 @@ func TestManualMoveWaitsForFinalizingScriptBeforeApplying(t *testing.T) {
 	}
 
 	interrupted := make(chan error, 1)
-	var moved workflowstore.ManualMoveResult
 	go func() {
-		interrupted <- controller.InterruptForManualMove(t.Context(), f.task.ID, nil, func(ctx context.Context) error {
-			var err error
-			moved, err = controller.ApplyManualMove(ctx, prepared, nil)
-			return err
-		})
+		_, err := controller.ManualMove(t.Context(), prepared, nil)
+		interrupted <- err
 	}()
 	select {
 	case err := <-interrupted:
@@ -233,7 +278,7 @@ func TestManualMoveWaitsForFinalizingScriptBeforeApplying(t *testing.T) {
 	select {
 	case err := <-interrupted:
 		if err != nil {
-			t.Fatalf("InterruptForManualMove: %v", err)
+			t.Fatalf("ManualMove: %v", err)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("Manual Move did not wait for Script finalization")
@@ -243,9 +288,268 @@ func TestManualMoveWaitsForFinalizingScriptBeforeApplying(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListCurrentNodes: %v", err)
 	}
+	if len(nodes) != 1 || nodes[0].Reference.NodeID != terminal {
+		t.Fatalf("Current Nodes = %+v, want applied Terminal move", nodes)
+	}
+}
+
+func TestConcurrentManualMovesWaitForExistingTaskInterruption(t *testing.T) {
+	shellPath, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skipf("sh executable unavailable: %v", err)
+	}
+	queue := newControllerQueueFixture(t, 1)
+	reference := queue.tasks[0].reference(t, 0)
+	store := &currentNodeControllerStore{
+		Store:            queue.tasks[0].store,
+		queueFixture:     queue,
+		interruptStarted: make(chan struct{}),
+		interruptRelease: make(chan struct{}),
+	}
+	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
+	runner := &recordingScriptRunner{
+		authority: authority,
+		command: sessionruntime.ScriptCommand{
+			Path: shellPath,
+			Args: []string{"-c", "trap 'exit 0' TERM; while :; do sleep 1; done"},
+		},
+		started: make(chan workflow.CurrentNodeReference, 1),
+	}
+	controller := newCurrentNodeControllerForTest(t, store, runner, authority, 1)
+	prepared, _ := prepareManualMoveToTerminal(t, queue.tasks[0].store, reference.TaskID, queue.tasks[0].task.WorkflowID)
+	var releaseOnce sync.Once
+	releaseInterrupt := func() { releaseOnce.Do(func() { close(store.interruptRelease) }) }
+	t.Cleanup(func() {
+		releaseInterrupt()
+		if err := controller.Close(); err != nil {
+			t.Errorf("close controller: %v", err)
+		}
+		if err := authority.Close(context.Background()); err != nil {
+			t.Errorf("close authority: %v", err)
+		}
+	})
+	if err := queue.approve(context.Background(), controller, reference.TaskID); err != nil {
+		t.Fatalf("start Current Node: %v", err)
+	}
+	select {
+	case <-runner.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Current Node did not start")
+	}
+	waitForRunningCurrentNode(t, authority, reference)
+
+	waitForSelection := func() func(context.Context) (*workflowstore.ExecutionTargetCandidate, bool, error) {
+		return func(context.Context) (*workflowstore.ExecutionTargetCandidate, bool, error) {
+			return nil, false, nil
+		}
+	}
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := controller.ManualMove(t.Context(), prepared, waitForSelection())
+		firstDone <- err
+	}()
+	select {
+	case <-store.interruptStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first Manual Move did not begin interruption persistence")
+	}
+
+	secondDone := make(chan error, 1)
+	go func() {
+		_, err := controller.ManualMove(t.Context(), prepared, waitForSelection())
+		secondDone <- err
+	}()
+	select {
+	case err := <-secondDone:
+		t.Fatalf("second Manual Move returned before existing interruption completed: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	releaseInterrupt()
+	select {
+	case err := <-firstDone:
+		if err != nil {
+			t.Fatalf("first Manual Move interruption: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("first Manual Move interruption did not finish")
+	}
+	select {
+	case err := <-secondDone:
+		if err != nil {
+			t.Fatalf("second Manual Move interruption: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("second Manual Move did not wait for the existing interruption")
+	}
+}
+
+func TestManualMoveWaitsForPreparingAdmissionBeforeApplying(t *testing.T) {
+	shellPath, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skipf("sh executable unavailable: %v", err)
+	}
+	queue := newControllerQueueFixture(t, 2)
+	running := queue.tasks[0].reference(t, 0)
+	preparing := queue.tasks[0].reference(t, 1)
+	store := &currentNodeControllerStore{Store: queue.tasks[0].store, queueFixture: queue}
+	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
+	preparationEntered := make(chan struct{})
+	releasePreparation := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releasePreparation) }) }
+	runner := &preparingSiblingScriptRunner{
+		preparing: preparing,
+		entered:   preparationEntered,
+		release:   releasePreparation,
+		recordingScriptRunner: recordingScriptRunner{
+			authority: authority,
+			command: sessionruntime.ScriptCommand{
+				Path: shellPath,
+				Args: []string{"-c", "trap 'exit 0' TERM; while :; do sleep 1; done"},
+			},
+			started: make(chan workflow.CurrentNodeReference, 2),
+		},
+	}
+	controller := newCurrentNodeControllerForTest(t, store, runner, authority, 2)
+	t.Cleanup(func() {
+		release()
+		if err := controller.Close(); err != nil {
+			t.Errorf("close controller: %v", err)
+		}
+		if err := authority.Close(context.Background()); err != nil {
+			t.Errorf("close authority: %v", err)
+		}
+	})
+	if err := queue.approve(context.Background(), controller, running.TaskID); err != nil {
+		t.Fatalf("approve parallel branches: %v", err)
+	}
+	select {
+	case started := <-runner.started:
+		if !started.Equal(running) {
+			t.Fatalf("running Current Node = %v, want %v", started, running)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("running branch did not start")
+	}
+	waitForRunningCurrentNode(t, authority, running)
+	select {
+	case <-preparationEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("sibling admission did not enter preparation")
+	}
+	prepared, terminal := prepareManualMoveToTerminal(
+		t,
+		queue.tasks[0].store,
+		running.TaskID,
+		queue.tasks[0].task.WorkflowID,
+	)
+
+	moveDone := make(chan error, 1)
+	var moved workflowstore.ManualMoveResult
+	go func() {
+		var err error
+		moved, err = controller.ManualMove(t.Context(), prepared, nil)
+		moveDone <- err
+	}()
+	select {
+	case err := <-moveDone:
+		t.Fatalf("Manual Move returned while a Current Node admission was preparing: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	release()
+	select {
+	case err := <-moveDone:
+		if err != nil {
+			t.Fatalf("Manual Move after admission completed: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Manual Move did not finish after the admission completed")
+	}
+	nodes, err := queue.tasks[0].store.ListCurrentNodes(t.Context(), running.TaskID)
+	if err != nil {
+		t.Fatalf("ListCurrentNodes: %v", err)
+	}
 	if moved.Outcome != workflowstore.ManualMoveResultOutcomeApplied ||
 		len(nodes) != 1 || nodes[0].Reference.NodeID != terminal {
 		t.Fatalf("Manual Move = %+v, Current Nodes = %+v, want applied Terminal move", moved, nodes)
+	}
+}
+
+func TestManualMoveWaitsForAgentPublicationAndStopsThePublishedScope(t *testing.T) {
+	questions := newCurrentNodeQuestionFixture(t)
+	fixture := controllerTaskFixtureInStore(t, questions.metadata, questions.cfg.WorkspaceRoot, 2)
+	queue := &controllerQueueFixture{t: t, tasks: []controllerTaskFixture{fixture}, kinds: make(map[workflow.NodeID]workflow.NodeKind)}
+	running := queue.tasks[0].reference(t, 0)
+	publishing := queue.tasks[0].reference(t, 1)
+	store := queue.store()
+	published := make(chan struct{})
+	releasePublication := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releasePublication) }) }
+	runner := &blockedManualMoveAgentRunner{
+		t:          t,
+		fixture:    fixture,
+		questions:  questions,
+		publishing: publishing,
+		published:  published,
+		release:    releasePublication,
+	}
+	controller := newCurrentNodeControllerForTest(t, store, runner, questions.authority, 2)
+	questions.controller = controller
+	t.Cleanup(func() {
+		release()
+		if err := controller.Close(); err != nil {
+			t.Errorf("close controller: %v", err)
+		}
+	})
+	if err := queue.approve(context.Background(), controller, running.TaskID); err != nil {
+		t.Fatalf("approve parallel branches: %v", err)
+	}
+	select {
+	case <-published:
+	case <-time.After(3 * time.Second):
+		t.Fatal("sibling Agent admission did not publish its execution")
+	}
+	waitForRunningCurrentNode(t, questions.authority, running)
+	prepared, terminal := prepareManualMoveToTerminal(
+		t,
+		queue.tasks[0].store,
+		running.TaskID,
+		queue.tasks[0].task.WorkflowID,
+	)
+
+	moveDone := make(chan error, 1)
+	var moved workflowstore.ManualMoveResult
+	go func() {
+		var err error
+		moved, err = controller.ManualMove(t.Context(), prepared, nil)
+		moveDone <- err
+	}()
+	select {
+	case err := <-moveDone:
+		t.Fatalf("Manual Move returned before Agent startup settled: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	release()
+	select {
+	case err := <-moveDone:
+		if err != nil {
+			t.Fatalf("Manual Move after Agent startup: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Manual Move did not finish after Agent startup")
+	}
+	nodes, err := queue.tasks[0].store.ListCurrentNodes(t.Context(), running.TaskID)
+	if err != nil {
+		t.Fatalf("ListCurrentNodes: %v", err)
+	}
+	if moved.Outcome != workflowstore.ManualMoveResultOutcomeApplied ||
+		len(nodes) != 1 || nodes[0].Reference.NodeID != terminal {
+		t.Fatalf("Manual Move = %+v, Current Nodes = %+v, want applied Terminal move", moved, nodes)
+	}
+	if live, err := questions.authority.HasLiveWorkflowTaskExecution(running.TaskID); err != nil || live {
+		t.Fatalf("live Task execution after Manual Move = %t, %v", live, err)
 	}
 }
 

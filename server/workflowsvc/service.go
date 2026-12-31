@@ -53,8 +53,11 @@ type taskExecution interface {
 	PreflightTaskResume(context.Context, workflow.TaskID) (workflowexecution.TaskResumePreflight, error)
 	ResumeTask(context.Context, workflow.TaskID, *workflowstore.ExecutionTargetCandidate) (workflowexecution.TaskResumeResult, error)
 	ApplyPendingApproval(context.Context, workflow.ApprovalID) (workflowstore.PendingApprovalApplyResult, error)
-	ApplyManualMove(context.Context, workflowstore.ManualMovePreparation, *workflowstore.ExecutionTargetCandidate) (workflowstore.ManualMoveResult, error)
-	InterruptForManualMove(context.Context, workflow.TaskID, func() error, func(context.Context) error) error
+	ManualMove(
+		context.Context,
+		workflowstore.ManualMovePreparation,
+		func(context.Context) (*workflowstore.ExecutionTargetCandidate, bool, error),
+	) (workflowstore.ManualMoveResult, error)
 	Interrupt(context.Context, workflowexecution.InterruptSelector) error
 	EnsureTaskQuiescent(workflow.TaskID) error
 	CompleteSessionCurrentNode(context.Context, runtimeids.SessionID, runtimeids.StepID, string, map[string]string, string) (workflowruntime.CompletionResult, error)
@@ -79,14 +82,6 @@ type initiatingActionTargetPreflight struct {
 
 func (t initiatingActionTargetPreflight) restoring() bool {
 	return t.context.Task.ExecutionTarget != nil && t.originalUnavailable == nil
-}
-
-type manualMoveNoOpBeforeInterruptError struct {
-	currentNodes []workflow.CurrentNode
-}
-
-func (e *manualMoveNoOpBeforeInterruptError) Error() string {
-	return "manual move became a no-op before interruption"
 }
 
 type executionTargetInfrastructure interface {
@@ -1677,48 +1672,26 @@ func (s *Service) moveWorkflowTask(ctx context.Context, req *taskpb.MoveRequest)
 	}
 	var root preparedInitiatingActionTarget
 	var required *taskpb.SelectionRequired
-	var moved workflowstore.ManualMoveResult
-	err = s.currentNodeExecution.InterruptForManualMove(ctx, taskID, func() error {
-		preview, err := s.store.PreviewManualMove(ctx, moveRequest)
+	moved, err := s.currentNodeExecution.ManualMove(ctx, prepared, func(ctx context.Context) (*workflowstore.ExecutionTargetCandidate, bool, error) {
+		root = preparedInitiatingActionTarget{}
+		if !prepared.RequiresExecutionTarget() {
+			return nil, true, nil
+		}
+		fresh, err := s.preflightInitiatingActionTarget(ctx, taskID, selection, target.initialBranchAssertion)
 		if err != nil {
-			return err
+			return nil, false, err
 		}
-		if preview.Outcome == workflowstore.ManualMovePreviewOutcomeNoOp {
-			return &manualMoveNoOpBeforeInterruptError{currentNodes: preview.CurrentNodes}
+		var snapshot *workflowstore.ExecutionTargetSnapshot
+		snapshot, required, err = s.resolveInitiatingActionTarget(ctx, fresh)
+		if err != nil || required != nil {
+			return nil, false, err
 		}
-		return nil
-	}, func(ctx context.Context) error {
-		return s.taskMutations.Run(ctx, taskID, func(ctx context.Context) error {
-			required = nil
-			moved = workflowstore.ManualMoveResult{}
-			root = preparedInitiatingActionTarget{}
-			if prepared.RequiresExecutionTarget() {
-				fresh, err := s.preflightInitiatingActionTarget(ctx, taskID, selection, target.initialBranchAssertion)
-				if err != nil {
-					return err
-				}
-				var snapshot *workflowstore.ExecutionTargetSnapshot
-				snapshot, required, err = s.resolveInitiatingActionTarget(ctx, fresh)
-				if err != nil || required != nil {
-					return err
-				}
-				root, err = s.prepareExistingTaskTarget(ctx, fresh, nil, snapshot)
-				if err != nil {
-					return err
-				}
-			}
-			var applyErr error
-			moved, applyErr = s.currentNodeExecution.ApplyManualMove(ctx, prepared, root.candidate)
-			return applyErr
-		})
+		root, err = s.prepareExistingTaskTarget(ctx, fresh, nil, snapshot)
+		if err != nil {
+			return nil, false, err
+		}
+		return root.candidate, true, nil
 	})
-	var noOp *manualMoveNoOpBeforeInterruptError
-	if errors.As(err, &noOp) {
-		if target.pendingBranchReplaced {
-			return nil, workflowexecution.ErrManualMoveLifecycleConflict
-		}
-		return s.moveNoOp(ctx, noOp.currentNodes, nil)
-	}
 	if required != nil {
 		return moveSelection(required, err)
 	}

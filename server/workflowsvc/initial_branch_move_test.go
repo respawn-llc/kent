@@ -250,7 +250,9 @@ func TestServiceManualMoveAcceptedBranchReturnsConflictWhenFinalRevalidationBeco
 				},
 			},
 		}
-		moved, err := execution.ApplyManualMove(ctx, prepared, candidate)
+		moved, err := execution.currentNodeCompletionExecutionStub.ManualMove(ctx, prepared, func(context.Context) (*workflowstore.ExecutionTargetCandidate, bool, error) {
+			return candidate, true, nil
+		})
 		if err != nil {
 			t.Errorf("apply concurrent Manual Move: %v", err)
 			return
@@ -283,9 +285,6 @@ func TestServiceManualMoveAcceptedBranchReturnsConflictWhenFinalRevalidationBeco
 		*targetContext.Task.ManagedWorktreeID != worktreeID ||
 		targetContext.Task.ExecutionTarget == nil {
 		t.Fatalf("target context after concurrent move = %+v, want accepted branch lifecycle consumed by applied move", targetContext.Task)
-	}
-	if len(execution.interruptTaskIDs) != 0 {
-		t.Fatalf("stale Manual Move interruptions = %v, want none", execution.interruptTaskIDs)
 	}
 }
 

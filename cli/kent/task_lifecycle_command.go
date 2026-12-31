@@ -951,7 +951,6 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 				transitionKey,
 				values,
 				*ignoreDependencies,
-				false,
 			)
 		}
 		var requestedValues []*taskpb.NodeOutputValues
@@ -1477,7 +1476,6 @@ func taskMoveRecoveryArgs(
 	transition *string,
 	values map[string]map[string]string,
 	ignore bool,
-	jsonOutput bool,
 ) ([]string, error) {
 	args := []string{config.Command, "task", "move", taskRef, targetNode}
 	for _, option := range []struct {
@@ -1497,9 +1495,6 @@ func taskMoveRecoveryArgs(
 	}
 	if ignore {
 		args = append(args, "--ignore-dependencies")
-	}
-	if jsonOutput {
-		args = append(args, "--json")
 	}
 	return args, nil
 }

@@ -114,7 +114,9 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 	})
 	controller, err := workflowexecution.NewCurrentNodeController(
 		service.store,
-		initialBranchControllerRunner{},
+		pendingAgentControllerRunner{
+			prepare: workflowServiceTestManualMoveAssignments(t, metadataStore),
+		},
 		authority,
 		service.taskMutations,
 		workflowexecution.CurrentNodeControllerConfig{AgentConcurrency: 1},
@@ -276,14 +278,13 @@ func (e *approvalCompletionExecution) Interrupt(ctx context.Context, selector wo
 	return e.controller.Interrupt(ctx, selector)
 }
 
-func (e *approvalCompletionExecution) InterruptForManualMove(
+func (e *approvalCompletionExecution) ManualMove(
 	ctx context.Context,
-	taskID workflow.TaskID,
-	beforeSelection func() error,
-	apply func(context.Context) error,
-) error {
+	prepared workflowstore.ManualMovePreparation,
+	prepareTarget func(context.Context) (*workflowstore.ExecutionTargetCandidate, bool, error),
+) (workflowstore.ManualMoveResult, error) {
 	e.manualMoveSelections++
-	return e.controller.InterruptForManualMove(ctx, taskID, beforeSelection, apply)
+	return e.controller.ManualMove(ctx, prepared, prepareTarget)
 }
 
 type approvalCompletionFeed struct {
@@ -476,7 +477,7 @@ func (s *currentNodeCompletionExecutionStub) ApplyPendingApproval(ctx context.Co
 	return s.store.CommitPendingApproval(ctx, plan, sessions)
 }
 
-func (s *currentNodeCompletionExecutionStub) ApplyManualMove(
+func (s *currentNodeCompletionExecutionStub) applyManualMove(
 	ctx context.Context,
 	prepared workflowstore.ManualMovePreparation,
 	candidate *workflowstore.ExecutionTargetCandidate,
@@ -507,21 +508,33 @@ func (*currentNodeCompletionExecutionStub) StartTaskOperation(ctx context.Contex
 	return done, nil
 }
 
-func (*currentNodeCompletionExecutionStub) InterruptForManualMove(
+func (s *currentNodeCompletionExecutionStub) ManualMove(
 	ctx context.Context,
-	_ workflow.TaskID,
-	beforeSelection func() error,
-	apply func(context.Context) error,
-) error {
-	if beforeSelection != nil {
-		if err := beforeSelection(); err != nil {
-			return err
+	prepared workflowstore.ManualMovePreparation,
+	prepareTarget func(context.Context) (*workflowstore.ExecutionTargetCandidate, bool, error),
+) (workflowstore.ManualMoveResult, error) {
+	if s.store == nil {
+		return workflowstore.ManualMoveResult{}, errors.New("workflow store is required")
+	}
+	preview, err := s.store.PreviewManualMove(ctx, prepared.Request())
+	if err != nil {
+		return workflowstore.ManualMoveResult{}, err
+	}
+	if preview.Outcome == workflowstore.ManualMovePreviewOutcomeNoOp {
+		return workflowstore.ManualMoveResult{
+			Outcome:      workflowstore.ManualMoveResultOutcomeNoOp,
+			CurrentNodes: preview.CurrentNodes,
+		}, nil
+	}
+	var candidate *workflowstore.ExecutionTargetCandidate
+	if prepareTarget != nil {
+		readyCandidate, ready, err := prepareTarget(ctx)
+		if err != nil || !ready {
+			return workflowstore.ManualMoveResult{}, err
 		}
+		candidate = readyCandidate
 	}
-	if apply != nil {
-		return apply(ctx)
-	}
-	return nil
+	return s.applyManualMove(ctx, prepared, candidate)
 }
 
 func (*currentNodeCompletionExecutionStub) EnsureTaskQuiescent(workflow.TaskID) error {

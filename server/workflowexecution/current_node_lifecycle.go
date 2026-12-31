@@ -648,37 +648,25 @@ func (c *CurrentNodeController) admitTaskOperation(ctx context.Context) (context
 	return context.WithValue(owned, currentNodeLifecycleContextKey{}, c), release, nil
 }
 
-func (c *CurrentNodeController) ApplyManualMove(
+func (c *CurrentNodeController) applyManualMove(
 	ctx context.Context,
 	prepared workflowstore.ManualMovePreparation,
 	candidate *workflowstore.ExecutionTargetCandidate,
 ) (workflowstore.ManualMoveResult, error) {
-	if c == nil {
-		return workflowstore.ManualMoveResult{}, errors.New("current node workflow controller is required")
+	plan, err := c.store.PlanManualMove(ctx, prepared, candidate)
+	if err != nil {
+		return workflowstore.ManualMoveResult{}, err
 	}
-	if ctx == nil {
-		return workflowstore.ManualMoveResult{}, errors.New("manual move context is required")
+	starts, sessions, err := c.prepareStarts(ctx, plan.StartContexts(), workflowruntime.TaskPromptDeliveryAssignment, nil)
+	if err != nil {
+		return workflowstore.ManualMoveResult{}, err
 	}
-	if owner, _ := ctx.Value(manualMoveApplyContextKey{}).(*CurrentNodeController); owner != c {
-		return workflowstore.ManualMoveResult{}, errors.New("manual move must be applied through the Task lifecycle owner")
+	moved, err := c.store.CommitManualMove(ctx, plan, sessions)
+	if err != nil || moved.Outcome == workflowstore.ManualMoveResultOutcomeNoOp {
+		return moved, err
 	}
-	taskID := prepared.TaskID()
-	return runCurrentNodeTaskMutation(ctx, c, taskID, func(ctx context.Context) (workflowstore.ManualMoveResult, error) {
-		plan, err := c.store.PlanManualMove(ctx, prepared, candidate)
-		if err != nil {
-			return workflowstore.ManualMoveResult{}, err
-		}
-		starts, sessions, err := c.prepareStarts(ctx, plan.StartContexts(), workflowruntime.TaskPromptDeliveryAssignment, nil)
-		if err != nil {
-			return workflowstore.ManualMoveResult{}, err
-		}
-		moved, err := c.store.CommitManualMove(ctx, plan, sessions)
-		if err != nil || moved.Outcome == workflowstore.ManualMoveResultOutcomeNoOp {
-			return moved, err
-		}
-		c.queuePreparedStarts(starts)
-		return moved, nil
-	})
+	c.queuePreparedStarts(starts)
+	return moved, nil
 }
 
 // EnsureTaskQuiescent rejects Task-wide state replacement while the

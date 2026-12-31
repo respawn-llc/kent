@@ -2190,7 +2190,6 @@ type manualMoveExecutionStub struct {
 	quiescentErrors  []error
 	quiescentTaskIDs []workflow.TaskID
 	interruptTaskIDs []workflow.TaskID
-	interruptErr     error
 	interruptHook    func()
 }
 
@@ -2276,16 +2275,18 @@ func (s *manualMoveExecutionStub) ApplyPendingApproval(ctx context.Context, appr
 	return applied, err
 }
 
-func (s *manualMoveExecutionStub) ApplyManualMove(
+func (s *manualMoveExecutionStub) ManualMove(
 	ctx context.Context,
 	prepared workflowstore.ManualMovePreparation,
-	candidate *workflowstore.ExecutionTargetCandidate,
+	prepareTarget func(context.Context) (*workflowstore.ExecutionTargetCandidate, bool, error),
 ) (workflowstore.ManualMoveResult, error) {
-	s.calls = append(s.calls, "manual_move")
-	if err := s.EnsureTaskQuiescent(prepared.TaskID()); err != nil {
-		return workflowstore.ManualMoveResult{}, err
+	if s.interruptHook != nil {
+		s.interruptHook()
 	}
-	moved, err := s.currentNodeCompletionExecutionStub.ApplyManualMove(ctx, prepared, candidate)
+	moved, err := s.currentNodeCompletionExecutionStub.ManualMove(ctx, prepared, prepareTarget)
+	if err == nil && moved.Outcome != workflowstore.ManualMoveResultOutcomeNoOp {
+		s.interruptTaskIDs = append(s.interruptTaskIDs, prepared.TaskID())
+	}
 	if err == nil && moved.Outcome == workflowstore.ManualMoveResultOutcomeApplied {
 		s.recordStarted(moved.Mutation.Created)
 	}
@@ -2309,34 +2310,10 @@ func (s *manualMoveExecutionStub) EnsureTaskQuiescent(taskID workflow.TaskID) er
 	return s.quiescentErr
 }
 
-func (s *manualMoveExecutionStub) InterruptForManualMove(
-	ctx context.Context,
-	taskID workflow.TaskID,
-	beforeSelection func() error,
-	apply func(context.Context) error,
-) error {
-	if s.interruptHook != nil {
-		s.interruptHook()
-	}
-	if beforeSelection != nil {
-		if err := beforeSelection(); err != nil {
-			return err
-		}
-	}
-	s.interruptTaskIDs = append(s.interruptTaskIDs, taskID)
-	if s.interruptErr != nil {
-		return s.interruptErr
-	}
-	if apply != nil {
-		return apply(ctx)
-	}
-	return nil
-}
-
 func (s *manualMoveExecutionStub) Interrupt(_ context.Context, selector workflowexecution.InterruptSelector) error {
 	s.calls = append(s.calls, "interrupt")
 	s.interruptTaskIDs = append(s.interruptTaskIDs, selector.TaskID)
-	return s.interruptErr
+	return nil
 }
 
 func waitForTaskMutationLane(
