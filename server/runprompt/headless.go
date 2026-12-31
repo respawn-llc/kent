@@ -304,16 +304,6 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 			progress.PublishRunPromptProgress(&runpromptpb.ProgressEvent{Payload: &runpromptpb.ProgressEvent_ActiveSteerAccepted{ActiveSteerAccepted: &runpromptpb.ActiveSteerAccepted{IgnoredSettings: request.observe.ignored}}})
 		}
 		result := continuationResult{queueItemID: accepted.Item.ID}
-		if active {
-			// Pause only the Run budget. The parent still bounds observation.
-			historyStart := time.Now()
-			steer.RecordAcceptedHistory(ctx, accepted.ReportPromptHistoryPersistError)
-			if cancel != nil {
-				deadline, _ := admissionCtx.Deadline()
-				cancel()
-				admissionCtx, cancel = context.WithTimeout(ctx, deadline.Sub(historyStart))
-			}
-		}
 		if request.observe != nil {
 			response := runResponse(identity)
 			response.SessionName = accepted.SessionName
@@ -324,6 +314,16 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 				identity: identity, waitContext: admissionCtx, cancel: cancel, observer: l.boot.LiveRunObserver,
 				response: response, capture: accepted.Capture,
 				execution: accepted.ExecutionHandle, stopProgress: accepted.StopProgress, launched: candidate.Idle,
+			}
+		}
+		if active {
+			// Pause only the Run budget. The parent still bounds observation.
+			historyStart := time.Now()
+			steer.RecordAcceptedHistory(ctx, accepted.ReportPromptHistoryPersistError)
+			if observation := result.observation; observation != nil && observation.cancel != nil {
+				deadline, _ := observation.waitContext.Deadline()
+				observation.cancel()
+				observation.waitContext, observation.cancel = context.WithTimeout(ctx, deadline.Sub(historyStart))
 			}
 		}
 		return result, nil
