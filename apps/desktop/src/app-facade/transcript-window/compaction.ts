@@ -1,23 +1,18 @@
 import { ContractError } from "@/api";
 import { isCompactionKind } from "../chatCompaction";
 
-import type { CommittedRow, CompactionStatus, Hydration, RuntimeActivity } from "./types";
+import type { CompactionStatus, Hydration, RuntimeActivity } from "./types";
 
 type ActiveStep = NonNullable<RuntimeActivity["ActiveStep"]>;
 type CompactionFacts = Pick<CompactionStatus, "StepID" | "Count" | "Mode">;
 type CompactionAttempt = Readonly<{
+  kind: "active";
   checkpoint: number;
   step: ActiveStep;
   facts: CompactionFacts | null;
 }>;
-type Stage = Readonly<{
-  kind: "stage";
-  attempt: CompactionAttempt;
-  rows: readonly CommittedRow[];
-  presentation: "continuous-live" | "page-only";
-}>;
 export type CompactionLifecycle =
-  | Stage
+  | CompactionAttempt
   | Readonly<{
       kind: "reflected";
       facts: CompactionFacts;
@@ -41,8 +36,8 @@ export function activityContinues(
 ): boolean {
   if (lifecycle === null) return false;
   const step = compactionStep(next);
-  if (lifecycle.kind === "stage") {
-    return step !== null && sameStep(lifecycle.attempt.step, step);
+  if (lifecycle.kind === "active") {
+    return step !== null && sameStep(lifecycle.step, step);
   }
   if (step === null) return true;
   const previous = current === null ? null : compactionStep(current);
@@ -81,14 +76,9 @@ export function sameCompaction(left: CompactionFacts, right: CompactionFacts): b
   return left.Count === right.Count && sameAttemptIdentity(left, right);
 }
 
-export function beginStage(checkpoint: number | null, step: ActiveStep): Stage {
+export function beginCompaction(checkpoint: number | null, step: ActiveStep): CompactionAttempt {
   if (checkpoint === null) throw new ContractError("Compaction requires an admitted hydration baseline.");
-  return {
-    kind: "stage",
-    attempt: { checkpoint, step, facts: null },
-    rows: [],
-    presentation: "continuous-live",
-  };
+  return { kind: "active", checkpoint, step, facts: null };
 }
 
 /** Reattachment never carries an old feed's attempt identity into the new hydration facts. */
@@ -100,6 +90,6 @@ export function classifyHydration(hydration: Hydration): CompactionLifecycle {
   if (facts !== null && facts.StepID === step.StepID && facts.Count === checkpoint) {
     return { kind: "reflected", facts };
   }
-  const stage = beginStage(checkpoint, step);
-  return facts === null ? stage : { ...stage, attempt: bindActiveCompaction(stage.attempt, facts) };
+  const active = beginCompaction(checkpoint, step);
+  return facts === null ? active : bindActiveCompaction(active, facts);
 }

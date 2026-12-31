@@ -1,6 +1,7 @@
 package workflowscript
 
 import (
+	"core/internal/testharness/idfixture"
 	"encoding/json"
 	"reflect"
 	"testing"
@@ -10,7 +11,7 @@ import (
 
 func TestCurrentNodeIdentityUsesTaskNodeAndOptionalBranch(t *testing.T) {
 	branch := workflow.TransitionBranchKey("release-notes")
-	reference, err := workflow.NewCurrentNodeReference("task-1", "node-1", &branch)
+	reference, err := workflow.NewCurrentNodeReference(idfixture.TaskID("task-1"), "node-1", &branch)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference: %v", err)
 	}

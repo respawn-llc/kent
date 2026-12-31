@@ -254,6 +254,10 @@ func (e *Engine) maybeReserveEagerCompaction(activeKind ActiveKind, assistant ll
 			_, _, compactErr := e.compactNow(stepCtx, stepID, compactionModeAuto, compactionInstructionsInput{}, llm.RetrySingleAttempt)
 			return compactErr
 		})
+		if fatal, ok := resultGroupFatalFromError(err); ok && !fatal.Committed {
+			// A required passive notice write can abort the Step hosting speculative compaction.
+			return fatal
+		}
 		e.surfaceRunError(err)
 		return nil
 	}) {
@@ -339,7 +343,7 @@ func (e *Engine) compactNow(
 		return compactionResult{}, session.CommitReceipt{}, errCompactionDisabledModeNone
 	}
 
-	input, replacementEnd := e.transcriptRuntimeState().SnapshotRequestItems()
+	input, replacementEnd, appendPosition := e.transcriptRuntimeState().snapshotWithAppendPosition()
 	if len(input) == 0 {
 		return compactionResult{}, session.CommitReceipt{}, nil
 	}
@@ -454,8 +458,9 @@ func (e *Engine) compactNow(
 		return compactionResult{}, session.CommitReceipt{}, compactionFailure(result, err)
 	}
 
-	output := compactionOutput{
-		summary: result.items,
+	output := compactionOutput{summary: result.items}
+	if mode == compactionModeWorkflowPostCompletion {
+		output.workflowInputEnd = &appendPosition
 	}
 	if mode != compactionModeWorkflowPostCompletion && !e.WorkflowCompleted() {
 		if execution, active := e.currentNodeExecutionConfig(); active {

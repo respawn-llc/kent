@@ -90,7 +90,7 @@ type TaskAwareness struct {
 }
 
 type TaskAwarenessSource interface {
-	TaskAwareness(context.Context, workflow.TaskID) (TaskAwareness, error)
+	TaskAwareness(context.Context, runtimeids.TaskID) (TaskAwareness, error)
 }
 
 type TaskInstructions struct {
@@ -114,7 +114,7 @@ func CurrentNodePromptIdentity(reference workflow.CurrentNodeReference) string {
 	if err := reference.Validate(); err != nil {
 		panic(fmt.Sprintf("current-node prompt identity requires a valid current node reference: %v", err))
 	}
-	identity := "workflow-current-node/" + string(reference.TaskID) + "/" + string(reference.NodeID)
+	identity := "workflow-current-node/" + reference.TaskID.String() + "/" + string(reference.NodeID)
 	if branchKey, branchScoped := reference.TransitionBranchKey(); branchScoped {
 		return identity + "/branch/" + string(branchKey)
 	}

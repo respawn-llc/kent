@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"core/internal/testharness/idfixture"
 	"database/sql"
 	_ "embed"
 	"errors"
@@ -269,10 +270,10 @@ WHERE "from" = 'node_id'
     session_id, node_id, transition_branch_key, associated_at_unix_ms
 ) VALUES (?, ?, NULL, ?)`, sessionID, agentNodeID, now)
 	assertSQLiteConstraint(t, store.db, sqlite3.SQLITE_CONSTRAINT_TRIGGER, `UPDATE sessions
-SET task_id = 'task-2'
+SET task_id = X'78686d2704d446908bb73f4941aa661a'
 WHERE id = ?`, sessionID)
 	if _, err := store.db.Exec(`UPDATE sessions
-SET task_id = 'task-1'
+SET task_id = X'7afaa346b4bf42bf9dc21e9ae8098874'
 WHERE id = ?`, sessionID); err != nil {
 		t.Fatalf("bind session to direct task owner: %v", err)
 	}
@@ -370,19 +371,19 @@ VALUES (?, ?, 'STRASSE', ?, ?)`,
 	seedWorkflowGraph(t, store.db, binding.ProjectID, now)
 	seedWorkflowTask(t, store, binding.ProjectID, "BLD-1")
 	if _, err := store.db.Exec(
-		`INSERT INTO task_label_assignments (task_id, label_id) VALUES ('task-1', ?)`,
+		`INSERT INTO task_label_assignments (task_id, label_id) VALUES (X'7afaa346b4bf42bf9dc21e9ae8098874', ?)`,
 		projectLabelID,
 	); err != nil {
 		t.Fatalf("insert same-project task label assignment: %v", err)
 	}
 	if _, err := store.db.Exec(
-		`INSERT INTO task_label_assignments (task_id, label_id) VALUES ('task-1', ?)`,
+		`INSERT INTO task_label_assignments (task_id, label_id) VALUES (X'7afaa346b4bf42bf9dc21e9ae8098874', ?)`,
 		otherLabelID,
 	); err == nil {
 		t.Fatal("cross-project task label assignment insert succeeded")
 	}
 	if _, err := store.db.Exec(
-		`UPDATE task_label_assignments SET label_id = ? WHERE task_id = 'task-1' AND label_id = ?`,
+		`UPDATE task_label_assignments SET label_id = ? WHERE task_id = X'7afaa346b4bf42bf9dc21e9ae8098874' AND label_id = ?`,
 		otherLabelID,
 		projectLabelID,
 	); err == nil {
@@ -481,8 +482,8 @@ func TestWorkflowSchemaConstraints(t *testing.T) {
 	assertSQLiteConstraint(t, store.db, sqlite3.SQLITE_CONSTRAINT_CHECK, `INSERT INTO workflow_edges (id, transition_group_id, edge_key, target_node_id, requires_approval, context_mode, context_source_kind, context_source_node_key) VALUES (?, ?, 'bad_previous_target_context_key', ?, 0, 'continue_session', 'previous_target', 'agent')`, newWorkflowGraphTestID(t), startTransitionID, agentNodeID)
 	assertSQLiteConstraint(t, store.db, sqlite3.SQLITE_CONSTRAINT_CHECK, `INSERT INTO workflows (id, name, version, created_at_unix_ms, updated_at_unix_ms) VALUES (?, 'Bad', 1, -1, 1)`, runtimeids.NewWorkflowID())
 	assertSQLiteConstraint(t, store.db, sqlite3.SQLITE_CONSTRAINT_CHECK, `INSERT INTO workflows (id, name, version, created_at_unix_ms, updated_at_unix_ms) VALUES (?, 'Bad', 0, 1, 1)`, runtimeids.NewWorkflowID())
-	assertSQLiteConstraint(t, store.db, sqlite3.SQLITE_CONSTRAINT_CHECK, `INSERT INTO task_comments (id, task_id, body, author_kind, created_at_unix_ms, updated_at_unix_ms) VALUES ('comment-system-author', 'task-1', 'system note', 'system', 1, 1)`)
-	assertSQLiteConstraint(t, store.db, sqlite3.SQLITE_CONSTRAINT_CHECK, `INSERT INTO task_comments (id, task_id, body, author_kind, created_at_unix_ms, updated_at_unix_ms) VALUES ('comment-too-large', 'task-1', ?, 'agent', 1, 1)`, strings.Repeat("a", 262145))
+	assertSQLiteConstraint(t, store.db, sqlite3.SQLITE_CONSTRAINT_CHECK, `INSERT INTO task_comments (id, task_id, body, author_kind, created_at_unix_ms, updated_at_unix_ms) VALUES ('comment-system-author', X'7afaa346b4bf42bf9dc21e9ae8098874', 'system note', 'system', 1, 1)`)
+	assertSQLiteConstraint(t, store.db, sqlite3.SQLITE_CONSTRAINT_CHECK, `INSERT INTO task_comments (id, task_id, body, author_kind, created_at_unix_ms, updated_at_unix_ms) VALUES ('comment-too-large', X'7afaa346b4bf42bf9dc21e9ae8098874', ?, 'agent', 1, 1)`, strings.Repeat("a", 262145))
 }
 
 func TestTaskSchemaAllowsEmptyBodyAndProjectScopedSourceWorkspace(t *testing.T) {
@@ -502,11 +503,11 @@ func TestTaskSchemaAllowsEmptyBodyAndProjectScopedSourceWorkspace(t *testing.T) 
 	seedWorkflowGraphForProject(t, store.db, other.ProjectID, now, "2")
 
 	if _, err := store.db.Exec(`INSERT INTO tasks (id, project_workflow_link_id, workflow_revision_seen, task_seq, short_id, title, body, source_workspace_id, created_at_unix_ms, updated_at_unix_ms, metadata_json)
-VALUES ('task-empty-body', 'link-1', 1, 1, 'BLD-1', 'Task', '', ?, ?, ?, '{}')`, source.WorkspaceID, now, now); err != nil {
+VALUES (X'7cc2243bb382464f8409d4b4fe751ca6', 'link-1', 1, 1, 'BLD-1', 'Task', '', ?, ?, ?, '{}')`, source.WorkspaceID, now, now); err != nil {
 		t.Fatalf("empty task body with source workspace should be allowed: %v", err)
 	}
 	assertSQLiteConstraint(t, store.db, sqlite3.SQLITE_CONSTRAINT_TRIGGER, `INSERT INTO tasks (id, project_workflow_link_id, workflow_revision_seen, task_seq, short_id, title, body, source_workspace_id, created_at_unix_ms, updated_at_unix_ms, metadata_json)
-VALUES ('task-foreign-workspace', 'link-2', 1, 1, 'OTH-1', 'Task', '', ?, ?, ?, '{}')`, source.WorkspaceID, now, now)
+VALUES (X'f60c29165f5a4e888354e38152e10045', 'link-2', 1, 1, 'OTH-1', 'Task', '', ?, ?, ?, '{}')`, source.WorkspaceID, now, now)
 }
 
 func TestWorkflowSchemaRejectsCrossProjectTaskLinkFacts(t *testing.T) {
@@ -523,9 +524,9 @@ func TestWorkflowSchemaRejectsCrossProjectTaskLinkFacts(t *testing.T) {
 	seedWorkflowTask(t, store, binding.ProjectID, "BLD-1")
 
 	assertSQLiteConstraint(t, store.db, sqlite3.SQLITE_CONSTRAINT_TRIGGER, `INSERT INTO tasks (id, project_workflow_link_id, workflow_revision_seen, task_seq, short_id, title, body, source_workspace_id, created_at_unix_ms, updated_at_unix_ms, metadata_json)
-VALUES ('task-cross-workspace', 'link-2', 1, 1, 'OTH-1', 'Task', '', (SELECT id FROM workspaces WHERE project_id = ? LIMIT 1), ?, ?, '{}')`, binding.ProjectID, now, now)
+VALUES (X'a555d798f7614ef08c61b13e7264c70a', 'link-2', 1, 1, 'OTH-1', 'Task', '', (SELECT id FROM workspaces WHERE project_id = ? LIMIT 1), ?, ?, '{}')`, binding.ProjectID, now, now)
 	assertSQLiteConstraint(t, store.db, sqlite3.SQLITE_CONSTRAINT_TRIGGER, `INSERT INTO tasks (id, project_workflow_link_id, workflow_revision_seen, task_seq, short_id, title, body, created_at_unix_ms, updated_at_unix_ms, metadata_json)
-VALUES ('task-duplicate-seq', 'link-1', 1, 1, 'BLD-1', 'Task', '', ?, ?, '{}')`, now, now)
+VALUES (X'730760a2921743f59877b1e230803eff', 'link-1', 1, 1, 'BLD-1', 'Task', '', ?, ?, '{}')`, now, now)
 	assertSQLiteConstraint(t, store.db, sqlite3.SQLITE_CONSTRAINT_TRIGGER, `UPDATE projects SET default_project_workflow_link_id = 'link-2' WHERE id = ?`, binding.ProjectID)
 }
 
@@ -617,14 +618,14 @@ func TestTaskManagedWorktreeSchemaRejectsCrossWorkspaceReferences(t *testing.T) 
 	seedWorkflowGraph(t, store.db, binding.ProjectID, now)
 
 	if _, err := store.db.Exec(`INSERT INTO tasks (id, project_workflow_link_id, workflow_revision_seen, task_seq, short_id, title, body, source_workspace_id, managed_worktree_id, created_at_unix_ms, updated_at_unix_ms, metadata_json)
-VALUES ('task-valid-worktree', 'link-1', 1, 1, 'BLD-1', 'Task', '', ?, 'worktree-valid', ?, ?, '{}')`, binding.WorkspaceID, now, now); err != nil {
+VALUES (X'0b494eac13414717a27bc4850865b4d7', 'link-1', 1, 1, 'BLD-1', 'Task', '', ?, 'worktree-valid', ?, ?, '{}')`, binding.WorkspaceID, now, now); err != nil {
 		t.Fatalf("valid managed worktree should be allowed: %v", err)
 	}
-	assertSQLiteConstraint(t, store.db, sqlite3.SQLITE_CONSTRAINT_TRIGGER, `UPDATE tasks SET source_workspace_id = NULL WHERE id = 'task-valid-worktree'`)
+	assertSQLiteConstraint(t, store.db, sqlite3.SQLITE_CONSTRAINT_TRIGGER, `UPDATE tasks SET source_workspace_id = NULL WHERE id = X'0b494eac13414717a27bc4850865b4d7'`)
 	assertSQLiteConstraint(t, store.db, sqlite3.SQLITE_CONSTRAINT_TRIGGER, `INSERT INTO tasks (id, project_workflow_link_id, workflow_revision_seen, task_seq, short_id, title, body, source_workspace_id, managed_worktree_id, created_at_unix_ms, updated_at_unix_ms, metadata_json)
-VALUES ('task-cross-worktree', 'link-1', 1, 2, 'BLD-2', 'Task', '', ?, 'worktree-other', ?, ?, '{}')`, binding.WorkspaceID, now, now)
+VALUES (X'd5ad9fee93dd41b5a3482ab9e0c6d665', 'link-1', 1, 2, 'BLD-2', 'Task', '', ?, 'worktree-other', ?, ?, '{}')`, binding.WorkspaceID, now, now)
 	assertSQLiteConstraint(t, store.db, sqlite3.SQLITE_CONSTRAINT_TRIGGER, `INSERT INTO tasks (id, project_workflow_link_id, workflow_revision_seen, task_seq, short_id, title, body, managed_worktree_id, created_at_unix_ms, updated_at_unix_ms, metadata_json)
-VALUES ('task-missing-source-workspace', 'link-1', 1, 3, 'BLD-3', 'Task', '', 'worktree-valid', ?, ?, '{}')`, now, now)
+VALUES (X'121ee89e87f44ad29b4981a4c8ce6fcd', 'link-1', 1, 3, 'BLD-3', 'Task', '', 'worktree-valid', ?, ?, '{}')`, now, now)
 }
 
 func TestWorkflowExecutionTargetSchemaConstraints(t *testing.T) {
@@ -684,15 +685,15 @@ func TestWorkflowExecutionTargetSchemaConstraints(t *testing.T) {
 	assertSQLiteConstraint(t, store.db, sqlite3.SQLITE_CONSTRAINT_CHECK, `INSERT INTO tasks (
     id, project_workflow_link_id, workflow_revision_seen, task_seq, short_id, title, body, source_workspace_id,
     execution_target_mode, execution_target_commit_oid, created_at_unix_ms, updated_at_unix_ms, metadata_json
-) VALUES ('task-invalid-mixed', 'link-1', 1, 6, 'BLD-6', 'Task', '', ?, NULL, 'commit-1', ?, ?, '{}')`, binding.WorkspaceID, now, now)
+) VALUES (X'd63428ee4cde4c278b93eb7c879256a2', 'link-1', 1, 6, 'BLD-6', 'Task', '', ?, NULL, 'commit-1', ?, ?, '{}')`, binding.WorkspaceID, now, now)
 	assertSQLiteConstraint(t, store.db, sqlite3.SQLITE_CONSTRAINT_CHECK, `INSERT INTO tasks (
     id, project_workflow_link_id, workflow_revision_seen, task_seq, short_id, title, body, source_workspace_id,
     managed_worktree_id, execution_target_mode, execution_target_provenance, created_at_unix_ms, updated_at_unix_ms, metadata_json
-) VALUES ('task-invalid-none-worktree', 'link-1', 1, 7, 'BLD-7', 'Task', '', ?, 'worktree-target', 'none', 'resolved', ?, ?, '{}')`, binding.WorkspaceID, now, now)
+) VALUES (X'671486e8620246e69dc497972736bc62', 'link-1', 1, 7, 'BLD-7', 'Task', '', ?, 'worktree-target', 'none', 'resolved', ?, ?, '{}')`, binding.WorkspaceID, now, now)
 	assertSQLiteConstraint(t, store.db, sqlite3.SQLITE_CONSTRAINT_CHECK, `INSERT INTO tasks (
     id, project_workflow_link_id, workflow_revision_seen, task_seq, short_id, title, body, source_workspace_id,
     execution_target_mode, execution_target_requested_ref, execution_target_provenance, created_at_unix_ms, updated_at_unix_ms, metadata_json
-) VALUES ('task-invalid-managed-facts', 'link-1', 1, 8, 'BLD-8', 'Task', '', ?, 'head', 'HEAD', 'resolved', ?, ?, '{}')`, binding.WorkspaceID, now, now)
+) VALUES (X'faf1a18afc7e45b4ba3b40f3dd8bfa91', 'link-1', 1, 8, 'BLD-8', 'Task', '', ?, 'head', 'HEAD', 'resolved', ?, ?, '{}')`, binding.WorkspaceID, now, now)
 
 	insertExecutionTargetSchemaTask(t, store.db, "task-locked-deleted-worktree", 9, "BLD-9", binding.WorkspaceID, stringPointerForSchemaTest("worktree-target"), stringPointerForSchemaTest("head"), stringPointerForSchemaTest("HEAD"), stringPointerForSchemaTest("refs/heads/BLD-9"), stringPointerForSchemaTest("commit-9"), stringPointerForSchemaTest("resolved"), now)
 	if _, err := store.db.Exec(`DELETE FROM worktrees WHERE id = 'worktree-target'`); err != nil {
@@ -700,7 +701,7 @@ func TestWorkflowExecutionTargetSchemaConstraints(t *testing.T) {
 	}
 	var deletedRelation sql.NullString
 	var deletedMode string
-	if err := store.db.QueryRow(`SELECT managed_worktree_id, execution_target_mode FROM tasks WHERE id = 'task-locked-deleted-worktree'`).Scan(&deletedRelation, &deletedMode); err != nil {
+	if err := store.db.QueryRow(`SELECT managed_worktree_id, execution_target_mode FROM tasks WHERE id = X'090000112cf64414a5fc72187f6b8f2d'`).Scan(&deletedRelation, &deletedMode); err != nil {
 		t.Fatalf("read locked target after worktree delete: %v", err)
 	}
 	if deletedRelation.Valid || deletedMode != "head" {
@@ -731,7 +732,7 @@ func insertExecutionTargetSchemaTask(t *testing.T, db *sql.DB, id string, taskSe
     execution_target_mode, execution_target_requested_ref, execution_target_resolved_ref, execution_target_commit_oid, execution_target_provenance,
     created_at_unix_ms, updated_at_unix_ms, metadata_json
 ) VALUES (?, 'link-1', 1, ?, ?, 'Task', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}')`,
-		id, taskSeq, shortID, sourceWorkspaceID, managedWorktreeID, mode, requestedRef, resolvedRef, commitOID, provenance, now, now,
+		idfixture.TaskID(id), taskSeq, shortID, sourceWorkspaceID, managedWorktreeID, mode, requestedRef, resolvedRef, commitOID, provenance, now, now,
 	); err != nil {
 		t.Fatalf("insert execution target task %s: %v", id, err)
 	}
@@ -754,9 +755,9 @@ func TestTaskShortIDUniquenessIsProjectScoped(t *testing.T) {
 	seedWorkflowGraphForProject(t, store.db, other.ProjectID, now, "2")
 	seedWorkflowTask(t, store, binding.ProjectID, "BLD-1")
 	assertSQLiteConstraint(t, store.db, sqlite3.SQLITE_CONSTRAINT_TRIGGER, `INSERT INTO tasks (id, project_workflow_link_id, workflow_revision_seen, task_seq, short_id, title, body, created_at_unix_ms, updated_at_unix_ms, metadata_json)
-VALUES ('task-dup', 'link-1', 1, 2, 'BLD-1', 'Task', 'Body', ?, ?, '{}')`, now, now)
+VALUES (X'fb82262617ec463f942aaca89cd50006', 'link-1', 1, 2, 'BLD-1', 'Task', 'Body', ?, ?, '{}')`, now, now)
 	if _, err := store.db.Exec(`INSERT INTO tasks (id, project_workflow_link_id, workflow_revision_seen, task_seq, short_id, title, body, created_at_unix_ms, updated_at_unix_ms, metadata_json)
-VALUES ('task-other', 'link-2', 1, 1, 'BLD-1', 'Task', 'Body', ?, ?, '{}')`, now, now); err != nil {
+VALUES (X'19d8d625382d4cccab4900989a310a0a', 'link-2', 1, 1, 'BLD-1', 'Task', 'Body', ?, ?, '{}')`, now, now); err != nil {
 		t.Fatalf("same short id in another project should be allowed: %v", err)
 	}
 }
@@ -918,7 +919,7 @@ func projectKeysByID(t *testing.T, db *sql.DB) map[string]string {
 func taskShortIDByID(t *testing.T, db *sql.DB, taskID string) string {
 	t.Helper()
 	var shortID string
-	if err := db.QueryRow(`SELECT short_id FROM tasks WHERE id = ?`, taskID).Scan(&shortID); err != nil {
+	if err := db.QueryRow(`SELECT short_id FROM tasks WHERE id = ?`, idfixture.TaskID(taskID)).Scan(&shortID); err != nil {
 		t.Fatalf("query task short id %q: %v", taskID, err)
 	}
 	return shortID
@@ -1181,5 +1182,5 @@ func seedWorkflowTask(t *testing.T, store *Store, projectID string, shortID stri
 func seedWorkflowTaskWithID(t *testing.T, store *Store, taskID string, linkID string, taskSeq int64, shortID string, _ string, _ string) {
 	t.Helper()
 	now := time.Now().UTC().UnixMilli()
-	execSeed(t, store.db, "workflow task", workflowSeedTaskSQL, taskID, linkID, taskSeq, shortID, now, now)
+	execSeed(t, store.db, "workflow task", workflowSeedTaskSQL, idfixture.TaskID(taskID), linkID, taskSeq, shortID, now, now)
 }

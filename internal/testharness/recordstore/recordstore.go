@@ -2,7 +2,21 @@
 // test-owned records without depending on a production domain package.
 package recordstore
 
-import "sync"
+import (
+	"context"
+	"sync"
+)
+
+func Project[T, U any](resolve func(context.Context, string) (T, error), project func(T) U) func(context.Context, string) (U, error) {
+	return func(ctx context.Context, id string) (U, error) {
+		record, err := resolve(ctx, id)
+		if err != nil {
+			var zero U
+			return zero, err
+		}
+		return project(record), nil
+	}
+}
 
 type Store[T any] struct {
 	mu      sync.RWMutex

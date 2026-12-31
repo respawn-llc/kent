@@ -123,7 +123,7 @@ type Config struct {
 	StepLifecycle         StepLifecycle
 	LifecycleTaskFinished func()
 	RuntimeWriteAccepted  func()
-	LifecycleRuntimeAbort func() error
+	LifecycleRuntimeAbort func(error) error
 	SubmitAgentSteer      func(context.Context, AgentSteer) error
 }
 
@@ -462,8 +462,9 @@ func (e *Engine) closeAdmissionAfterRuntimeAbort() {
 	if e == nil {
 		return
 	}
-	e.closed.Store(true)
-	e.runtimeFIFO.BeginClose()
+	e.outputMutationMu.Lock()
+	defer e.outputMutationMu.Unlock()
+	e.stepLifecycle.closeAdmissionAfterRuntimeAbort()
 }
 
 func (e *Engine) ensureLifecycle() {
@@ -501,22 +502,70 @@ func (e *Engine) launchLifecycleTaskWithCompletion(
 	go func(ctx context.Context) {
 		var runtimeAbort *resultGroupFatal
 		defer func() {
-			// Retirement may synchronously close this Engine and wait for lifecycle
-			// tasks, so this task must leave the wait group before callbacks run.
-			e.lifecycleWG.Done()
-			if e.cfg.LifecycleTaskFinished != nil {
-				e.cfg.LifecycleTaskFinished()
-			}
-			if runtimeAbort != nil && e.cfg.LifecycleRuntimeAbort != nil {
-				e.surfaceRunError(e.cfg.LifecycleRuntimeAbort())
-			}
-			if completed != nil {
-				completed()
-			}
+			e.finishLifecycleTask(runtimeAbort, completed)
 		}()
 		runtimeAbort = task(ctx)
 	}(ctx)
 	return true
+}
+
+func (e *Engine) finishLifecycleTask(runtimeAbort *resultGroupFatal, completed func()) {
+	// Retirement may synchronously close this Engine and wait for lifecycle
+	// tasks, so each task leaves the wait group before callbacks run.
+	e.lifecycleWG.Done()
+	if e.cfg.LifecycleTaskFinished != nil {
+		e.cfg.LifecycleTaskFinished()
+	}
+	if runtimeAbort != nil && e.cfg.LifecycleRuntimeAbort != nil {
+		e.surfaceRunErrorRaw(e.cfg.LifecycleRuntimeAbort(runtimeAbort))
+	}
+	if completed != nil {
+		completed()
+	}
+}
+
+func (e *Engine) reportRuntimeAbortDiagnostic(fatal *resultGroupFatal) error {
+	message := runtimeAbortFeedbackMessage(fatal)
+	if message == "" {
+		return nil
+	}
+	return e.steerLifecycleClose(steering.StreamingErrorUpdated[*outputReducer](&message))
+}
+
+func (e *Engine) handleRuntimeAbort(err error) {
+	if e == nil || err == nil {
+		return
+	}
+	fatal, isFatal := resultGroupFatalFromError(err)
+	if !isFatal {
+		e.surfaceRunErrorRaw(err)
+		return
+	}
+	if fatal.Committed {
+		if diagnosticErr := e.reportRuntimeAbortDiagnostic(fatal); diagnosticErr != nil {
+			e.surfaceRunErrorRaw(diagnosticErr)
+		}
+		return
+	}
+	e.stepLifecycle.requestRuntimeAbort(fatal)
+}
+
+func (e *Engine) finishRuntimeAbortWithoutStep(fatal *resultGroupFatal) {
+	if fatal == nil {
+		return
+	}
+	e.ensureLifecycle()
+	e.lifecycleMu.Lock()
+	if e.lifecycleClosed {
+		e.lifecycleMu.Unlock()
+		return
+	}
+	e.lifecycleWG.Add(1)
+	e.lifecycleMu.Unlock()
+	if err := e.reportRuntimeAbortDiagnostic(fatal); err != nil {
+		e.surfaceRunErrorRaw(err)
+	}
+	go e.finishLifecycleTask(fatal, nil)
 }
 
 type QueuedUserMessage struct {
@@ -1087,6 +1136,7 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 		normalized, normalizeErr := normalizeToolCallForTranscriptChecked(
 			hosted.Call,
 			e.transcriptWorkingDir(),
+			nil,
 		)
 		if normalizeErr != nil {
 			return abortBeforeLocalExecution(fmt.Errorf(

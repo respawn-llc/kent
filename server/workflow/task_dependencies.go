@@ -3,13 +3,14 @@ package workflow
 import (
 	"fmt"
 
+	"core/shared/runtimeids"
 	"core/shared/workflowcontract"
 )
 
 const MaxTaskDependencies = workflowcontract.MaxTaskDependencies
 
 type TaskDependencyTaskFacts struct {
-	ID        TaskID
+	ID        runtimeids.TaskID
 	ProjectID string
 }
 
@@ -21,13 +22,13 @@ const (
 )
 
 type TaskDependencyCreateIntent struct {
-	RelatedTaskID TaskID
+	RelatedTaskID runtimeids.TaskID
 	NewTaskRole   TaskDependencyRole
 }
 
 type TaskDependencyPairFacts struct {
-	BlockerTaskID TaskID
-	BlockedTaskID TaskID
+	BlockerTaskID runtimeids.TaskID
+	BlockedTaskID runtimeids.TaskID
 	Blocker       *TaskDependencyTaskFacts
 	Blocked       *TaskDependencyTaskFacts
 }
@@ -81,9 +82,9 @@ const (
 
 type TaskDependencyPolicyError struct {
 	Reason         TaskDependencyPolicyErrorReason
-	BlockerTaskID  TaskID
-	BlockedTaskID  TaskID
-	MissingTaskID  *TaskID
+	BlockerTaskID  runtimeids.TaskID
+	BlockedTaskID  runtimeids.TaskID
+	MissingTaskID  *runtimeids.TaskID
 	BlockerProject *string
 	BlockedProject *string
 	CurrentCount   *int64

@@ -543,7 +543,11 @@ type failOnHistoryReplacementAgentResetObservation struct {
 	failed bool
 }
 
-func (o *failOnHistoryReplacementAgentResetObservation) ObservePersistedStore(_ context.Context, snapshot session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
+func (o *failOnHistoryReplacementAgentResetObservation) ObservePersistedStore(
+	_ context.Context,
+	publication session.PersistedStorePublication,
+) (session.CommitReceipt, error) {
+	snapshot := publication.Snapshot
 	if !o.failed && snapshot.Meta.LastSequence >= 2 {
 		o.failed = true
 		return session.CommitReceipt{}, errors.New("persist observer failed after history replacement append")
@@ -595,9 +599,6 @@ func newCommittedCompactionFixture(t *testing.T, observer session.PersistenceObs
 		t.Fatalf("append seed message: %v", err)
 	}
 	fixture.engine.compaction.SetSoonReminderIssued(true)
-	if err := store.SetCompactionSoonReminderIssued(true); err != nil {
-		t.Fatalf("persist compaction reminder: %v", err)
-	}
 	return fixture
 }
 

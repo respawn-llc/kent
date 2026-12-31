@@ -90,7 +90,8 @@ func (a *Authority) buildAgentResource(
 		return nil, ErrAgentRuntimePlanRequired
 	}
 	options := plan.options
-	if err := store.AdoptToolSelection(options.ExplicitToolSelection); err != nil {
+	adopted, err := store.AdoptToolSelection(options.ExplicitToolSelection)
+	if err != nil {
 		return nil, err
 	}
 	// An Agent change clears the previous locked tool contract.
@@ -99,7 +100,11 @@ func (a *Authority) buildAgentResource(
 			return nil, err
 		}
 	}
-	if err := options.BindRetainedTools(store.Meta()); err != nil {
+	var adoptedSelection *config.ToolSelection
+	if adopted {
+		adoptedSelection = options.ExplicitToolSelection
+	}
+	if err := options.BindRetainedTools(store.Meta(), adoptedSelection); err != nil {
 		return nil, err
 	}
 	if err := appendRecoveredWarning(store, options.RecoveredWarningProvider); err != nil {
@@ -192,8 +197,8 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 			resource.signalLocked()
 			resource.mu.Unlock()
 		},
-		LifecycleRuntimeAbort: func() error {
-			return a.retireExactResource(context.Background(), resource, runtime.QueuedUserMessageFailureClosing)
+		LifecycleRuntimeAbort: func(runtimeAbort error) error {
+			return a.retireExactResource(context.Background(), resource, runtime.QueuedUserMessageFailureClosing, runtimeAbort)
 		},
 		SubmitAgentSteer: func(ctx context.Context, steer runtime.AgentSteer) error {
 			descriptor, err := session.NewOpenSessionDescriptor(resource.ref.SessionID())

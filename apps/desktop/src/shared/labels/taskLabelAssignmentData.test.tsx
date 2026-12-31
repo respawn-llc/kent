@@ -8,7 +8,7 @@ import type { ApiService, ProjectLabelCatalog, TaskLabelAssignment } from "@/api
 import { useStableCallback } from "@/ui";
 import { pruneDeletedLabelFromExistingCaches, removeDeletedTaskFromExistingCaches } from "./taskLabelCache";
 
-const taskID = "task-1";
+const taskID = "00000000-0000-4000-8000-000000000001";
 const projectID = "project-1";
 const alphaID = "38bf0da7-a3f7-4c15-bc5f-c8fca538e667";
 const betaID = "942495c2-5958-4959-8445-94046ad74fbd";

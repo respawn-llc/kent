@@ -8,15 +8,15 @@ it("fails after recording diagnostics in development without running production 
   const logger = { append: vi.fn().mockResolvedValue(undefined) };
   const recover = vi.fn();
 
-  expect(
-    recoverOrThrowDebugFailure({
-      context: { owner: "transcript" },
-      error: new Error("broken invariant"),
-      logger,
-      message: "Invariant failure.",
-      recover,
-    }),
-  ).rejects.toBeInstanceOf(Error);
+  const pending = recoverOrThrowDebugFailure({
+    context: { owner: "transcript" },
+    error: new Error("broken invariant"),
+    logger,
+    message: "Invariant failure.",
+    recover,
+  });
+  const failure = await pending.catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(Error);
 
   expect(logger.append).toHaveBeenCalledTimes(1);
   expect(recover).not.toHaveBeenCalled();
@@ -26,14 +26,16 @@ it("retains the original failure stack and cause when surfacing a debug invarian
   globalThis.__KENT_TEST_ENV__.KENT_DEBUG = "true";
   const original = new Error("broken invariant");
   const logger = { append: vi.fn().mockResolvedValue(undefined) };
-  const failure = recoverOrThrowDebugFailure({
+  const pending = recoverOrThrowDebugFailure({
     context: { owner: "transcript" },
     error: original,
     logger,
     message: "Invariant failure.",
     recover: vi.fn(),
   });
-  expect(failure).rejects.toHaveProperty("cause", original);
+  const failure = await pending.catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(Error);
+  expect(failure).toHaveProperty("cause", original);
   expect(logger.append.mock.calls[0]?.[2]).toMatchObject({ stack: original.stack });
 });
 
@@ -72,7 +74,7 @@ it.each(["true", "false"])(
       message: "Invariant failure.",
       recover: vi.fn(),
     });
-    if (debug === "true") expect(pending).rejects.toBeInstanceOf(Error);
+    if (debug === "true") expect(await pending.catch((error: unknown) => error)).toBeInstanceOf(Error);
     else await pending;
     const context = logger.append.mock.calls[0]?.[2];
     if (debug === "true") {
@@ -100,15 +102,16 @@ it("records large debug evidence in bounded local log entries", async () => {
       }
     }),
   };
-  expect(
-    recoverOrThrowDebugFailure({
-      context: { sessionID: "session" },
-      error: new Error("payload conflict", { cause: evidence }),
-      logger,
-      message: "Invariant failure.",
-      recover: vi.fn(),
-    }),
-  ).rejects.toHaveProperty("cause");
+  const original = new Error("payload conflict", { cause: evidence });
+  const failure = await recoverOrThrowDebugFailure({
+    context: { sessionID: "session" },
+    error: original,
+    logger,
+    message: "Invariant failure.",
+    recover: vi.fn(),
+  }).catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(Error);
+  expect(failure).toHaveProperty("cause", original);
   const chunks = logger.append.mock.calls.flatMap(([, , context]) =>
     context?.evidenceChunk === undefined ? [] : [context.evidenceChunk],
   );

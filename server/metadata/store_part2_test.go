@@ -21,29 +21,16 @@ func TestResolvePersistedSessionRejectsEscapingArtifactRelpath(t *testing.T) {
 	ctx := context.Background()
 	store, _, binding := newMetadataTestStore(t)
 	now := time.Now().UTC().UnixMilli()
-	if err := store.queries.UpsertSession(ctx, sqlitegen.UpsertSessionParams{
-		ID:                   "session-escape",
-		ProjectID:            binding.ProjectID,
-		WorkspaceID:          sql.NullString{String: binding.WorkspaceID, Valid: true},
-		WorktreeID:           sql.NullString{},
-		ArtifactRelpath:      "../escape",
-		Name:                 sql.NullString{},
-		FirstPromptPreview:   "",
-		InputDraft:           "",
-		PreviousSessionID:    sql.NullString{},
-		ParentAgentSessionID: sql.NullString{},
-		CreatedAtUnixMs:      now,
-		UpdatedAtUnixMs:      now,
-		LastSequence:         0,
-		ModelRequestCount:    0,
-		LaunchVisible:        0,
-		CwdRelpath:           ".",
-		ContinuationJson:     "{}",
-		LockedJson:           "{}",
-		UsageStateJson:       "{}",
-		MetadataJson:         "{}",
+	if err := store.queries.InsertSession(ctx, sqlitegen.InsertSessionParams{
+		ID:              "session-escape",
+		ProjectID:       binding.ProjectID,
+		WorkspaceID:     sql.NullString{String: binding.WorkspaceID, Valid: true},
+		ArtifactRelpath: "../escape",
+		CreatedAtUnixMs: now,
+		UpdatedAtUnixMs: now,
+		CwdRelpath:      ".",
 	}); err != nil {
-		t.Fatalf("UpsertSession: %v", err)
+		t.Fatalf("InsertSession: %v", err)
 	}
 	_, err := store.ResolvePersistedSession(ctx, "session-escape")
 	if !errors.Is(err, ErrPathEscapesPersistenceRoot) {
@@ -51,28 +38,27 @@ func TestResolvePersistedSessionRejectsEscapingArtifactRelpath(t *testing.T) {
 	}
 }
 
-func TestResolvePersistedSessionValidatesContinuationRoleJSON(t *testing.T) {
+func TestResolvePersistedSessionValidatesContinuationRole(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store, cfg, binding := newMetadataTestStore(t)
 	sess := createMetadataTestSession(t, store, cfg, binding)
 	tests := []struct {
 		name     string
-		payload  string
+		stored   *string
 		wantRole *string
 		wantErr  bool
 	}{
-		{name: "omitted role", payload: `{}`},
-		{name: "null role", payload: `{"agent_role":null}`},
-		{name: "custom role", payload: `{"agent_role":"worker"}`, wantRole: sessiontest.AgentRole("worker")},
-		{name: "fast role", payload: `{"agent_role":"fast"}`, wantRole: sessiontest.AgentRole("fast")},
-		{name: "empty role", payload: `{"agent_role":""}`, wantErr: true},
-		{name: "whitespace role", payload: `{"agent_role":" \t "}`, wantErr: true},
+		{name: "absent role"},
+		{name: "custom role", stored: sessiontest.AgentRole("worker"), wantRole: sessiontest.AgentRole("worker")},
+		{name: "fast role", stored: sessiontest.AgentRole("fast"), wantRole: sessiontest.AgentRole("fast")},
+		{name: "empty role", stored: sessiontest.AgentRole(""), wantErr: true},
+		{name: "whitespace role", stored: sessiontest.AgentRole(" \t "), wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := store.db.ExecContext(ctx, "UPDATE sessions SET continuation_json = ? WHERE id = ?", tt.payload, sess.Meta().SessionID); err != nil {
-				t.Fatalf("persist continuation JSON: %v", err)
+			if _, err := store.db.ExecContext(ctx, "UPDATE sessions SET continuation_agent_role = ? WHERE id = ?", tt.stored, sess.Meta().SessionID); err != nil {
+				t.Fatalf("persist continuation role: %v", err)
 			}
 			record, err := store.ResolvePersistedSession(ctx, sess.Meta().SessionID)
 			if tt.wantErr {
@@ -163,8 +149,8 @@ func TestSessionCategoryResolverRejectsInvalidStoredCategory(t *testing.T) {
 func TestSessionExecutionTargetClampsEscapingCwdRelpath(t *testing.T) {
 	t.Parallel()
 	target, err := sessionExecutionTargetFromRow(sqlitegen.GetSessionExecutionTargetByIDRow{
-		WorkspaceID:   "workspace-1",
-		WorkspaceRoot: "/tmp/workspace",
+		WorkspaceID:   sql.NullString{String: "workspace-1", Valid: true},
+		WorkspaceRoot: sql.NullString{String: "/tmp/workspace", Valid: true},
 		CwdRelpath:    "../../other-project",
 	})
 	if err != nil {
@@ -178,8 +164,8 @@ func TestSessionExecutionTargetClampsEscapingCwdRelpath(t *testing.T) {
 	}
 
 	target, err = sessionExecutionTargetFromRow(sqlitegen.GetSessionExecutionTargetByIDRow{
-		WorkspaceID:   "workspace-1",
-		WorkspaceRoot: "/tmp/workspace",
+		WorkspaceID:   sql.NullString{String: "workspace-1", Valid: true},
+		WorkspaceRoot: sql.NullString{String: "/tmp/workspace", Valid: true},
 		WorktreeID:    sql.NullString{String: "worktree-a", Valid: true},
 		WorktreeRoot:  sql.NullString{String: "/tmp/workspace/worktree-a", Valid: true},
 		CwdRelpath:    "/tmp/absolute",
@@ -240,7 +226,10 @@ func TestResolveSessionProjectIDUsesOwningProject(t *testing.T) {
 	if projectID != source.ProjectID {
 		t.Fatalf("Project ID = %q, want %q", projectID, source.ProjectID)
 	}
-	if _, err := store.db.ExecContext(t.Context(), "UPDATE sessions SET workspace_id = NULL WHERE id = ?", sess.Meta().SessionID); err != nil {
+	if _, err := store.db.ExecContext(t.Context(),
+		"UPDATE sessions SET workspace_id = NULL, detached_workspace_root = ?, detached_workspace_container = ? WHERE id = ?",
+		source.CanonicalRoot, filepath.Base(source.CanonicalRoot), sess.Meta().SessionID,
+	); err != nil {
 		t.Fatalf("unlink retained session: %v", err)
 	}
 	if projectID, err := store.ResolveSessionProjectID(t.Context(), sess.Meta().SessionID); err != nil || projectID != source.ProjectID {
@@ -350,7 +339,10 @@ func TestUpdateSessionExecutionTargetAllowsNullableWorkspaceTargetFromReadModel(
 	ctx := context.Background()
 	store, cfg, binding := newMetadataTestStore(t)
 	sess := createMetadataTestSession(t, store, cfg, binding)
-	if _, err := store.db.ExecContext(ctx, "UPDATE sessions SET workspace_id = NULL, worktree_id = NULL, cwd_relpath = 'pkg' WHERE id = ?", sess.Meta().SessionID); err != nil {
+	if _, err := store.db.ExecContext(ctx,
+		"UPDATE sessions SET workspace_id = NULL, worktree_id = NULL, cwd_relpath = 'pkg', detached_workspace_root = ?, detached_workspace_container = ? WHERE id = ?",
+		binding.CanonicalRoot, filepath.Base(binding.CanonicalRoot), sess.Meta().SessionID,
+	); err != nil {
 		t.Fatalf("clear session workspace target: %v", err)
 	}
 	target, err := store.ResolveSessionExecutionTarget(ctx, sess.Meta().SessionID)

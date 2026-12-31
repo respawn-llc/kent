@@ -95,7 +95,7 @@ func transcriptLiveToolStartFromCall(stepID string, call llm.ToolCall) (Transcri
 	if err := call.ID.Validate(); err != nil {
 		return TranscriptLiveToolStart{}, fmt.Errorf("%w: %w", ErrMissingProviderToolCallID, err)
 	}
-	presentation, err := transcriptToolCallMetaChecked(call, "")
+	projection, err := projectToolCallTranscriptPresentation(call, "", callArgumentsExecutable)
 	if err != nil {
 		return TranscriptLiveToolStart{}, fmt.Errorf("project live tool start: %w", err)
 	}
@@ -104,7 +104,7 @@ func transcriptLiveToolStartFromCall(stepID string, call llm.ToolCall) (Transcri
 		StepID:       strings.TrimSpace(stepID),
 		ToolCallID:   call.ID,
 		ToolName:     strings.TrimSpace(call.Name),
-		Presentation: presentation,
+		Presentation: projection.meta,
 	}, nil
 }
 
