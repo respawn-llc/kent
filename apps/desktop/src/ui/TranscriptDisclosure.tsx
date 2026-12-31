@@ -1,6 +1,6 @@
 import { ChevronRight } from "lucide-react";
-import { AnimatePresence, motion, useIsPresent } from "motion/react";
-import { useId, useState, type ReactNode } from "react";
+import { AnimatePresence, motion, useIsPresent, useMotionValue } from "motion/react";
+import { useId, useLayoutEffect, useState, type ReactNode } from "react";
 
 import { cx } from "./classes";
 import { motionDurationFromCSSVar, useReducedMotion } from "./motion";
@@ -80,7 +80,7 @@ export function TranscriptDisclosure({
       />
       <AnimatePresence initial={false}>
         {expanded ? (
-          <DisclosureBody key="body" bodyId={bodyId}>
+          <DisclosureBody bodyId={bodyId} key="body">
             {body}
           </DisclosureBody>
         ) : null}
@@ -92,12 +92,23 @@ export function TranscriptDisclosure({
 function DisclosureBody({ bodyId, children }: Readonly<{ bodyId: string; children: ReactNode }>) {
   const present = useIsPresent();
   const reducedMotion = useReducedMotion();
+  const height = useMotionValue<number | string>(0);
+  const opacity = useMotionValue(0);
+  useLayoutEffect(() => {
+    if (!reducedMotion) return;
+    height.stop();
+    opacity.stop();
+    height.set(present ? "auto" : 0);
+    opacity.set(present ? 1 : 0);
+  }, [height, opacity, present, reducedMotion]);
+  if (reducedMotion && !present) return null;
   return (
     <CollapsibleContent forceMount asChild id={bodyId}>
       <motion.div
         aria-hidden={present ? undefined : true}
         inert={present ? undefined : true}
         className="overflow-hidden"
+        style={{ height, opacity }}
         initial={reducedMotion ? false : { height: 0, opacity: 0 }}
         animate={{ height: "auto", opacity: 1 }}
         exit={{ height: 0, opacity: 0 }}

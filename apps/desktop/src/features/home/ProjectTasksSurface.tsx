@@ -29,7 +29,7 @@ import {
   useTaskInitiatingActionController,
   resumeTaskInitiatingAction,
 } from "@/shared/execution-target";
-import { taskActionErrorMessage } from "@/shared/task-mutations";
+import { taskActionErrorPresentation } from "@/shared/task-mutations";
 import {
   Button,
   createVirtualizedPixelOffsetRequest,
@@ -130,7 +130,7 @@ export function ProjectTasksSurface({
           id: "project-task-list-resume-error",
           tone: "danger",
           title: t("board.resumeFailed"),
-          body: taskActionErrorMessage(failure, t),
+          ...taskActionErrorPresentation(failure, t),
           durationMs: Infinity,
         });
       });

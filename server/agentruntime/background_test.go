@@ -22,7 +22,7 @@ func TestBackgroundNoticeSchedulerCancelsQueuedContinuationOnEngineClose(t *test
 	t.Parallel()
 	started := make(chan struct{})
 	eng := mustNewTestEngine(t, mustCreateTestSession(t), cancellationAwareModelClient{started: started}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	eng.backgroundFlow.QueueBackgroundShellContinuation(BackgroundShellEvent{Type: BackgroundShellEventCompleted, ID: "shell", NoticeText: "queued background notice"})
+	eng.QueueBackgroundShellContinuation(BackgroundShellEvent{Type: BackgroundShellEventCompleted, ID: "shell", NoticeText: "queued background notice"})
 	pendingWorkTestWait(t, started, "background model call")
 	closeDone := make(chan error, 1)
 	go func() { closeDone <- eng.Close() }()
@@ -83,10 +83,10 @@ func TestBackgroundNoticeSchedulerSchedulingRaceWithEngineCloseDoesNotPanic(t *t
 		}
 
 		runSafe(func() {
-			scheduler.QueueBackgroundShellContinuation(BackgroundShellEvent{Type: BackgroundShellEventCompleted, ID: "shell", NoticeText: "queued background notice"})
+			eng.QueueBackgroundShellContinuation(BackgroundShellEvent{Type: BackgroundShellEventCompleted, ID: "shell", NoticeText: "queued background notice"})
 		})
 		runSafe(func() {
-			scheduler.QueueBackgroundShellContinuation(BackgroundShellEvent{Type: BackgroundShellEventCompleted, ID: "shell", NoticeText: "queued schedule-if-idle"})
+			eng.QueueBackgroundShellContinuation(BackgroundShellEvent{Type: BackgroundShellEventCompleted, ID: "shell", NoticeText: "queued schedule-if-idle"})
 			scheduler.ScheduleIfIdle()
 		})
 		runSafe(func() {
@@ -122,7 +122,7 @@ func TestBackgroundNoticeSchedulerPreservesNoticeWhenMetaContextPreparationFails
 	mustBlockTestEventLogAppends(t, store)
 	scheduler := engine.backgroundFlow
 
-	scheduler.QueueBackgroundShellContinuation(BackgroundShellEvent{Type: BackgroundShellEventCompleted, ID: "shell", NoticeText: "queued background notice"})
+	engine.QueueBackgroundShellContinuation(BackgroundShellEvent{Type: BackgroundShellEventCompleted, ID: "shell", NoticeText: "queued background notice"})
 	waitEngineLifecycleTasks(t, engine)
 
 	if len(client.calls) != 0 || engine.ChatSnapshot().StreamingError == "" {
@@ -159,7 +159,8 @@ func TestTerminalBackgroundUpdateQueuesAcrossClosingOrInterruptedStep(t *testing
 					Type:  BackgroundShellEventCompleted,
 					ID:    "shell",
 					State: "completed",
-				}, true)
+				})
+
 				close(done)
 			}()
 			deadline := time.Now().Add(runtimeTestSynchronizationTimeout)
@@ -214,7 +215,7 @@ func TestTerminalBackgroundUpdateDoesNotQueueWhenRuntimeIsClosed(t *testing.T) {
 		Type:  BackgroundShellEventCompleted,
 		ID:    "shell",
 		State: "completed",
-	}, true); !errors.Is(err, ErrEngineClosed) {
+	}); !errors.Is(err, ErrEngineClosed) {
 		t.Fatalf("closed Runtime admission error = %v, want ErrEngineClosed", err)
 	}
 
@@ -259,13 +260,11 @@ func TestBackgroundFinalAnswerAppliesRuntimeMutationAtStepBoundary(t *testing.T)
 		Model:                   "gpt-6-sol",
 		SupportedThinkingValues: []string{"low", "medium"},
 	})
-	scheduler := engine.backgroundFlow
-	scheduler.queueDeveloperNotice(BackgroundShellEvent{Type: BackgroundShellEventCompleted, ID: "shell", NoticeText: "background process completed"}, false)
-
 	backgroundDone := make(chan error, 1)
 	go func() {
-		_, err := scheduler.runQueuedNotices(t.Context())
-		backgroundDone <- err
+		backgroundDone <- engine.RunBackgroundShellContinuation(t.Context(), BackgroundShellEvent{
+			Type: BackgroundShellEventCompleted, ID: "shell", NoticeText: "background process completed",
+		})
 	}()
 	select {
 	case <-providerStarted:
@@ -322,7 +321,7 @@ func TestBackgroundNoticeOwnershipFollowsWriteStdinCompletionCommitReceipt(t *te
 			scheduler := engine.backgroundFlow
 			call := prepareWriteStdinResultGroupCall(t, engine, stepID)
 
-			scheduler.QueueBackgroundShellContinuation(BackgroundShellEvent{Type: BackgroundShellEventCompleted, NoticeText: "queued background notice", ID: "42"})
+			engine.QueueBackgroundShellContinuation(BackgroundShellEvent{Type: BackgroundShellEventCompleted, NoticeText: "queued background notice", ID: "42"})
 			if tt.block {
 				blocker := mustBlockTestEventLogAppends(t, store)
 				defer func() {
@@ -397,7 +396,7 @@ func TestInvalidWriteStdinCompletionProvenanceFailsWithoutPersistence(t *testing
 			if fatal, ok := resultGroupFatalFromError(err); !ok || fatal.Committed || !errors.As(err, &provenanceErr) {
 				t.Fatalf("persist invalid completion error = %v, want uncommitted group with typed provenance error", err)
 			}
-			if _, found := engine.transcriptRuntimeState().ToolCompletionSnapshot(call.ID); found {
+			if _, found := engine.transcriptState.ToolCompletionSnapshot(call.ID); found {
 				t.Fatal("invalid completion provenance was applied to runtime state")
 			}
 		})
@@ -427,7 +426,7 @@ func TestFlushPendingUserInjectionsRestoresOnlyLaterNoticeAfterCommittedObserver
 	defer finish()
 	scheduler := engine.backgroundFlow
 	for _, sessionID := range []string{"first", "second"} {
-		scheduler.QueueBackgroundShellContinuation(BackgroundShellEvent{Type: BackgroundShellEventCompleted, NoticeText: sessionID + " notice", ID: sessionID})
+		engine.QueueBackgroundShellContinuation(BackgroundShellEvent{Type: BackgroundShellEventCompleted, NoticeText: sessionID + " notice", ID: sessionID})
 	}
 	gate.FailAfterCommit(observerErr)
 
@@ -435,8 +434,7 @@ func TestFlushPendingUserInjectionsRestoresOnlyLaterNoticeAfterCommittedObserver
 	if !errors.Is(err, observerErr) {
 		t.Fatalf("flush error = %v, want observer failure", err)
 	}
-	pending := scheduler.pendingSnapshot()
-	if len(pending) != 1 || pending[0].event.ID != "second" {
-		t.Fatalf("pending notices after committed failure = %+v", pending)
+	if scheduler.ConsumePendingBackgroundNotice("first") || !scheduler.ConsumePendingBackgroundNotice("second") || scheduler.HasPendingNotices() {
+		t.Fatal("only the uncommitted second notice should be available for consumption")
 	}
 }

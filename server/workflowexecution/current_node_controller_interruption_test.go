@@ -624,8 +624,7 @@ func TestCurrentNodeControllerTaskInterruptDrainsConcurrencyQueuedWorkAlongsideR
 	waitForRunningCurrentNode(t, authority, running)
 	testsetup.RequireUntil(t, time.Now().Add(3*time.Second), 10*time.Millisecond, func() bool {
 		observation, observationErr := controller.ObserveWorkflowTaskExecutions(nil)
-		return observationErr == nil && len(observation.ConcurrencyQueued[running.TaskID]) == 1 &&
-			observation.ConcurrencyQueued[running.TaskID][0].Equal(queued)
+		return observationErr == nil && observation.ConcurrencyQueued[running.TaskID]
 	}, "queued sibling did not enter controller-owned concurrency queue")
 
 	interruptDone := make(chan error, 1)

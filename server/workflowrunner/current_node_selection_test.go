@@ -72,7 +72,7 @@ func TestTransitionSelectedQuestionsSurviveRetainedToolsAndCompaction(t *testing
 				}
 				results, err := f.authority.ResolvePromptBatch(t.Context(), id, stepID, []sessionruntime.PromptAnswerCommand{{
 					ToolCallID: runtimeids.ToolCallID(pending[0].Request.ToolCallID),
-					Payload:    sessionruntime.PromptQuestionAnswerCommand{Answer: tools.AskQuestionAnswer{Freeform: textutil.Value("continue")}},
+					Payload:    tools.AskQuestionAnswer{Freeform: textutil.Value("continue")},
 				}})
 				if err != nil || len(results) != 1 || results[0].Outcome != sessionruntime.PromptAnswerOutcomeResolved {
 					t.Fatalf("Question was not accepted: %v %v", results, err)

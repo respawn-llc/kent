@@ -738,7 +738,7 @@ func TestGrokHostedCustomCallAppearsAfterReopenAndReplaysUnchanged(t *testing.T)
 	if !found {
 		t.Fatalf("hosted provider item absent from follow-up request: %+v", client.calls[1].Items)
 	}
-	replayed, _ := restored.transcriptRuntimeState().SnapshotRequestItems()
+	replayed, _ := restored.transcriptState.SnapshotRequestItems()
 	for _, item := range replayed {
 		if item.Type == llm.ResponseItemTypeOther && string(item.Raw) == string(raw) {
 			return

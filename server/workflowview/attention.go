@@ -310,14 +310,14 @@ func currentNodeReferenceFromAttentionCandidate(row sqlitegen.ListWorkflowDurabl
 }
 
 func (a *Attention) liveQuestionCandidates(ctx context.Context, selectedTask *sqlitegen.TaskRecord) ([]attentionCandidate, error) {
-	var snapshots map[runtimeids.TaskID]sessionruntime.TaskExecutionSnapshot
+	var snapshots sessionruntime.TaskExecutions
 	var err error
 	if selectedTask == nil {
 		snapshots, err = a.authority.CurrentWorkflowTaskExecutionSnapshots()
 	} else {
-		snapshots, err = a.authority.CurrentScopedTaskExecutionSnapshots(
-			selectedTask.ProjectID, runtimeids.WorkflowID(selectedTask.WorkflowID), []runtimeids.TaskID{selectedTask.ID},
-		)
+		taskID := selectedTask.ID
+		snapshots = make(sessionruntime.TaskExecutions, 1)
+		snapshots[taskID], err = a.authority.CurrentScopedTaskExecutions(selectedTask.ProjectID, runtimeids.WorkflowID(selectedTask.WorkflowID), taskID)
 	}
 	if err != nil {
 		return nil, err
@@ -332,7 +332,7 @@ func (a *Attention) liveQuestionCandidates(ctx context.Context, selectedTask *sq
 	var sessionIDs []string
 	for taskID, snapshot := range snapshots {
 		task := selectedTask
-		for _, execution := range snapshot.Executions {
+		for _, execution := range snapshot {
 			if !execution.HasPendingPrompts() {
 				continue
 			}

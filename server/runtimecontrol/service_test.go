@@ -1557,25 +1557,25 @@ func TestGoalResponseFromRuntimeResultUsesAuthoritativeProducerMatrix(t *testing
 	tests := []struct {
 		name     string
 		result   runtime.GoalCommandResult
-		mutation goalMutation
+		mutation runtime.CurrentGoalOperation
 		want     runtimepb.GoalMutationResultKind
 	}{
 		{
 			name:     "applied Set",
 			result:   runtime.GoalCommandResult{GoalState: goal, Disposition: runtime.GoalCommandApplied, Availability: &availability},
-			mutation: goalMutation{kind: goalMutationSet},
+			mutation: runtime.CurrentGoalSet{},
 			want:     runtimepb.GoalMutationResultKind_GOAL_MUTATION_RESULT_KIND_AUTHORITATIVE_GOAL,
 		},
 		{
 			name:     "no-op Resume",
 			result:   runtime.GoalCommandResult{GoalState: goal, Disposition: runtime.GoalCommandNoop, Availability: &availability},
-			mutation: goalMutation{kind: goalMutationStatus, Status: session.GoalStatusActive},
+			mutation: runtime.CurrentGoalStatus{Status: session.GoalStatusActive},
 			want:     runtimepb.GoalMutationResultKind_GOAL_MUTATION_RESULT_KIND_AUTHORITATIVE_GOAL,
 		},
 		{
 			name:     "applied Clear",
 			result:   runtime.GoalCommandResult{Disposition: runtime.GoalCommandApplied, Cleared: true},
-			mutation: goalMutation{kind: goalMutationClear},
+			mutation: runtime.CurrentGoalClear{},
 			want:     runtimepb.GoalMutationResultKind_GOAL_MUTATION_RESULT_KIND_AUTHORITATIVE_CLEAR,
 		},
 	}
@@ -1596,12 +1596,12 @@ func TestGoalResponseFromRuntimeResultRejectsImpossibleProducerCombinations(t *t
 	tests := []struct {
 		name     string
 		result   runtime.GoalCommandResult
-		mutation goalMutation
+		mutation runtime.CurrentGoalOperation
 	}{
 		{
 			name:     "cleared Set",
 			result:   runtime.GoalCommandResult{Disposition: runtime.GoalCommandApplied, Cleared: true},
-			mutation: goalMutation{kind: goalMutationSet},
+			mutation: runtime.CurrentGoalSet{},
 		},
 		{
 			name: "goal-bearing Clear",
@@ -1609,7 +1609,7 @@ func TestGoalResponseFromRuntimeResultRejectsImpossibleProducerCombinations(t *t
 				GoalState:   session.GoalState{Objective: "ship", Status: session.GoalStatusActive},
 				Disposition: runtime.GoalCommandApplied,
 			},
-			mutation: goalMutation{kind: goalMutationClear},
+			mutation: runtime.CurrentGoalClear{},
 		},
 		{
 			name: "wrong authoritative status",
@@ -1617,12 +1617,12 @@ func TestGoalResponseFromRuntimeResultRejectsImpossibleProducerCombinations(t *t
 				GoalState:   session.GoalState{Objective: "ship", Status: session.GoalStatusPaused},
 				Disposition: runtime.GoalCommandApplied,
 			},
-			mutation: goalMutation{kind: goalMutationStatus, Status: session.GoalStatusComplete},
+			mutation: runtime.CurrentGoalStatus{Status: session.GoalStatusComplete},
 		},
 		{
 			name:     "missing disposition",
 			result:   runtime.GoalCommandResult{},
-			mutation: goalMutation{kind: goalMutationClear},
+			mutation: runtime.CurrentGoalClear{},
 		},
 	}
 	for _, test := range tests {
@@ -1641,7 +1641,7 @@ func TestServiceShowGoalReturnsPersistedGoalWithoutRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
-	goal, _, _, err = store.SetGoalStatus(session.GoalStatusPaused, session.GoalActorUser)
+	goal, _, err = store.SetGoalStatus(session.GoalStatusPaused)
 	if err != nil {
 		t.Fatalf("SetGoalStatus: %v", err)
 	}
@@ -1724,7 +1724,7 @@ func TestServiceSetGoalPersistsBeforeReminderBoundary(t *testing.T) {
 	defer client.releaseFirst()
 	defer client.releaseSecond()
 	store, engine, service := newRuntimeControlTestService(t, client, nil, runtime.Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
-	_, err := engine.SetGoal(t.Context(), "committed before active step", session.GoalActorUser)
+	_, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "committed before active step", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime)
 	if err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
@@ -1814,11 +1814,11 @@ func TestServiceGoalStatusAndClearPersistBeforeReminderBoundary(t *testing.T) {
 			defer client.releaseFirst()
 			defer client.releaseSecond()
 			store, engine, service := newRuntimeControlTestService(t, client, nil, runtime.Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
-			if _, err := engine.SetGoal(t.Context(), "persist status immediately", session.GoalActorUser); err != nil {
+			if _, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "persist status immediately", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime); err != nil {
 				t.Fatal(err)
 			}
 			if operation == "resume" {
-				if _, err := engine.SetGoalStatus(t.Context(), session.GoalStatusPaused, session.GoalActorUser); err != nil {
+				if _, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalStatus{Status: session.GoalStatusPaused, Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -2002,7 +2002,7 @@ func TestServiceExactAgentGoalRejectsPriorStepDuringNextExecution(t *testing.T) 
 		nil,
 		runtime.Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}},
 	)
-	if _, err := engine.SetGoal(t.Context(), "preserve existing goal", session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "preserve existing goal", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime); err != nil {
 		t.Fatalf("seed Goal: %v", err)
 	}
 
@@ -2108,10 +2108,10 @@ func TestServiceCommittedGoalStartsLoopAfterCallerDisconnects(t *testing.T) {
 		{
 			name: "resume",
 			prepare: func(t *testing.T, engine *runtime.Engine) {
-				if _, err := engine.SetGoal(t.Context(), "resume after disconnect", session.GoalActorUser); err != nil {
+				if _, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "resume after disconnect", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime); err != nil {
 					t.Fatalf("prepare Goal: %v", err)
 				}
-				if _, err := engine.SetGoalStatus(t.Context(), session.GoalStatusPaused, session.GoalActorUser); err != nil {
+				if _, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalStatus{Status: session.GoalStatusPaused, Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime); err != nil {
 					t.Fatalf("pause Goal: %v", err)
 				}
 			},
@@ -2397,10 +2397,10 @@ func TestServiceResumeGoalPreflightFailureDoesNotMutateOrEmit(t *testing.T) {
 	select {
 	case <-client.call1Started:
 	}
-	if _, err := engine.SetGoal(t.Context(), "ship goal mode", session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "ship goal mode", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
-	if _, err := engine.SetGoalStatus(context.Background(), session.GoalStatusPaused, session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(context.Background(), runtime.CurrentGoalStatus{Status: session.GoalStatusPaused, Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime); err != nil {
 		t.Fatalf("pause goal: %v", err)
 	}
 	_, err := service.ResumeGoal(context.Background(), &runtimepb.GoalMutationRequest{
@@ -2435,7 +2435,7 @@ func TestServiceCompleteGoalAlreadyCompleteDoesNotDuplicateAudit(t *testing.T) {
 	if active == nil {
 		t.Fatal("active execution missing")
 	}
-	if _, err := engine.SetGoal(t.Context(), "ship goal mode", session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "ship goal mode", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
 	if _, err := service.CompleteGoal(context.Background(), &runtimepb.GoalMutationRequest{
@@ -2472,7 +2472,7 @@ func TestServiceResumeActiveRunningGoalIsNoOp(t *testing.T) {
 	defer client.releaseFirst()
 	defer client.releaseSecond()
 	store, engine, service := newRuntimeControlTestService(t, client, nil, runtime.Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
-	goal, err := engine.SetGoal(t.Context(), "ship goal mode", session.GoalActorUser)
+	goal, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "ship goal mode", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime)
 	if err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
@@ -2525,7 +2525,7 @@ func TestServiceResumeActiveRunningGoalIsNoOp(t *testing.T) {
 	}
 	client.releaseSecond()
 	waitForRuntimeControlIdle(t, engine)
-	if _, err := engine.SetGoalStatus(context.Background(), session.GoalStatusComplete, session.GoalActorSystem); err != nil {
+	if _, err := engine.ApplyGoal(context.Background(), runtime.CurrentGoalStatus{Status: session.GoalStatusComplete, Actor: session.GoalActorSystem}, runtime.GoalPreserveRuntime); err != nil {
 		t.Fatalf("complete Goal cleanup: %v", err)
 	}
 }
@@ -2533,7 +2533,7 @@ func TestServiceResumeActiveRunningGoalIsNoOp(t *testing.T) {
 func TestServiceResumeOwnerlessActiveGoalRestartsLoopWithReminder(t *testing.T) {
 	client := newCancelObservingRuntimeControlClient()
 	store, engine, service := newRuntimeControlTestService(t, client, nil, runtime.Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
-	goal, err := engine.SetGoal(t.Context(), "ship goal mode", session.GoalActorUser)
+	goal, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "ship goal mode", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime)
 	if err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
@@ -2554,7 +2554,7 @@ func TestServiceResumeOwnerlessActiveGoalRestartsLoopWithReminder(t *testing.T) 
 		_ = engine.Interrupt()
 		close(client.release)
 		waitForRuntimeControlIdle(t, engine)
-		_, _ = engine.SetGoalStatus(context.Background(), session.GoalStatusComplete, session.GoalActorSystem)
+		_, _ = engine.ApplyGoal(context.Background(), runtime.CurrentGoalStatus{Status: session.GoalStatusComplete, Actor: session.GoalActorSystem}, runtime.GoalPreserveRuntime)
 	}()
 	messages := runtimeControlGoalDeveloperMessages(t, store)
 	if len(messages) != 2 {
@@ -2569,7 +2569,7 @@ func TestServiceResumeGoalDuringInterruptSchedulesRestartWithReminder(t *testing
 		client.releaseSecond()
 	}()
 	store, engine, service := newRuntimeControlTestService(t, client, nil, runtime.Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
-	goal, err := engine.SetGoal(t.Context(), "ship goal mode", session.GoalActorUser)
+	goal, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "ship goal mode", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime)
 	if err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
@@ -2625,7 +2625,7 @@ func TestServiceResumeGoalDuringInterruptSchedulesRestartWithReminder(t *testing
 	}
 	client.releaseSecond()
 	waitForRuntimeControlIdle(t, engine)
-	if _, err := engine.SetGoalStatus(context.Background(), session.GoalStatusComplete, session.GoalActorSystem); err != nil {
+	if _, err := engine.ApplyGoal(context.Background(), runtime.CurrentGoalStatus{Status: session.GoalStatusComplete, Actor: session.GoalActorSystem}, runtime.GoalPreserveRuntime); err != nil {
 		t.Fatalf("complete Goal cleanup: %v", err)
 	}
 }

@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,7 +17,6 @@ import (
 )
 
 type patchFileState struct {
-	Exists     bool
 	Content    []string
 	Mode       os.FileMode
 	NewPath    string
@@ -29,14 +30,35 @@ type fileSnapshot struct {
 	Data   []byte
 }
 
-type committedWrite struct {
+type patchChange struct {
 	Path   string
 	Before fileSnapshot
 }
 
-type removedSource struct {
-	Path   string
-	Before fileSnapshot
+type patchChanges []patchChange
+
+func (changes *patchChanges) createParents(dir string) error {
+	info, err := os.Stat(dir)
+	if err == nil && info.IsDir() {
+		return nil
+	}
+	if parent := filepath.Dir(dir); parent != dir && errors.Is(err, os.ErrNotExist) {
+		if err := changes.createParents(parent); err != nil {
+			return err
+		}
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			if info, statErr := os.Stat(dir); statErr == nil && info.IsDir() {
+				return nil
+			}
+		}
+		return err
+	}
+	// Restore the absent parent after undoing its children, before restoring
+	// any file removed to make room for the directory.
+	*changes = append(*changes, patchChange{Path: dir})
+	return nil
 }
 
 func sortedCommitStates(state map[string]*patchFileState) []*patchFileState {
@@ -65,15 +87,16 @@ func commitStagedFiles(
 	tool *Tool,
 	states []*patchFileState,
 	deleteTargets map[string]wholeFileDeletionTarget,
-) ([]patchformat.WholeFileDeletionFact, error) {
-	committed := make([]committedWrite, 0, len(states))
-	removed := make([]removedSource, 0, len(states)*2)
+) (_ []patchformat.WholeFileDeletionFact, err error) {
+	changes := make(patchChanges, 0, len(states)+len(deleteTargets))
 	removedPaths := make(map[string]struct{}, len(deleteTargets)+len(states))
 	deletionFacts := make([]patchformat.WholeFileDeletionFact, 0, len(deleteTargets))
-	rollback := func() error {
+	defer func() {
+		if err == nil {
+			return
+		}
 		var rollbackErr error
-		for i := len(committed) - 1; i >= 0; i-- {
-			entry := committed[i]
+		for _, entry := range slices.Backward(changes) {
 			if err := revalidateCommitPath(tool, entry.Path); err != nil {
 				rollbackErr = errors.Join(rollbackErr, err)
 				continue
@@ -82,74 +105,43 @@ func commitStagedFiles(
 				rollbackErr = errors.Join(rollbackErr, fmt.Errorf("restore target %s: %w", entry.Path, err))
 			}
 		}
-		for i := len(removed) - 1; i >= 0; i-- {
-			entry := removed[i]
-			if err := revalidateCommitPath(tool, entry.Path); err != nil {
-				rollbackErr = errors.Join(rollbackErr, err)
-				continue
-			}
-			if err := restoreSnapshot(entry.Path, entry.Before); err != nil {
-				rollbackErr = errors.Join(rollbackErr, fmt.Errorf("restore moved source %s: %w", entry.Path, err))
-			}
+		if rollbackErr != nil {
+			err = errors.Join(err, fmt.Errorf("rollback failed: %w", rollbackErr))
 		}
-		return rollbackErr
-	}
-	rollbackAfterFailure := func(primary error) error {
-		if rollbackErr := rollback(); rollbackErr != nil {
-			return errors.Join(primary, fmt.Errorf("rollback failed: %w", rollbackErr))
-		}
-		return primary
-	}
+	}()
 
 	removePath := func(path string, label string) (fileSnapshot, error) {
 		if _, seen := removedPaths[path]; seen {
 			return fileSnapshot{}, nil
 		}
 		if err := revalidateCommitPath(tool, path); err != nil {
-			return fileSnapshot{}, rollbackAfterFailure(err)
+			return fileSnapshot{}, err
 		}
 		before, err := captureSnapshot(path)
 		if err != nil {
-			primary := fmt.Errorf("snapshot %s %s: %w", label, path, err)
-			if rollbackErr := rollback(); rollbackErr != nil {
-				return fileSnapshot{}, errors.Join(primary, fmt.Errorf("rollback failed: %w", rollbackErr))
-			}
-			return fileSnapshot{}, primary
+			return fileSnapshot{}, fmt.Errorf("snapshot %s %s: %w", label, path, err)
 		}
 		removedPaths[path] = struct{}{}
 		if !before.Exists {
 			return before, nil
 		}
 		if err := revalidateCommitPath(tool, path); err != nil {
-			return fileSnapshot{}, rollbackAfterFailure(err)
+			return fileSnapshot{}, err
 		}
 		if err := os.Remove(path); err != nil {
-			primary := fmt.Errorf("remove %s %s: %w", label, path, err)
-			if rollbackErr := rollback(); rollbackErr != nil {
-				return fileSnapshot{}, errors.Join(primary, fmt.Errorf("rollback failed: %w", rollbackErr))
-			}
-			return fileSnapshot{}, primary
+			return fileSnapshot{}, fmt.Errorf("remove %s %s: %w", label, path, err)
 		}
-		removed = append(removed, removedSource{Path: path, Before: before})
+		changes = append(changes, patchChange{Path: path, Before: before})
 		return before, nil
 	}
 
-	deletePaths := make([]string, 0, len(deleteTargets))
-	for path := range deleteTargets {
-		deletePaths = append(deletePaths, path)
-	}
-	sort.Strings(deletePaths)
-	for _, path := range deletePaths {
+	for _, path := range slices.Sorted(maps.Keys(deleteTargets)) {
 		before, err := removePath(path, "delete target")
 		if err != nil {
 			return nil, err
 		}
-		target := deleteTargets[path]
-		if before.Exists && len(target.OperationIDs) > 0 {
-			operationIDs := append(
-				[]patchformat.WholeFileDeletionOperationID(nil),
-				target.OperationIDs...,
-			)
+		operationIDs := deleteTargets[path]
+		if before.Exists && len(operationIDs) > 0 {
 			deletionFacts = append(deletionFacts, patchformat.WholeFileDeletionFact{
 				PhysicalGroup: patchformat.WholeFileDeletionGroupID{
 					FirstOperation: operationIDs[0],
@@ -170,37 +162,25 @@ func commitStagedFiles(
 
 	for _, s := range states {
 		if err := revalidateCommitPath(tool, s.NewPath); err != nil {
-			return nil, rollbackAfterFailure(err)
+			return nil, err
 		}
-		if err := os.MkdirAll(filepath.Dir(s.NewPath), 0o755); err != nil {
-			primary := fmt.Errorf("create parent dir for %s: %w", s.NewPath, err)
-			if rollbackErr := rollback(); rollbackErr != nil {
-				return nil, errors.Join(primary, fmt.Errorf("rollback failed: %w", rollbackErr))
-			}
-			return nil, primary
+		if err := changes.createParents(filepath.Dir(s.NewPath)); err != nil {
+			return nil, fmt.Errorf("create parent dir for %s: %w", s.NewPath, err)
 		}
 		if err := revalidateCommitPath(tool, s.NewPath); err != nil {
-			return nil, rollbackAfterFailure(err)
+			return nil, err
 		}
 		before, err := captureSnapshot(s.NewPath)
 		if err != nil {
-			primary := fmt.Errorf("snapshot target %s: %w", s.NewPath, err)
-			if rollbackErr := rollback(); rollbackErr != nil {
-				return nil, errors.Join(primary, fmt.Errorf("rollback failed: %w", rollbackErr))
-			}
-			return nil, primary
+			return nil, fmt.Errorf("snapshot target %s: %w", s.NewPath, err)
 		}
 		if err := revalidateCommitPath(tool, s.NewPath); err != nil {
-			return nil, rollbackAfterFailure(err)
+			return nil, err
 		}
 		if err := fileinstall.Publish(s.StagedPath, s.NewPath, fileinstall.Rename); err != nil {
-			primary := fmt.Errorf("commit write %s: %w", s.NewPath, err)
-			if rollbackErr := rollback(); rollbackErr != nil {
-				return nil, errors.Join(primary, fmt.Errorf("rollback failed: %w", rollbackErr))
-			}
-			return nil, primary
+			return nil, fmt.Errorf("commit write %s: %w", s.NewPath, err)
 		}
-		committed = append(committed, committedWrite{Path: s.NewPath, Before: before})
+		changes = append(changes, patchChange{Path: s.NewPath, Before: before})
 	}
 
 	sort.Slice(deletionFacts, func(i, j int) bool {

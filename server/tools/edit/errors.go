@@ -10,45 +10,13 @@ import (
 	"core/shared/textutil"
 )
 
-type failure struct {
-	Message          string
-	denialCommentary *tools.DenialCommentaryPresentation
-}
-
-func (f failure) Error() string {
-	message := strings.TrimSpace(f.Message)
-	if message == "" {
-		return "Edit failed."
-	}
-	if !strings.HasPrefix(message, "Edit failed:") {
-		message = "Edit failed: " + message
-	}
-	if f.denialCommentary != nil {
-		return f.denialCommentary.Append(message)
-	}
-	return message
-}
-
-func failf(format string, args ...any) error {
-	return failure{Message: fmt.Sprintf(format, args...)}
-}
-
 func editErrorResult(c tools.Call, err error) tools.Result {
 	if errors.Is(err, tools.ErrForeignManagedWorktreeEdit) {
 		return tools.ErrorResult(c, tools.ForeignManagedWorktreeEditDeniedMessage)
 	}
-	message := "Edit failed."
-	if err != nil {
-		message = err.Error()
-	}
-	if !strings.HasPrefix(strings.TrimSpace(message), "Edit failed") {
-		message = "Edit failed: " + strings.TrimSpace(message)
-	}
-	body, _ := json.Marshal(message)
-	return tools.Result{
-		CallID: c.ID, Name: c.Name, Output: body, IsError: true,
-		Summary: textutil.Value(message),
-	}
+	result := editResult(c, "Edit failed: "+strings.TrimSpace(err.Error()))
+	result.IsError = true
+	return result
 }
 
 func editFileAccessFailure(outcome tools.FileAccessOutcome) error {
@@ -58,38 +26,32 @@ func editFileAccessFailure(outcome tools.FileAccessOutcome) error {
 		return tools.ErrForeignManagedWorktreeEdit
 	case tools.FileAccessDeniedByPathPolicy:
 		if outcome.PathDeny == nil {
-			return failf("file access path-deny outcome has no match")
+			return fmt.Errorf("file access path-deny outcome has no match")
 		}
-		return failf("no file edit permission for %s. %s", path, outcome.PathDeny.Message)
+		return fmt.Errorf("no file edit permission for %s. %s", path, outcome.PathDeny.Message)
 	case tools.FileAccessDeniedOutsideWorkspace:
-		return failf("no file edit permission for %s. edit target outside workspace", path)
+		return fmt.Errorf("no file edit permission for %s. edit target outside workspace", path)
 	case tools.FileAccessDeniedByUser:
 		presentation := tools.DenialCommentaryPresentation{Commentary: outcome.Commentary}
-		return failure{
-			Message: fmt.Sprintf("user denied the edit for %s.", path), denialCommentary: &presentation,
-		}
+		return errors.New(presentation.Append(fmt.Sprintf("user denied the edit for %s.", path)))
 	case tools.FileAccessApprovalFailed:
 		if outcome.Cause == nil {
-			return failf("file edit approval failed for %s.", path)
+			return fmt.Errorf("file edit approval failed for %s.", path)
 		}
-		return failf("file edit approval failed for %s. %s", path, outcome.Cause)
+		return fmt.Errorf("file edit approval failed for %s. %s", path, outcome.Cause)
 	case tools.FileAccessPolicyFailed:
 		if outcome.Cause == nil {
-			return failf("file access policy failed for %s.", path)
+			return fmt.Errorf("file access policy failed for %s.", path)
 		}
 		return outcome.Cause
 	default:
-		return failf("unexpected file access outcome %d for %s.", outcome.Kind, path)
+		return fmt.Errorf("unexpected file access outcome %d for %s.", outcome.Kind, path)
 	}
 }
 
-func editSuccessResult(c tools.Call, message string) tools.Result {
-	trimmed := strings.TrimSpace(message)
-	if trimmed == "" {
-		trimmed = "ok"
-	}
-	body, _ := json.Marshal(trimmed)
+func editResult(c tools.Call, message string) tools.Result {
+	body, _ := json.Marshal(message)
 	return tools.Result{
-		CallID: c.ID, Name: c.Name, Output: body, Summary: textutil.Value(trimmed),
+		CallID: c.ID, Name: c.Name, Output: body, Summary: textutil.Value(message),
 	}
 }

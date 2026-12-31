@@ -94,6 +94,7 @@ func (p *Persistence) Options() []session.StoreOption {
 	return []session.StoreOption{
 		session.WithPersistenceObserver(p),
 		session.WithPersistedSessionResolver(p),
+		session.WithAppendStateResolver(recordstore.Project(p.ResolvePersistedSession, session.PersistedSessionRecord.AppendState)),
 		session.WithSessionContextFactWriter(p),
 		session.WithRecordStorage(p.recordStorage),
 	}

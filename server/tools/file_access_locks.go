@@ -2,50 +2,48 @@ package tools
 
 import (
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 )
 
-var pathLocks sync.Map
-
-func lockFileAccessPath(path string) func() {
-	key := canonicalLockKey(path)
-	if key == "" {
-		return func() {}
-	}
-	value, _ := pathLocks.LoadOrStore(key, &sync.Mutex{})
-	mu := value.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
-}
+var (
+	pathMu      sync.Mutex
+	activePaths = make(map[string]chan struct{})
+)
 
 func LockFileAccessPaths(paths []string) func() {
-	if len(paths) == 0 {
-		return func() {}
-	}
-	seen := map[string]struct{}{}
-	ordered := make([]string, 0, len(paths))
+	keys := make([]string, 0, len(paths))
 	for _, path := range paths {
-		key := canonicalLockKey(path)
-		if key == "" {
-			continue
+		if key := canonicalLockKey(path); key != "" {
+			keys = append(keys, key)
 		}
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		ordered = append(ordered, key)
 	}
-	sort.Strings(ordered)
-	unlocks := make([]func(), 0, len(ordered))
-	for _, path := range ordered {
-		unlocks = append(unlocks, lockFileAccessPath(path))
+	// Claim the complete set together so overlapping patches never wait
+	// while holding a partial set of paths.
+	released := make(chan struct{})
+retry:
+	for {
+		pathMu.Lock()
+		for _, key := range keys {
+			if owner := activePaths[key]; owner != nil {
+				pathMu.Unlock()
+				<-owner
+				continue retry
+			}
+		}
+		for _, key := range keys {
+			activePaths[key] = released
+		}
+		pathMu.Unlock()
+		break
 	}
 	return func() {
-		for i := len(unlocks) - 1; i >= 0; i-- {
-			unlocks[i]()
+		pathMu.Lock()
+		defer pathMu.Unlock()
+		for _, key := range keys {
+			delete(activePaths, key)
 		}
+		close(released)
 	}
 }
 

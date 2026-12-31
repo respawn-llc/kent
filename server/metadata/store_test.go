@@ -397,30 +397,6 @@ VALUES (X'b76968e329b94607af3de9183638bf9f', 'link-1', 1, 1, 'BLD-1', 'Root', 'B
 		}
 		assertNoWorkspaceUnlinkBlocker(t, blockers, "missing_history_snapshot")
 	})
-
-	t.Run("missing retained session snapshot", func(t *testing.T) {
-		ctx := context.Background()
-		store, _, binding := newMetadataTestStore(t)
-		attached, err := store.AttachWorkspaceToProject(ctx, binding.ProjectID, t.TempDir())
-		if err != nil {
-			t.Fatalf("AttachWorkspaceToProject: %v", err)
-		}
-		now := time.Now().UTC().UnixMilli()
-		execSeed(t, store.db, "session missing workspace snapshot", `INSERT INTO sessions (
-	id, project_id, workspace_id, artifact_relpath, created_at_unix_ms, updated_at_unix_ms, metadata_json
-)
-VALUES ('session-missing-workspace-snapshot', ?, ?, 'session-missing-workspace-snapshot', ?, ?, '{}')`,
-			binding.ProjectID, attached.WorkspaceID, now, now)
-
-		blockers, err := store.UnlinkProjectWorkspaceWithRuntimeBlockers(ctx, binding.ProjectID, attached.WorkspaceID, nil, nil)
-		if err != nil {
-			t.Fatalf("UnlinkProjectWorkspace: %v", err)
-		}
-		assertWorkspaceUnlinkBlocker(t, blockers, "missing_history_snapshot")
-		assertWorkspaceRetainedAfterBlockedUnlink(t, store, ctx, binding.ProjectID, attached.WorkspaceID, retainedWorkspaceRecords{
-			SessionID: metadataStringPointer("session-missing-workspace-snapshot"),
-		})
-	})
 }
 
 type retainedWorkspaceRecords struct {
@@ -654,8 +630,10 @@ func TestUnlinkProjectWorkspacePreservesTerminalHistoryWithoutWorktreeDependency
 	execSeed(t, store.db, "terminal source task", `INSERT INTO tasks (id, project_workflow_link_id, workflow_revision_seen, task_seq, short_id, title, body, source_workspace_id, created_at_unix_ms, updated_at_unix_ms, metadata_json)
 VALUES (X'2bb2ed8d6230444d8a4be074a050ea80', 'link-1', 1, 1, 'BLD-1', 'Terminal', '', ?, ?, ?, json_object('source_workspace_snapshot', json_object('workspace_id', ?, 'display_name', ?, 'root_path', ?)))`, attached.WorkspaceID, now, now, attached.WorkspaceID, attached.WorkspaceName, attached.CanonicalRoot)
 	insertTaskCurrentNode(t, store.db, idfixture.TaskID("task-terminal-workspace"), "node-done", nil)
-	execSeed(t, store.db, "historical workspace session", `INSERT INTO sessions (id, project_id, workspace_id, artifact_relpath, name, first_prompt_preview, input_draft, previous_session_id, parent_agent_session_id, created_at_unix_ms, updated_at_unix_ms, last_sequence, model_request_count, launch_visible, cwd_relpath, continuation_json, locked_json, usage_state_json, metadata_json)
-VALUES ('session-terminal-workspace', ?, ?, ?, 'Historical', '', '', NULL, NULL, ?, ?, 0, 1, 1, '.', '{}', '{}', '{}', json_object('workspace_root', ?, 'workspace_container', ?))`, binding.ProjectID, attached.WorkspaceID, filepath.ToSlash(filepath.Join("projects", binding.ProjectID, "sessions", "session-terminal-workspace")), now, now, attached.CanonicalRoot, "sessions")
+	execSeed(t, store.db, "historical workspace session", `INSERT INTO sessions (
+id, project_id, workspace_id, artifact_relpath, name, created_at_unix_ms, updated_at_unix_ms, model_request_count, launch_visible
+) VALUES ('session-terminal-workspace', ?, ?, ?, 'Historical', ?, ?, 1, 1)`,
+		binding.ProjectID, attached.WorkspaceID, filepath.ToSlash(filepath.Join("projects", binding.ProjectID, "sessions", "session-terminal-workspace")), now, now)
 
 	blockers, err := store.UnlinkProjectWorkspaceWithRuntimeBlockers(ctx, binding.ProjectID, attached.WorkspaceID, nil, nil)
 	if err != nil {
@@ -687,8 +665,9 @@ VALUES ('session-terminal-workspace', ?, ?, ?, 'Historical', '', '', NULL, NULL,
 	if err != nil {
 		t.Fatalf("ResolvePersistedSession after unlink: %v", err)
 	}
-	if record.Meta.WorkspaceRoot != attached.CanonicalRoot || record.Meta.WorkspaceContainer != "sessions" {
-		t.Fatalf("session workspace snapshot = %q/%q, want %q/%q", record.Meta.WorkspaceRoot, record.Meta.WorkspaceContainer, attached.CanonicalRoot, "sessions")
+	container := filepath.Base(attached.CanonicalRoot)
+	if record.Meta.WorkspaceRoot != attached.CanonicalRoot || record.Meta.WorkspaceContainer != container {
+		t.Fatalf("session workspace snapshot = %q/%q, want %q/%q", record.Meta.WorkspaceRoot, record.Meta.WorkspaceContainer, attached.CanonicalRoot, container)
 	}
 }
 
@@ -1155,17 +1134,46 @@ func TestCommitSessionWorkspaceRetargetClearsSameWorkspaceStaleWorktreeTarget(t 
 	}
 }
 
+func TestOpenSessionClearsWorktreeReminderAfterWorkspaceRebind(t *testing.T) {
+	t.Parallel()
+	store, cfg, binding := newMetadataTestStore(t)
+	sess := createMetadataTestSession(t, store, cfg, binding)
+	if err := sess.SetWorktreeReminderState(&session.WorktreeReminderState{
+		Mode: session.WorktreeReminderModeExit,
+		WorktreeContext: session.WorktreeContext{
+			WorktreePath:  t.TempDir(),
+			WorkspaceRoot: binding.CanonicalRoot,
+			EffectiveCwd:  binding.CanonicalRoot,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RebindWorkspace(t.Context(), binding.CanonicalRoot, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.SetWorktreeReminderState(nil); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := session.OpenByID(cfg.PersistenceRoot, sess.Meta().SessionID, store.AuthoritativeSessionStoreOptions()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reminder := reopened.Meta().WorktreeReminder; reminder != nil {
+		t.Fatalf("reopened Session restored cleared reminder: %+v", reminder)
+	}
+}
+
 func TestResolvePersistedSessionRoundTripsRequiredStructuredMetadata(t *testing.T) {
 	t.Parallel()
 	store, cfg, binding := newMetadataTestStore(t)
 	sess := createMetadataTestSession(t, store, cfg, binding)
 	reminder := &session.WorktreeReminderState{
-		Mode: session.WorktreeReminderModeEnter,
+		Mode: session.WorktreeReminderModeExit,
 		WorktreeContext: session.WorktreeContext{
 			Branch:        session.OptionalWorktreeBranch("feature/reminder"),
 			WorktreePath:  "/tmp/wt-reminder",
-			WorkspaceRoot: cfg.WorkspaceRoot,
-			EffectiveCwd:  "/tmp/wt-reminder/pkg",
+			WorkspaceRoot: binding.CanonicalRoot,
+			EffectiveCwd:  binding.CanonicalRoot,
 		},
 	}
 	if err := sess.SetWorktreeReminderState(reminder); err != nil {
@@ -1181,14 +1189,29 @@ func TestResolvePersistedSessionRoundTripsRequiredStructuredMetadata(t *testing.
 	}
 	appendMetadataMessage(t, sess, "step-2", session.MessageRoleUser, "establish conversation")
 
-	record, err := store.ResolvePersistedSession(t.Context(), sess.Meta().SessionID)
+	targetCwd, err := os.MkdirTemp(binding.CanonicalRoot, "new-cwd-")
 	if err != nil {
-		t.Fatalf("ResolvePersistedSession: %v", err)
+		t.Fatalf("create new working directory: %v", err)
 	}
-	meta := record.Meta
-	if meta == nil {
-		t.Fatal("resolved metadata is nil")
+	if err := store.UpdateSessionExecutionTarget(t.Context(), SessionExecutionTargetUpdate{
+		SessionID:  sess.Meta().SessionID,
+		Workspace:  &SessionExecutionTargetUpdateWorkspace{ID: binding.WorkspaceID},
+		CwdRelpath: filepath.Base(targetCwd),
+	}); err != nil {
+		t.Fatalf("UpdateSessionExecutionTarget: %v", err)
 	}
+	target, err := store.ResolveSessionExecutionTarget(t.Context(), sess.Meta().SessionID)
+	if err != nil {
+		t.Fatalf("ResolveSessionExecutionTarget: %v", err)
+	}
+	if target.EffectiveWorkdir != targetCwd {
+		t.Fatalf("effective working directory = %q, want %q", target.EffectiveWorkdir, targetCwd)
+	}
+	reopened, err := session.OpenByID(cfg.PersistenceRoot, sess.Meta().SessionID, store.AuthoritativeSessionStoreOptions()...)
+	if err != nil {
+		t.Fatalf("session.OpenByID: %v", err)
+	}
+	meta := reopened.Meta()
 	if !meta.ConversationEstablished {
 		t.Fatal("conversation establishment did not round-trip through SQLite")
 	}

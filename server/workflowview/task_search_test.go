@@ -375,25 +375,19 @@ func TestTaskSearchFiltersQueuedAndRunningCurrentNodeExecutions(t *testing.T) {
 		if snapshotErr != nil {
 			return false
 		}
-		return len(snapshots[running.task.ID].Executions) == 1 &&
-			!snapshots[running.task.ID].Executions[0].Queued
+		return len(snapshots[running.task.ID]) == 1 &&
+			!snapshots[running.task.ID][0].Queued
 	}, "timed out waiting for running Current Node execution")
-	snapshots, err := fixture.authority.CurrentScopedTaskExecutionSnapshots(
-		fixture.binding.ProjectID,
-		fixture.workflowID,
-		[]runtimeids.TaskID{running.task.ID, queued.task.ID},
-	)
+	snapshots, err := fixture.authority.CurrentWorkflowTaskExecutionSnapshots()
 	if err != nil {
-		t.Fatalf("CurrentScopedTaskExecutionSnapshots: %v", err)
+		t.Fatalf("CurrentWorkflowTaskExecutionSnapshots: %v", err)
 	}
 	projection, err := NewTaskStatusProjection(
 		fixture.store,
 		staticTaskStatusLiveObservationSource{
 			observation: workflowexecution.WorkflowTaskExecutionObservation{
-				Executions: snapshots,
-				ConcurrencyQueued: map[runtimeids.TaskID][]workflow.CurrentNodeReference{
-					queued.task.ID: {queued.currentNode},
-				},
+				Executions:        snapshots,
+				ConcurrencyQueued: map[runtimeids.TaskID]bool{queued.task.ID: true},
 			},
 		},
 	)
@@ -447,15 +441,13 @@ func TestTaskSearchProjectsLiveSessionApprovalStatus(t *testing.T) {
 		fixture.store,
 		staticTaskStatusLiveObservationSource{
 			observation: workflowexecution.WorkflowTaskExecutionObservation{
-				Executions: map[runtimeids.TaskID]sessionruntime.TaskExecutionSnapshot{
-					task.ID: {
-						Executions: []sessionruntime.TaskExecution{{
-							Agent: &sessionruntime.TaskAgentExecutionTarget{SessionID: sessionID},
-							PendingPrompts: sessionruntime.PendingPromptReferences{
-								"approval": {Kind: sessionruntime.PendingPromptKindSessionApproval},
-							},
-						}},
-					},
+				Executions: sessionruntime.TaskExecutions{
+					task.ID: {{
+						Agent: &sessionruntime.TaskAgentExecutionTarget{SessionID: sessionID},
+						PendingPrompts: sessionruntime.PendingPromptReferences{
+							"approval": {Kind: sessionruntime.PendingPromptKindSessionApproval},
+						},
+					}},
 				},
 			},
 		},

@@ -131,6 +131,7 @@ export const englishResources = {
       answererSessionIDCopyFailed: "Could not copy answering agent Session ID",
       edit: "Edit in a new Session",
       editFailed: "Could not create an edited Session.",
+      reviewerError: "Supervisor failed: {{detail}}",
       reviewerSuggestions_one: "Supervisor made {{count}} suggestion",
       reviewerSuggestions_other: "Supervisor made {{count}} suggestions",
       notice: {

@@ -32,7 +32,8 @@ type streamingTranscriptScan struct {
 	results          transcriptResults
 	cacheWarningMode config.CacheWarningMode
 
-	turn turnBuffer
+	turn                turnBuffer
+	pendingInstructions *session.CompactionPreservedInstructions
 
 	lastCommittedAssistantFinalAnswer *string
 }
@@ -191,6 +192,10 @@ func (s *streamingTranscriptScan) ApplyPersistedEvent(record session.EventRecord
 			return fmt.Errorf("restore session history replacement record: %w", err)
 		}
 		replacement.Items = llm.PrepareResponsesInputItems(replacement.Items)
+		s.pendingInstructions = nil
+		if replacement.Output != nil {
+			s.pendingInstructions = replacement.Output.preservedInstructions
+		}
 		entries, err := committedCompactionEntries(record, transcriptEntriesFromHistoryReplacement(replacement))
 		if err != nil {
 			return err
@@ -201,10 +206,11 @@ func (s *streamingTranscriptScan) ApplyPersistedEvent(record session.EventRecord
 		s.lastCommittedAssistantFinalAnswer = textutil.Pointer(replacement.LastCommittedAssistantFinalAnswer)
 	case session.GenerationContextRecord:
 		s.closeTurn()
-		projection, err := projectGenerationContext(record, payload)
+		projection, err := projectGenerationContext(record, payload, s.pendingInstructions)
 		if err != nil {
 			return err
 		}
+		s.pendingInstructions = nil
 		for _, entry := range projection.entries {
 			s.appendEntry(entry)
 		}

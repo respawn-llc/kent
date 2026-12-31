@@ -9,7 +9,7 @@ import type {
   ExecutionTargetChoiceFailure,
 } from "@/api";
 import { useTextFieldSubmitShortcut } from "@/app-facade";
-import { executionTargetFailureMessage, startExecutionTargetFailureMessage } from "@/shared/task-mutations";
+import { executionTargetFailurePresentation } from "@/shared/task-mutations";
 import { Button, compactDialogWidth, Dialog, RadioGroup, RadioGroupItem, TextInput } from "@/ui";
 import {
   executionTargetSelectionFromDraft,
@@ -436,29 +436,25 @@ function ExecutionTargetChoiceFailureMessage({
 }>) {
   const { t } = useTranslation();
   if (failure === null) return null;
-  const explanation = start
-    ? startExecutionTargetFailureMessage(failure, t, sourceWorkspaceAvailable)
-    : executionTargetFailureMessage(failure, t);
-  if (failure.kind === "default_branch") {
-    return (
-      <div
-        data-testid="execution-target-choice-error"
-        className="grid gap-[var(--space-1)] text-sm text-[var(--color-error)]"
-      >
-        <p className="m-0">{explanation}</p>
-        <p className="m-0">{t("executionTargetContinuation.defaultBranchResolution.guidance")}</p>
-        {failure.diagnostic === undefined ? null : (
-          <p className="m-0 break-all whitespace-pre-wrap font-mono">
-            {t("executionTargetContinuation.defaultBranchResolution.diagnostic")}: {failure.diagnostic}
-          </p>
-        )}
-      </div>
-    );
-  }
+  const { body, diagnostic } = executionTargetFailurePresentation(
+    failure,
+    t,
+    start,
+    sourceWorkspaceAvailable,
+  );
   return (
-    <p data-testid="execution-target-choice-error" className="m-0 text-sm text-[var(--color-error)]">
-      {explanation}
-    </p>
+    <div
+      data-testid="execution-target-choice-error"
+      className="grid gap-[var(--space-1)] text-sm text-[var(--color-error)]"
+    >
+      <p className="m-0">{body}</p>
+      {failure.kind === "default_branch" ? (
+        <p className="m-0">{t("executionTargetContinuation.defaultBranchResolution.guidance")}</p>
+      ) : null}
+      {diagnostic === undefined ? null : (
+        <p className="m-0 break-all whitespace-pre-wrap font-mono">{diagnostic}</p>
+      )}
+    </div>
   );
 }
 

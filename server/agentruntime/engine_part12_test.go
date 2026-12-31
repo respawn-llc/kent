@@ -5,11 +5,13 @@ import (
 	"core/prompts"
 	"core/server/llm"
 	"core/server/sessionstore"
+	"core/server/sessionstore/sessiontest"
 	"core/server/tools"
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -119,7 +121,9 @@ func TestReopenedSessionRestoresCompactionSoonReminderIssuedState(t *testing.T) 
 		t.Fatalf("append reminder: %v", err)
 	}
 
-	reopenedStore, err := runtimeTestSessionPersistence.Open(store.Dir())
+	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
+	gate.FailNext(errors.New("restoring reminder evidence attempted a metadata commit"))
+	reopenedStore, err := runtimeTestSessionPersistence.Open(store.Dir(), session.WithPersistenceObserver(gate))
 	if err != nil {
 		t.Fatalf("re-open store: %v", err)
 	}
@@ -132,9 +136,6 @@ func TestReopenedSessionRestoresCompactionSoonReminderIssuedState(t *testing.T) 
 	restored.setLastUsage(llm.Usage{InputTokens: textutil.Value(890), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 890, MeasurementPoint: llm.ContextMeasurementInput}})
 	if !restored.compaction.SoonReminderIssued() {
 		t.Fatal("expected reopened session to restore reminder-issued state")
-	}
-	if !reopenedStore.Meta().CompactionSoonReminderIssued {
-		t.Fatal("expected reopened session meta to persist reminder-issued state")
 	}
 	if err := restored.maybeAppendCompactionReminder("step-restore"); err != nil {
 		t.Fatalf("reminder after reopen: %v", err)

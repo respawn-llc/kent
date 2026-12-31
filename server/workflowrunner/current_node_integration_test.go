@@ -291,10 +291,7 @@ func newCurrentNodeRunnerFixtureForConfig(
 			metadata: metadataStore,
 		}
 		fixture.persistenceGate = sessiontest.NewPersistenceGate(persisted)
-		storeOptions = []session.StoreOption{
-			session.WithPersistenceObserver(fixture.persistenceGate),
-			session.WithPersistedSessionResolver(persisted),
-		}
+		storeOptions = append(storeOptions, session.WithPersistenceObserver(fixture.persistenceGate))
 	}
 	fixture.runtimes = registry.NewRuntimeRegistry(nil)
 	connectionRotation := launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
@@ -343,7 +340,7 @@ func newCurrentNodeRunnerFixtureForConfig(
 	if err != nil {
 		t.Fatalf("new Task dependency counter: %v", err)
 	}
-	starter, err := NewStarter(cfg.Settings, metadataStore, store, connectionResolver, nil, StarterOptions{
+	starter, err := NewStarter(cfg.Settings, metadataStore, store, connectionResolver, StarterOptions{
 		ConnectionRotation: connectionRotation,
 		WorkspaceConfig:    chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, loadOptions, connectionResolver.LoadWorkspace),
 		RuntimeAuthority:   fixture.authority,
@@ -581,7 +578,7 @@ func (f *currentNodeRunnerFixture) restartRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new restarted Task dependency counter: %v", err)
 	}
-	f.starter, err = NewStarter(f.cfg.Settings, f.metadata, f.store, connectionResolver, nil, StarterOptions{
+	f.starter, err = NewStarter(f.cfg.Settings, f.metadata, f.store, connectionResolver, StarterOptions{
 		WorkspaceConfig:  chatcontext.NewFixedRootWorkspaceResolver(f.metadata, f.cfg.WorkspaceRoot, config.LoadOptions{}, connectionResolver.LoadWorkspace),
 		RuntimeAuthority: f.authority,
 		TaskDependencies: dependencyCounter,
@@ -617,9 +614,13 @@ func (f *currentNodeRunnerFixture) restartRuntime(t *testing.T) {
 
 func (f *currentNodeRunnerFixture) waitForCurrentNode(t *testing.T, taskID runtimeids.TaskID, predicate func([]workflow.CurrentNode) bool) []workflow.CurrentNode {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), currentNodeRunnerWait)
+	defer cancel()
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
 	for {
 		changed := f.events.subscribe()
-		nodes, err := f.store.ListCurrentNodes(context.Background(), taskID)
+		nodes, err := f.store.ListCurrentNodes(ctx, taskID)
 		if err != nil {
 			t.Fatalf("list Current Nodes: %v", err)
 		}
@@ -628,8 +629,9 @@ func (f *currentNodeRunnerFixture) waitForCurrentNode(t *testing.T, taskID runti
 		}
 		select {
 		case <-changed:
-		case <-t.Context().Done():
-			t.Fatalf("Current Nodes = %+v did not reach expected state: %v", nodes, context.Cause(t.Context()))
+		case <-poll.C:
+		case <-ctx.Done():
+			t.Fatalf("Current Nodes = %+v did not reach expected state: %v", nodes, context.Cause(ctx))
 		}
 	}
 }
@@ -741,7 +743,7 @@ func (f *currentNodeRunnerFixture) workflowExecutionOwned(reference workflow.Cur
 	if err != nil {
 		return false, err
 	}
-	for _, execution := range snapshots[reference.TaskID].Executions {
+	for _, execution := range snapshots[reference.TaskID] {
 		if execution.Ref.CurrentNode.Equal(reference) {
 			return true, nil
 		}
@@ -818,12 +820,10 @@ func (f *currentNodeRunnerFixture) failWhenWorkflowAssignmentPersists(
 	t.Helper()
 	matched := new(atomic.Bool)
 	f.persistenceGate.FailWhen(func(snapshot session.PersistedStoreSnapshot) bool {
-		assignment := snapshot.Meta.ActiveWorkflowAssignment
+		assignment := snapshot.Meta.ActiveWorkflowAssignmentState
 		if assignment == nil ||
-			assignment.MessageType == nil ||
-			*assignment.MessageType != session.MessageTypeWorkflowMode ||
-			assignment.SourcePath == nil ||
-			*assignment.SourcePath != identity {
+			assignment.Identity == nil ||
+			*assignment.Identity != identity {
 			return false
 		}
 		matched.Store(true)
@@ -934,7 +934,8 @@ func (f *currentNodeRunnerFixture) waitForManualCompaction(
 		if err != nil {
 			t.Fatalf("resolve manually compacted Session: %v", err)
 		}
-		if len(client.CompactionCalls()) == 1 && record.Meta != nil && record.Meta.ActiveWorkflowAssignment == nil {
+		if len(client.CompactionCalls()) == 1 && record.Meta != nil &&
+			record.Meta.ActiveWorkflowAssignmentState != nil && record.Meta.ActiveWorkflowAssignmentState.Identity == nil {
 			return
 		}
 		select {
@@ -2185,7 +2186,8 @@ func TestStartBindsSessionBeforeAssignmentAndWaitsForAssignmentBeforeProvider(t 
 	task := f.createTask(t, workflowID)
 	assignmentPending, releaseAssignment := f.persistenceGate.BlockWhen(
 		func(snapshot session.PersistedStoreSnapshot) bool {
-			return snapshot.Meta.ActiveWorkflowAssignment != nil
+			state := snapshot.Meta.ActiveWorkflowAssignmentState
+			return state != nil && state.Identity != nil
 		},
 	)
 	t.Cleanup(releaseAssignment)
@@ -2230,7 +2232,8 @@ func TestUncommittedInitialAssignmentRetainsExactSessionForExplicitResume(t *tes
 	workflowID := createCurrentNodeAgentWorkflow(t, f.store)
 	task := f.createTask(t, workflowID)
 	f.persistenceGate.FailWhen(func(snapshot session.PersistedStoreSnapshot) bool {
-		return snapshot.Meta.LastSequence > 0 && snapshot.Meta.ActiveWorkflowAssignment == nil
+		state := snapshot.Meta.ActiveWorkflowAssignmentState
+		return snapshot.Meta.LastSequence > 0 && state != nil && state.Identity == nil
 	}, cause)
 
 	currentNode := f.startTask(t, task)
@@ -2323,7 +2326,8 @@ func TestManualMoveAssignmentFailureInterruptsCommittedDestination(t *testing.T)
 		t.Fatal("workflow has no Agent target")
 	}
 	f.persistenceGate.FailWhen(func(snapshot session.PersistedStoreSnapshot) bool {
-		return snapshot.Meta.LastSequence > 0 && snapshot.Meta.ActiveWorkflowAssignment == nil
+		state := snapshot.Meta.ActiveWorkflowAssignmentState
+		return snapshot.Meta.LastSequence > 0 && state != nil && state.Identity == nil
 	}, cause)
 	prepared, err := f.store.PrepareManualMove(context.Background(), workflowstore.ManualMoveRequest{
 		TaskID:       task.ID,
@@ -3762,13 +3766,13 @@ func TestTaskResumeRetriesDormantAssignmentFailureThroughWorkflowOwner(t *testin
 			t.Fatalf("failed Task Resume interruption detail = %+v, want Workflow runtime failure", nodes[0].Scheduling.Interruption.Detail)
 		}
 		afterFailureAssignments := f.workflowAssignmentRecordCount(t, sessionID)
-		var afterFailureProjection *session.MessageRecord
+		var afterFailureProjection *string
 		_, err := f.authority.WithDormantSessionStore(
 			context.Background(),
 			descriptor,
 			func(_ context.Context, store *session.Store) error {
 				var projectionErr error
-				afterFailureProjection, projectionErr = store.ActiveWorkflowAssignmentProjection()
+				afterFailureProjection, projectionErr = store.ActiveWorkflowAssignmentIdentity()
 				return projectionErr
 			},
 		)
@@ -3962,7 +3966,8 @@ func TestInitialStartCommittedAssignmentDiagnosticInterruptsWithoutStartingRunti
 		llm.ProviderCapabilities{ProviderID: "test", SupportsResponsesAPI: true},
 	))
 	f.persistenceGate.FailWhen(func(snapshot session.PersistedStoreSnapshot) bool {
-		if snapshot.Meta.ActiveWorkflowAssignment == nil {
+		state := snapshot.Meta.ActiveWorkflowAssignmentState
+		if state == nil || state.Identity == nil {
 			return false
 		}
 		return !diagnosticMatched.Swap(true)
@@ -4867,7 +4872,10 @@ func TestWorkflowHandoffDeliversBackgroundNoticeToSuccessorQuestion(t *testing.T
 		t.Fatal("background notice did not commit while Workflow compaction was gated")
 	}
 	if err := f.authority.WithCurrentRuntime(t.Context(), sessionID, func(ctx context.Context, engine *agentruntime.Engine) error {
-		_, err := engine.SetGoal(ctx, "preserve notice order through compaction", session.GoalActorUser)
+		_, err := engine.ApplyGoal(ctx, agentruntime.CurrentGoalSet{
+			Objective: "preserve notice order through compaction",
+			Actor:     session.GoalActorUser,
+		}, agentruntime.GoalPreserveRuntime)
 		return err
 	}); err != nil {
 		t.Fatalf("set Goal after background completion during compaction: %v", err)
@@ -4955,7 +4963,7 @@ func TestWorkflowHandoffDeliversBackgroundNoticeToSuccessorQuestion(t *testing.T
 		t.Fatalf("read successor execution prompt state: %v", err)
 	}
 	foundPendingQuestion := false
-	for _, taskExecution := range taskExecutions[task.ID].Executions {
+	for _, taskExecution := range taskExecutions[task.ID] {
 		if !taskExecution.Ref.CurrentNode.Equal(successor) || taskExecution.Agent == nil {
 			continue
 		}
@@ -5013,9 +5021,7 @@ func TestWorkflowHandoffDeliversBackgroundNoticeToSuccessorQuestion(t *testing.T
 	answer := "accepted successor answer"
 	results, err := f.authority.ResolvePromptBatch(t.Context(), sessionID, pendingStepID, []sessionruntime.PromptAnswerCommand{{
 		ToolCallID: questionCallID,
-		Payload: sessionruntime.PromptQuestionAnswerCommand{
-			Answer: askquestion.AskQuestionAnswer{Freeform: textutil.Value(answer)},
-		},
+		Payload:    askquestion.AskQuestionAnswer{Freeform: textutil.Value(answer)},
 	}})
 	if err != nil || len(results) != 1 || results[0].Outcome != sessionruntime.PromptAnswerOutcomeResolved {
 		t.Fatalf("resolve successor Question = (%+v, %v)", results, err)

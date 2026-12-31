@@ -24,6 +24,7 @@ export const executionTargetEnglish = {
   branch_no_managed_target: "A branch name requires a managed Worktree.",
   branch_operation_cannot_create_worktree: "This operation cannot create branch “{{value}}”.",
   branch_post_creation_mismatch: "The existing Worktree uses a different branch from “{{value}}”.",
+  branchCheckoutFailed: "Git could not prepare the Worktree for branch “{{value}}”.",
   startRequestFailed: "The Start request could not be completed.",
   startBranch: {
     invalid_name: "“{{value}}” is not a valid branch name.",

@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import type { TFunction } from "i18next";
 import { errorMessage, isTaskMissingError, WorktreeError, type TaskDetail } from "@/api";
 import { queryAction, queryAtom, type AppServices, type StatusController } from "@/app-facade";
-import { taskActionErrorMessage } from "@/shared/task-mutations";
+import { taskActionErrorPresentation } from "@/shared/task-mutations";
 import { notifyTaskDeletionCleanup } from "@/shared/task-delete";
 import type { TaskDetailCompletion } from "./TaskDetailCommentActions";
 import type { TaskDetailDeleteDismissal } from "./taskDetailDismissal";
@@ -58,7 +58,7 @@ export function createTaskDetailLifecycleActions({
       push({
         id: "task-approval-failed",
         title: t("task.approvalFailed"),
-        body: taskActionErrorMessage(error, t),
+        ...taskActionErrorPresentation(error, t),
         tone: "danger",
       });
     },
