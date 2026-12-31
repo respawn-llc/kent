@@ -27,6 +27,7 @@ import {
   writeBrowserStorage,
   writeLastProjectRoute,
   appStorageKey,
+  ChatQuestionBatchLocation,
   sessionChatHistoryStateSchema,
 } from "@/app-facade";
 import { RouteTransitionFrame } from "./RouteTransitionFrame";
@@ -262,9 +263,12 @@ function ChatRouteOpening({
   sessionID,
   initialAgentRole,
 }: Readonly<{ projectID: string; sessionID: string | null; initialAgentRole?: string | undefined }>) {
+  const location = useLocation({ structuralSharing: false });
   return (
     <SidebarRootOwner>
-      <ChatRouteContent projectID={projectID} sessionID={sessionID} initialAgentRole={initialAgentRole} />
+      <ChatQuestionBatchLocation.Provider value={location}>
+        <ChatRouteContent projectID={projectID} sessionID={sessionID} initialAgentRole={initialAgentRole} />
+      </ChatQuestionBatchLocation.Provider>
     </SidebarRootOwner>
   );
 }

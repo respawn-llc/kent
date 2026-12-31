@@ -97,7 +97,7 @@ func TestQuestionBatchReadinessUpdatesExistingPendingPromptSubscriptions(t *test
 		t.Fatal(err)
 	}
 	scope := runtimeids.NewExecutionScopeID()
-	snapshot, admitted := entry.beginPrompt(scope, askquestion.AskQuestionRequest{
+	snapshot, admitted, _ := entry.beginPrompt(scope, askquestion.AskQuestionRequest{
 		ToolCallID: "first", StepID: stepID, Question: "Proceed?", QuestionBatch: batch,
 	}, time.Now())
 	if !admitted {
