@@ -77,6 +77,10 @@ export default defineConfig({
           link: "/headless/",
         },
         {
+          label: "Shared resources",
+          link: "/shared-resources/",
+        },
+        {
           label: "Sandboxing",
           link: "/sandboxing/",
         },
