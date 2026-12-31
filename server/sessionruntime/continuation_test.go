@@ -23,7 +23,7 @@ func TestExactExecutionSettlesResourceClaimsOnFailureOrStop(t *testing.T) {
 			fixture.authority.options.Leases = owner
 			id := lifecycleSessionID(t, fixture)
 			resource := "exact-execution-claim"
-			if owner.Claim(id, resource, leases.Options{}).Grant == nil {
+			if owner.Claim(runtimeids.SessionIdentity{ID: id}, resource, leases.Options{}).Grant == nil {
 				t.Fatal("failed to acquire resource")
 			}
 			plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})

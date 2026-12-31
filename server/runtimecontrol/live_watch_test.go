@@ -542,7 +542,7 @@ func TestLiveWaitRejectsCycleThroughEarlierResourceWait(t *testing.T) {
 	})
 	assertPossibleObservationCycle(t, err, caller, fixture.sessionID)
 	owner := fixture.service.authority.Leases()
-	if pool := owner.Inspect("test-lab"); len(pool.Queue) != 1 || pool.Queue[0].Session != fixture.sessionID {
+	if pool := owner.Inspect("test-lab"); len(pool.Queue) != 1 || pool.Queue[0].Session.ID != fixture.sessionID {
 		t.Fatalf("resource wait was not preserved: %+v", pool)
 	}
 }
@@ -569,7 +569,7 @@ func TestLiveWaitBlocksResourceCycleUntilObservationCanceled(t *testing.T) {
 	ticker := time.NewTicker(time.Millisecond)
 	defer ticker.Stop()
 	for {
-		claim := owner.Claim(fixture.sessionID, "test-lab", leases.Options{Wait: &wait})
+		claim := owner.Claim(runtimeids.SessionIdentity{ID: fixture.sessionID}, "test-lab", leases.Options{Wait: &wait})
 		if claim.Pending == nil {
 			if len(claim.Cycle) != 2 {
 				t.Fatalf("resource wait did not report the observation cycle: %+v", claim)
@@ -597,7 +597,7 @@ func TestLiveWaitBlocksResourceCycleUntilObservationCanceled(t *testing.T) {
 	case <-fixture.ctx.Done():
 		t.Fatalf("LiveWait did not return after cancellation: %v", fixture.ctx.Err())
 	}
-	retry := owner.Claim(fixture.sessionID, "test-lab", leases.Options{Wait: &wait})
+	retry := owner.Claim(runtimeids.SessionIdentity{ID: fixture.sessionID}, "test-lab", leases.Options{Wait: &wait})
 	if retry.Pending == nil {
 		t.Fatalf("retried resource wait should queue behind the original holder: %+v", retry)
 	}
@@ -662,7 +662,7 @@ func TestLiveWatchBlocksResourceCycleUntilObservationCanceled(t *testing.T) {
 			}
 
 			wait := time.Minute
-			claim := owner.Claim(fixture.sessionID, "test-lab", leases.Options{Wait: &wait})
+			claim := owner.Claim(runtimeids.SessionIdentity{ID: fixture.sessionID}, "test-lab", leases.Options{Wait: &wait})
 			if claim.Pending != nil || len(claim.Cycle) != 2 {
 				t.Fatalf("new resource wait should close the cycle: %+v", claim)
 			}
@@ -670,7 +670,7 @@ func TestLiveWatchBlocksResourceCycleUntilObservationCanceled(t *testing.T) {
 			if observed := fixture.observe(t); !errors.Is(observed.err, context.Canceled) {
 				t.Fatalf("canceled LiveWatch = %+v", observed)
 			}
-			retry := owner.Claim(fixture.sessionID, "test-lab", leases.Options{Wait: &wait})
+			retry := owner.Claim(runtimeids.SessionIdentity{ID: fixture.sessionID}, "test-lab", leases.Options{Wait: &wait})
 			if retry.Pending == nil {
 				t.Fatalf("retried resource wait should queue behind the original holder: %+v", retry)
 			}
@@ -699,11 +699,11 @@ func startLiveRunWithResourceWait(t *testing.T) (*liveWatchFixture, runtimeids.S
 	fixture := startLiveObservationRun(t, client, client.started, nil)
 	owner := fixture.service.authority.Leases()
 	caller := fixture.persistedCaller(t)
-	if claim := owner.Claim(caller, "test-lab", leases.Options{}); claim.Grant == nil {
+	if claim := owner.Claim(runtimeids.SessionIdentity{ID: caller}, "test-lab", leases.Options{}); claim.Grant == nil {
 		t.Fatalf("claim by caller: %+v", claim)
 	}
 	wait := time.Minute
-	if claim := owner.Claim(fixture.sessionID, "test-lab", leases.Options{Wait: &wait}); claim.Pending == nil {
+	if claim := owner.Claim(runtimeids.SessionIdentity{ID: fixture.sessionID}, "test-lab", leases.Options{Wait: &wait}); claim.Pending == nil {
 		t.Fatalf("wait by observed Session: %+v", claim)
 	}
 	t.Cleanup(func() { owner.Cancel(fixture.sessionID, "test-lab") })

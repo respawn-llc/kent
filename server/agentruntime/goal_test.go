@@ -866,7 +866,7 @@ func TestGoalPausedOrClearedBeforeModelPreservesLease(t *testing.T) {
 			store := mustCreateTestSession(t)
 			owner := leases.New()
 			t.Cleanup(owner.Close)
-			if owner.Claim(store.Identity().ID, "held", leases.Options{}).Grant == nil {
+			if owner.Claim(store.Identity(), "held", leases.Options{}).Grant == nil {
 				t.Fatal("could not acquire test lease")
 			}
 			client := &fakeClient{}
@@ -897,7 +897,7 @@ func TestGoalPausedOrClearedBeforeModelPreservesLease(t *testing.T) {
 			if result := events.single(t); result.Status != RunStatusCompleted || result.Error != nil {
 				t.Fatalf("skipped Goal Step outcome = %+v", result)
 			}
-			if view := owner.Inspect("held"); view == nil || len(view.Holders) != 1 || view.Holders[0].Session != store.Identity().ID {
+			if view := owner.Inspect("held"); view == nil || len(view.Holders) != 1 || view.Holders[0].Session.ID != store.Identity().ID {
 				t.Fatalf("lease after Goal %s = %+v", action, view)
 			}
 		})

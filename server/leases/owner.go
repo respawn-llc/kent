@@ -34,7 +34,7 @@ type pool struct {
 	queue    []*request
 }
 type Grant struct {
-	Session  runtimeids.SessionID
+	Session  runtimeids.SessionIdentity
 	Slot, ID uint64
 	Since    time.Time
 }
@@ -62,13 +62,14 @@ type Result struct {
 
 func (p *pool) held(s runtimeids.SessionID) *Grant {
 	for _, g := range p.holders {
-		if g.Session == s {
+		if g.Session.ID == s {
 			return &g
 		}
 	}
 	return nil
 }
-func (o *Owner) Claim(s runtimeids.SessionID, name string, opt Options) Result {
+func (o *Owner) Claim(identity runtimeids.SessionIdentity, name string, opt Options) Result {
+	s := identity.ID
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	p := o.pools[name]
@@ -99,12 +100,12 @@ func (o *Owner) Claim(s runtimeids.SessionID, name string, opt Options) Result {
 					return r
 				}
 			}
-			r.Pending = o.enqueue(p, s, *opt.Wait)
+			r.Pending = o.enqueue(p, identity, *opt.Wait)
 			o.publish(p)
 			return r
 		} else if !full || opt.Force {
 			r.Overflow = full
-			r.Grant = o.grant(p, s, full)
+			r.Grant = o.grant(p, identity, full)
 			r.Acquired = true
 			o.publish(p)
 		} else {
@@ -113,7 +114,7 @@ func (o *Owner) Claim(s runtimeids.SessionID, name string, opt Options) Result {
 	}
 	return r
 }
-func (o *Owner) grant(p *pool, s runtimeids.SessionID, overflow bool) *Grant {
+func (o *Owner) grant(p *pool, s runtimeids.SessionIdentity, overflow bool) *Grant {
 	slot := uint64(1)
 	if overflow {
 		slot = p.capacity + 1

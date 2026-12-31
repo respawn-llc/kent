@@ -169,7 +169,7 @@ func (e *Engine) commitGenerationContext(ctx context.Context, stepID string, pen
 	reminders := e.compactionRunningShellReminder()
 	id := e.SessionIdentity().ID
 	holdings := e.cfg.Leases.Holdings(id)
-	includeResources := len(holdings.Current) > 0 || holdings.Lost != nil
+	includeResources := len(holdings.Current)+len(holdings.Pending) > 0 || holdings.Lost != nil
 	if includeResources {
 		reminders = append(reminders, llm.Message{Role: llm.RoleDeveloper, Content: textutil.Value(resourceNotice(holdings, false))})
 	}

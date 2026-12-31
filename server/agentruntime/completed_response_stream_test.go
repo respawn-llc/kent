@@ -709,7 +709,7 @@ func TestHeadlessRunLeaseEscapeAfterFinalAnswerWithTools(t *testing.T) {
 	store := mustCreateTestSession(t)
 	owner := leases.New()
 	t.Cleanup(owner.Close)
-	if !owner.Claim(store.Identity().ID, "held", leases.Options{}).Acquired {
+	if !owner.Claim(store.Identity(), "held", leases.Options{}).Acquired {
 		t.Fatal("could not acquire test lease")
 	}
 	const answer = "answer with attached tool"

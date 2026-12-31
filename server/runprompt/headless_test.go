@@ -95,7 +95,7 @@ func testHeadlessDisconnect(t *testing.T, cause error) {
 	fixture := newSelectedRunPromptFixture(t, provider.URL, nil)
 	id := mustRunPromptSessionID(t, fixture.store.Meta().SessionID)
 	owner := fixture.authority.Leases()
-	grant := owner.Claim(id, "device", leases.Options{}).Grant
+	grant := owner.Claim(runtimeids.SessionIdentity{ID: id}, "device", leases.Options{}).Grant
 	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(context.Canceled)
 	done := make(chan error, 1)

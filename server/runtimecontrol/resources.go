@@ -49,7 +49,7 @@ func (s *Service) ClaimResource(ctx context.Context, req *resourcepb.ClaimReques
 	if err != nil {
 		return nil, err
 	}
-	r, err := claim.Result.Await(ctx)
+	r, err := claim.Await(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -74,17 +74,13 @@ func (s *Service) ClaimResource(ctx context.Context, req *resourcepb.ClaimReques
 	case r.Canceled:
 		return nil, failure(resourcepb.FailureKind_FAILURE_KIND_WAIT_CANCELED, nil)
 	case r.Grant == nil:
-		pool, err := s.resourcePool(ctx, r.Pool)
-		if err != nil {
-			return nil, err
-		}
 		kind := resourcepb.FailureKind_FAILURE_KIND_UNAVAILABLE
 		if r.AlreadyPending {
 			kind = resourcepb.FailureKind_FAILURE_KIND_ALREADY_PENDING
 		}
-		return nil, failure(kind, pool)
+		return nil, failure(kind, resourcePool(r.Pool))
 	}
-	out := &resourcepb.ClaimSuccess{Name: req.Name, Capacity: *r.Capacity, Grant: resourceGrant(*r.Grant, resourceIdentity(claim.Identity)), Acquired: r.Acquired}
+	out := &resourcepb.ClaimSuccess{Name: req.Name, Capacity: *r.Capacity, Grant: resourceGrant(*r.Grant), Acquired: r.Acquired}
 	if r.IgnoredMax {
 		out.Warnings = append(out.Warnings, resourcepb.Warning_WARNING_CAPACITY_IGNORED)
 	}
@@ -100,60 +96,37 @@ func (s *Service) ReleaseResource(_ context.Context, req *resourcepb.ReleaseRequ
 func (s *Service) CancelResourceClaim(_ context.Context, req *resourcepb.CancelRequest) (*resourcepb.CancelSuccess, error) {
 	return &resourcepb.CancelSuccess{Canceled: s.authority.Leases().Cancel(runtimeids.SessionIDFromProto(req.CallerSessionId), req.Name)}, nil
 }
-func (s *Service) ListResources(ctx context.Context, _ *emptypb.Empty) (*resourcepb.ListSuccess, error) {
+func (s *Service) ListResources(_ context.Context, _ *emptypb.Empty) (*resourcepb.ListSuccess, error) {
 	out := &resourcepb.ListSuccess{}
 	for _, v := range s.authority.Leases().List() {
-		pool, err := s.resourcePool(ctx, v)
-		if err != nil {
-			return nil, err
-		}
-		out.Resources = append(out.Resources, pool)
+		out.Resources = append(out.Resources, resourcePool(v))
 	}
 	return out, nil
 }
-func (s *Service) InspectResource(ctx context.Context, req *resourcepb.InspectRequest) (*resourcepb.InspectSuccess, error) {
+func (s *Service) InspectResource(_ context.Context, req *resourcepb.InspectRequest) (*resourcepb.InspectSuccess, error) {
 	v := s.authority.Leases().Inspect(req.Name)
 	if v == nil {
 		return nil, resourceFailure(resourcepb.FailureKind_FAILURE_KIND_NOT_FOUND, nil)
 	}
-	pool, err := s.resourcePool(ctx, v)
-	if err != nil {
-		return nil, err
-	}
-	return &resourcepb.InspectSuccess{Pool: pool}, nil
+	return &resourcepb.InspectSuccess{Pool: resourcePool(v)}, nil
 }
 func resourceIdentity(i runtimeids.SessionIdentity) *sharedpb.SessionIdentity {
 	return &sharedpb.SessionIdentity{SessionId: i.ID.String(), ShortId: protoapi.SessionShortIDToProto(i.ShortID)}
 }
-func resourceGrant(g leases.Grant, owner *sharedpb.SessionIdentity) *resourcepb.Grant {
-	return &resourcepb.Grant{Owner: owner, GrantId: g.ID, Slot: g.Slot, Since: timestamppb.New(g.Since)}
+func resourceGrant(g leases.Grant) *resourcepb.Grant {
+	return &resourcepb.Grant{Owner: resourceIdentity(g.Session), GrantId: g.ID, Slot: g.Slot, Since: timestamppb.New(g.Since)}
 }
-func (s *Service) resourcePool(ctx context.Context, v *leases.View) (*resourcepb.Pool, error) {
-	var ids []runtimeids.SessionID
-	for _, g := range v.Holders {
-		ids = append(ids, g.Session)
-	}
-	for _, q := range v.Queue {
-		ids = append(ids, q.Session)
-	}
-	identities, err := s.metadata.SessionIdentities(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	owners := make(map[runtimeids.SessionID]*sharedpb.SessionIdentity, len(identities))
-	for id, i := range identities {
-		owners[id] = resourceIdentity(i)
-	}
+func resourcePool(v *leases.View) *resourcepb.Pool {
 	pool := &resourcepb.Pool{Name: v.Name, Capacity: v.Capacity}
 	for _, g := range v.Holders {
-		pool.Holders = append(pool.Holders, resourceGrant(g, owners[g.Session]))
+		pool.Holders = append(pool.Holders, resourceGrant(g))
 	}
 	for _, q := range v.Queue {
-		waiter := &resourcepb.Waiter{Owner: owners[q.Session], Deadline: timestamppb.New(q.Deadline)}
-		for id := range v.Blockers(q.Session) {
-			waiter.Blockers = append(waiter.Blockers, owners[id])
+		waiter := &resourcepb.Waiter{Owner: resourceIdentity(q.Session), Deadline: timestamppb.New(q.Deadline)}
+		for identity := range v.Blockers(q.Session.ID) {
+			waiter.Blockers = append(waiter.Blockers, resourceIdentity(identity))
 		}
 		pool.Queue = append(pool.Queue, waiter)
 	}
-	return pool, nil
+	return pool
 }

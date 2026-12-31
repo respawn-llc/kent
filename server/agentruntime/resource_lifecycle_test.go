@@ -26,7 +26,7 @@ func TestInteractiveLeaseFollowUpPreservesSubmittedAnswer(t *testing.T) {
 	followUp := runtimeids.NewSessionID().String()
 	client.response = func(call int, _ llm.Request) llm.Response {
 		if call == 1 {
-			owner.Claim(id, "device", leases.Options{})
+			owner.Claim(runtimeids.SessionIdentity{ID: id}, "device", leases.Options{})
 			return finalTextResponse(original)
 		}
 		if !owner.Release(id, "device", nil) {
@@ -67,7 +67,7 @@ func TestSteerDuringLeaseFollowUpSuppliesRunAnswer(t *testing.T) {
 	client.response = func(call int, _ llm.Request) llm.Response {
 		switch call {
 		case 1:
-			owner.Claim(id, "device", leases.Options{})
+			owner.Claim(runtimeids.SessionIdentity{ID: id}, "device", leases.Options{})
 		case 2:
 			owner.Release(id, "device", nil)
 		default:
@@ -101,9 +101,9 @@ func TestStopReleasesRetainedRunClaimsDuringMaintenance(t *testing.T) {
 	owner := leases.New()
 	t.Cleanup(owner.Close)
 	id := store.Identity().ID
-	owner.Claim(id, "held", leases.Options{})
-	owner.Claim(runtimeids.NewSessionID(), "busy", leases.Options{})
-	pending := owner.Claim(id, "busy", leases.Options{Wait: new(time.Minute)}).Pending
+	owner.Claim(runtimeids.SessionIdentity{ID: id}, "held", leases.Options{})
+	owner.Claim(runtimeids.SessionIdentity{ID: runtimeids.NewSessionID()}, "busy", leases.Options{})
+	pending := owner.Claim(runtimeids.SessionIdentity{ID: id}, "busy", leases.Options{Wait: new(time.Minute)}).Pending
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol", Leases: owner})
 	scheduled, started, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
@@ -155,7 +155,7 @@ func startRetainedGoalRunWithLease(t *testing.T, store *session.Store, client ll
 	t.Helper()
 	owner := leases.New()
 	t.Cleanup(owner.Close)
-	owner.Claim(store.Identity().ID, "held", leases.Options{})
+	owner.Claim(store.Identity(), "held", leases.Options{})
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol", Leases: owner})
 	engine.goalLoopState().Start(false)
 	pendingWorkTestNoError(t, engine.stepLifecycle.Run(t.Context(), exclusiveStepOptions{
@@ -234,10 +234,10 @@ func TestLiveStopClearsOnlyStoppedSessionsClaims(t *testing.T) {
 	})
 	const granted = "stopped-session-holding"
 	const queued = "stopped-session-wait"
-	grant := owner.Claim(id, granted, leases.Options{}).Grant
-	otherGrant := owner.Claim(other, queued, leases.Options{}).Grant
+	grant := owner.Claim(runtimeids.SessionIdentity{ID: id}, granted, leases.Options{}).Grant
+	otherGrant := owner.Claim(runtimeids.SessionIdentity{ID: other}, queued, leases.Options{}).Grant
 	wait := time.Minute
-	claim := owner.Claim(id, queued, leases.Options{Wait: &wait})
+	claim := owner.Claim(runtimeids.SessionIdentity{ID: id}, queued, leases.Options{Wait: &wait})
 	if grant == nil || otherGrant == nil || claim.Pending == nil {
 		t.Fatalf("claim setup failed: holder=%v other=%v pending=%v", grant, otherGrant, claim.Pending)
 	}

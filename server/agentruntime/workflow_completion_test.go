@@ -1286,9 +1286,9 @@ func testWorkflowCompletionResourceRetry(
 	}
 	other := runtimeids.NewSessionID()
 	wait := time.Minute
-	if !owner.Claim(sessionID, held, leases.Options{}).Acquired ||
-		!owner.Claim(other, pending, leases.Options{}).Acquired ||
-		owner.Claim(sessionID, pending, leases.Options{Wait: &wait}).Pending == nil {
+	if !owner.Claim(runtimeids.SessionIdentity{ID: sessionID}, held, leases.Options{}).Acquired ||
+		!owner.Claim(runtimeids.SessionIdentity{ID: other}, pending, leases.Options{}).Acquired ||
+		owner.Claim(runtimeids.SessionIdentity{ID: sessionID}, pending, leases.Options{Wait: &wait}).Pending == nil {
 		t.Fatal("could not seed a held resource and pending claim")
 	}
 	result, err := eng.SubmitWorkflowTurn(t.Context())

@@ -175,7 +175,7 @@ func TestPauseBeforeHeadlessUserCompletionRefusesProgress(t *testing.T) {
 	store := mustCreateTestSession(t)
 	owner := leases.New()
 	t.Cleanup(owner.Close)
-	owner.Claim(store.Identity().ID, "held", leases.Options{})
+	owner.Claim(store.Identity(), "held", leases.Options{})
 	client := newScriptedGoalLoopClient()
 	client.releaseCall(1)
 	client.releaseCall(2)
@@ -217,7 +217,7 @@ func testStopAtResponse(t *testing.T, stopAt EventKind) {
 	store := mustCreateTestSession(t)
 	owner := leases.New()
 	t.Cleanup(owner.Close)
-	owner.Claim(store.Identity().ID, "held", leases.Options{})
+	owner.Claim(store.Identity(), "held", leases.Options{})
 	client := newScriptedGoalLoopClient()
 	client.releaseCall(1)
 	client.response = func(int, llm.Request) llm.Response { return finalTextResponse("answer") }
@@ -279,11 +279,11 @@ func testHeadlessGoalLeaseEscape(t *testing.T, deferred bool) {
 	id := runtimeids.SessionIDFromProto(store.Meta().SessionID)
 	other := runtimeids.NewSessionID()
 	wait := time.Minute
-	if leasesOwner.Claim(id, "held", leases.Options{}).Grant == nil ||
-		leasesOwner.Claim(other, "queued", leases.Options{}).Grant == nil {
+	if leasesOwner.Claim(runtimeids.SessionIdentity{ID: id}, "held", leases.Options{}).Grant == nil ||
+		leasesOwner.Claim(runtimeids.SessionIdentity{ID: other}, "queued", leases.Options{}).Grant == nil {
 		t.Fatal("could not acquire test leases")
 	}
-	pending := leasesOwner.Claim(id, "queued", leases.Options{Wait: &wait}).Pending
+	pending := leasesOwner.Claim(runtimeids.SessionIdentity{ID: id}, "queued", leases.Options{Wait: &wait}).Pending
 	if pending == nil {
 		t.Fatal("could not queue test claim")
 	}
@@ -378,7 +378,7 @@ func testHeadlessGoalLeaseEscape(t *testing.T, deferred bool) {
 		t.Fatalf("observed Run result = %+v", event)
 	}
 	if view := leasesOwner.Inspect("queued"); leasesOwner.Inspect("held") != nil || view == nil ||
-		len(view.Holders) != 1 || view.Holders[0].Session != other {
+		len(view.Holders) != 1 || view.Holders[0].Session.ID != other {
 		t.Fatal("empty exit did not clear only the completing Session's claims")
 	}
 	select {
@@ -404,7 +404,7 @@ func testHeadlessRunLeaseRefusesFinalDuringUnacceptedSteer(t *testing.T, candida
 	store := mustCreateTestSession(t)
 	owner := leases.New()
 	t.Cleanup(owner.Close)
-	if owner.Claim(store.Identity().ID, "held", leases.Options{}).Grant == nil {
+	if owner.Claim(store.Identity(), "held", leases.Options{}).Grant == nil {
 		t.Fatal("could not acquire test lease")
 	}
 	client := newScriptedGoalLoopClient()

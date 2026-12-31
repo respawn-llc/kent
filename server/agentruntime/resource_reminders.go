@@ -3,6 +3,7 @@ package runtime
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"core/server/agentruntime/internal/steering"
 	"core/server/leases"
@@ -22,12 +23,25 @@ func resourceNotice(snapshot leases.Holdings, followUp bool) string {
 		lines = append(lines, "Claim these resources again if you still need them.")
 	}
 	for _, name := range snapshot.Removed {
-		lines = append(lines, fmt.Sprintf("This Session released resource %q.", name))
+		lines = append(lines, fmt.Sprintf("This Session no longer holds or awaits resource %q.", name))
 	}
 	if len(snapshot.Current) > 0 {
 		lines = append(lines, "Current resource leases for this Session:")
 		for _, h := range snapshot.Current {
 			lines = append(lines, fmt.Sprintf("%q: slot %d, grant %d. Release with %s", h.Name, h.Grant.Slot, h.Grant.ID, serverapi.ShellCommand("kent", "resource", "release", "--", h.Name)))
+		}
+	}
+	if len(snapshot.Pending) > 0 {
+		lines = append(lines, "Pending resource claims for this Session:")
+		for _, wait := range snapshot.Pending {
+			holders := make([]string, len(wait.Holders))
+			for i, holder := range wait.Holders {
+				holders[i] = holder.Session.String()
+			}
+			lines = append(lines, fmt.Sprintf("%q: waiting until %s. Holder Sessions: %s. Inspect: %s. Cancel: %s",
+				wait.Name, wait.Deadline.Format(time.RFC3339Nano), strings.Join(holders, ", "),
+				serverapi.ShellCommand("kent", "resource", "inspect", "--", wait.Name),
+				serverapi.ShellCommand("kent", "resource", "cancel", "--", wait.Name)))
 		}
 	}
 	if followUp {

@@ -1474,9 +1474,9 @@ func TestGoalLeaseRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	owner := service.authority.Leases()
-	owner.Claim(id, "device", leases.Options{})
-	owner.Claim(runtimeids.NewSessionID(), "tests", leases.Options{})
-	owner.Claim(id, "tests", leases.Options{Wait: new(time.Minute)})
+	owner.Claim(runtimeids.SessionIdentity{ID: id}, "device", leases.Options{})
+	owner.Claim(runtimeids.SessionIdentity{ID: runtimeids.NewSessionID()}, "tests", leases.Options{})
+	owner.Claim(runtimeids.SessionIdentity{ID: id}, "tests", leases.Options{Wait: new(time.Minute)})
 	req := &runtimepb.GoalMutationRequest{SessionId: requestfixture.Selector(t, id.String()), Actor: "user"}
 	_, err := service.CompleteGoal(t.Context(), req)
 	var blocked *serverapi.ResourceBlockers
@@ -1491,7 +1491,7 @@ func TestGoalLeaseRefusal(t *testing.T) {
 	if _, err := service.CompleteGoal(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
-	owner.Claim(id, "device", leases.Options{})
+	owner.Claim(runtimeids.SessionIdentity{ID: id}, "device", leases.Options{})
 	if _, err := service.CompleteGoal(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}

@@ -24,7 +24,7 @@ func (r Result) Await(ctx context.Context) (Result, error) {
 }
 
 type Waiter struct {
-	Session  runtimeids.SessionID
+	Session  runtimeids.SessionIdentity
 	Deadline time.Time
 }
 type request struct {
@@ -45,19 +45,19 @@ func (p *pool) waiters() iter.Seq[Waiter] {
 
 func (p *pool) waiting(s runtimeids.SessionID) *request {
 	for _, q := range p.queue {
-		if q.Session == s {
+		if q.Session.ID == s {
 			return q
 		}
 	}
 	return nil
 }
-func (o *Owner) enqueue(p *pool, s runtimeids.SessionID, d time.Duration) <-chan Result {
+func (o *Owner) enqueue(p *pool, s runtimeids.SessionIdentity, d time.Duration) <-chan Result {
 	q := &request{Waiter: Waiter{s, time.Now().Add(d)}, done: make(chan Result, 1)}
 	p.queue = append(p.queue, q)
 	q.timer = time.AfterFunc(time.Until(q.Deadline), func() {
 		o.mu.Lock()
 		defer o.mu.Unlock()
-		if p.waiting(s) == q {
+		if p.waiting(s.ID) == q {
 			p.finish(q, Result{Expired: true})
 			o.advance(p)
 		}
@@ -117,6 +117,9 @@ func (o *Owner) Interrupt(s runtimeids.SessionID) {
 		return
 	}
 	for _, name := range lost.Released {
+		delete(o.announced[s], name)
+	}
+	for _, name := range lost.Canceled {
 		delete(o.announced[s], name)
 	}
 	if previous := o.lost[s]; previous != nil {

@@ -232,9 +232,9 @@ func TestServiceDeleteProjectClearsSessionLeasesOnlyAfterCommit(t *testing.T) {
 	owner := authority.Leases()
 	const resource = "project-device"
 	opts := leases.Options{Wait: new(time.Hour)}
-	held := owner.Claim(holder, resource, opts)
-	waiting := owner.Claim(waiter, resource, opts)
-	surviving := owner.Claim(survivor, resource, opts)
+	held := owner.Claim(runtimeids.SessionIdentity{ID: holder}, resource, opts)
+	waiting := owner.Claim(runtimeids.SessionIdentity{ID: waiter}, resource, opts)
+	surviving := owner.Claim(runtimeids.SessionIdentity{ID: survivor}, resource, opts)
 	if !held.Acquired || waiting.Pending == nil || surviving.Pending == nil {
 		t.Fatalf("initial claims: holder=%+v waiter=%+v survivor=%+v", held, waiting, surviving)
 	}
@@ -255,8 +255,8 @@ func TestServiceDeleteProjectClearsSessionLeasesOnlyAfterCommit(t *testing.T) {
 	if _, err := os.Stat(blocking.Dir()); err != nil {
 		t.Fatalf("session dir should remain: %v", err)
 	}
-	if view := owner.Inspect(resource); view == nil || len(view.Holders) != 1 || view.Holders[0].Session != holder ||
-		len(view.Queue) != 2 || view.Queue[0].Session != waiter || view.Queue[1].Session != survivor {
+	if view := owner.Inspect(resource); view == nil || len(view.Holders) != 1 || view.Holders[0].Session.ID != holder ||
+		len(view.Queue) != 2 || view.Queue[0].Session.ID != waiter || view.Queue[1].Session.ID != survivor {
 		t.Fatalf("resource after blocked deletion: %+v", view)
 	}
 
@@ -271,7 +271,7 @@ func TestServiceDeleteProjectClearsSessionLeasesOnlyAfterCommit(t *testing.T) {
 	if err != nil || !deleted.Deleted {
 		t.Fatalf("retry deletion: result=%+v err=%v", deleted, err)
 	}
-	if view := owner.Inspect(resource); view == nil || len(view.Holders) != 1 || view.Holders[0].Session != survivor || len(view.Queue) != 0 {
+	if view := owner.Inspect(resource); view == nil || len(view.Holders) != 1 || view.Holders[0].Session.ID != survivor || len(view.Queue) != 0 {
 		t.Fatalf("resource after committed deletion: %+v", view)
 	}
 	select {
@@ -290,7 +290,7 @@ func TestServiceProjectDeleteSurfacesArtifactCleanupFailureAfterCommit(t *testin
 	authority, sessionID, _ := newProjectViewRuntimeAuthority(t, store, cfg, created)
 	owner := authority.Leases()
 	const resource = "project-device"
-	if claim := owner.Claim(sessionID, resource, leases.Options{}); !claim.Acquired {
+	if claim := owner.Claim(runtimeids.SessionIdentity{ID: sessionID}, resource, leases.Options{}); !claim.Acquired {
 		t.Fatalf("claim resource: %+v", claim)
 	}
 	outside := t.TempDir()
