@@ -1,12 +1,12 @@
 package ongoing
 
 import (
-	"core/cli/tui/transcriptrender"
 	"strings"
 
-	"github.com/yuin/goldmark"
+	"core/cli/tui/transcriptrender"
+	"core/shared/markdown"
+
 	"github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/text"
 )
 
 type markdownProjectionInput struct {
@@ -133,7 +133,7 @@ func longestSafeCandidateBoundary(suffix string) int {
 	if suffix == "" {
 		return 0
 	}
-	root := parseMarkdownSuffix(suffix)
+	root := markdown.Parse([]byte(suffix))
 	boundary := 0
 	for node := root.FirstChild(); node != nil; node = node.NextSibling() {
 		end := blockSourceEnd(node)
@@ -167,11 +167,6 @@ func firstDifferentRow(fullRows, candidateRows []string) int {
 		}
 	}
 	return limit
-}
-
-func parseMarkdownSuffix(source string) ast.Node {
-	reader := text.NewReader([]byte(source))
-	return goldmark.New().Parser().Parse(reader)
 }
 
 func blockSourceEnd(node ast.Node) int {
