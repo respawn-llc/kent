@@ -1,8 +1,15 @@
 .subscription-usage {
   --usage-row-height: 11rem;
+  --usage-available-height: var(--radix-popover-content-available-height);
+  --usage-viewport-inset: 5rem;
   display: grid;
   min-width: 0;
   gap: var(--space-3);
+}
+
+.subscription-usage[data-placement="chat"] {
+  --usage-available-height: var(--hover-popover-available-height);
+  --usage-viewport-inset: 9rem;
 }
 
 .subscription-usage-header,
@@ -17,15 +24,23 @@
 }
 
 .subscription-usage-header {
-  min-height: var(--space-6);
+  height: var(--space-6);
 }
 
 .subscription-usage-viewport {
   height: min(
     calc(var(--usage-row-count) * var(--usage-row-height)),
-    max(0px, calc(var(--radix-popover-content-available-height) - 5rem))
+    max(var(--space-6), calc(var(--usage-available-height, 100dvh) - var(--usage-viewport-inset)))
   );
   min-height: 0;
+}
+
+.subscription-usage-scroll {
+  height: 100%;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .subscription-usage-connection {

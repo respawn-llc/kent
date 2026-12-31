@@ -23,7 +23,7 @@ function SessionContext({ data, compact }: Readonly<{ data: ChatMainView; compac
       onOpenChange={(open) => {
         if (open) refresh();
       }}
-      subscriptionUsage={<UsageContent model={model} />}
+      subscriptionUsage={<UsageContent model={model} placement="chat" />}
     />
   );
 }

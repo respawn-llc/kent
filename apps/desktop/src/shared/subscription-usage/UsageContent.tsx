@@ -8,7 +8,7 @@ import { RotateCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { errorMessage, type SubscriptionUsage, type SubscriptionWindow } from "@/api";
 import { formatDuration } from "@/app-facade";
-import { AnimatedSize, Button, ErrorState, LinearBar, Shimmer, Spinner, VirtualizedInfiniteList } from "@/ui";
+import { Button, ErrorState, LinearBar, Shimmer, Spinner, VirtualizedInfiniteList } from "@/ui";
 import type { createSubscriptionUsageModel } from "./model";
 import { presentUsageWindow } from "./presentation";
 import "./subscriptionUsage.css";
@@ -17,45 +17,57 @@ export type UsageModel = ReturnType<typeof createSubscriptionUsageModel>;
 
 export function UsageContent({
   model,
-  virtualized = false,
-}: Readonly<{ model: UsageModel; virtualized?: boolean }>) {
+  placement,
+}: Readonly<{ model: UsageModel; placement: "chrome" | "chat" }>) {
   const { t } = useTranslation();
   const state = useAtomValue(model.state);
   const busy = useAtomValue(model.busy);
   const retry = useAtomSet(model.retry);
-  const rows = state.rows.filter((row) => row.data !== null || row.error !== null);
-  const showingPlaceholders = rows.some((row) => row.pending);
+  // Opening establishes the viewport. A later catalog or quota result changes
+  // its contents without changing the size of the open popover.
+  const [initialRows] = useState(() =>
+    placement === "chrome" ? Math.max(1, Math.min(5, state.rows.length)) : state.hidden ? 0 : 1,
+  );
+  const showSection = placement === "chrome" || !state.hidden;
+  const visibleRows = showSection ? Math.max(1, initialRows) : initialRows;
+  if (visibleRows === 0) return null;
   const viewportStyle: CSSProperties & Record<"--usage-row-count", number> = {
-    "--usage-row-count": Math.min(3, rows.length),
+    "--usage-row-count": visibleRows,
   };
-  if (!virtualized && state.hidden) return null;
   return (
-    <AnimatedSize className="justify-start" transition={{ type: "spring", bounce: 0.14 }}>
-      <section className="subscription-usage">
-        <header className="subscription-usage-header">
-          <strong>{t("subscriptionUsage.title")}</strong>
-          {showingPlaceholders ? null : state.failed ? (
-            <Button
-              onClick={() => {
-                retry(undefined);
-              }}
-              size="icon-sm"
-              loading={busy}
-              disabled={busy}
-              className="transition-transform active:scale-90"
-            >
-              <RotateCw size={14} />
-            </Button>
-          ) : busy ? (
-            <Spinner size="sm" />
-          ) : null}
-        </header>
-        {state.error !== null ? (
-          <ErrorState surface="plain" fullPage={false} body={errorMessage(state.error)} />
-        ) : virtualized && rows.length > 0 ? (
-          <div className="subscription-usage-viewport" style={viewportStyle}>
+    <section
+      className="subscription-usage"
+      data-placement={placement}
+      data-omitted={showSection ? undefined : true}
+      style={viewportStyle}
+    >
+      <div className="subscription-usage-header">
+        {showSection && (
+          <>
+            <strong>{t("subscriptionUsage.title")}</strong>
+            {state.failed ? (
+              <Button
+                onClick={() => {
+                  retry(undefined);
+                }}
+                size="icon-sm"
+                loading={busy}
+                disabled={busy}
+                className="transition-transform active:scale-90"
+              >
+                <RotateCw size={14} />
+              </Button>
+            ) : busy && !state.rows.some((row) => row.pending) ? (
+              <Spinner size="sm" />
+            ) : null}
+          </>
+        )}
+      </div>
+      <div className="subscription-usage-viewport">
+        {showSection &&
+          (placement === "chrome" && state.error === null ? (
             <VirtualizedInfiniteList
-              items={rows}
+              items={state.rows}
               getItemKey={(row) => row.id}
               renderItem={(row) => <ConnectionUsage row={row} />}
               estimateSize={() => 176}
@@ -63,14 +75,19 @@ export function UsageContent({
               isFetchingNextPage={false}
               onLoadMore={() => undefined}
               rowSpacing="tight"
-              className="h-full min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain"
+              className="subscription-usage-scroll"
             />
-          </div>
-        ) : (
-          rows.map((row) => <ConnectionUsage key={row.id} row={row} />)
-        )}
-      </section>
-    </AnimatedSize>
+          ) : (
+            <div className="subscription-usage-scroll">
+              {state.error !== null ? (
+                <ErrorState surface="plain" fullPage={false} body={errorMessage(state.error)} />
+              ) : (
+                state.rows.map((row) => <ConnectionUsage key={row.id} row={row} />)
+              )}
+            </div>
+          ))}
+      </div>
+    </section>
   );
 }
 

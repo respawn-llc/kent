@@ -8,6 +8,10 @@
   padding-top: var(--space-3);
 }
 
+.chat-context-popover .subscription-usage[data-omitted] {
+  border-color: transparent;
+}
+
 @property --chat-context-angle {
   syntax: "<angle>";
   inherits: false;

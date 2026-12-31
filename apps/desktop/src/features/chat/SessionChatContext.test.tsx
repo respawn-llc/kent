@@ -24,8 +24,50 @@ import { useState } from "react";
 import * as Atom from "effect/reactivity/Atom";
 import { useQueryClient } from "@tanstack/react-query";
 import { createChatComposerViewModel } from "./ChatComposerViewModel";
-import type { ChatSettingsTarget } from "@/api";
+import type { ChatSettingsTarget, SubscriptionBinding, SubscriptionUsage } from "@/api";
 import type { ComposerSubmission } from "./ComposerInputViewModel";
+
+it("keeps compaction available when quota for the Session's connection is omitted", async () => {
+  const services = createTestServices([]);
+  vi.spyOn(services.api.chat, "getMainView").mockResolvedValue(mainViewRead());
+  vi.spyOn(services.api.chat, "getTranscriptPage").mockResolvedValue(transcriptPage(null));
+  vi.spyOn(services.api.chat, "subscribeTranscript").mockReturnValue(
+    transcriptSource(() => ({ close: vi.fn() })),
+  );
+  const binding = deferred<SubscriptionBinding>();
+  const quota = deferred<SubscriptionUsage | null>();
+  vi.spyOn(services.api, "getSubscriptionBinding").mockReturnValue(binding.promise);
+  const readQuota = vi.spyOn(services.api, "getSubscriptionUsage").mockReturnValue(quota.promise);
+  const compact = vi.fn();
+  const user = userEvent.setup({ delay: null });
+  render(
+    <TestAppProviders services={services}>
+      <ChatRuntimeProvider api={services.api} target={target} host={runtimeHost()}>
+        <SessionChatContext compact={compact} />
+      </ChatRuntimeProvider>
+    </TestAppProviders>,
+  );
+  const trigger = await screen.findByRole("button", { name: "10%" });
+  await user.hover(trigger);
+  const compactName = appI18n.t("chatComposer.context.compact");
+  const compactButton = await screen.findByRole("button", { name: compactName });
+  expect(compactButton).toBeEnabled();
+  const connectionID = "subscription-test-connection";
+  await act(async () => {
+    binding.resolve({ connectionID, supported: true });
+  });
+  expect(await screen.findByTitle(connectionID)).toBeInTheDocument();
+  expect(readQuota).toHaveBeenCalledWith(connectionID);
+  await act(async () => {
+    quota.resolve(null);
+  });
+  await waitFor(() => {
+    expect(screen.queryByText(appI18n.t("subscriptionUsage.title"))).toBeNull();
+  });
+  expect(screen.getByRole("button", { name: compactName })).toBe(compactButton);
+  await user.click(compactButton);
+  expect(compact).toHaveBeenCalledTimes(1);
+});
 
 it("presents admitted usage and policy updates from the ordinary observation", async () => {
   const services = createTestServices([]);
