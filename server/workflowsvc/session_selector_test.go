@@ -47,9 +47,7 @@ func TestWorkflowForcedCompletionResolvesSessionSelectors(t *testing.T) {
 			task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 			started := startWorkflowServiceTask(t, ctx, service, task.Task.Id)
 			id := bindWorkflowServiceSessionToTask(t, service, store, binding, workflow.TaskID(task.Task.Id), started.CurrentNodes[0])
-			execution := newManualMoveExecutionStub(service)
-			service.currentNodeExecution = execution
-			useRealManualMoveController(t, service, execution)
+			service.currentNodeExecution = newRealManualMoveController(t, service)
 			record, err := store.ResolvePersistedSession(ctx, id.String())
 			if err != nil {
 				t.Fatal(err)
