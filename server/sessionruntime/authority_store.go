@@ -63,6 +63,14 @@ func (l *sessionAdmissionLock) LockContext(ctx context.Context) error {
 	}
 }
 
+func (l *sessionAdmissionLock) wait(ctx context.Context) error {
+	if err := l.LockContext(ctx); err != nil {
+		return err
+	}
+	l.Unlock()
+	return nil
+}
+
 func (l *sessionAdmissionLock) TryLock() bool {
 	select {
 	case <-l.permit:

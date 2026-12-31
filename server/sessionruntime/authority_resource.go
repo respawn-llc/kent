@@ -76,7 +76,7 @@ type agentResource struct {
 
 	// Turn admission and completion share this lock. Resource replacement
 	// uses the Session gate and may wait for execution completion.
-	turnMu             sync.Mutex
+	turnMu             sessionAdmissionLock
 	mu                 sync.Mutex
 	changed            chan struct{}
 	state              AgentResourceState
