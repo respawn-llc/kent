@@ -214,7 +214,7 @@ func (b metaContextBuilder) Build(opts metaContextBuildOptions) (metaContextBuil
 	collector.addMessages(opts.ExistingMessages)
 
 	if opts.IncludeAgents {
-		agents, err := b.discoverAgents(home, opts.PermissiveAgentsReadError)
+		agents, err := b.discoverAgents(home, opts.PermissiveAgentsReadError, collector)
 		if err != nil {
 			return metaContextBuildResult{}, err
 		}
@@ -389,7 +389,7 @@ func (b metaContextBuilder) agentPathRanks() (map[string]int, error) {
 	return ranks, nil
 }
 
-func (b metaContextBuilder) discoverAgents(home string, permissive bool) ([]llm.Message, error) {
+func (b metaContextBuilder) discoverAgents(home string, permissive bool, collector *metaContextCollector) ([]llm.Message, error) {
 	paths, err := agentsInjectionPaths(b.workspaceRoot, b.globalConfigDir)
 	if err != nil {
 		if permissive {
@@ -399,6 +399,9 @@ func (b metaContextBuilder) discoverAgents(home string, permissive bool) ([]llm.
 	}
 	out := make([]llm.Message, 0, len(paths))
 	for _, path := range paths {
+		if collector.seenAgentKeys[agentSourceKey(path)] {
+			continue
+		}
 		data, readErr := os.ReadFile(path)
 		if readErr != nil {
 			if errors.Is(readErr, os.ErrNotExist) || permissive {
@@ -406,15 +409,13 @@ func (b metaContextBuilder) discoverAgents(home string, permissive bool) ([]llm.
 			}
 			return nil, fmt.Errorf("read AGENTS.md: %w", readErr)
 		}
+		compactPath := pathutil.Compact(path, &home, &b.environmentCWD)
 		out = append(out, llm.Message{
 			Role:           llm.RoleDeveloper,
 			MessageType:    textutil.Value(llm.MessageTypeAgentsMD),
 			SourcePath:     textutil.Value(path),
-			CompactContent: textutil.Value(pathutil.Compact(path, &home, &b.environmentCWD) + " content"),
-			Content: textutil.Value(fmt.Sprintf(
-				"# Authoritative instructions, rules, and important context from the %s file:\n\n%s",
-				pathutil.Compact(path, &home, &b.environmentCWD), data,
-			)),
+			CompactContent: textutil.Value(compactPath + " content"),
+			Content:        textutil.Value(string(expandAgentInstructions(path, data, home, &b.environmentCWD))),
 		})
 	}
 	return out, nil
