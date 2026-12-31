@@ -117,6 +117,7 @@ func (a *Authority) buildAgentResource(
 	resourceContext, cancel := context.WithCancel(context.Background())
 	resource := &agentResource{
 		authority:          a,
+		turnMu:             newSessionAdmissionLock(),
 		ref:                ref,
 		ctx:                resourceContext,
 		cancel:             cancel,

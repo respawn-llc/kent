@@ -1555,6 +1555,22 @@ func (o gatedRunOutcomeObserver) ObserveLiveRun(ctx context.Context, id runtimei
 	return result, err
 }
 
+func TestIdleContinuationDeadlineBeforeAdmission(t *testing.T) {
+	provider := httptest.NewServer(http.NotFoundHandler())
+	defer provider.Close()
+	fixture := newSelectedRunPromptFixture(t, provider.URL, nil)
+	id := mustRunPromptSessionID(t, fixture.store.Meta().SessionID)
+	_, err := fixture.client.RunPrompt(t.Context(), requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
+		Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "continue", Timeout: time.Nanosecond,
+	}), nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("continuation timeout before admission = %v", err)
+	}
+	if _, active := fixture.authority.SessionExecution(id); active {
+		t.Fatal("expired continuation started an execution")
+	}
+}
+
 func TestInProcessRunPromptTimeoutCoversHistoryAndRunCleanup(t *testing.T) {
 	for _, scenario := range []struct {
 		name      string

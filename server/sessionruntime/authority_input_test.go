@@ -87,6 +87,41 @@ func (s preparedWorkflowSession) AdmitOrdinarySteer(ctx context.Context, _ runti
 	return admit(ctx)
 }
 
+func TestContinuationDeadlineWhileTurnIsLocked(t *testing.T) {
+	f := newSessionRuntimeFixture(t)
+	a := f.authority
+	id := lifecycleSessionID(t, f)
+	plan := authorityTestRuntimePlan(t, f, &sessionRuntimeTestLLMClient{})
+	openLifecycleRuntime(t, a, id, &plan)
+	a.mu.Lock()
+	resource := a.resources[id]
+	a.mu.Unlock()
+	resource.turnMu.Lock()
+	defer resource.turnMu.Unlock()
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	a.SetWorkflowSessionExecutionOwner(preparedWorkflowSession{admit: func(ctx context.Context, admit func(context.Context) error) error {
+		err := admit(ctx)
+		cancel(context.DeadlineExceeded)
+		return err
+	}})
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := a.AcceptContinuation(ctx, ContinuationInput{Session: id, Idle: true, Resource: &resource.ref,
+			Message: continuationTestMessage("expired input"),
+		})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("continuation waiting for turn = %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("continuation waited for turn release after deadline")
+	}
+}
+
 func TestOrdinaryContinuationYieldsWorkflowCutoverDuringSessionContention(t *testing.T) {
 	for _, lockName := range []string{"session", "turn"} {
 		t.Run(lockName, func(t *testing.T) {

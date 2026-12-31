@@ -281,11 +281,7 @@ func (a *Authority) acquireSessionAdmission(ctx context.Context, sessionID runti
 			return nil, &turnAdmissionWait{wait: func(ctx context.Context) error {
 				gate, release := a.gateFor(sessionID)
 				defer release()
-				if err := gate.lock.LockContext(ctx); err != nil {
-					return err
-				}
-				gate.lock.Unlock()
-				return nil
+				return gate.lock.wait(ctx)
 			}}
 		}
 	} else if err := gate.lock.LockContext(ctx); err != nil {
@@ -321,11 +317,7 @@ func (a *Authority) acquireCurrentTurn(ctx context.Context, sessionID runtimeids
 		if try {
 			if !resource.turnMu.TryLock() {
 				releaseGate()
-				return nil, &turnAdmissionWait{wait: func(ctx context.Context) error {
-					resource.turnMu.Lock()
-					resource.turnMu.Unlock()
-					return context.Cause(ctx)
-				}}
+				return nil, &turnAdmissionWait{wait: resource.turnMu.wait}
 			}
 		} else {
 			resource.turnMu.Lock()
