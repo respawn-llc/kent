@@ -945,13 +945,13 @@ describe("SidebarProvider stack", () => {
       staleClose = oldPage.close();
       firstRoot?.release();
     });
-    expect(firstRoot?.lifecycle).resolves.toBe("replaced");
+    expect(await firstRoot?.lifecycle).toBe("replaced");
     expect(staleClose).toBe("stale");
     expect(view.result.current.shell.activeDestination).toMatchObject(destination("B"));
     act(() => {
       secondRoot?.release();
     });
-    expect(secondRoot?.lifecycle).resolves.toBe("released");
+    expect(await secondRoot?.lifecycle).toBe("released");
     expect(view.result.current.shell.activeDestination).toBeNull();
 
     let teardownRoot: ReturnType<typeof view.result.current.roots.open> | undefined;

@@ -3,6 +3,7 @@ import { expect, it, vi } from "bun:test";
 
 import { pendingWorkItemIDFromProto } from "@/api";
 import { createTestServices, TestAppProviders } from "@/test-support/app-services";
+import { finishElapsedAnimations } from "@/test-support/scheduling";
 import { row } from "@/test-support/transcript-window";
 import { SharedTextMotion } from "@/ui";
 import { ChatMessageMotion } from "../ChatMessageMotion";
@@ -56,6 +57,7 @@ it.each([100, 400])("preserves the original text flight when commitment arrives 
   const advanceFlight = async (ms: number) => {
     await act(async () => {
       vi.advanceTimersByTime(ms);
+      finishElapsedAnimations();
     });
   };
   try {

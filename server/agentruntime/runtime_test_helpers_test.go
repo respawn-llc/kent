@@ -329,13 +329,13 @@ type testPersistenceObserver struct {
 
 func (o testPersistenceObserver) ObservePersistedStore(
 	ctx context.Context,
-	snapshot session.PersistedStoreSnapshot,
+	publication session.PersistedStorePublication,
 ) (session.CommitReceipt, error) {
-	receipt, err := o.reconciler.ObservePersistedStore(ctx, snapshot)
+	receipt, err := o.reconciler.ObservePersistedStore(ctx, publication)
 	if err != nil {
 		return receipt, err
 	}
-	_, observationErr := o.observer.ObservePersistedStore(ctx, snapshot)
+	_, observationErr := o.observer.ObservePersistedStore(ctx, publication)
 	return receipt, observationErr
 }
 
@@ -401,7 +401,9 @@ func appendRawCurrentEventLine(t *testing.T, store *session.Store, line []byte) 
 	}
 	meta := store.Meta()
 	meta.LastSequence = record.Seq
-	if _, err := runtimeTestSessionPersistence.ObservePersistedStore(t.Context(), session.PersistedStoreSnapshot{SessionDir: store.Dir(), Meta: meta}); err != nil {
+	if _, err := runtimeTestSessionPersistence.ObservePersistedStore(t.Context(), session.PersistedStorePublication{
+		Snapshot: session.PersistedStoreSnapshot{SessionDir: store.Dir(), Meta: meta},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	return mustOpenFileTestSession(t, store.Dir())

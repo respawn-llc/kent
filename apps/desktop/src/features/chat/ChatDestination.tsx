@@ -110,6 +110,13 @@ function ChatDestinationShell({
       : newGoal.kind === "unresolved" && newGoal.ready
         ? { goal: null, availability: newGoal.availability }
         : null;
+  const chromeTitle = chatChromeTitle({
+    target,
+    temporaryName: destination.temporaryName,
+    sessionName,
+    mainView,
+    t,
+  });
   const editModel = useMemo(
     () => createChatMessageEditViewModel({ api: api.chat, client, target, t, push }),
     [api, client, target, t, push],
@@ -159,7 +166,7 @@ function ChatDestinationShell({
     <ChatComposerSurface composer={destination.composer} enabled={!editRequest.isPending}>
       <ChatShell
         selectedSession={destination.target}
-        sessionName={target === null ? destination.temporaryName : sessionName}
+        sessionName={chromeTitle}
         state={state}
         chromeAction={chromeAction}
         content={(_, bottomInset) => (
@@ -221,6 +228,25 @@ function ChatDestinationShell({
       {destination.commandPresentation}
     </ChatComposerSurface>
   );
+}
+
+function chatChromeTitle({
+  target,
+  temporaryName,
+  sessionName,
+  mainView,
+  t,
+}: Readonly<{
+  target: Extract<ChatDestinationOpening, { kind: "session" }> | null;
+  temporaryName: string | null;
+  sessionName: string | null;
+  mainView: ReturnType<typeof useChatRuntimePresentation>["mainView"];
+  t: TFunction;
+}>): string | null {
+  if (target === null) return temporaryName ?? t("chat.newSessionTitle");
+  if (mainView.kind === "session" && mainView.data?.category === "main" && mainView.data.sessionName === null)
+    return t("chat.newSessionTitle");
+  return sessionName;
 }
 
 function chatReadState(
