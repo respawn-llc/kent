@@ -56,7 +56,7 @@ func TestTaskSourceRetainsDetachedWorkspaceWithClearedReference(t *testing.T) {
 	if err != nil || len(blockers) != 0 {
 		t.Fatalf("detach: blockers=%+v err=%v", blockers, err)
 	}
-	row, err := f.metadata.Queries().GetTask(f.ctx, string(task.ID))
+	row, err := f.metadata.Queries().GetTask(f.ctx, task.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestTaskSourceRejectsInvalidHistoricalFacts(t *testing.T) {
 		if _, err := f.metadata.DB().ExecContext(f.ctx, `UPDATE tasks SET source_workspace_id = NULL, metadata_json = ? WHERE id = ?`, payload, started.task.ID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.detail.GetTask(f.ctx, string(started.task.ID)); err == nil {
+		if _, err := f.detail.GetTask(f.ctx, started.task.ID); err == nil {
 			t.Error("Task Detail accepted invalid historical facts")
 		}
 		if _, err := f.board.ListNodeCards(f.ctx, &taskpb.BoardNodeCardsListRequest{
@@ -99,14 +99,14 @@ func TestTaskSourceRejectsInvalidHistoricalFacts(t *testing.T) {
 					t.Error("invalid historical facts did not fail fast")
 				}
 			}()
-			_, _ = f.detail.GetTask(f.ctx, string(started.task.ID))
+			_, _ = f.detail.GetTask(f.ctx, started.task.ID)
 		})
 	}
 }
 
 func assertTaskSource(t *testing.T, f currentNodeViewFixture, task workflowstore.TaskRecord, nodeID, workspaceID, root, availability string) {
 	t.Helper()
-	detail, err := f.detail.GetTask(f.ctx, string(task.ID))
+	detail, err := f.detail.GetTask(f.ctx, task.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -54,7 +55,7 @@ func (s *Store) planCurrentNodeJoinArrival(
 		return transitionMaterialization{}, fmt.Errorf("encode join arrival values: %w", err)
 	}
 	*arrival = sqlitegen.UpdateTaskActiveFanoutBranchArrivalParams{
-		TaskID:              string(source.Reference.TaskID),
+		TaskID:              source.Reference.TaskID,
 		TransitionBranchKey: string(branchKey),
 		ArrivalValuesJson:   sql.NullString{String: string(arrivalValuesJSON), Valid: true},
 	}
@@ -67,7 +68,7 @@ func (s *Store) planCurrentNodeJoinArrival(
 	}
 	resolution, resolved := workflow.ResolveFanoutJoin(definition, currentFanoutBranchKeys(arrivals))
 	if !resolved {
-		return transitionMaterialization{}, currentFanoutJoinTopologyError(definition, source.Reference.TaskID)
+		return transitionMaterialization{}, currentFanoutJoinTopologyError(definition, &source.Reference.TaskID)
 	}
 	joinValues, err := aggregateCurrentFanoutJoinValues(definition, joinWiring, resolution, arrivals)
 	if err != nil {
@@ -75,7 +76,7 @@ func (s *Store) planCurrentNodeJoinArrival(
 	}
 	outgoing, successors, err := currentNodeCompletionTransition(definition, resolution.Join, "")
 	if err != nil || len(successors) != 1 {
-		return transitionMaterialization{}, currentFanoutJoinTopologyError(definition, source.Reference.TaskID)
+		return transitionMaterialization{}, currentFanoutJoinTopologyError(definition, &source.Reference.TaskID)
 	}
 	target := successors[0]
 	joinContinuationSource := workflow.AbsentMaterializedContinuationSource()
@@ -118,8 +119,8 @@ type currentFanoutJoinArrival struct {
 	Values    map[string]string
 }
 
-func currentFanoutJoinArrivals(ctx context.Context, q *sqlitegen.Queries, taskID workflow.TaskID, proposed *sqlitegen.UpdateTaskActiveFanoutBranchArrivalParams) ([]currentFanoutJoinArrival, bool, error) {
-	rows, err := q.ListTaskActiveFanoutBranches(ctx, string(taskID))
+func currentFanoutJoinArrivals(ctx context.Context, q *sqlitegen.Queries, taskID runtimeids.TaskID, proposed *sqlitegen.UpdateTaskActiveFanoutBranchArrivalParams) ([]currentFanoutJoinArrival, bool, error) {
+	rows, err := q.ListTaskActiveFanoutBranches(ctx, taskID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -203,10 +204,10 @@ func aggregateCurrentFanoutJoinValues(
 		for _, field := range derived.RequiredProviderFieldsForJoinEdge(edge.ID) {
 			inputName := strings.TrimSpace(field.Name)
 			if inputName == "" {
-				return nil, currentFanoutJoinTopologyError(definition, "")
+				return nil, currentFanoutJoinTopologyError(definition, nil)
 			}
 			if providerEdgeID, exists := providerByInput[inputName]; exists && providerEdgeID != edge.ID {
-				return nil, currentFanoutJoinTopologyError(definition, "")
+				return nil, currentFanoutJoinTopologyError(definition, nil)
 			}
 			providerByInput[inputName] = edge.ID
 		}
@@ -216,11 +217,11 @@ func aggregateCurrentFanoutJoinValues(
 		inputName := strings.TrimSpace(field.Name)
 		providerEdgeID, exists := providerByInput[inputName]
 		if !exists {
-			return nil, currentFanoutJoinTopologyError(definition, "")
+			return nil, currentFanoutJoinTopologyError(definition, nil)
 		}
 		branchKey, exists := branchByJoinEdge[providerEdgeID]
 		if !exists {
-			return nil, currentFanoutJoinTopologyError(definition, "")
+			return nil, currentFanoutJoinTopologyError(definition, nil)
 		}
 		value, valid := requiredArrivalValue(arrivalsByBranch[branchKey], inputName)
 		if !valid {
@@ -239,13 +240,13 @@ func requiredArrivalValue(values map[string]string, field string) (string, bool)
 	return value, strings.TrimSpace(value) != ""
 }
 
-func currentFanoutJoinTopologyError(definition workflow.Definition, taskID workflow.TaskID) error {
+func currentFanoutJoinTopologyError(definition workflow.Definition, taskID *runtimeids.TaskID) error {
 	diagnostic := workflow.ValidationError{
 		Code:       workflow.CodeInvalidFanoutJoinTopology,
 		WorkflowID: workflow.WorkflowIDPointer(definition.ID),
 	}
-	if strings.TrimSpace(string(taskID)) != "" {
-		diagnostic.RelatedIDs = []string{string(taskID)}
+	if taskID != nil {
+		diagnostic.RelatedIDs = []string{taskID.String()}
 	}
 	return WorkflowValidationError{Diagnostics: []workflow.ValidationError{diagnostic}}
 }

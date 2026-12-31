@@ -49,7 +49,7 @@ func TestSessionWorkspaceRetargeterRejectsInvalidDestinationBeforeScheduling(t *
 			client := &selfRetargetRuntimeClient{}
 			engine := f.openRuntimeWithClient(t, client)
 			workflowID := uuid.New()
-			linkID, taskID := uuid.NewString(), uuid.NewString()
+			linkID, taskID := uuid.NewString(), runtimeids.NewTaskID()
 			for _, seed := range []struct {
 				query string
 				args  []any

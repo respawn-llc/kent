@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -419,7 +421,7 @@ func TestWorkflowResumeRestoresAssignmentAfterActualWorkflowCompaction(t *testin
 
 func workflowAssignmentForCompactionTest() workflowruntime.PromptContract {
 	reference := workflow.CurrentNodeReference{
-		TaskID: "task-assignment-receipt",
+		TaskID: idfixture.TaskID("task-assignment-receipt"),
 		NodeID: "node-assignment-receipt",
 	}
 	return workflowruntime.PromptContract{
@@ -1227,7 +1229,7 @@ type workflowTaskAwarenessProbe struct {
 	calls     atomic.Int32
 }
 
-func (p *workflowTaskAwarenessProbe) TaskAwareness(context.Context, workflow.TaskID) (workflowruntime.TaskAwareness, error) {
+func (p *workflowTaskAwarenessProbe) TaskAwareness(context.Context, runtimeids.TaskID) (workflowruntime.TaskAwareness, error) {
 	p.calls.Add(1)
 	return p.awareness, nil
 }

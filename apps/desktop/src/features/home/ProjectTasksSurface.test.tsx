@@ -417,7 +417,7 @@ describe("ProjectTasksSurface", () => {
     if (destination.kind !== "newTask") throw new Error("Expected New Task destination.");
 
     await act(async () => {
-      await destination.onCreated?.("task-created");
+      await destination.onCreated?.("00000000-0000-4000-8000-000000002002");
     });
 
     expect(memory.read().disclosure.backlog).toBe(false);

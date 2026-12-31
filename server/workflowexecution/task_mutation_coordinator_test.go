@@ -2,15 +2,16 @@ package workflowexecution
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
+	"core/shared/runtimeids"
 	"testing"
 	"time"
-
-	"core/server/workflow"
 )
 
 func TestTaskMutationCoordinatorSerializesSameTask(t *testing.T) {
 	coordinator := NewTaskMutationCoordinator()
-	taskID := workflow.TaskID("task-same")
+	taskID := idfixture.TaskID("task-same")
 	firstEntered := make(chan struct{})
 	releaseFirst := make(chan struct{})
 	firstDone := make(chan error, 1)
@@ -52,7 +53,7 @@ func TestTaskMutationCoordinatorDoesNotBlockDifferentTask(t *testing.T) {
 	releaseFirst := make(chan struct{})
 	firstDone := make(chan error, 1)
 	go func() {
-		firstDone <- coordinator.Run(context.Background(), workflow.TaskID("task-first"), func(context.Context) error {
+		firstDone <- coordinator.Run(context.Background(), idfixture.TaskID("task-first"), func(context.Context) error {
 			close(firstEntered)
 			<-releaseFirst
 			return nil
@@ -62,7 +63,7 @@ func TestTaskMutationCoordinatorDoesNotBlockDifferentTask(t *testing.T) {
 
 	secondDone := make(chan error, 1)
 	go func() {
-		secondDone <- coordinator.Run(context.Background(), workflow.TaskID("task-second"), func(context.Context) error {
+		secondDone <- coordinator.Run(context.Background(), idfixture.TaskID("task-second"), func(context.Context) error {
 			return nil
 		})
 	}()
@@ -82,7 +83,7 @@ func TestTaskMutationCoordinatorDoesNotBlockDifferentTask(t *testing.T) {
 
 func TestTaskMutationCoordinatorReusesSameTaskFromContext(t *testing.T) {
 	coordinator := NewTaskMutationCoordinator()
-	taskID := workflow.TaskID("task-reentrant")
+	taskID := idfixture.TaskID("task-reentrant")
 	err := coordinator.Run(context.Background(), taskID, func(ctx context.Context) error {
 		return coordinator.Run(ctx, taskID, func(context.Context) error {
 			return nil
@@ -95,8 +96,8 @@ func TestTaskMutationCoordinatorReusesSameTaskFromContext(t *testing.T) {
 
 func TestTaskMutationCoordinatorRunManyUsesDeterministicTaskOrder(t *testing.T) {
 	coordinator := NewTaskMutationCoordinator()
-	firstTask := workflow.TaskID("task-a")
-	secondTask := workflow.TaskID("task-b")
+	firstTask := idfixture.TaskID("task-a")
+	secondTask := idfixture.TaskID("task-b")
 	firstEntered := make(chan struct{})
 	releaseFirst := make(chan struct{})
 	firstDone := make(chan error, 1)
@@ -112,7 +113,7 @@ func TestTaskMutationCoordinatorRunManyUsesDeterministicTaskOrder(t *testing.T) 
 	manyEntered := make(chan struct{})
 	manyDone := make(chan error, 1)
 	go func() {
-		manyDone <- coordinator.RunMany(context.Background(), []workflow.TaskID{secondTask, firstTask}, func(context.Context) error {
+		manyDone <- coordinator.RunMany(context.Background(), []runtimeids.TaskID{secondTask, firstTask}, func(context.Context) error {
 			close(manyEntered)
 			return nil
 		})

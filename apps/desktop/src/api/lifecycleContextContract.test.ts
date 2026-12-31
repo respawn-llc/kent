@@ -23,7 +23,7 @@ describe("Lifecycle context and prompt history contract", () => {
   });
 
   it("requires substantive Workflow Task identity only when present", () => {
-    for (const taskId of [undefined, " \t", "task-1"]) {
+    for (const taskId of [undefined, " \t", "00000000-0000-4000-8000-000000000001"]) {
       const message = create(T.SessionStatusSchema, {
         reviewerFrequency: "off",
         thinkingLevel: "medium",

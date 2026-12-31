@@ -187,7 +187,7 @@ func (s *Store) DB() *sql.DB {
 	return s.db
 }
 
-func (s *Store) ListProjectTaskIDs(ctx context.Context, projectID string) ([]string, error) {
+func (s *Store) ListProjectTaskIDs(ctx context.Context, projectID string) ([]runtimeids.TaskID, error) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		return nil, errors.New("project id is required")
@@ -1092,7 +1092,7 @@ func (s *Store) UnlinkProjectWorkspaceWithRuntimeBlockers(ctx context.Context, p
 		}
 		return blockers, nil
 	}
-	if !StringSetsEqual(preparedSessionIDs, commitSessionIDs) {
+	if !SetsEqual(preparedSessionIDs, commitSessionIDs) {
 		return nil, &serverapi.WorkspaceDetachConflictError{
 			ProjectID:   trimmedProjectID,
 			WorkspaceID: trimmedWorkspaceID,
@@ -1884,7 +1884,7 @@ func (s *Store) SessionHasWorkflowTask(ctx context.Context, sessionID string) (b
 
 // WorkflowTaskIDForSession resolves the direct workflow Task ownership of a
 // Session. A Session without Task ownership returns nil.
-func (s *Store) WorkflowTaskIDForSession(ctx context.Context, sessionID string) (*string, error) {
+func (s *Store) WorkflowTaskIDForSession(ctx context.Context, sessionID string) (*runtimeids.TaskID, error) {
 	if s == nil || s.queries == nil {
 		return nil, errors.New("metadata store is required")
 	}
@@ -1899,11 +1899,10 @@ func (s *Store) WorkflowTaskIDForSession(ctx context.Context, sessionID string) 
 	if len(taskIDs) == 0 {
 		return nil, nil
 	}
-	if len(taskIDs) != 1 || !taskIDs[0].Valid || strings.TrimSpace(taskIDs[0].String) == "" {
+	if len(taskIDs) != 1 || taskIDs[0] == nil {
 		return nil, fmt.Errorf("session %q has invalid workflow task ownership", id)
 	}
-	taskID := taskIDs[0].String
-	return &taskID, nil
+	return taskIDs[0], nil
 }
 
 func (s *Store) SessionWorkflowStatus(
@@ -1922,7 +1921,7 @@ func (s *Store) SessionWorkflowStatus(
 		return nil, fmt.Errorf("Session workflow Task %q has no Workflow ID", *taskID)
 	}
 	return &runtimepb.WorkflowSessionStatus{
-		TaskId:     *taskID,
+		TaskId:     taskID.String(),
 		WorkflowId: task.WorkflowID.String(),
 	}, nil
 }

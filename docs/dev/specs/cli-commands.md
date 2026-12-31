@@ -23,7 +23,16 @@
 - `kent project list --json` must return the page as a JSON array with full Project IDs, Project Keys, names, and canonical paths.
 - When a command needs one Project and its Workspace is attached to multiple Projects, the error must direct the operator to `kent project list` and explain how to select one in that command. It must omit candidate Projects.
 - `kent project [path]` prints the selected Project Key. `kent project --project <project> [path]` must select the attachment to that Project.
-- `kent task show` must accept a full Task ID or a globally unique Task Short ID when the current Workspace does not identify a single Project. An explicit `--project` must be resolved before using it to look up a Task Short ID.
+
+### Existing Task selection
+
+- CLI commands must use the [bare Task UUID](workflow-orchestration.md#project-keys-and-task-ids) wherever they accept or return a full Task ID, including in `--json` output.
+- Every CLI command that selects an existing Task must accept a full Task ID or a Task Short ID from any directory. The current Workspace must not determine which Task the command selects.
+- The CLI must match the complete Task Short ID across all Projects without regard to letter case. It must leave stored and displayed IDs unchanged.
+- If no Task matches, the command must report that the Task was not found.
+- If exactly one Task matches, the command must select it without resolving `--project`, even if the supplied Project is different, unknown or ambiguous.
+- If several Tasks match a Short ID, the command must use an explicit `--project` to select one of them. If the selector is absent or does not identify exactly one matching Task, the command must fail without acting on any Task. The operator can use a full Task ID instead.
+- `kent task show` must show the Task’s Project without a notice about the current directory’s Project.
 
 ### Project Workspaces
 
@@ -226,7 +235,7 @@
 - `kent question` shows the first pending ordinary Question or live internal access request. `kent questions` is an alias.
 - The Question CLI requires exactly one of `--session <session-id>` or `--task <task-id-or-short-id>`.
 - `kent question answer` accepts `--persistence-root <root>` to select the Kent config and data directory used for its connection.
-- A Task Short ID uses `--project`, which defaults to the Project attached to the current workspace.
+- `--task` must follow [existing Task selection](#existing-task-selection).
 - When invoked by an agent, a Session selector cannot target the invoking agent's own Session.
 - A Task selector uses the live Workflow Question authority. If pending ordinary Questions or access requests belong to exactly one Session, the command selects that Session.
 - If pending Task Questions belong to several Sessions, the command exits with failure, answers nothing, and lists each candidate Session name and ID.
@@ -431,7 +440,7 @@
 
 ## Task Observation
 
-- `kent task wait <task>` and `kent task watch <task>` resolve a Project-scoped Task and observe it through server-owned event notification.
+- `kent task wait <task>` and `kent task watch <task>` must follow [existing Task selection](#existing-task-selection) and observe the selected Task through server-owned event notification.
 - Both commands must accept `--force` for the [possible-cycle override](shared-resource-leases.md#possible-deadlocks).
 - Task observation never polls read commands or mutates the Task.
 - Task wait ignores Questions, access requests, Workflow Transition Approvals, and successful intermediate Node completion.
@@ -662,7 +671,7 @@
 - Label selector values are literal and are never comma-split.
 - `kent task label add <task>` and `kent task label remove <task>` require one or more Label selectors and apply all resolved membership changes atomically with idempotent add/remove behavior.
 - Label names resolve against the Task's actual Project.
-- `--project` scopes Project Short ID lookup.
+- Label assignment commands must follow [existing Task selection](#existing-task-selection).
 - Task creation accepts the same repeatable selector and atomically assigns existing Labels.
 - Every catalog and assignment command accepts `--json`.
 - Catalog JSON returns Label records for create, rename, and list, and the deleted Label ID for delete.
@@ -711,7 +720,7 @@
 - `kent task dep remove --blocker <task> --blocked <task>` removes one directed relationship.
 - `kent task dep list <task>` inspects both direct relationship directions.
 - `kent task dep list <task> --direction blocks|blocked-by` inspects one direction.
-- Every dependency command accepts `--project` for Task Short ID resolution and `--json` for machine-readable output.
+- Every dependency command must follow [existing Task selection](#existing-task-selection) for each Task selector and accept `--json` for machine-readable output.
 - Dependency add and remove resolve both Task selectors before mutation.
 - Plain dependency add and remove output is exactly `done`.
 - Dependency add JSON returns Blocker Task ID and Short ID, Blocked Task ID and Short ID, and typed outcome `added` or `already_present`.

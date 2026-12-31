@@ -32,7 +32,7 @@ type legacyContinuationSourceFallbackDetail struct {
 func legacyContinuationSourceDiagnostic(detail legacyContinuationSourceFallbackDetail) invariant.Diagnostic {
 	fields := map[invariant.Field]string{
 		invariant.FieldOperation:    legacyContinuationSourceOperation,
-		invariant.FieldTaskID:       string(detail.Source.TaskID),
+		invariant.FieldTaskID:       detail.Source.TaskID.String(),
 		invariant.FieldSourceNodeID: string(detail.Source.NodeID),
 		invariant.FieldTargetNodeID: string(detail.TargetNodeID),
 		invariant.FieldEdgeID:       string(detail.EdgeID),

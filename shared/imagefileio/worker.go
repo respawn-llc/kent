@@ -51,9 +51,12 @@ func runWorker(stdin io.Reader, stdout io.Writer) error {
 		return err
 	}
 	defer func() { _ = file.Close() }()
-	data, err := readLimited(file, request.Limit)
+	data, oversized, err := ReadLimited(file, request.Limit)
 	if err != nil {
 		return &AcquisitionError{Cause: err}
+	}
+	if oversized {
+		return &AcquisitionError{Cause: fmt.Errorf("file exceeds max readable size of %d bytes (10 MiB)", request.Limit)}
 	}
 	if _, err := stdout.Write(data); err != nil {
 		return fmt.Errorf("write image file data: %w", err)
@@ -111,13 +114,16 @@ func openReadOnlyRegularFile(path string) (*os.File, os.FileInfo, error) {
 	return file, info, nil
 }
 
-func readLimited(file *os.File, limit int64) ([]byte, error) {
+// ReadLimited reads a regular file handle within limit bytes. Callers must
+// validate the limit before opening the file. Oversized input is reported
+// separately so each caller can choose its own outcome.
+func ReadLimited(file *os.File, limit int64) ([]byte, bool, error) {
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("file exceeds max readable size of %d bytes (10 MiB)", limit)
+		return nil, true, nil
 	}
-	return data, nil
+	return data, false, nil
 }
