@@ -26,10 +26,13 @@ func (s *inProcessRunPromptService) RunPrompt(ctx context.Context, req *runpromp
 	if err != nil {
 		return nil, err
 	}
-	delivery := newRunPromptProgressDelivery(progress)
-	defer delivery.Close()
+	if progress != nil {
+		delivery := newRunPromptProgressDelivery(progress)
+		defer delivery.Close()
+		progress = delivery
+	}
 	return operation.Run(ctx, s.launcher.boot.Operations, func(scope operation.OperationScope) (*runpromptpb.Success, error) {
-		return s.runPrompt(scope.Context(), input, delivery)
+		return s.runPrompt(scope.Context(), input, progress)
 	})
 }
 

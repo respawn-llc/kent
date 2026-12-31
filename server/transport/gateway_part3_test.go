@@ -127,6 +127,32 @@ func newFileGatewayTestCore(t *testing.T, bindWorkspace bool, ready bool) (*core
 
 func newGatewayTestCoreWithStore(t *testing.T, bindWorkspace bool, ready bool, open func(testing.TB, string) *metadata.Store, emulateGit, fileSettings bool) (*core.Core, *shelltool.Manager) {
 	t.Helper()
+	return newGatewayTestCoreWithGitInspectorFactory(
+		t,
+		bindWorkspace,
+		ready,
+		open,
+		fileSettings,
+		func(workspace string) *worktree.GitInspector {
+			if !emulateGit {
+				return nil
+			}
+			git := testsetup.NewGitEmulator()
+			git.RegisterRepository(t, workspace)
+			return worktree.NewGitInspector(git)
+		},
+	)
+}
+
+func newGatewayTestCoreWithGitInspectorFactory(
+	t *testing.T,
+	bindWorkspace bool,
+	ready bool,
+	open func(testing.TB, string) *metadata.Store,
+	fileSettings bool,
+	gitInspectorFactory func(string) *worktree.GitInspector,
+) (*core.Core, *shelltool.Manager) {
+	t.Helper()
 	home := t.TempDir()
 	workspace := t.TempDir()
 	t.Setenv("HOME", home)
@@ -136,12 +162,7 @@ func newGatewayTestCoreWithStore(t *testing.T, bindWorkspace bool, ready bool, o
 		t.Fatalf("ResolveConfig: %v", err)
 	}
 	metadataStore := open(t, resolved.Config.PersistenceRoot)
-	var gitInspector *worktree.GitInspector
-	if emulateGit {
-		git := testsetup.NewGitEmulator()
-		git.RegisterRepository(t, workspace)
-		gitInspector = worktree.NewGitInspector(git)
-	}
+	gitInspector := gitInspectorFactory(workspace)
 	if bindWorkspace {
 		testsetup.ProjectForWorkspace(t, metadataStore, workspace)
 

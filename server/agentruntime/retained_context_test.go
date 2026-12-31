@@ -54,7 +54,7 @@ func TestDispatchOmitsForeignReasoningAndPreservesConversation(t *testing.T) {
 	if !reflect.DeepEqual(found, []llm.ResponseItem{items[0], items[2], items[3]}) {
 		t.Fatalf("retained conversation changed: %+v", found)
 	}
-	if !reflect.DeepEqual(engine.transcriptRuntimeState().SnapshotItems()[1], items[1]) {
+	if !reflect.DeepEqual(engine.transcriptState.SnapshotItems()[1], items[1]) {
 		t.Fatal("omission changed retained reasoning")
 	}
 }
@@ -203,7 +203,7 @@ func TestActiveCheckpointIsBlockedRatherThanOmitted(t *testing.T) {
 					t.Fatal("checkpoint omitted")
 				}
 			}
-			if !reflect.DeepEqual(engine.transcriptRuntimeState().SnapshotItems()[0], checkpoint) {
+			if !reflect.DeepEqual(engine.transcriptState.SnapshotItems()[0], checkpoint) {
 				t.Fatal("retained checkpoint changed")
 			}
 		})

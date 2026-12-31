@@ -161,7 +161,7 @@ func TestReopenedSessionDoesNotRestorePendingFutureMessage(t *testing.T) {
 			}
 			restored := mustNewHandoffTestEngine(t, mustOpenFileTestSession(t, store.Dir()), &fakeClient{}, Config{})
 			if testCase.appendTypedEvent {
-				if got := countHandoffFutureMessages(restored.transcriptRuntimeState().SnapshotItems()); got != 1 {
+				if got := countHandoffFutureMessages(restored.transcriptState.SnapshotItems()); got != 1 {
 					t.Fatalf("reopened typed legacy future messages = %d, want 1", got)
 				}
 				return
@@ -181,7 +181,7 @@ func TestReopenedSessionDoesNotRestorePendingFutureMessage(t *testing.T) {
 				t.Fatalf("close recovered legacy engine: %v", err)
 			}
 			reopened := mustNewHandoffTestEngine(t, mustOpenFileTestSession(t, store.Dir()), &fakeClient{}, Config{})
-			if got := countHandoffFutureMessages(reopened.transcriptRuntimeState().SnapshotItems()); got != 0 {
+			if got := countHandoffFutureMessages(reopened.transcriptState.SnapshotItems()); got != 0 {
 				t.Fatalf("reopened unfinished future messages = %d, want 0", got)
 			}
 		})
@@ -220,7 +220,7 @@ func TestReopenedSessionAfterTriggerHandoffDoesNotRequeueWhenAnyCompactionAlread
 	assertNoTriggerHandoffProtocolItems(
 		t,
 		"reopened active items",
-		restored.transcriptRuntimeState().SnapshotItems(),
+		restored.transcriptState.SnapshotItems(),
 		handoffCall,
 	)
 }

@@ -47,9 +47,18 @@ SELECT
     session.short_id,
     session.name AS session_name,
     node.display_name AS node_name,
-    session.continuation_json,
+    session.continuation_agent_role,
     session.created_at_unix_ms
 {{end}}
+
+{{define "sessionWorktreeReminderValues"}}
+    worktree_reminder_mode = sqlc.narg(worktree_reminder_mode),
+    worktree_reminder_context_id = sqlc.narg(worktree_reminder_context_id),
+    worktree_reminder_branch = sqlc.narg(worktree_reminder_branch),
+    worktree_reminder_worktree_path = sqlc.narg(worktree_reminder_worktree_path),
+    worktree_reminder_workspace_root = sqlc.narg(worktree_reminder_workspace_root),
+    worktree_reminder_effective_cwd = sqlc.narg(worktree_reminder_effective_cwd)
+{{- end}}
 
 {{define "taskSessionProjectionJoins"}}
 LEFT JOIN session_workflow_node_associations association
@@ -1827,15 +1836,16 @@ WHERE source_workspace_id = sqlc.arg(workspace_id)
   AND NULLIF(json_extract(metadata_json, '$.source_workspace_snapshot.display_name'), '') IS NULL
 ORDER BY rowid ASC;
 
--- name: CountSessionsMissingWorkspaceSnapshot :one
+-- name: CountWorkspaceSessions :one
 SELECT CAST(COUNT(*) AS INTEGER) AS session_count
 FROM sessions
-WHERE workspace_id = CAST(sqlc.arg(workspace_id) AS TEXT)
-  AND (
-      NOT json_valid(metadata_json)
-      OR NULLIF(json_extract(metadata_json, '$.workspace_root'), '') IS NULL
-      OR NULLIF(json_extract(metadata_json, '$.workspace_container'), '') IS NULL
-  );
+WHERE workspace_id = sqlc.arg(workspace_id);
+
+-- name: PreserveDetachedSessionLocations :exec
+UPDATE sessions
+SET detached_workspace_root = sqlc.narg(detached_workspace_root),
+    detached_workspace_container = NULL
+WHERE workspace_id = sqlc.arg(workspace_id);
 
 -- name: ListWorktreesByWorkspaceID :many
 SELECT
@@ -1934,7 +1944,7 @@ SET
     updated_at_unix_ms = sqlc.arg(updated_at_unix_ms)
 WHERE id = sqlc.arg(id);
 
--- name: UpsertSession :exec
+-- name: InsertSession :exec
 INSERT INTO sessions (
     id,
     short_id,
@@ -1944,8 +1954,6 @@ INSERT INTO sessions (
     artifact_relpath,
     name,
     first_prompt_preview,
-    input_draft,
-    protected_input_draft,
     previous_session_id,
     parent_agent_session_id,
     category,
@@ -1955,10 +1963,28 @@ INSERT INTO sessions (
     model_request_count,
     launch_visible,
     cwd_relpath,
-    continuation_json,
-    locked_json,
     usage_state_json,
-    metadata_json,
+    continuation_agent_role,
+    connection_id,
+    chat_supervisor,
+    chat_thinking,
+    chat_fast,
+    chat_questions,
+    chat_auto_compaction,
+    original_thinking_effort,
+    conversation_established,
+    headless_active,
+    generated_recovered_warning_issued,
+    workflow_completion_mode,
+    retained_tools_present,
+    assignment_initialized,
+    assignment_identity,
+    worktree_reminder_mode,
+    worktree_reminder_context_id,
+    worktree_reminder_branch,
+    worktree_reminder_worktree_path,
+    worktree_reminder_workspace_root,
+    worktree_reminder_effective_cwd,
     completed_compaction_count,
     manual_compact_eligible
 ) VALUES (
@@ -1970,8 +1996,6 @@ INSERT INTO sessions (
     sqlc.arg(artifact_relpath),
     sqlc.arg(name),
     sqlc.arg(first_prompt_preview),
-    sqlc.arg(input_draft),
-    sqlc.narg(protected_input_draft),
     sqlc.narg(previous_session_id),
     sqlc.narg(parent_agent_session_id),
     sqlc.narg(category),
@@ -1981,32 +2005,187 @@ INSERT INTO sessions (
     sqlc.arg(model_request_count),
     sqlc.arg(launch_visible),
     sqlc.arg(cwd_relpath),
-    sqlc.arg(continuation_json),
-    sqlc.arg(locked_json),
-    sqlc.arg(usage_state_json),
-    sqlc.arg(metadata_json),
+    sqlc.narg(usage_state_json),
+    sqlc.narg(continuation_agent_role),
+    sqlc.narg(connection_id),
+    sqlc.narg(chat_supervisor),
+    sqlc.narg(chat_thinking),
+    sqlc.narg(chat_fast),
+    sqlc.narg(chat_questions),
+    sqlc.narg(chat_auto_compaction),
+    sqlc.narg(original_thinking_effort),
+    sqlc.arg(conversation_established),
+    sqlc.arg(headless_active),
+    sqlc.arg(generated_recovered_warning_issued),
+    sqlc.narg(workflow_completion_mode),
+    sqlc.arg(retained_tools_present),
+    sqlc.arg(assignment_initialized),
+    sqlc.narg(assignment_identity),
+    sqlc.narg(worktree_reminder_mode),
+    sqlc.narg(worktree_reminder_context_id),
+    sqlc.narg(worktree_reminder_branch),
+    sqlc.narg(worktree_reminder_worktree_path),
+    sqlc.narg(worktree_reminder_workspace_root),
+    sqlc.narg(worktree_reminder_effective_cwd),
     sqlc.narg(completed_compaction_count),
     sqlc.narg(manual_compact_eligible)
+);
+
+-- name: UpdateSessionProgress :exec
+UPDATE sessions
+SET last_sequence = COALESCE(sqlc.narg(last_sequence), last_sequence),
+    model_request_count = COALESCE(sqlc.narg(model_request_count), model_request_count),
+    first_prompt_preview = COALESCE(sqlc.narg(first_prompt_preview), first_prompt_preview),
+    conversation_established = COALESCE(sqlc.narg(conversation_established), conversation_established),
+    usage_state_json = CASE WHEN CAST(sqlc.arg(update_usage) AS INTEGER)
+                            THEN sqlc.narg(usage_state_json) ELSE usage_state_json END
+WHERE id = sqlc.arg(session_id);
+
+-- name: UpdateSessionRecency :exec
+UPDATE sessions
+SET updated_at_unix_ms = MAX(updated_at_unix_ms, CAST(sqlc.arg(updated_at_unix_ms) AS INTEGER))
+WHERE id = sqlc.arg(session_id);
+
+-- name: UpdateSessionIdentity :execrows
+UPDATE sessions
+SET name = sqlc.narg(name),
+    previous_session_id = sqlc.narg(previous_session_id),
+    parent_agent_session_id = sqlc.narg(parent_agent_session_id),
+    category = sqlc.narg(category)
+WHERE id = sqlc.arg(session_id);
+
+-- name: MarkSessionLaunchVisible :exec
+UPDATE sessions
+SET launch_visible = 1
+WHERE id = sqlc.arg(session_id) AND launch_visible = 0;
+
+-- name: UpdateSessionSettings :execrows
+UPDATE sessions
+SET continuation_agent_role = sqlc.narg(continuation_agent_role),
+    connection_id = sqlc.narg(connection_id),
+    chat_supervisor = sqlc.narg(chat_supervisor),
+    chat_thinking = sqlc.narg(chat_thinking),
+    chat_fast = sqlc.narg(chat_fast),
+    chat_questions = sqlc.narg(chat_questions),
+    chat_auto_compaction = sqlc.narg(chat_auto_compaction),
+    original_thinking_effort = sqlc.narg(original_thinking_effort),
+    headless_active = sqlc.arg(headless_active),
+    generated_recovered_warning_issued = sqlc.arg(generated_recovered_warning_issued),
+    workflow_completion_mode = sqlc.narg(workflow_completion_mode),
+    retained_tools_present = sqlc.arg(retained_tools_present),
+    assignment_initialized = sqlc.arg(assignment_initialized),
+    assignment_identity = sqlc.narg(assignment_identity)
+WHERE id = sqlc.arg(session_id);
+
+-- name: UpdateSessionWorktreeReminder :execrows
+UPDATE sessions SET
+{{template "sessionWorktreeReminderValues"}}
+WHERE id = sqlc.arg(session_id);
+
+-- name: UpsertSessionContract :exec
+INSERT INTO session_contracts (
+    session_id, model, temperature, max_output_token, system_prompt, has_system_prompt,
+    reviewer_prompt, has_reviewer_prompt, has_enabled_tools, web_search_mode, tool_preambles,
+    supports_reasoning_effort, supports_vision_inputs, provider_id,
+    supports_responses_api, supports_responses_compact, supports_prompt_cache_key,
+    has_supports_prompt_cache_key, supports_native_web_search, supports_reasoning_encrypted,
+    supports_server_side_context_edit, supports_provider_verbosity, is_openai_first_party, locked_at
+) VALUES (
+    sqlc.arg(session_id), sqlc.narg(model), sqlc.arg(temperature), sqlc.arg(max_output_token),
+    sqlc.arg(system_prompt), sqlc.arg(has_system_prompt), sqlc.arg(reviewer_prompt),
+    sqlc.arg(has_reviewer_prompt), sqlc.arg(has_enabled_tools), sqlc.narg(web_search_mode),
+    sqlc.narg(tool_preambles), sqlc.arg(supports_reasoning_effort), sqlc.arg(supports_vision_inputs),
+    sqlc.narg(provider_id), sqlc.arg(supports_responses_api), sqlc.arg(supports_responses_compact),
+    sqlc.arg(supports_prompt_cache_key), sqlc.arg(has_supports_prompt_cache_key),
+    sqlc.arg(supports_native_web_search), sqlc.arg(supports_reasoning_encrypted),
+    sqlc.arg(supports_server_side_context_edit), sqlc.narg(supports_provider_verbosity),
+    sqlc.arg(is_openai_first_party), sqlc.narg(locked_at)
 )
-ON CONFLICT(id) DO UPDATE SET
-    name = excluded.name,
-    first_prompt_preview = excluded.first_prompt_preview,
+ON CONFLICT(session_id) DO UPDATE SET
+    model = excluded.model,
+    temperature = excluded.temperature,
+    max_output_token = excluded.max_output_token,
+    system_prompt = excluded.system_prompt,
+    has_system_prompt = excluded.has_system_prompt,
+    reviewer_prompt = excluded.reviewer_prompt,
+    has_reviewer_prompt = excluded.has_reviewer_prompt,
+    has_enabled_tools = excluded.has_enabled_tools,
+    web_search_mode = excluded.web_search_mode,
+    tool_preambles = excluded.tool_preambles,
+    supports_reasoning_effort = excluded.supports_reasoning_effort,
+    supports_vision_inputs = excluded.supports_vision_inputs,
+    provider_id = excluded.provider_id,
+    supports_responses_api = excluded.supports_responses_api,
+    supports_responses_compact = excluded.supports_responses_compact,
+    supports_prompt_cache_key = excluded.supports_prompt_cache_key,
+    has_supports_prompt_cache_key = excluded.has_supports_prompt_cache_key,
+    supports_native_web_search = excluded.supports_native_web_search,
+    supports_reasoning_encrypted = excluded.supports_reasoning_encrypted,
+    supports_server_side_context_edit = excluded.supports_server_side_context_edit,
+    supports_provider_verbosity = excluded.supports_provider_verbosity,
+    is_openai_first_party = excluded.is_openai_first_party,
+    locked_at = excluded.locked_at;
+
+-- name: DeleteSessionContract :exec
+DELETE FROM session_contracts WHERE session_id = sqlc.arg(session_id);
+
+-- name: InsertSessionTool :exec
+INSERT INTO session_tools (session_id, kind, ordinal, tool_id)
+VALUES (sqlc.arg(session_id), sqlc.arg(kind), sqlc.arg(ordinal), sqlc.arg(tool_id));
+
+-- name: DeleteSessionTools :exec
+DELETE FROM session_tools WHERE session_id = sqlc.arg(session_id) AND kind = sqlc.arg(kind);
+
+-- name: ListSessionTools :many
+SELECT kind, ordinal, tool_id
+FROM session_tools
+WHERE session_id = sqlc.arg(session_id)
+ORDER BY kind, ordinal;
+
+-- name: UpsertSessionDraft :exec
+INSERT INTO session_drafts (session_id, input_draft, protected_input_draft)
+VALUES (sqlc.arg(session_id), sqlc.arg(input_draft), sqlc.narg(protected_input_draft))
+ON CONFLICT(session_id) DO UPDATE SET
     input_draft = excluded.input_draft,
-    protected_input_draft = excluded.protected_input_draft,
-    previous_session_id = excluded.previous_session_id,
-    parent_agent_session_id = excluded.parent_agent_session_id,
-    category = excluded.category,
-    updated_at_unix_ms = MAX(sessions.updated_at_unix_ms, excluded.updated_at_unix_ms),
-    last_sequence = excluded.last_sequence,
-    model_request_count = excluded.model_request_count,
-    launch_visible = CASE
-        WHEN sessions.launch_visible <> 0 OR excluded.launch_visible <> 0 THEN 1
-        ELSE 0
-    END,
-    continuation_json = excluded.continuation_json,
-    locked_json = excluded.locked_json,
-    usage_state_json = excluded.usage_state_json,
-    metadata_json = excluded.metadata_json;
+    protected_input_draft = excluded.protected_input_draft;
+
+-- name: DeleteSessionDraft :exec
+DELETE FROM session_drafts WHERE session_id = sqlc.arg(session_id);
+
+-- name: UpsertSessionGoal :exec
+INSERT INTO session_goals (session_id, goal_id, objective, status, created_at, updated_at)
+VALUES (sqlc.arg(session_id), sqlc.arg(goal_id), sqlc.arg(objective), sqlc.arg(status),
+        sqlc.arg(created_at), sqlc.arg(updated_at))
+ON CONFLICT(session_id) DO UPDATE SET
+    goal_id = excluded.goal_id,
+    objective = excluded.objective,
+    status = excluded.status,
+    created_at = excluded.created_at,
+    updated_at = excluded.updated_at;
+
+-- name: DeleteSessionGoal :exec
+DELETE FROM session_goals WHERE session_id = sqlc.arg(session_id);
+
+-- name: UpsertSessionRebindReminder :exec
+INSERT INTO session_rebind_reminders (
+    session_id, kind, source_project_id, source_project_name, target_project_id,
+    target_project_name, working_directory, failure_diagnostic
+) VALUES (
+    sqlc.arg(session_id), sqlc.arg(kind), sqlc.arg(source_project_id), sqlc.arg(source_project_name),
+    sqlc.arg(target_project_id), sqlc.arg(target_project_name), sqlc.narg(working_directory),
+    sqlc.narg(failure_diagnostic)
+)
+ON CONFLICT(session_id) DO UPDATE SET
+    kind = excluded.kind,
+    source_project_id = excluded.source_project_id,
+    source_project_name = excluded.source_project_name,
+    target_project_id = excluded.target_project_id,
+    target_project_name = excluded.target_project_name,
+    working_directory = excluded.working_directory,
+    failure_diagnostic = excluded.failure_diagnostic;
+
+-- name: DeleteSessionRebindReminder :exec
+DELETE FROM session_rebind_reminders WHERE session_id = sqlc.arg(session_id);
 
 -- name: UpdateSessionContextFacts :execrows
 UPDATE sessions
@@ -2033,16 +2212,12 @@ RETURNING last_agent_activity_at_unix_ms;
 UPDATE sessions
 SET
     last_sequence = sqlc.arg(last_sequence),
-    updated_at_unix_ms = MAX(updated_at_unix_ms, sqlc.arg(updated_at_unix_ms)),
+    updated_at_unix_ms = MAX(updated_at_unix_ms, CAST(sqlc.arg(updated_at_unix_ms) AS INTEGER)),
     usage_state_json = CASE
-        WHEN sqlc.arg(invalidate_usage_state) <> 0 THEN 'null'
+        WHEN CAST(sqlc.arg(invalidate_usage_state) AS INTEGER) <> 0 THEN NULL
         ELSE usage_state_json
     END,
-    metadata_json = json_set(
-        CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END,
-        '$.conversation_established',
-        json(CASE WHEN sqlc.arg(conversation_established) <> 0 THEN 'true' ELSE 'false' END)
-    )
+    conversation_established = sqlc.arg(conversation_established)
 WHERE id = sqlc.arg(session_id)
   AND last_sequence = sqlc.arg(observed_last_sequence);
 
@@ -2248,6 +2423,11 @@ WHERE source_task_id IN (
 DELETE FROM projects
 WHERE id = sqlc.arg(project_id);
 
+-- name: GetSessionAppendState :one
+SELECT artifact_relpath, last_sequence
+FROM sessions
+WHERE id = sqlc.arg(id);
+
 -- name: GetSessionRecordByID :one
 SELECT
     s.id,
@@ -2255,8 +2435,8 @@ SELECT
     s.artifact_relpath,
     s.name,
     s.first_prompt_preview,
-    s.input_draft,
-    s.protected_input_draft,
+    d.input_draft,
+    d.protected_input_draft,
     s.previous_session_id,
     s.parent_agent_session_id,
     s.category,
@@ -2264,16 +2444,78 @@ SELECT
     s.updated_at_unix_ms,
     s.last_sequence,
     s.model_request_count,
-    s.continuation_json,
-    s.locked_json,
+    s.launch_visible,
     s.usage_state_json,
-    s.metadata_json,
+    s.continuation_agent_role,
+    s.connection_id,
+    s.chat_supervisor,
+    s.chat_thinking,
+    s.chat_fast,
+    s.chat_questions,
+    s.chat_auto_compaction,
+    s.original_thinking_effort,
+    s.conversation_established,
+    s.headless_active,
+    s.generated_recovered_warning_issued,
+    s.workflow_completion_mode,
+    s.retained_tools_present,
+    s.assignment_initialized,
+    s.assignment_identity,
+    s.worktree_reminder_mode,
+    s.worktree_reminder_context_id,
+    s.worktree_reminder_branch,
+    s.worktree_reminder_worktree_path,
+    s.worktree_reminder_workspace_root,
+    s.worktree_reminder_effective_cwd,
+    s.detached_workspace_root,
+    s.detached_workspace_container,
     s.completed_compaction_count,
     s.manual_compact_eligible,
     s.last_agent_activity_at_unix_ms,
-    COALESCE(w.canonical_root_path, json_extract(s.metadata_json, '$.workspace_root'), '') AS workspace_root
+    s.workspace_id,
+    w.canonical_root_path AS workspace_root,
+    c.session_id AS contract_session_id,
+    c.model,
+    c.temperature,
+    c.max_output_token,
+    c.system_prompt,
+    c.has_system_prompt,
+    c.reviewer_prompt,
+    c.has_reviewer_prompt,
+    c.has_enabled_tools,
+    c.web_search_mode,
+    c.tool_preambles,
+    c.supports_reasoning_effort,
+    c.supports_vision_inputs,
+    c.provider_id,
+    c.supports_responses_api,
+    c.supports_responses_compact,
+    c.supports_prompt_cache_key,
+    c.has_supports_prompt_cache_key,
+    c.supports_native_web_search,
+    c.supports_reasoning_encrypted,
+    c.supports_server_side_context_edit,
+    c.supports_provider_verbosity,
+    c.is_openai_first_party,
+    c.locked_at,
+    g.goal_id,
+    g.objective AS goal_objective,
+    g.status AS goal_status,
+    g.created_at AS goal_created_at,
+    g.updated_at AS goal_updated_at,
+    r.kind AS rebind_kind,
+    r.source_project_id AS rebind_source_project_id,
+    r.source_project_name AS rebind_source_project_name,
+    r.target_project_id AS rebind_target_project_id,
+    r.target_project_name AS rebind_target_project_name,
+    r.working_directory AS rebind_working_directory,
+    r.failure_diagnostic AS rebind_failure_diagnostic
 FROM sessions s
 LEFT JOIN workspaces w ON w.id = s.workspace_id
+LEFT JOIN session_contracts c ON c.session_id = s.id
+LEFT JOIN session_drafts d ON d.session_id = s.id
+LEFT JOIN session_goals g ON g.session_id = s.id
+LEFT JOIN session_rebind_reminders r ON r.session_id = s.id
 WHERE s.id = sqlc.arg(session_id)
 LIMIT 1;
 
@@ -2292,11 +2534,11 @@ SELECT short_id FROM sessions WHERE id = sqlc.arg(session_id);
 -- name: GetSessionExecutionTargetByID :one
 SELECT
     s.id AS session_id,
-    s.workspace_id AS execution_target_workspace_binding,
     s.project_id,
-    COALESCE(s.workspace_id, '') AS workspace_id,
-    CAST(COALESCE(json_extract(s.metadata_json, '$.workspace_container'), '') AS TEXT) AS workspace_snapshot_name,
-    COALESCE(w.canonical_root_path, json_extract(s.metadata_json, '$.workspace_root'), '') AS workspace_root,
+    s.workspace_id,
+    w.canonical_root_path AS workspace_root,
+    s.detached_workspace_root,
+    s.detached_workspace_container,
     s.worktree_id,
     wt.canonical_root_path AS worktree_root,
     s.cwd_relpath
@@ -2476,33 +2718,9 @@ SET
     cwd_relpath = '.',
     artifact_relpath = sqlc.arg(target_artifact_relpath),
     updated_at_unix_ms = sqlc.arg(updated_at_unix_ms),
-    metadata_json = json_remove(
-        CASE WHEN CAST(sqlc.narg(rebind_reminder_json) AS TEXT) IS NULL THEN
-            json_set(
-                CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END,
-                '$.workspace_root', CAST(sqlc.arg(target_workspace_root) AS TEXT),
-                '$.workspace_container', CAST(sqlc.arg(target_workspace_container) AS TEXT),
-                '$.worktree_reminder',
-                CASE WHEN CAST(sqlc.narg(worktree_reminder_json) AS TEXT) IS NULL
-                    THEN json('null')
-                    ELSE json(CAST(sqlc.narg(worktree_reminder_json) AS TEXT))
-                END
-            )
-        ELSE
-            json_set(
-                CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END,
-                '$.workspace_root', CAST(sqlc.arg(target_workspace_root) AS TEXT),
-                '$.workspace_container', CAST(sqlc.arg(target_workspace_container) AS TEXT),
-                '$.worktree_reminder',
-                CASE WHEN CAST(sqlc.narg(worktree_reminder_json) AS TEXT) IS NULL
-                    THEN json('null')
-                    ELSE json(CAST(sqlc.narg(worktree_reminder_json) AS TEXT))
-                END,
-                '$.rebind_reminder', json(CAST(sqlc.narg(rebind_reminder_json) AS TEXT))
-            )
-        END,
-        '$.workflow_session'
-    )
+    detached_workspace_root = NULL,
+    detached_workspace_container = NULL,
+{{template "sessionWorktreeReminderValues"}}
 WHERE id = sqlc.arg(session_id)
   AND project_id = sqlc.arg(source_project_id)
   AND artifact_relpath = sqlc.arg(source_artifact_relpath);
@@ -2510,19 +2728,27 @@ WHERE id = sqlc.arg(session_id)
 -- name: UpdateSessionExecutionTargetByID :execrows
 UPDATE sessions
 SET
-    workspace_id = sqlc.arg(workspace_id),
+    workspace_id = sqlc.narg(workspace_id),
     worktree_id = sqlc.narg(worktree_id),
     cwd_relpath = sqlc.arg(cwd_relpath),
-    metadata_json = CASE WHEN CAST(sqlc.narg(worktree_reminder_json) AS TEXT) IS NULL
-        THEN metadata_json
-        ELSE json_set(metadata_json, '$.worktree_reminder', json(CAST(sqlc.narg(worktree_reminder_json) AS TEXT)))
-    END,
-    updated_at_unix_ms = CASE WHEN CAST(sqlc.narg(worktree_reminder_json) AS TEXT) IS NULL
-        THEN updated_at_unix_ms
-        ELSE sqlc.arg(updated_at_unix_ms)
-    END
+    detached_workspace_root = CASE WHEN sqlc.narg(workspace_id) IS NULL THEN detached_workspace_root END,
+    detached_workspace_container = CASE WHEN sqlc.narg(workspace_id) IS NULL THEN detached_workspace_container END,
+    worktree_reminder_mode = CASE WHEN CAST(sqlc.arg(update_worktree_reminder) AS INTEGER) <> 0
+        THEN sqlc.narg(worktree_reminder_mode) ELSE worktree_reminder_mode END,
+    worktree_reminder_context_id = CASE WHEN CAST(sqlc.arg(update_worktree_reminder) AS INTEGER) <> 0
+        THEN sqlc.narg(worktree_reminder_context_id) ELSE worktree_reminder_context_id END,
+    worktree_reminder_branch = CASE WHEN CAST(sqlc.arg(update_worktree_reminder) AS INTEGER) <> 0
+        THEN sqlc.narg(worktree_reminder_branch) ELSE worktree_reminder_branch END,
+    worktree_reminder_worktree_path = CASE WHEN CAST(sqlc.arg(update_worktree_reminder) AS INTEGER) <> 0
+        THEN sqlc.narg(worktree_reminder_worktree_path) ELSE worktree_reminder_worktree_path END,
+    worktree_reminder_workspace_root = CASE WHEN CAST(sqlc.arg(update_worktree_reminder) AS INTEGER) <> 0
+        THEN sqlc.narg(worktree_reminder_workspace_root) ELSE worktree_reminder_workspace_root END,
+    worktree_reminder_effective_cwd = CASE WHEN CAST(sqlc.arg(update_worktree_reminder) AS INTEGER) <> 0
+        THEN sqlc.narg(worktree_reminder_effective_cwd) ELSE worktree_reminder_effective_cwd END,
+    updated_at_unix_ms = CASE WHEN CAST(sqlc.arg(update_worktree_reminder) AS INTEGER) <> 0
+        THEN MAX(updated_at_unix_ms, CAST(sqlc.arg(updated_at_unix_ms) AS INTEGER)) ELSE updated_at_unix_ms END
 WHERE id = sqlc.arg(session_id)
-    AND (sqlc.narg(expected_worktree_id) IS NULL OR worktree_id = sqlc.narg(expected_worktree_id));
+    AND (CAST(sqlc.narg(expected_worktree_id) AS TEXT) IS NULL OR worktree_id = sqlc.narg(expected_worktree_id));
 
 -- name: GetSessionDeletionState :one
 SELECT
@@ -3006,13 +3232,15 @@ WHERE task_id = sqlc.arg(task_id)
   AND scheduling_state = 'interrupted'
   AND interruption_reason = 'user_interrupt';
 
--- name: ReconcileTaskResume :execrows
+-- name: ReconcileCurrentNodeResume :execrows
 UPDATE task_current_nodes
 SET scheduling_state = 'interrupted',
     interruption_reason = sqlc.arg(interruption_reason),
     interruption_detail_json = sqlc.arg(interruption_detail_json),
     interrupted_at_unix_ms = sqlc.arg(interrupted_at_unix_ms)
 WHERE task_id = sqlc.arg(task_id)
+  AND node_id = sqlc.arg(node_id)
+  AND transition_branch_key IS sqlc.narg(transition_branch_key)
   AND scheduling_state IN ('ready', 'admitted')
   AND NOT EXISTS (
       SELECT 1

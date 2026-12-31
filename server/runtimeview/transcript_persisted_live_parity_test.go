@@ -502,7 +502,7 @@ func newParityToolRegistry(t *testing.T, store *session.Store) *tools.Registry {
 			t.Errorf("close shell manager: %v", err)
 		}
 	})
-	patch, err := patchtool.New(runtimewirefixture.FilesystemContext(t, store.Meta().WorkspaceRoot))
+	patch, err := patchtool.New(tools.FileAccessPolicyConfig{Context: runtimewirefixture.FilesystemContext(t, store.Meta().WorkspaceRoot)})
 	if err != nil {
 		t.Fatalf("create patch tool: %v", err)
 	}

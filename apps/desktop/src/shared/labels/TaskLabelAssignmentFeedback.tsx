@@ -1,7 +1,8 @@
 import { useTranslation } from "react-i18next";
 
-import { errorMessage } from "@/api";
+import { requestFailureMessage } from "@/app-facade";
 import { Button } from "@/ui";
+import { labelMutationErrorMessage } from "./labelChooserActions";
 import { useTaskLabelAssignment } from "./taskLabelAssignmentContext";
 import type { TaskLabelAssignmentData } from "./taskLabelAssignmentData";
 
@@ -24,13 +25,17 @@ function AssignmentFeedback({ assignment }: Readonly<{ assignment: TaskLabelAssi
   return (
     <>
       {assignment.error === null ? null : (
-        <FailureRow error={assignment.error} onRetry={assignment.retryLoad} title={t("labels.loadFailed")} />
+        <FailureRow
+          body={requestFailureMessage(assignment.error, t, t("app.requestFailure.generic"))}
+          onRetry={assignment.retryLoad}
+          title={t("labels.loadFailed")}
+        />
       )}
       {assignment.failures.length === 0 ? null : (
         <div className="grid gap-[var(--space-1)]">
           {assignment.failures.map((failure) => (
             <FailureRow
-              error={failure.error}
+              body={labelMutationErrorMessage(failure.error, t)}
               key={failure.labelID}
               onRetry={() => {
                 assignment.retry(failure.labelID);
@@ -44,7 +49,7 @@ function AssignmentFeedback({ assignment }: Readonly<{ assignment: TaskLabelAssi
   );
 }
 
-function FailureRow({ error, onRetry, title }: Readonly<{ error: unknown; onRetry(): void; title: string }>) {
+function FailureRow({ body, onRetry, title }: Readonly<{ body: string; onRetry(): void; title: string }>) {
   const { t } = useTranslation();
   return (
     <div
@@ -52,7 +57,7 @@ function FailureRow({ error, onRetry, title }: Readonly<{ error: unknown; onRetr
       role="alert"
     >
       <span>{title}</span>
-      <span className="min-w-0">{errorMessage(error)}</span>
+      <span className="min-w-0">{body}</span>
       <Button onClick={onRetry} variant="primary">
         {t("app.retry")}
       </Button>

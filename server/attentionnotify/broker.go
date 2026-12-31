@@ -76,20 +76,36 @@ func (b *Broker) subscribe(sessionID *string) (*Subscription, error) {
 }
 
 func (b *Broker) PublishPending(notification clientui.AttentionNotification) error {
+	return b.PublishPendingTo(notification, SessionAndDesktop)
+}
+
+type Destination uint8
+
+const (
+	SessionOnly Destination = 1 << iota
+	DesktopOnly
+	SessionAndDesktop = SessionOnly | DesktopOnly
+)
+
+func (b *Broker) PublishPendingTo(notification clientui.AttentionNotification, destination Destination) error {
 	event := clientui.AttentionNotificationEvent{
 		Type:    clientui.AttentionNotificationEventPending,
 		Pending: &notification,
 	}
-	return b.publish(promptDeliverySession(notification.ID.Kind, textutil.OptionalExactString(notification.Target.SessionID)), event)
+	return b.publish(destination, promptDeliverySession(notification.ID.Kind, textutil.OptionalExactString(notification.Target.SessionID)), event)
 }
 
 func (b *Broker) PublishResolved(sessionID *string, id clientui.AttentionNotificationID, occurredAt time.Time) error {
+	return b.PublishResolvedTo(sessionID, id, occurredAt, SessionAndDesktop)
+}
+
+func (b *Broker) PublishResolvedTo(sessionID *string, id clientui.AttentionNotificationID, occurredAt time.Time, destination Destination) error {
 	event := clientui.AttentionNotificationEvent{
 		Type:       clientui.AttentionNotificationEventResolved,
 		ID:         &id,
 		OccurredAt: &occurredAt,
 	}
-	return b.publish(promptDeliverySession(id.Kind, sessionID), event)
+	return b.publish(destination, promptDeliverySession(id.Kind, sessionID), event)
 }
 
 func promptDeliverySession(kind clientui.AttentionNotificationKind, sessionID *string) *string {
@@ -103,15 +119,15 @@ func promptDeliverySession(kind clientui.AttentionNotificationKind, sessionID *s
 
 func (b *Broker) PublishSessionNamingFailure(failure *attentionpb.SessionNamingFailure) error {
 	event := clientui.AttentionNotificationEvent{Type: clientui.AttentionNotificationEventSessionNamingFailure, SessionNamingFailure: failure}
-	return b.publish(textutil.OptionalExactString(failure.SessionId), event)
+	return b.publish(SessionAndDesktop, textutil.OptionalExactString(failure.SessionId), event)
 }
 
 func (b *Broker) PublishSessionTurnEnd(completion *attentionpb.SessionTurnEnd) error {
 	event := clientui.AttentionNotificationEvent{Type: clientui.AttentionNotificationEventSessionTurnEnd, SessionTurnEnd: completion}
-	return b.publish(textutil.OptionalExactString(completion.SessionId), event)
+	return b.publish(SessionAndDesktop, textutil.OptionalExactString(completion.SessionId), event)
 }
 
-func (b *Broker) publish(sessionID *string, event clientui.AttentionNotificationEvent) error {
+func (b *Broker) publish(destination Destination, sessionID *string, event clientui.AttentionNotificationEvent) error {
 	if b == nil {
 		return fmt.Errorf("attention notification stream is unavailable: %w", serverapi.ErrStreamUnavailable)
 	}
@@ -123,7 +139,11 @@ func (b *Broker) publish(sessionID *string, event clientui.AttentionNotification
 	b.nextSeq++
 	event.Sequence = b.nextSeq
 	for sub := range b.subscribers {
-		if sub.sessionID != nil && (sessionID == nil || *sub.sessionID != *sessionID) {
+		if sub.sessionID == nil {
+			if destination&DesktopOnly == 0 {
+				continue
+			}
+		} else if destination&SessionOnly == 0 || sessionID == nil || *sub.sessionID != *sessionID {
 			continue
 		}
 		select {

@@ -11,12 +11,14 @@ import (
 	"core/server/runlog"
 	"core/server/runtimewire"
 	"core/server/sessionstore"
+	"core/server/tools"
 	shelltool "core/server/tools/shell"
 	"core/shared/config"
 	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 	"core/shared/transcriptdiag"
+	"golang.org/x/sync/semaphore"
 )
 
 type AgentRuntimePlanOptions struct {
@@ -36,11 +38,8 @@ func NewAgentRuntimePlan(options AgentRuntimePlanOptions) (AgentRuntimePlan, err
 	if strings.TrimSpace(options.MainWorkspaceRoot) == "" {
 		return AgentRuntimePlan{}, errors.New("Main Workspace root is required")
 	}
-	if strings.TrimSpace(options.FilesystemContext.Access.WorkingDirectory.LexicalPath) == "" ||
-		strings.TrimSpace(options.FilesystemContext.Access.WorkingDirectory.RealPath) == "" ||
-		strings.TrimSpace(options.FilesystemContext.Access.ExecutionTargetRoot.LexicalPath) == "" ||
-		strings.TrimSpace(options.FilesystemContext.Access.ExecutionTargetRoot.RealPath) == "" {
-		return AgentRuntimePlan{}, errors.New("agent runtime filesystem context is required")
+	if err := tools.ValidateFileAccessScope(options.FilesystemContext.Access); err != nil {
+		return AgentRuntimePlan{}, err
 	}
 	options.ActiveSettings = options.ActiveSettings.CloneForAgent()
 	options.ExplicitToolSelection = config.CloneToolSelection(options.ExplicitToolSelection)
@@ -48,7 +47,6 @@ func NewAgentRuntimePlan(options AgentRuntimePlanOptions) (AgentRuntimePlan, err
 	options.RequiredTools = append([]toolspec.ID(nil), options.RequiredTools...)
 	options.Source.Sources = maps.Clone(options.Source.Sources)
 	options.StartLogLines = append([]string(nil), options.StartLogLines...)
-	options.FilesystemContext = options.FilesystemContext.Clone()
 	if options.AgentSelection != nil {
 		selection := *options.AgentSelection
 		selection.AgentRole = textutil.Pointer(selection.AgentRole)
@@ -90,7 +88,8 @@ func (a *Authority) buildAgentResource(
 		return nil, ErrAgentRuntimePlanRequired
 	}
 	options := plan.options
-	if err := store.AdoptToolSelection(options.ExplicitToolSelection); err != nil {
+	adopted, err := store.AdoptToolSelection(options.ExplicitToolSelection)
+	if err != nil {
 		return nil, err
 	}
 	// An Agent change clears the previous locked tool contract.
@@ -99,7 +98,11 @@ func (a *Authority) buildAgentResource(
 			return nil, err
 		}
 	}
-	if err := options.BindRetainedTools(store.Meta()); err != nil {
+	var adoptedSelection *config.ToolSelection
+	if adopted {
+		adoptedSelection = options.ExplicitToolSelection
+	}
+	if err := options.BindRetainedTools(store.Meta(), adoptedSelection); err != nil {
 		return nil, err
 	}
 	if err := appendRecoveredWarning(store, options.RecoveredWarningProvider); err != nil {
@@ -117,6 +120,7 @@ func (a *Authority) buildAgentResource(
 	resourceContext, cancel := context.WithCancel(context.Background())
 	resource := &agentResource{
 		authority:          a,
+		turnMu:             semaphore.NewWeighted(1),
 		ref:                ref,
 		ctx:                resourceContext,
 		cancel:             cancel,

@@ -2,13 +2,32 @@ package shell
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"core/server/tools/shell/postprocess"
 )
+
+func TestCapturedPreviewPreservesCharactersAndEscapesAcrossReads(t *testing.T) {
+	input := "left🌲\x1b[31m雪\x1b[0m\r\nnext\tline\rend\xe2suffix\xe2\x9dmore"
+	for _, sanitize := range []bool{true, false} {
+		open := func() (io.ReadCloser, error) {
+			return io.NopCloser(iotest.OneByteReader(strings.NewReader(input))), nil
+		}
+		got, truncated, err := readCapturedBackgroundSummary(open, 100, BackgroundOutputDefault, sanitize)
+		want := input
+		if sanitize {
+			want = "left🌲雪\nnext\tline\nend�suffix��more"
+		}
+		if err != nil || truncated || got != want {
+			t.Fatalf("sanitize=%t: got %q, truncated=%t, err=%v", sanitize, got, truncated, err)
+		}
+	}
+}
 
 func writeBackgroundNoticeLog(t *testing.T, content []byte) string {
 	t.Helper()
@@ -32,7 +51,7 @@ func TestBackgroundEventCompletionOutputApplicability(t *testing.T) {
 		t.Fatal("background transition must not carry completion output")
 	}
 
-	finalized := newFinalizedBackgroundEvent(EventCompleted, "", nil, false).publish(snapshot)
+	finalized := newFinalizedBackgroundEvent(EventCompleted, "", nil).publish(snapshot)
 	if finalized.completion == nil {
 		t.Fatal("completed event must carry completion output")
 	}
@@ -40,7 +59,7 @@ func TestBackgroundEventCompletionOutputApplicability(t *testing.T) {
 		t.Fatalf("finalized event source = %d", finalized.completion.source)
 	}
 
-	fallback := newFallbackBackgroundEvent(EventKilled, "preview", nil, 1, false).publish(snapshot)
+	fallback := newFallbackBackgroundEvent(EventKilled, "preview", nil, 1).publish(snapshot)
 	if fallback.completion == nil {
 		t.Fatal("killed event must carry completion output")
 	}
@@ -62,7 +81,7 @@ func TestBackgroundNoticeFinalizedOutputUsesCompletionContent(t *testing.T) {
 	lines := strings.Repeat("line\n", 100)
 	logPath := writeBackgroundNoticeLog(t, []byte(lines))
 	exitCode := 0
-	event := newFinalizedBackgroundEvent(EventCompleted, "semantic replacement", nil, false).publish(completedBackgroundSnapshot(logPath, &exitCode))
+	event := newFinalizedBackgroundEvent(EventCompleted, "semantic replacement", nil).publish(completedBackgroundSnapshot(logPath, &exitCode))
 
 	summary, err := SummarizeBackgroundEvent(event, BackgroundNoticeOptions{MaxChars: 80, SuccessOutputMode: BackgroundOutputDefault})
 	if err != nil {
@@ -91,7 +110,7 @@ func TestBackgroundNoticeFinalizedOutputUsesCompletionContent(t *testing.T) {
 func TestBackgroundNoticeUsesSharedCompletedShellPresentation(t *testing.T) {
 	logPath := writeBackgroundNoticeLog(t, []byte("failed payload\n"))
 	exitCode := 7
-	event := newFinalizedBackgroundEvent(EventCompleted, "failed payload", nil, false).publish(completedBackgroundSnapshot(logPath, &exitCode))
+	event := newFinalizedBackgroundEvent(EventCompleted, "failed payload", nil).publish(completedBackgroundSnapshot(logPath, &exitCode))
 
 	summary, err := SummarizeBackgroundEvent(event, BackgroundNoticeOptions{SuccessOutputMode: BackgroundOutputDefault})
 	if err != nil {
@@ -115,7 +134,7 @@ func TestBackgroundNoticeTruncatedCompletionExposesPathOnce(t *testing.T) {
 	longOutput := "start-" + strings.Repeat("x", 200) + "-end"
 	logPath := writeBackgroundNoticeLog(t, []byte(longOutput+"\n"))
 	exitCode := 5
-	event := newFinalizedBackgroundEvent(EventCompleted, longOutput, nil, false).publish(completedBackgroundSnapshot(logPath, &exitCode))
+	event := newFinalizedBackgroundEvent(EventCompleted, longOutput, nil).publish(completedBackgroundSnapshot(logPath, &exitCode))
 
 	summary, err := SummarizeBackgroundEvent(event, BackgroundNoticeOptions{MaxChars: 80, SuccessOutputMode: BackgroundOutputDefault})
 	if err != nil {
@@ -139,7 +158,7 @@ func TestBackgroundNoticeTruncatedCompletionExposesPathOnce(t *testing.T) {
 func TestBackgroundNoticeConciseSuccessUsesPathInsteadOfOutput(t *testing.T) {
 	logPath := writeBackgroundNoticeLog(t, []byte("successful payload\n"))
 	exitCode := 0
-	event := newFinalizedBackgroundEvent(EventCompleted, "successful payload", nil, false).publish(completedBackgroundSnapshot(logPath, &exitCode))
+	event := newFinalizedBackgroundEvent(EventCompleted, "successful payload", nil).publish(completedBackgroundSnapshot(logPath, &exitCode))
 
 	summary, err := SummarizeBackgroundEvent(event, BackgroundNoticeOptions{SuccessOutputMode: BackgroundOutputConcise})
 	if err != nil {
@@ -163,7 +182,7 @@ func TestBackgroundNoticeConciseFailureKeepsOutputAndWarning(t *testing.T) {
 		t.Fatalf("NewWarning: %v", err)
 	}
 	exitCode := 7
-	event := newFinalizedBackgroundEvent(EventCompleted, "failure payload", warning, false).publish(completedBackgroundSnapshot(logPath, &exitCode))
+	event := newFinalizedBackgroundEvent(EventCompleted, "failure payload", warning).publish(completedBackgroundSnapshot(logPath, &exitCode))
 
 	summary, err := SummarizeBackgroundEvent(event, BackgroundNoticeOptions{SuccessOutputMode: BackgroundOutputConcise})
 	if err != nil {
@@ -184,7 +203,7 @@ func TestBackgroundNoticeWarningOnlyOutputRemainsVisible(t *testing.T) {
 		t.Fatalf("NewWarning: %v", err)
 	}
 	exitCode := 0
-	event := newFinalizedBackgroundEvent(EventCompleted, "", warning, false).publish(completedBackgroundSnapshot(logPath, &exitCode))
+	event := newFinalizedBackgroundEvent(EventCompleted, "", warning).publish(completedBackgroundSnapshot(logPath, &exitCode))
 
 	summary, err := SummarizeBackgroundEvent(event, BackgroundNoticeOptions{SuccessOutputMode: BackgroundOutputConcise})
 	if err != nil {
@@ -200,7 +219,7 @@ func TestBackgroundNoticeWarningOnlyOutputRemainsVisible(t *testing.T) {
 func TestBackgroundNoticeWhitespaceLogRendersNoOutputCompletion(t *testing.T) {
 	logPath := writeBackgroundNoticeLog(t, []byte("\n"))
 	exitCode := 0
-	event := newFinalizedBackgroundEvent(EventCompleted, "", nil, false).publish(completedBackgroundSnapshot(logPath, &exitCode))
+	event := newFinalizedBackgroundEvent(EventCompleted, "", nil).publish(completedBackgroundSnapshot(logPath, &exitCode))
 
 	summary, err := SummarizeBackgroundEvent(event, BackgroundNoticeOptions{SuccessOutputMode: BackgroundOutputDefault})
 	if err != nil {
@@ -212,19 +231,22 @@ func TestBackgroundNoticeWhitespaceLogRendersNoOutputCompletion(t *testing.T) {
 }
 
 func TestBackgroundPreviewOmitsTruncationForWhitespaceOnlyOutput(t *testing.T) {
-	builder := newBackgroundPreviewBuilder(80, BackgroundOutputDefault, false)
-	builder.WriteRaw([]byte(strings.Repeat(" ", 200)))
-	if !builder.Truncated() {
+	logPath := writeBackgroundNoticeLog(t, []byte(strings.Repeat(" ", 200)))
+	preview, truncated, err := readCapturedBackgroundSummary(fileOutputReader(logPath), 80, BackgroundOutputDefault, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !truncated {
 		t.Fatal("expected whitespace-only preview source to be truncated")
 	}
-	if preview := builder.Preview(); preview != "" {
+	if preview != "" {
 		t.Fatalf("whitespace-only preview must not surface generated truncation content: %q", preview)
 	}
 }
 
 func TestBackgroundNoticeFallbackCarriesTruncationWithoutFinalizedState(t *testing.T) {
 	exitCode := 1
-	event := newFallbackBackgroundEvent(EventCompleted, strings.Repeat("x", 200), nil, 1, false).publish(Snapshot{
+	event := newFallbackBackgroundEvent(EventCompleted, strings.Repeat("x", 200), nil, 1).publish(Snapshot{
 		ID:       "1000",
 		State:    "completed",
 		ExitCode: &exitCode,
@@ -243,7 +265,7 @@ func TestBackgroundNoticeFallbackCarriesTruncationWithoutFinalizedState(t *testi
 func TestBackgroundNoticeConciseFallbackRetainsVisibleCompletion(t *testing.T) {
 	logPath := writeBackgroundNoticeLog(t, []byte("output\n"))
 	exitCode := 0
-	event := newFallbackBackgroundEvent(EventCompleted, "output", nil, 0, false).publish(completedBackgroundSnapshot(logPath, &exitCode))
+	event := newFallbackBackgroundEvent(EventCompleted, "output", nil, 0).publish(completedBackgroundSnapshot(logPath, &exitCode))
 
 	summary, err := SummarizeBackgroundEvent(event, BackgroundNoticeOptions{SuccessOutputMode: BackgroundOutputConcise})
 	if err != nil {
@@ -271,7 +293,7 @@ func TestModelVisibleFallbackPreviewsLimitCommandOutputLines(t *testing.T) {
 	if got := fallbackPreview(t, rawEvent.publish(rawSnapshot)); got != long {
 		t.Fatalf("raw fallback preview = %q", got)
 	}
-	cache := &terminalEventCache{eventType: EventCompleted, snapshot: processSnapshot{RecentOutput: long}}
+	cache := &terminalEventCache{metadata: processEvent{Type: EventCompleted}, snapshot: processSnapshot{RecentOutput: long}}
 	cached := cache.fallbackEvent(errors.New("cache unavailable"))
 	if got := fallbackPreview(t, cached.publish(snapshot)); got != want {
 		t.Fatalf("cache fallback preview = %q", got)

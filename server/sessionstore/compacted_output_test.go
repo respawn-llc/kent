@@ -15,6 +15,31 @@ import (
 	"core/shared/textutil"
 )
 
+func TestHistoricalWorkflowStoredAssignment(t *testing.T) {
+	root, workspace := t.TempDir(), t.TempDir()
+	persistence := testsetup.OpenStore(t, root)
+	binding := testsetup.ProjectForWorkspace(t, persistence, workspace)
+	options := persistence.AuthoritativeSessionStoreOptions()
+	store, err := session.Create(filepath.Join(root, "projects", binding.ProjectID, "sessions"),
+		"sessions", workspace, sessioncontract.SessionCategoryMain, options...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := idfixture.TaskID("task").String()
+	identity := "workflow-current-node/task-" + task + "/node/branch/review"
+	if _, err := persistence.DB().ExecContext(t.Context(), "UPDATE sessions SET assignment_initialized=1, assignment_identity=? WHERE id=?", identity, store.Meta().SessionID); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := session.Open(store.Dir(), options...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := reopened.ActiveWorkflowAssignmentIdentity()
+	if err != nil || got == nil || *got != "workflow-current-node/"+task+"/node/branch/review" {
+		t.Fatalf("stored assignment did not identify the current branch: %v", err)
+	}
+}
+
 func TestCompactedOutputSurvivesReopenAndClone(t *testing.T) {
 	for _, engine := range []session.CompactionEngine{session.CompactionEngineLocal, session.CompactionEngineRemote} {
 		t.Run(string(engine), func(t *testing.T) {
@@ -38,10 +63,14 @@ func TestCompactedOutputSurvivesReopenAndClone(t *testing.T) {
 				t.Fatal(err)
 			}
 			assignmentType, assignment := session.MessageTypeWorkflowMode, "source assignment"
+			identity := "source-node"
 			if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{
-				Role: session.MessageRoleDeveloper, MessageType: &assignmentType, Content: &assignment,
+				Role: session.MessageRoleDeveloper, MessageType: &assignmentType, SourcePath: &identity, Content: &assignment,
 			}); err != nil {
 				t.Fatal(err)
+			}
+			if active, err := store.ActiveWorkflowAssignmentIdentity(); err != nil || active == nil || *active != identity {
+				t.Fatalf("active assignment before compaction = %v, %v; want %q", active, err, identity)
 			}
 			if _, err := store.SetUsageState(&session.UsageState{InputTokens: textutil.Value(42)}); err != nil {
 				t.Fatal(err)
@@ -106,7 +135,7 @@ func TestCompactedOutputSurvivesReopenAndClone(t *testing.T) {
 			if meta.UsageState != nil || meta.Locked != nil || meta.OriginalThinkingEffort != nil {
 				t.Fatal("pending summary did not reset outgoing context metadata")
 			}
-			activeAssignment, err := store.ActiveWorkflowAssignmentProjection()
+			activeAssignment, err := store.ActiveWorkflowAssignmentIdentity()
 			if err != nil || activeAssignment != nil {
 				t.Fatalf("completed assignment remains active: %v %v", activeAssignment, err)
 			}
@@ -152,7 +181,7 @@ func assertCopiedPendingCompactedOutput(t *testing.T, store *session.Store, want
 	if err != nil {
 		t.Fatal(err)
 	}
-	assignment, err := store.ActiveWorkflowAssignmentProjection()
+	assignment, err := store.ActiveWorkflowAssignmentIdentity()
 	if err != nil || assignment != nil {
 		t.Fatalf("copy restored completed assignment: %v %v", assignment, err)
 	}

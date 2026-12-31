@@ -301,22 +301,21 @@ func (e *Engine) autoCompactIfNeeded(ctx context.Context, stepID string, preview
 }
 
 func (e *Engine) currentModel() string {
-	if model := e.lockedContractState().Model(); model != "" {
-		return model
+	if locked := e.store.LockedContract(); locked != nil && strings.TrimSpace(locked.Model) != "" {
+		return strings.TrimSpace(locked.Model)
 	}
 	return strings.TrimSpace(e.cfg.Model)
 }
 
 func (e *Engine) estimatedCurrentTokenUsage(preview ...llm.ResponseItem) int {
-	estimated := 0
-	if e != nil {
-		estimated = e.estimatedProviderHistoryTokens()
-	}
+	return e.contextTokens(e.usageState.Load(), preview...)
+}
+
+func (e *Engine) contextTokens(state *session.UsageState, preview ...llm.ResponseItem) int {
+	estimated := e.estimatedProviderHistoryTokens()
 	estimated += llm.EstimateItemsTokens(e.connectionSnapshot().TokenEstimator, preview)
-	if e.modelRequests().TokenUsage() != nil {
-		if baseline, ok := e.modelRequests().TokenUsage().estimateCurrentContextTokens(estimated); ok {
-			return baseline
-		}
+	if state != nil && state.ReportedContextTokens != nil {
+		return *state.ReportedContextTokens + max(0, estimated-state.EstimatedProviderTokens)
 	}
 	return estimated
 }
@@ -344,7 +343,7 @@ func (e *Engine) compactNow(
 		return compactionResult{}, session.CommitReceipt{}, errCompactionDisabledModeNone
 	}
 
-	input, replacementEnd, appendPosition := e.transcriptRuntimeState().snapshotWithAppendPosition()
+	input, replacementEnd, appendPosition := e.transcriptState.snapshotWithAppendPosition()
 	if len(input) == 0 {
 		return compactionResult{}, session.CommitReceipt{}, nil
 	}
@@ -378,7 +377,7 @@ func (e *Engine) compactNow(
 	var priorInstructions *session.CompactionPreservedInstructions
 	var candidates []session.PreservedInstruction
 	if e.cfg.Decision != nil {
-		priorInstructions, candidates = e.transcriptRuntimeState().compactionCandidates()
+		priorInstructions, candidates = e.transcriptState.compactionCandidates()
 	}
 	var result compactionResult
 	remote := e.contextPolicy.CompactionMode == contextpb.CompactionMode_COMPACTION_MODE_PROVIDER_NATIVE

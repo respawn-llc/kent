@@ -1,6 +1,7 @@
 package edit
 
 import (
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,10 +25,10 @@ type replacementSelection struct {
 func selectReplacement(content string, in tools.EditInput) (replacementSelection, error) {
 	matches := findMatches(content, in.OldString)
 	if len(matches) == 0 {
-		return replacementSelection{}, failf("old_string matched 0 occurrences")
+		return replacementSelection{}, fmt.Errorf("old_string matched 0 occurrences")
 	}
 	if !in.ReplaceAll && len(matches) != 1 {
-		return replacementSelection{}, failf("old_string matched %d occurrences; pass replace_all=true or extend old_string with surrounding context to make it unique", len(matches))
+		return replacementSelection{}, fmt.Errorf("old_string matched %d occurrences; pass replace_all=true or extend old_string with surrounding context to make it unique", len(matches))
 	}
 	selected := matches
 	if in.ReplaceAll {

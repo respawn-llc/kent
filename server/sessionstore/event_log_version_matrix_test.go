@@ -273,8 +273,7 @@ func TestEventLogVersionMatrixOpenedLogsRetainVersionAcrossReconcileReadAndAppen
 			}}
 			reopened, err := Open(
 				store.Dir(),
-				WithPersistedSessionResolver(persistence),
-				WithPersistenceObserver(persistence),
+				persistence.options()...,
 			)
 			if err != nil {
 				t.Fatalf("open v%d Session: %v", version, err)

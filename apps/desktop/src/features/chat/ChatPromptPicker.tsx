@@ -11,7 +11,7 @@ export function ChatPromptPicker({
 }>) {
   const { target, state, request, prompts } = picker;
   const dispatch = useAtomSet(picker.dispatch);
-  const { speech, promptEditor } = useComposerSurface();
+  const { speech, promptEditor, pickerCollapsed } = useComposerSurface();
   const { nativeBridge } = useAppServices();
   const visible = state.current !== null;
   usePublishChatPromptPresence(target, visible);
@@ -39,6 +39,7 @@ export function ChatPromptPicker({
         prompts={prompts}
         state={state}
         isPending={request.isPending}
+        collapsed={pickerCollapsed}
         editorRef={promptEditor}
         dispatch={(action, focusField) => {
           if (

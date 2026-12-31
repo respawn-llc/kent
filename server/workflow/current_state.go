@@ -51,6 +51,19 @@ func (r CurrentNodeReference) Validate() error {
 	return nil
 }
 
+func (r CurrentNodeReference) Less(other CurrentNodeReference) bool {
+	if r.TaskID != other.TaskID {
+		return r.TaskID.String() < other.TaskID.String()
+	}
+	if r.NodeID != other.NodeID {
+		return r.NodeID < other.NodeID
+	}
+	if r.transitionBranchKey == nil || other.transitionBranchKey == nil {
+		return r.transitionBranchKey == nil && other.transitionBranchKey != nil
+	}
+	return *r.transitionBranchKey < *other.transitionBranchKey
+}
+
 func (r CurrentNodeReference) Equal(other CurrentNodeReference) bool {
 	if r.TaskID != other.TaskID || r.NodeID != other.NodeID {
 		return false

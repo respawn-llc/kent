@@ -2,7 +2,6 @@ import { useMemo, type ReactNode } from "react";
 import { PictureInPicture } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useBlocker } from "@tanstack/react-router";
-import { errorMessage } from "@/api";
 import type { ChatDestinationOpening } from "./ChatDestinationViewModel";
 import {
   ChatRuntimeProvider,
@@ -28,6 +27,7 @@ import {
 import { ChatTranscriptContent } from "./ChatTranscriptContent";
 import { WorktreeControl } from "./WorktreeControl";
 import { useWorktreeList } from "./useWorktreeList";
+import { worktreeListFailureMessage } from "./worktreeErrorMessage";
 import { ChatProcessesChip } from "./ChatProcessesChip";
 import { chatOperationFailureMessage } from "./chatSettingsPresentation";
 import { useSessionSettingsObservation } from "./useSessionSettingsObservation";
@@ -257,8 +257,7 @@ function chatReadState(
 ): ChatShellState {
   const readFailure = (error: unknown, onRetry: () => void): ChatShellState => ({
     kind: "error",
-    diagnostic: chatOperationFailureMessage(t, error, "opening"),
-    details: errorMessage(error),
+    diagnostic: chatOperationFailureMessage(t, error, "opening", "full"),
     onRetry,
   });
   const { settings, composer } = destination;
@@ -275,7 +274,7 @@ function chatReadState(
   if (worktrees.isError)
     return {
       kind: "error",
-      diagnostic: t("chat.worktree.readFailed"),
+      diagnostic: worktreeListFailureMessage(worktrees.error, t, "full"),
       onRetry: worktrees.refresh,
     };
   return { kind: "ready" };
@@ -296,7 +295,7 @@ function workspaceReadFailure(
   return {
     kind: "error",
     diagnostic: catalog.isError
-      ? chatOperationFailureMessage(t, catalog.error, "opening")
+      ? chatOperationFailureMessage(t, catalog.error, "opening", "full")
       : t("chat.defaultWorkspaceMissing"),
     onRetry: () => {
       void catalog.refetch();

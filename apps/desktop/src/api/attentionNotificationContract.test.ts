@@ -68,7 +68,7 @@ describe("Attention notification contract", () => {
     for (const uuid of [" \t ", "approval-key"]) {
       const message = create(T.AttentionNotificationIDSchema, {
         kind: T.AttentionNotificationKind.WORKFLOW_APPROVAL,
-        uuid,
+        value: { case: "uuid", value: uuid },
       });
       if (uuid === "approval-key")
         expect(() => validate(T.AttentionNotificationIDSchema, message)).not.toThrow();
@@ -100,7 +100,10 @@ describe("Attention notification contract", () => {
 
   it("rejects Go zero occurrence while allowing epoch and pre-epoch occurrences", () => {
     for (const seconds of [-62135596800n, 0n, -1n]) {
-      const id = { kind: T.AttentionNotificationKind.WORKFLOW_APPROVAL, uuid: "approval-key" };
+      const id = create(T.AttentionNotificationIDSchema, {
+        kind: T.AttentionNotificationKind.WORKFLOW_APPROVAL,
+        value: { case: "uuid", value: "approval-key" },
+      });
       const occurredAt = { seconds, nanos: 0 };
       const resolved = create(T.ResolvedAttentionNotificationSchema, { id, occurredAt });
       const pending = create(T.AttentionNotificationSchema, {

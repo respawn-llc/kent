@@ -49,10 +49,6 @@ func (p gatedMetadataSessionPersistence) ObserveEventLogReconciliation(ctx conte
 	})
 }
 
-func (p gatedMetadataSessionPersistence) ResolvePersistedSession(ctx context.Context, sessionID string) (session.PersistedSessionRecord, error) {
-	return p.metadata.ResolvePersistedSession(ctx, sessionID)
-}
-
 func TestCurrentNodeSessionPolicyReusesTargetOwnedFanoutSession(t *testing.T) {
 	sessionID := mustSessionID(t)
 	policy, err := resolveCurrentNodeSessionPolicy(workflowstore.CurrentNodeStartContext{

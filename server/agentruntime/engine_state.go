@@ -25,7 +25,7 @@ func (e *Engine) overlayLiveStreaming(snapshot *ChatSnapshot) {
 	if e == nil || snapshot == nil {
 		return
 	}
-	streaming, streamingErr := e.transcriptRuntimeState().StreamingSnapshot()
+	streaming, streamingErr := e.transcriptState.StreamingSnapshot()
 	snapshot.Streaming = streaming
 	snapshot.StreamingError = streamingErr
 }
@@ -116,7 +116,7 @@ func (e *Engine) TranscriptSegmentPage(cursor int64) (TranscriptSegmentPage, err
 	if err != nil {
 		return TranscriptSegmentPage{}, err
 	}
-	page.LatestRollbackCandidate = e.transcriptRuntimeState().LatestRollbackCandidate()
+	page.LatestRollbackCandidate = e.transcriptState.LatestRollbackCandidate()
 	return page, nil
 }
 
@@ -128,7 +128,7 @@ func (e *Engine) TranscriptNewestSegmentPage() (TranscriptSegmentPage, error) {
 	if err != nil {
 		return TranscriptSegmentPage{}, err
 	}
-	page.LatestRollbackCandidate = e.transcriptRuntimeState().LatestRollbackCandidate()
+	page.LatestRollbackCandidate = e.transcriptState.LatestRollbackCandidate()
 	e.overlayLiveStreaming(&page.Snapshot)
 	return page, nil
 }
@@ -141,7 +141,7 @@ func (e *Engine) TranscriptSegmentPageForward(startOffset int64) (TranscriptSegm
 	if err != nil {
 		return TranscriptSegmentPage{}, err
 	}
-	page.LatestRollbackCandidate = e.transcriptRuntimeState().LatestRollbackCandidate()
+	page.LatestRollbackCandidate = e.transcriptState.LatestRollbackCandidate()
 	if !page.HasMoreBelow {
 		e.overlayLiveStreaming(&page.Snapshot)
 	}
@@ -159,7 +159,7 @@ func (e *Engine) CommittedTranscriptEntryCount() int {
 	if e == nil {
 		return 0
 	}
-	return e.transcriptRuntimeState().CommittedEntryCount()
+	return e.transcriptState.CommittedEntryCount()
 }
 
 func (e *Engine) ActiveRun() *RunSnapshot {
@@ -194,7 +194,7 @@ func (e *Engine) LastCommittedAssistantFinalAnswer() *string {
 	if e == nil {
 		return nil
 	}
-	return e.transcriptRuntimeState().LastCommittedAssistantFinalAnswer()
+	return e.transcriptState.LastCommittedAssistantFinalAnswer()
 }
 
 func messagePreservesLastCommittedAssistantFinalAnswer(message llm.Message) bool {
@@ -214,8 +214,13 @@ func messagePreservesLastCommittedAssistantFinalAnswer(message llm.Message) bool
 
 func (e *Engine) ContextUsage() ContextUsage {
 	window := int(e.contextPolicy.ContextWindowTokens)
-	used := e.estimatedCurrentTokenUsage()
-	cacheHitPercent, hasCacheHitPercentage := e.usageTrackingState().CacheHitSnapshot()
+	state := e.usageState.Load()
+	used := e.contextTokens(state)
+	hasCacheHitPercentage := state != nil && state.TotalInputTokens > 0
+	cacheHitPercent := 0
+	if hasCacheHitPercentage {
+		cacheHitPercent = state.TotalCachedInputTokens * 100 / state.TotalInputTokens
+	}
 	if used < 0 {
 		used = 0
 	}
@@ -562,12 +567,12 @@ func (e *Engine) CompactionMode() string {
 func (e *Engine) initReviewerClient() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.reviewerRuntimeStateLocked().EnsureClient()
+	return e.reviewerState.EnsureClient()
 }
 
 func (e *Engine) reviewerTurnConfigSnapshot() (string, llm.Client) {
 	e.mu.Lock()
-	reviewerState := e.reviewerRuntimeStateLocked()
+	reviewerState := e.reviewerState
 	normalized, ok := NormalizeReviewerFrequency(e.cfg.Reviewer.Frequency)
 	if !ok {
 		normalized = "off"
@@ -647,7 +652,7 @@ func (e *Engine) SetTranscriptWorkingDir(workdir string) {
 	if e == nil {
 		return
 	}
-	e.transcriptRuntimeState().SetWorkingDir(workdir)
+	e.transcriptState.SetWorkingDir(workdir)
 }
 
 func (e *Engine) TranscriptWorkingDir() string {
@@ -680,7 +685,7 @@ func (e *Engine) transcriptWorkingDir() string {
 	if e == nil {
 		return ""
 	}
-	return e.transcriptRuntimeState().WorkingDir()
+	return e.transcriptState.WorkingDir()
 }
 
 func transcriptWorkingDir(primary string, fallback string) string {
@@ -735,129 +740,43 @@ type historyReplacementPayload struct {
 }
 
 func (e *Engine) setLastUsage(usage llm.Usage) {
-	baselineEstimate := 0
-	if e != nil {
-		baselineEstimate = e.estimatedProviderHistoryTokens()
-	}
-	normalizedUsage, totalInputTokens, totalCachedInputTokens := e.usageTrackingState().Next(usage)
-	e.applyUsageTrackingState(normalizedUsage, reportedContextTokens(normalizedUsage), baselineEstimate, totalInputTokens, totalCachedInputTokens)
+	e.usageState.Store(e.nextUsage(usage, e.estimatedProviderHistoryTokens()))
 }
 
 func (e *Engine) recordLastUsage(usage llm.Usage) (session.CommitReceipt, error) {
-	baselineEstimate := 0
-	if e != nil {
-		baselineEstimate = e.estimatedProviderHistoryTokens()
-	}
-	return e.recordLastUsageWithBaseline(usage, baselineEstimate)
+	return e.recordLastUsageWithBaseline(usage, e.estimatedProviderHistoryTokens())
 }
 
 func (e *Engine) recordLastUsageWithBaseline(usage llm.Usage, baselineEstimate int) (session.CommitReceipt, error) {
-	normalizedUsage, totalInputTokens, totalCachedInputTokens := e.usageTrackingState().Next(usage)
-	receipt := session.CommitReceipt{Committed: true}
-	var persistenceErr error
-	if e != nil && e.store != nil {
-		receipt, persistenceErr = e.store.SetUsageState(&session.UsageState{
-			InputTokens:             normalizedUsage.InputTokens,
-			OutputTokens:            normalizedUsage.OutputTokens,
-			WindowTokens:            normalizedUsage.WindowTokens,
-			CachedInputTokens:       normalizedUsage.CachedInputTokens,
-			EstimatedProviderTokens: baselineEstimate,
-			ReportedContextTokens:   reportedContextTokens(normalizedUsage),
-			TotalInputTokens:        totalInputTokens,
-			TotalCachedInputTokens:  totalCachedInputTokens,
-		})
-		if !receipt.Committed {
-			return receipt, persistenceErr
-		}
+	state := e.nextUsage(usage, baselineEstimate)
+	receipt, err := e.store.SetUsageState(state)
+	if receipt.Committed {
+		e.usageState.Store(state)
 	}
-	e.applyUsageTrackingState(normalizedUsage, reportedContextTokens(normalizedUsage), baselineEstimate, totalInputTokens, totalCachedInputTokens)
-	return receipt, persistenceErr
+	return receipt, err
 }
 
-func (e *Engine) restorePersistedUsageState(state *session.UsageState) {
-	if e == nil || state == nil {
-		return
+func (e *Engine) nextUsage(usage llm.Usage, baselineEstimate int) *session.UsageState {
+	state := session.UsageState{
+		InputTokens:             usage.InputTokens,
+		OutputTokens:            usage.OutputTokens,
+		WindowTokens:            usage.WindowTokens,
+		CachedInputTokens:       usage.CachedInputTokens,
+		EstimatedProviderTokens: baselineEstimate,
 	}
-	normalized := normalizePersistedUsageTrackingState(*state)
-	e.applyUsageTrackingState(
-		llm.Usage{
-			InputTokens:       normalized.InputTokens,
-			OutputTokens:      normalized.OutputTokens,
-			WindowTokens:      normalized.WindowTokens,
-			CachedInputTokens: normalized.CachedInputTokens,
-		},
-		normalized.ReportedContextTokens,
-		normalized.EstimatedProviderTokens,
-		normalized.TotalInputTokens,
-		normalized.TotalCachedInputTokens,
-	)
-}
-
-func (e *Engine) applyUsageTrackingState(usage llm.Usage, reported *int, baselineEstimate, totalInputTokens, totalCachedInputTokens int) {
-	if baselineEstimate < 0 {
-		baselineEstimate = 0
+	if usage.ContextUsage != nil {
+		state.ReportedContextTokens = &usage.ContextUsage.Tokens
 	}
-	e.usageTrackingState().Apply(usage, totalInputTokens, totalCachedInputTokens)
-	if e.modelRequests().TokenUsage() != nil {
-		e.modelRequests().TokenUsage().storeUsageBaseline(reported, baselineEstimate)
+	if previous := e.usageState.Load(); previous != nil {
+		state.TotalInputTokens = previous.TotalInputTokens
+		state.TotalCachedInputTokens = previous.TotalCachedInputTokens
 	}
-}
-
-func reportedContextTokens(usage llm.Usage) *int {
-	if usage.ContextUsage == nil {
-		return nil
+	next := state.Normalized()
+	if next != nil && next.InputTokens != nil && next.CachedInputTokens != nil {
+		next.TotalInputTokens += *next.InputTokens
+		next.TotalCachedInputTokens += *next.CachedInputTokens
 	}
-	return textutil.Value(usage.ContextUsage.Tokens)
-}
-
-func (e *Engine) usageTrackingState() *usageTrackingState {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.usageState == nil {
-		e.usageState = newUsageTrackingState()
-	}
-	return e.usageState
-}
-
-func (e *Engine) reviewerRuntimeState() *reviewerRuntimeState {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.reviewerRuntimeStateLocked()
-}
-
-func (e *Engine) reviewerRuntimeStateLocked() *reviewerRuntimeState {
-	if e.reviewerState == nil {
-		e.reviewerState = newReviewerRuntimeState(nil, nil)
-	}
-	return e.reviewerState
-}
-
-func (e *Engine) transcriptRuntimeState() *transcriptRuntimeState {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.transcriptState == nil {
-		e.transcriptState = newTranscriptRuntimeState(transcriptWorkingDir(e.cfg.TranscriptWorkingDir, e.store.Meta().WorkspaceRoot))
-		e.transcriptState.bindTokenEstimator(e.connection.TokenEstimator)
-	}
-	return e.transcriptState
-}
-
-func (e *Engine) lockedContractState() *lockedContractState {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.lockedState == nil {
-		e.lockedState = newLockedContractState()
-	}
-	return e.lockedState
-}
-
-func (e *Engine) modelRequests() *modelRequestRuntimeState {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.modelRequestsState == nil {
-		e.modelRequestsState = newModelRequestRuntimeState()
-	}
-	return e.modelRequestsState
+	return next
 }
 
 func (e *Engine) emitRaw(evt Event) error {
@@ -869,7 +788,7 @@ func (e *Engine) emitRaw(evt Event) error {
 		usage := e.ContextUsage()
 		evt.ContextUsage = &usage
 	}
-	e.transcriptRuntimeState().correlateNativeToolEvent(&evt)
+	e.transcriptState.correlateNativeToolEvent(&evt)
 	if e.cfg.OnEvent != nil {
 		e.cfg.OnEvent(evt)
 	}

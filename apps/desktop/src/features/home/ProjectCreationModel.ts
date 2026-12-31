@@ -3,9 +3,8 @@ import { MutationObserver, type QueryClient } from "@tanstack/react-query";
 import * as Effect from "effect/Effect";
 import * as Atom from "effect/reactivity/Atom";
 import type { TFunction } from "i18next";
-import { errorMessage } from "@/api";
 import type { AppServices, StatusController } from "@/app-facade";
-import { basename, projectKeyFromName, queryAtom, queryKeys } from "@/app-facade";
+import { basename, projectKeyFromName, queryAtom, queryKeys, requestFailureMessage } from "@/app-facade";
 import type { ProjectDraft } from "./ProjectCreateForm";
 
 type SelectionContext = Readonly<{
@@ -41,8 +40,14 @@ export function createProjectCreationModel({
     push({
       id: `project-create-${stage}-error`,
       tone: "danger",
-      title: t(stage === "picker" ? "home.workspacePickerError" : "home.workspacePlanError"),
-      body: errorMessage(cause),
+      title: t(
+        stage === "submit"
+          ? "home.projectCreateRequestFailed"
+          : stage === "picker"
+            ? "home.workspacePickerError"
+            : "home.workspacePlanError",
+      ),
+      body: requestFailureMessage(cause, t, t("app.requestFailure.generic")),
     });
   };
   const creation = new MutationObserver(client, {

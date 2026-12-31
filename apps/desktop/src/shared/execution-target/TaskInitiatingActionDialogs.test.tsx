@@ -145,7 +145,8 @@ describe("TaskInitiatingActionDialogs", () => {
     expect(requireMove(execute.mock.calls[1]?.[0]).input.branchName).toBe("fresh-attempt");
   });
 
-  it("keeps replacement inputs editable after a typed branch collision", async () => {
+  it("keeps replacement inputs editable and shows the underlying Git diagnostic", async () => {
+    const diagnostic = "git-lfs filter-process: command not found";
     let calls = 0;
     const execute = vi.fn<MoveExecuteStub>(async () => {
       calls += 1;
@@ -160,7 +161,7 @@ describe("TaskInitiatingActionDialogs", () => {
             },
           },
         };
-      if (calls === 2) return taskMoveBranchCollision();
+      if (calls === 2) return taskMoveBranchCollision(diagnostic);
       return appliedMove();
     });
     render(
@@ -173,7 +174,7 @@ describe("TaskInitiatingActionDialogs", () => {
     const branch = await screen.findByTestId("execution-target-branch-name");
     await user.type(branch, "taken");
     await user.click(screen.getByTestId("execution-target-submit"));
-    expect(await screen.findByTestId("execution-target-choice-error")).not.toBeEmptyDOMElement();
+    expect(await screen.findByTestId("execution-target-choice-error")).toHaveTextContent(diagnostic);
     expect(branch).toHaveValue("taken");
     await user.clear(branch);
     await user.type(branch, "available");

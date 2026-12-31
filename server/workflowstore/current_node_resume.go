@@ -53,8 +53,9 @@ func (c CurrentNodeResumeClassification) ValidationError() error {
 func (s *Store) PreflightTaskResume(
 	ctx context.Context,
 	taskID runtimeids.TaskID,
+	selected ...workflow.CurrentNodeReference,
 ) ([]CurrentNodeResumeClassification, error) {
-	prepared, err := s.prepareTaskResume(ctx, taskID)
+	prepared, err := s.prepareTaskResume(ctx, taskID, selected...)
 	return prepared.classifications, err
 }
 
@@ -65,7 +66,7 @@ type preparedTaskResume struct {
 	classifications []CurrentNodeResumeClassification
 }
 
-func (s *Store) prepareTaskResume(ctx context.Context, taskID runtimeids.TaskID) (preparedTaskResume, error) {
+func (s *Store) prepareTaskResume(ctx context.Context, taskID runtimeids.TaskID, selected ...workflow.CurrentNodeReference) (preparedTaskResume, error) {
 	if taskID.IsZero() {
 		return preparedTaskResume{}, errors.New("task id is required")
 	}
@@ -73,7 +74,11 @@ func (s *Store) prepareTaskResume(ctx context.Context, taskID runtimeids.TaskID)
 	if err != nil {
 		return preparedTaskResume{}, err
 	}
-	if err := s.requireTaskContextSelectionResolved(ctx, s.queries, taskID); err != nil {
+	currentNodes, err := s.ListCurrentNodes(ctx, taskID, selected...)
+	if err != nil {
+		return preparedTaskResume{}, err
+	}
+	if err := validateTaskContextSelection(taskID, currentNodes); err != nil {
 		return preparedTaskResume{}, err
 	}
 	definition, record, err := s.GetDefinition(ctx, task.WorkflowID)
@@ -81,12 +86,25 @@ func (s *Store) prepareTaskResume(ctx context.Context, taskID runtimeids.TaskID)
 		return preparedTaskResume{}, err
 	}
 	derived := workflow.DeriveWiring(definition)
-	currentNodes, err := s.interruptedExecutableCurrentNodesWithDefinition(ctx, taskID, definition)
-	if err != nil {
-		return preparedTaskResume{}, err
-	}
 	classifications := make([]CurrentNodeResumeClassification, 0, len(currentNodes))
 	for _, currentNode := range currentNodes {
+		if currentNode.Scheduling == nil || currentNode.Scheduling.State != workflow.CurrentNodeSchedulingInterrupted {
+			continue
+		}
+		node, err := currentNodeDefinitionNode(definition, currentNode.Reference.NodeID)
+		if err != nil {
+			return preparedTaskResume{}, err
+		}
+		if !executableNodeKind(node.Kind()) {
+			continue
+		}
+		eligible, err := s.IsCurrentNodeExecutionEligible(ctx, currentNode.Reference)
+		if err != nil {
+			return preparedTaskResume{}, err
+		}
+		if !eligible {
+			continue
+		}
 		classification := CurrentNodeResumeClassification{CurrentNode: currentNode}
 		edge, err := currentNodeDefinitionEnteringEdge(definition, currentNode)
 		if err != nil {
@@ -114,36 +132,4 @@ func (s *Store) prepareTaskResume(ctx context.Context, taskID runtimeids.TaskID)
 	return preparedTaskResume{
 		task: task, definition: definition, workflowVersion: record.Version, classifications: classifications,
 	}, nil
-}
-
-func (s *Store) interruptedExecutableCurrentNodesWithDefinition(
-	ctx context.Context,
-	taskID runtimeids.TaskID,
-	definition workflow.Definition,
-) ([]workflow.CurrentNode, error) {
-	currentNodes, err := s.ListCurrentNodes(ctx, taskID)
-	if err != nil {
-		return nil, err
-	}
-	interrupted := make([]workflow.CurrentNode, 0, len(currentNodes))
-	for _, currentNode := range currentNodes {
-		if currentNode.Scheduling == nil || currentNode.Scheduling.State != workflow.CurrentNodeSchedulingInterrupted {
-			continue
-		}
-		node, err := currentNodeDefinitionNode(definition, currentNode.Reference.NodeID)
-		if err != nil {
-			return nil, err
-		}
-		if !executableNodeKind(node.Kind()) {
-			continue
-		}
-		eligible, err := s.IsCurrentNodeExecutionEligible(ctx, currentNode.Reference)
-		if err != nil {
-			return nil, err
-		}
-		if eligible {
-			interrupted = append(interrupted, currentNode)
-		}
-	}
-	return interrupted, nil
 }

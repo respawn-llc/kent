@@ -241,7 +241,7 @@ func TestRunThinkingContinuesSessionWithPausedGoal(t *testing.T) {
 	if _, _, err := store.SetGoal("finish the feature", session.GoalActorUser); err != nil {
 		t.Fatal(err)
 	}
-	goal, _, _, err := store.SetGoalStatus(session.GoalStatusPaused, session.GoalActorUser)
+	goal, _, err := store.SetGoalStatus(session.GoalStatusPaused)
 	if err != nil {
 		t.Fatal(err)
 	}

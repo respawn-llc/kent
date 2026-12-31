@@ -210,7 +210,7 @@ func assertCompactionReplacementOrder(t *testing.T, items []llm.ResponseItem, wa
 
 func compactionReplacementItems(t *testing.T, engine *Engine) []llm.ResponseItem {
 	t.Helper()
-	items, replacementEnd := engine.transcriptRuntimeState().SnapshotRequestItems()
+	items, replacementEnd := engine.transcriptState.SnapshotRequestItems()
 	if replacementEnd == nil {
 		t.Fatal("compaction replacement boundary is absent")
 	}

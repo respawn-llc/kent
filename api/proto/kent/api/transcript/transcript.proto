@@ -498,6 +498,11 @@ message WorktreeContext {
   string effective_cwd = 4 [(buf.validate.field).string.min_len = 1];
 }
 
+message PreservedInstructions {
+  int32 count = 1 [(buf.validate.field).int32.gte = 1];
+  string body = 2 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+}
+
 message NoticeRow {
   optional string step_id = 1 [
     (buf.validate.field).string.uuid = true,
@@ -531,11 +536,11 @@ message NoticeRow {
   optional ConnectionReplacement connection_fallback = 20;
   optional ConnectionsUnavailable connections_unavailable = 21;
   optional string decision_connection_id = 22 [(buf.validate.field).string.(kent.api.shared.connection_id) = true];
-  repeated string preserved_instructions = 23 [(buf.validate.field).repeated.items.string.(kent.api.shared.nonblank) = true];
+  optional PreservedInstructions preserved_instructions = 23;
   option (buf.validate.message).cel = {
     id: "kent.transcript.preserved_instructions_payload"
-    message: "Only a preserved-instructions notice carries a nonempty list of instructions"
-    expression: "(size(this.preserved_instructions) > 0) == (this.reason == 15)"
+    message: "Only a preserved-instructions notice carries a reminder"
+    expression: "has(this.preserved_instructions) == (this.reason == 15)"
   };
   option (buf.validate.message).cel = {
     id: "kent.transcript.decision_connection"
@@ -610,8 +615,8 @@ message CommittedRow {
   }
   option (buf.validate.message).cel = {
     id: "kent.transcript.reviewer_error_visibility"
-    message: "reviewer error rows must use ongoing visibility"
-    expression: "!has(this.reviewer_error) || this.visibility == 1"
+    message: "reviewer error rows must use collapsed visibility"
+    expression: "!has(this.reviewer_error) || this.visibility == 2"
   };
 }
 
@@ -996,7 +1001,6 @@ message BackgroundActivity {
   optional string preview = 9 [(buf.validate.field).string.min_len = 1];
   optional int64 exit_code = 10;
   bool user_requested_kill = 11;
-  bool notice_suppressed = 12;
   optional Diagnostic diagnostic = 13;
   option (buf.validate.message).cel = {
     id: "kent.transcript.background_text_nonblank"
@@ -1017,6 +1021,10 @@ message BackgroundActivity {
 }
 
 message Prompt {
+  optional string question_batch_notification_id = 4 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   PromptStatus status = 1 [(buf.validate.field).enum = {
     defined_only: true
     not_in: [0]
@@ -1026,6 +1034,11 @@ message Prompt {
     kent.api.prompt.Question question = 2;
     kent.api.prompt.Approval approval = 3;
   }
+  option (buf.validate.message).cel = {
+    id: "kent.transcript.question_batch_notification"
+    message: "batch notification metadata requires a pending Question from a multi-Question batch"
+    expression: "!has(this.question_batch_notification_id) || (this.status == 1 && has(this.question) && has(this.question.batch) && size(this.question.batch.tool_call_ids) > 1)"
+  };
 }
 
 enum WorktreeTransitionKind {

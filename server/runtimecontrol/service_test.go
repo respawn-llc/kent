@@ -435,8 +435,8 @@ func waitForRuntimeControlQueuedStatus(
 }
 
 type runtimeControlLiveSteerResult struct {
-	response *runtimepb.LiveSteerSuccess
-	err      error
+	item runtime.QueuedUserMessage
+	err  error
 }
 
 type runtimeControlSubmitUserTurnResult struct {
@@ -462,8 +462,22 @@ func liveSteerRuntimeControlAsync(
 ) <-chan runtimeControlLiveSteerResult {
 	done := make(chan runtimeControlLiveSteerResult, 1)
 	go func() {
-		response, err := service.LiveSteer(context.Background(), request)
-		done <- runtimeControlLiveSteerResult{response: response, err: err}
+		ctx := context.Background()
+		prepared, err := service.PrepareLiveSteer(ctx, request.SessionId, request.CallerSessionId, request.Text)
+		if err != nil {
+			done <- runtimeControlLiveSteerResult{err: err}
+			return
+		}
+		var item runtime.QueuedUserMessage
+		err = service.withLiveExecutionRuntime(ctx, prepared.Identity.ID, func(ctx context.Context, engine *runtime.Engine) error {
+			var err error
+			item, err = engine.QueueSteerForActiveRun(ctx, request.QueueItemId, prepared.Text, prepared.AgentSteer, runtime.QueueInputOwner{}, nil)
+			if err == nil {
+				prepared.RecordAcceptedHistory(ctx, engine.ReportPromptHistoryPersistError)
+			}
+			return err
+		})
+		done <- runtimeControlLiveSteerResult{item: item, err: err}
 	}()
 	return done
 }
@@ -1123,36 +1137,6 @@ func TestServiceLiveStopReturnsBeforeActiveTurnFinishes(t *testing.T) {
 	waitForRuntimeControlIdle(t, engine)
 }
 
-func TestServiceLiveSteerRequiresActiveRun(t *testing.T) {
-	store, _, service := newRuntimeControlTestService(t, finalResponseRuntimeControlClient(), nil, runtime.Config{})
-	_, err := service.LiveSteer(context.Background(), &runtimepb.LiveSteerRequest{
-		QueueItemId: runtimeids.NewQueueItemID().String(),
-		SessionId:   requestfixture.Selector(t, store.Meta().SessionID),
-		Text:        "steer while idle",
-	})
-	if !errors.Is(err, serverapi.ErrRuntimeNoActiveRun) {
-		t.Fatalf("LiveSteer idle error = %v, want ErrRuntimeNoActiveRun", err)
-	}
-	if countPromptHistoryEvents(t, store, "steer while idle") != 0 {
-		t.Fatal("idle LiveSteer recorded prompt history")
-	}
-}
-
-func TestServiceLiveSteerUnavailableRuntimeStaysUnavailable(t *testing.T) {
-	service := NewService(sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{}), testsetup.OpenStore(t, t.TempDir()))
-	_, err := service.LiveSteer(context.Background(), &runtimepb.LiveSteerRequest{
-		QueueItemId: runtimeids.NewQueueItemID().String(),
-		SessionId:   requestfixture.Selector(t, "018fdd67-89ab-4cde-8123-456789abcdef"),
-		Text:        "steer closed runtime",
-	})
-	if !errors.Is(err, serverapi.ErrRuntimeUnavailable) {
-		t.Fatalf("LiveSteer unavailable runtime error = %v, want ErrRuntimeUnavailable", err)
-	}
-	if errors.Is(err, serverapi.ErrRuntimeNoActiveRun) {
-		t.Fatalf("LiveSteer unavailable runtime also returned ErrRuntimeNoActiveRun: %v", err)
-	}
-}
-
 func TestServiceLiveWaitUnavailableRuntimeStaysUnavailable(t *testing.T) {
 	service := NewService(sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{}), testsetup.OpenStore(t, t.TempDir()))
 	_, err := service.LiveWait(context.Background(), &runtimepb.LiveWaitRequest{
@@ -1217,9 +1201,8 @@ func TestServiceLiveSteerRecordsHistoryAfterActiveAdmission(t *testing.T) {
 	if result.err != nil {
 		t.Fatalf("LiveSteer: %v", result.err)
 	}
-	resp := result.response
-	if resp.QueueItemId != queueItemID {
-		t.Fatalf("LiveSteer response = %+v", resp)
+	if result.item.ID != queueItemID {
+		t.Fatalf("LiveSteer item = %+v", result.item)
 	}
 	waitForRuntimeControlPromptHistoryCount(t, runtimeControlPromptHistoryStoresLoad(t, store.Meta().SessionID), "steer live", 1)
 	waitForRuntimeControlAssistantFinal(t, engine, "done")
@@ -1249,20 +1232,26 @@ func TestPreparedLiveSteerObservationAndHistory(t *testing.T) {
 			history.SetRecordContextError(context.Canceled)
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
-			_, handle, accepted, err := service.SubmitLiveSteer(ctx, runtimeids.NewQueueItemID().String(), prepared, engine, func(commit func() (bool, error)) (bool, error) {
+			capture := runtime.NewQueuedInputCapture()
+			_, err = engine.QueueSteerForActiveRun(ctx, runtimeids.NewQueueItemID().String(), prepared.Text, prepared.AgentSteer, runtime.QueueInputOwner{Capture: capture}, func(commit func() (bool, error)) (bool, error) {
 				committed, err := commit()
 				stop()
 				return committed, err
 			})
-			if err != nil || !accepted || handle == nil {
-				t.Fatalf("acceptance = %t, handle=%v, err=%v", accepted, handle, err)
+			if err != nil {
+				t.Fatal(err)
 			}
+			prepared.RecordAcceptedHistory(ctx, func(reason string) { t.Fatal(reason) })
 			close(client.release)
+			handle, err := capture.Wait(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
 			outcome, err := handle.Wait(t.Context())
 			if err != nil || outcome.Status != runtime.RunStatusCompleted {
 				t.Fatalf("outcome = %+v, err=%v", outcome, err)
 			}
-			if count := history.CountText(prepared.HistoryText()); count != 1 {
+			if count := history.CountText(prepared.historyText()); count != 1 {
 				t.Fatalf("accepted history count = %d", count)
 			}
 		})
@@ -1303,9 +1292,8 @@ func TestServiceLiveSteerAgentCallerUsesOneWrappedDeveloperMessage(t *testing.T)
 	if result.err != nil {
 		t.Fatalf("LiveSteer: %v", result.err)
 	}
-	resp := result.response
-	if resp.QueueItemId != queueItemID {
-		t.Fatalf("LiveSteer response = %+v", resp)
+	if result.item.ID != queueItemID {
+		t.Fatalf("LiveSteer item = %+v", result.item)
 	}
 	waitForRuntimeControlPromptHistoryCount(t, runtimeControlPromptHistoryStoresLoad(t, store.Meta().SessionID), *steer.Message().Content, 1)
 	waitForRuntimeControlAssistantFinal(t, engine, "done")
@@ -1357,9 +1345,8 @@ func testServiceLiveSteerReportsAdmittedPromptHistoryErrorDiagnostically(t *test
 	if result.err != nil {
 		t.Fatalf("LiveSteer after accepted prompt-history failure: %v", result.err)
 	}
-	resp := result.response
-	if resp.QueueItemId == "" {
-		t.Fatalf("LiveSteer response = %+v, want accepted Queue item", resp)
+	if result.item.ID == "" {
+		t.Fatalf("LiveSteer item = %+v, want accepted Queue item", result.item)
 	}
 	diagnostic := <-diagnostics
 	if diagnostic.Error != historyErr.Error() {
@@ -1557,25 +1544,25 @@ func TestGoalResponseFromRuntimeResultUsesAuthoritativeProducerMatrix(t *testing
 	tests := []struct {
 		name     string
 		result   runtime.GoalCommandResult
-		mutation goalMutation
+		mutation runtime.CurrentGoalOperation
 		want     runtimepb.GoalMutationResultKind
 	}{
 		{
 			name:     "applied Set",
 			result:   runtime.GoalCommandResult{GoalState: goal, Disposition: runtime.GoalCommandApplied, Availability: &availability},
-			mutation: goalMutation{kind: goalMutationSet},
+			mutation: runtime.CurrentGoalSet{},
 			want:     runtimepb.GoalMutationResultKind_GOAL_MUTATION_RESULT_KIND_AUTHORITATIVE_GOAL,
 		},
 		{
 			name:     "no-op Resume",
 			result:   runtime.GoalCommandResult{GoalState: goal, Disposition: runtime.GoalCommandNoop, Availability: &availability},
-			mutation: goalMutation{kind: goalMutationStatus, Status: session.GoalStatusActive},
+			mutation: runtime.CurrentGoalStatus{Status: session.GoalStatusActive},
 			want:     runtimepb.GoalMutationResultKind_GOAL_MUTATION_RESULT_KIND_AUTHORITATIVE_GOAL,
 		},
 		{
 			name:     "applied Clear",
 			result:   runtime.GoalCommandResult{Disposition: runtime.GoalCommandApplied, Cleared: true},
-			mutation: goalMutation{kind: goalMutationClear},
+			mutation: runtime.CurrentGoalClear{},
 			want:     runtimepb.GoalMutationResultKind_GOAL_MUTATION_RESULT_KIND_AUTHORITATIVE_CLEAR,
 		},
 	}
@@ -1596,12 +1583,12 @@ func TestGoalResponseFromRuntimeResultRejectsImpossibleProducerCombinations(t *t
 	tests := []struct {
 		name     string
 		result   runtime.GoalCommandResult
-		mutation goalMutation
+		mutation runtime.CurrentGoalOperation
 	}{
 		{
 			name:     "cleared Set",
 			result:   runtime.GoalCommandResult{Disposition: runtime.GoalCommandApplied, Cleared: true},
-			mutation: goalMutation{kind: goalMutationSet},
+			mutation: runtime.CurrentGoalSet{},
 		},
 		{
 			name: "goal-bearing Clear",
@@ -1609,7 +1596,7 @@ func TestGoalResponseFromRuntimeResultRejectsImpossibleProducerCombinations(t *t
 				GoalState:   session.GoalState{Objective: "ship", Status: session.GoalStatusActive},
 				Disposition: runtime.GoalCommandApplied,
 			},
-			mutation: goalMutation{kind: goalMutationClear},
+			mutation: runtime.CurrentGoalClear{},
 		},
 		{
 			name: "wrong authoritative status",
@@ -1617,12 +1604,12 @@ func TestGoalResponseFromRuntimeResultRejectsImpossibleProducerCombinations(t *t
 				GoalState:   session.GoalState{Objective: "ship", Status: session.GoalStatusPaused},
 				Disposition: runtime.GoalCommandApplied,
 			},
-			mutation: goalMutation{kind: goalMutationStatus, Status: session.GoalStatusComplete},
+			mutation: runtime.CurrentGoalStatus{Status: session.GoalStatusComplete},
 		},
 		{
 			name:     "missing disposition",
 			result:   runtime.GoalCommandResult{},
-			mutation: goalMutation{kind: goalMutationClear},
+			mutation: runtime.CurrentGoalClear{},
 		},
 	}
 	for _, test := range tests {
@@ -1641,7 +1628,7 @@ func TestServiceShowGoalReturnsPersistedGoalWithoutRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
-	goal, _, _, err = store.SetGoalStatus(session.GoalStatusPaused, session.GoalActorUser)
+	goal, _, err = store.SetGoalStatus(session.GoalStatusPaused)
 	if err != nil {
 		t.Fatalf("SetGoalStatus: %v", err)
 	}
@@ -1724,7 +1711,7 @@ func TestServiceSetGoalPersistsBeforeReminderBoundary(t *testing.T) {
 	defer client.releaseFirst()
 	defer client.releaseSecond()
 	store, engine, service := newRuntimeControlTestService(t, client, nil, runtime.Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
-	_, err := engine.SetGoal(t.Context(), "committed before active step", session.GoalActorUser)
+	_, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "committed before active step", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime)
 	if err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
@@ -1814,11 +1801,11 @@ func TestServiceGoalStatusAndClearPersistBeforeReminderBoundary(t *testing.T) {
 			defer client.releaseFirst()
 			defer client.releaseSecond()
 			store, engine, service := newRuntimeControlTestService(t, client, nil, runtime.Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
-			if _, err := engine.SetGoal(t.Context(), "persist status immediately", session.GoalActorUser); err != nil {
+			if _, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "persist status immediately", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime); err != nil {
 				t.Fatal(err)
 			}
 			if operation == "resume" {
-				if _, err := engine.SetGoalStatus(t.Context(), session.GoalStatusPaused, session.GoalActorUser); err != nil {
+				if _, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalStatus{Status: session.GoalStatusPaused, Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -2002,7 +1989,7 @@ func TestServiceExactAgentGoalRejectsPriorStepDuringNextExecution(t *testing.T) 
 		nil,
 		runtime.Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}},
 	)
-	if _, err := engine.SetGoal(t.Context(), "preserve existing goal", session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "preserve existing goal", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime); err != nil {
 		t.Fatalf("seed Goal: %v", err)
 	}
 
@@ -2108,10 +2095,10 @@ func TestServiceCommittedGoalStartsLoopAfterCallerDisconnects(t *testing.T) {
 		{
 			name: "resume",
 			prepare: func(t *testing.T, engine *runtime.Engine) {
-				if _, err := engine.SetGoal(t.Context(), "resume after disconnect", session.GoalActorUser); err != nil {
+				if _, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "resume after disconnect", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime); err != nil {
 					t.Fatalf("prepare Goal: %v", err)
 				}
-				if _, err := engine.SetGoalStatus(t.Context(), session.GoalStatusPaused, session.GoalActorUser); err != nil {
+				if _, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalStatus{Status: session.GoalStatusPaused, Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime); err != nil {
 					t.Fatalf("pause Goal: %v", err)
 				}
 			},
@@ -2397,10 +2384,10 @@ func TestServiceResumeGoalPreflightFailureDoesNotMutateOrEmit(t *testing.T) {
 	select {
 	case <-client.call1Started:
 	}
-	if _, err := engine.SetGoal(t.Context(), "ship goal mode", session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "ship goal mode", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
-	if _, err := engine.SetGoalStatus(context.Background(), session.GoalStatusPaused, session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(context.Background(), runtime.CurrentGoalStatus{Status: session.GoalStatusPaused, Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime); err != nil {
 		t.Fatalf("pause goal: %v", err)
 	}
 	_, err := service.ResumeGoal(context.Background(), &runtimepb.GoalMutationRequest{
@@ -2435,7 +2422,7 @@ func TestServiceCompleteGoalAlreadyCompleteDoesNotDuplicateAudit(t *testing.T) {
 	if active == nil {
 		t.Fatal("active execution missing")
 	}
-	if _, err := engine.SetGoal(t.Context(), "ship goal mode", session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "ship goal mode", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
 	if _, err := service.CompleteGoal(context.Background(), &runtimepb.GoalMutationRequest{
@@ -2472,7 +2459,7 @@ func TestServiceResumeActiveRunningGoalIsNoOp(t *testing.T) {
 	defer client.releaseFirst()
 	defer client.releaseSecond()
 	store, engine, service := newRuntimeControlTestService(t, client, nil, runtime.Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
-	goal, err := engine.SetGoal(t.Context(), "ship goal mode", session.GoalActorUser)
+	goal, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "ship goal mode", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime)
 	if err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
@@ -2525,7 +2512,7 @@ func TestServiceResumeActiveRunningGoalIsNoOp(t *testing.T) {
 	}
 	client.releaseSecond()
 	waitForRuntimeControlIdle(t, engine)
-	if _, err := engine.SetGoalStatus(context.Background(), session.GoalStatusComplete, session.GoalActorSystem); err != nil {
+	if _, err := engine.ApplyGoal(context.Background(), runtime.CurrentGoalStatus{Status: session.GoalStatusComplete, Actor: session.GoalActorSystem}, runtime.GoalPreserveRuntime); err != nil {
 		t.Fatalf("complete Goal cleanup: %v", err)
 	}
 }
@@ -2533,7 +2520,7 @@ func TestServiceResumeActiveRunningGoalIsNoOp(t *testing.T) {
 func TestServiceResumeOwnerlessActiveGoalRestartsLoopWithReminder(t *testing.T) {
 	client := newCancelObservingRuntimeControlClient()
 	store, engine, service := newRuntimeControlTestService(t, client, nil, runtime.Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
-	goal, err := engine.SetGoal(t.Context(), "ship goal mode", session.GoalActorUser)
+	goal, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "ship goal mode", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime)
 	if err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
@@ -2554,7 +2541,7 @@ func TestServiceResumeOwnerlessActiveGoalRestartsLoopWithReminder(t *testing.T) 
 		_ = engine.Interrupt()
 		close(client.release)
 		waitForRuntimeControlIdle(t, engine)
-		_, _ = engine.SetGoalStatus(context.Background(), session.GoalStatusComplete, session.GoalActorSystem)
+		_, _ = engine.ApplyGoal(context.Background(), runtime.CurrentGoalStatus{Status: session.GoalStatusComplete, Actor: session.GoalActorSystem}, runtime.GoalPreserveRuntime)
 	}()
 	messages := runtimeControlGoalDeveloperMessages(t, store)
 	if len(messages) != 2 {
@@ -2569,7 +2556,7 @@ func TestServiceResumeGoalDuringInterruptSchedulesRestartWithReminder(t *testing
 		client.releaseSecond()
 	}()
 	store, engine, service := newRuntimeControlTestService(t, client, nil, runtime.Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
-	goal, err := engine.SetGoal(t.Context(), "ship goal mode", session.GoalActorUser)
+	goal, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "ship goal mode", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime)
 	if err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
@@ -2625,7 +2612,7 @@ func TestServiceResumeGoalDuringInterruptSchedulesRestartWithReminder(t *testing
 	}
 	client.releaseSecond()
 	waitForRuntimeControlIdle(t, engine)
-	if _, err := engine.SetGoalStatus(context.Background(), session.GoalStatusComplete, session.GoalActorSystem); err != nil {
+	if _, err := engine.ApplyGoal(context.Background(), runtime.CurrentGoalStatus{Status: session.GoalStatusComplete, Actor: session.GoalActorSystem}, runtime.GoalPreserveRuntime); err != nil {
 		t.Fatalf("complete Goal cleanup: %v", err)
 	}
 }
