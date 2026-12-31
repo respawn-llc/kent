@@ -41,7 +41,7 @@ func TestTaskSearchPaginatesWithOffsets(t *testing.T) {
 	if len(page.Groups) != 1 || len(page.Groups[0].Hits) != 1 || page.NextOffset != nil {
 		t.Fatalf("third page = %+v", page)
 	}
-	if firstTaskID != string(first.ID) && firstTaskID != string(second.ID) {
+	if firstTaskID != first.ID.String() && firstTaskID != second.ID.String() {
 		t.Fatalf("first page task = %q, want a matching Task", firstTaskID)
 	}
 }
@@ -70,10 +70,10 @@ func TestTaskSearchPaginatesBreadthFirstAcrossTasksAndRepeatsTaskAcrossPages(t *
 	if len(first.Groups) != 2 || first.NextOffset == nil || *first.NextOffset != 2 {
 		t.Fatalf("first breadth-first page = %+v", first)
 	}
-	if first.Groups[0].TaskId != string(titleTask.ID) ||
+	if first.Groups[0].TaskId != titleTask.ID.String() ||
 		len(first.Groups[0].Hits) != 1 ||
 		first.Groups[0].Hits[0].Ordinal != 1 ||
-		first.Groups[1].TaskId != string(bodyTask.ID) ||
+		first.Groups[1].TaskId != bodyTask.ID.String() ||
 		len(first.Groups[1].Hits) != 1 ||
 		first.Groups[1].Hits[0].Ordinal != 1 {
 		t.Fatalf("first breadth-first page = %+v, want first hit for each Task", first)
@@ -85,7 +85,7 @@ func TestTaskSearchPaginatesBreadthFirstAcrossTasksAndRepeatsTaskAcrossPages(t *
 		t.Fatalf("second Search: %v", err)
 	}
 	if len(second.Groups) != 1 ||
-		second.Groups[0].TaskId != string(bodyTask.ID) ||
+		second.Groups[0].TaskId != bodyTask.ID.String() ||
 		len(second.Groups[0].Hits) != 1 ||
 		second.Groups[0].Hits[0].Ordinal != 2 ||
 		second.NextOffset != nil {
@@ -123,13 +123,13 @@ func TestTaskSearchPageCrossesOrdinalRoundsAndRepeatsDeepTask(t *testing.T) {
 	if totalHits != 5 {
 		t.Fatalf("first page hit count = %d, want 5: %+v", totalHits, first)
 	}
-	deepGroup, ok := groupsByTaskID[string(deep.ID)]
+	deepGroup, ok := groupsByTaskID[deep.ID.String()]
 	if !ok || deepGroup.TotalHitCount != 3 || len(deepGroup.Hits) != 2 ||
 		deepGroup.Hits[0].Ordinal != 1 || deepGroup.Hits[1].Ordinal != 2 {
 		t.Fatalf("first page deep Task group = %+v, want ordinals 1 and 2 of 3", deepGroup)
 	}
 	for _, shallow := range shallowTasks {
-		group, ok := groupsByTaskID[string(shallow.ID)]
+		group, ok := groupsByTaskID[shallow.ID.String()]
 		if !ok || group.TotalHitCount != 1 || len(group.Hits) != 1 || group.Hits[0].Ordinal != 1 {
 			t.Fatalf("first page shallow Task %s group = %+v, want ordinal 1", shallow.ID, group)
 		}
@@ -141,7 +141,7 @@ func TestTaskSearchPageCrossesOrdinalRoundsAndRepeatsDeepTask(t *testing.T) {
 		t.Fatalf("second Search: %v", err)
 	}
 	if len(second.Groups) != 1 ||
-		second.Groups[0].TaskId != string(deep.ID) ||
+		second.Groups[0].TaskId != deep.ID.String() ||
 		len(second.Groups[0].Hits) != 1 ||
 		second.Groups[0].Hits[0].Ordinal != 3 ||
 		second.NextOffset != nil {

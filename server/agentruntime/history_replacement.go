@@ -22,7 +22,8 @@ func (e *Engine) installHistoryReplacement(record session.EventRecord, replaceme
 	}
 	if replacement.Output != nil {
 		e.setGenerationContext(pendingGenerationContext{replacement: replacement})
-		e.transcriptState.BeginGeneration(record.StepID(), *replacement.CommittedEntryStart, entries)
+		// The original commits already own the transcript rows.
+		e.transcriptState.BeginGeneration(*replacement.CommittedEntryStart, entries, replacement.Output.backgroundNotices)
 	} else {
 		e.setGenerationContext(preparedGenerationContext{})
 		e.transcriptState.ReplaceHistoryAtCommittedEntryStart(

@@ -29,6 +29,77 @@ sql:
               import: "core/shared/runtimeids"
               type: "WorkflowID"
               pointer: true
+          - column: "tasks.id"
+            go_type:
+              import: "core/shared/runtimeids"
+              type: "TaskID"
+          - column: "sessions.task_id"
+            go_type:
+              import: "core/shared/runtimeids"
+              type: "TaskID"
+              pointer: true
+          - column: "task_records.id"
+            go_type:
+              import: "core/shared/runtimeids"
+              type: "TaskID"
+          - column: "task_active_fanouts.task_id"
+            go_type:
+              import: "core/shared/runtimeids"
+              type: "TaskID"
+          - column: "task_active_fanout_branches.task_id"
+            go_type:
+              import: "core/shared/runtimeids"
+              type: "TaskID"
+          - column: "task_comments.task_id"
+            go_type:
+              import: "core/shared/runtimeids"
+              type: "TaskID"
+          - column: "task_current_nodes.task_id"
+            go_type:
+              import: "core/shared/runtimeids"
+              type: "TaskID"
+          - column: "task_dependencies.blocker_task_id"
+            go_type:
+              import: "core/shared/runtimeids"
+              type: "TaskID"
+          - column: "task_dependencies.blocked_task_id"
+            go_type:
+              import: "core/shared/runtimeids"
+              type: "TaskID"
+          - column: "task_label_assignments.task_id"
+            go_type:
+              import: "core/shared/runtimeids"
+              type: "TaskID"
+          - column: "task_pending_approvals.source_task_id"
+            go_type:
+              import: "core/shared/runtimeids"
+              type: "TaskID"
+          - column: "task_search_documents.task_id"
+            go_type:
+              import: "core/shared/runtimeids"
+              type: "TaskID"
+              pointer: true
+          - column: "workflow_task_status_records.task_id"
+            go_type:
+              import: "core/shared/runtimeids"
+              type: "TaskID"
+          - column: "neighbors.task_id"
+            go_type:
+              import: "core/shared/runtimeids"
+              type: "TaskID"
+          - column: "durable_attention.task_id"
+            go_type:
+              import: "core/shared/runtimeids"
+              type: "TaskID"
+          - column: "board_sort_keys.id"
+            go_type:
+              import: "core/shared/runtimeids"
+              type: "TaskID"
+          - column: "page_rows.id"
+            go_type:
+              import: "core/shared/runtimeids"
+              type: "TaskID"
+              pointer: true
           - column: "workflow_nodes.group_id"
             go_type:
               type: "byte"

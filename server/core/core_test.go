@@ -609,9 +609,10 @@ func TestChatSettingsMaterializedReadUsesDetachedSessionSnapshotWithoutRebinding
 	if err := store.EnsureDurable(); err != nil {
 		t.Fatalf("EnsureDurable: %v", err)
 	}
-	if err := appCore.MetadataStore().UpdateSessionExecutionTarget(
-		t.Context(),
-		metadata.SessionExecutionTargetUpdate{SessionID: store.Meta().SessionID},
+	if _, err := metadataStore.DB().ExecContext(
+		t.Context(), `UPDATE sessions SET workspace_id = NULL, detached_workspace_root = ?,
+			detached_workspace_container = ? WHERE id = ?`,
+		binding.CanonicalRoot, filepath.Base(binding.CanonicalRoot), store.Meta().SessionID,
 	); err != nil {
 		t.Fatalf("detach Session execution target: %v", err)
 	}

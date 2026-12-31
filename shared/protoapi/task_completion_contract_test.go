@@ -1,6 +1,7 @@
 package protoapi_test
 
 import (
+	"core/internal/testharness/idfixture"
 	"strings"
 	"testing"
 
@@ -11,7 +12,7 @@ import (
 func TestTaskCompletionCommentaryByteLimit(t *testing.T) {
 	for _, size := range []int{65536, 65537} {
 		commentary := strings.Repeat("é", size/2) + strings.Repeat("x", size%2)
-		taskID := "task-1"
+		taskID := idfixture.UUID("task-1")
 		request := &taskpb.CompleteRequest{
 			TaskId:     &taskID,
 			ActorKind:  taskpb.CompleteActorKind_COMPLETE_ACTOR_KIND_USER,
@@ -28,7 +29,7 @@ func TestTaskMoveCommentaryByteLimit(t *testing.T) {
 	for _, size := range []int{65536, 65537} {
 		commentary := strings.Repeat("é", size/2) + strings.Repeat("x", size%2)
 		request := &taskpb.MoveRequest{
-			TaskId: "task-1", TargetNodeId: "node-1", Commentary: &commentary,
+			TaskId: idfixture.UUID("task-1"), TargetNodeId: "node-1", Commentary: &commentary,
 		}
 		if err := protoapi.Validate(request); (err == nil) != (size == 65536) {
 			t.Errorf("commentary bytes %d acceptance = %v", size, err)

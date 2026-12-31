@@ -1,4 +1,5 @@
 .subscription-usage {
+  --usage-row-height: 11rem;
   display: grid;
   min-width: 0;
   gap: var(--space-3);
@@ -21,7 +22,7 @@
 
 .subscription-usage-viewport {
   height: min(
-    calc(var(--usage-row-count) * 7rem),
+    calc(var(--usage-row-count) * var(--usage-row-height)),
     max(0px, calc(var(--radix-popover-content-available-height) - 5rem))
   );
   min-height: 0;
@@ -29,6 +30,10 @@
 
 .subscription-usage-connection {
   display: grid;
+  min-height: var(--usage-row-height);
+  grid-template-rows: auto;
+  grid-auto-rows: min-content;
+  align-content: start;
   min-width: 0;
   gap: var(--space-3);
   padding-block: var(--space-3);

@@ -19,7 +19,7 @@ type nativeResponseEntry struct {
 
 func (e *Engine) steerProviderOutputItem(stepID string, item llm.ResponseItem) error {
 	for _, hosted := range hostedToolExecutionsFromOutputItems([]llm.ResponseItem{item}, tools.DefinitionsFor(toolspec.CatalogIDs())) {
-		call, err := normalizeToolCallForTranscriptChecked(hosted.Call, e.transcriptWorkingDir())
+		call, err := normalizeToolCallForTranscriptChecked(hosted.Call, e.transcriptWorkingDir(), nil)
 		if err != nil {
 			return err
 		}
@@ -30,7 +30,11 @@ func (e *Engine) steerProviderOutputItem(stepID string, item llm.ResponseItem) e
 	return nil
 }
 
-func nativeResponseEntries(message llm.Message, results transcriptResults) []nativeResponseEntry {
+func nativeResponseEntries(
+	message llm.Message,
+	results transcriptResults,
+	source callArgumentsSource,
+) []nativeResponseEntry {
 	calls := make(map[runtimeids.ToolCallID]llm.ToolCall, len(message.ToolCalls))
 	for _, call := range message.ToolCalls {
 		calls[call.ID] = call
@@ -65,13 +69,24 @@ func nativeResponseEntries(message llm.Message, results transcriptResults) []nat
 		}
 		if item.CallID != nil {
 			if call, exists := calls[runtimeids.ToolCallID(*item.CallID)]; exists {
+				callPresentation := toolCallPresentation(call, results, source)
+				callEntry := formatPersistedToolCallWithMeta(call, callPresentation)
 				if result := results[call.ID].result; result != nil {
 					projected = append(projected,
-						nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: formatPersistedToolCall(call)},
-						nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: toolResultChatEntry(*result)},
+						nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: callEntry},
+						nativeResponseEntry{
+							OutputIndex: item.OutputIndex,
+							Entry: toolResultChatEntry(
+								toolResultWithCallPresentation(*result, callPresentation),
+							),
+						},
 					)
 				} else {
-					projected = append(projected, nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: acceptedNativeToolCallEntry(call)})
+					callEntry.Role = string(transcript.EntryRoleAcceptedToolCall)
+					projected = append(projected, nativeResponseEntry{
+						OutputIndex: item.OutputIndex,
+						Entry:       callEntry,
+					})
 				}
 			}
 		}

@@ -46,6 +46,7 @@ type preparedCacheRequestObservation struct {
 }
 
 type cacheObservedRequest struct {
+	engine        *Engine
 	client        llm.Client
 	request       llm.Request
 	finishAttempt func(func(), error, modelcontract.ProviderUsageEvidence, llm.Usage) error
@@ -236,6 +237,7 @@ func (e *Engine) prepareObservedDispatch(
 	}
 	reportTurnState := e.turnStateReporter(stepID, request.CodexDispatch)
 	return cacheObservedRequest{
+		engine:  e,
 		client:  client,
 		request: request,
 		finishAttempt: func(onProviderReturn func(), err error, evidence modelcontract.ProviderUsageEvidence, usage llm.Usage) error {

@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strings"
 
-	"core/server/workflow"
 	"core/shared/runtimeids"
 )
 
@@ -41,7 +40,7 @@ type TaskExecution struct {
 	PendingPrompts PendingPromptReferences
 }
 
-type TaskExecutions map[workflow.TaskID][]TaskExecution
+type TaskExecutions map[runtimeids.TaskID][]TaskExecution
 
 func (a *Authority) CurrentWorkflowTaskExecutionSnapshots() (TaskExecutions, error) {
 	current, err := a.taskExecutions()
@@ -92,11 +91,11 @@ func (a *Authority) tryWorkflowTaskExecutionSnapshotsLocked() (TaskExecutions, b
 	return snapshots, true, nil
 }
 
-func (a *Authority) CurrentScopedTaskExecutions(projectID string, workflowID runtimeids.WorkflowID, taskID workflow.TaskID) ([]TaskExecution, error) {
+func (a *Authority) CurrentScopedTaskExecutions(projectID string, workflowID runtimeids.WorkflowID, taskID runtimeids.TaskID) ([]TaskExecution, error) {
 	if strings.TrimSpace(projectID) == "" || workflowID.IsZero() {
 		return nil, errors.New("workflow execution scope is required")
 	}
-	if strings.TrimSpace(string(taskID)) == "" {
+	if taskID.IsZero() {
 		return nil, errors.New("workflow task id is required")
 	}
 	current, err := a.taskExecutions()

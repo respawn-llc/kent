@@ -1,6 +1,8 @@
 package metadata
 
 import (
+	"core/internal/testharness/idfixture"
+	"core/shared/runtimeids"
 	"testing"
 	"time"
 
@@ -21,8 +23,8 @@ VALUES ('project-terminal', 'Project', ?, ?, '{}')`, now, now)
 	for i, fixture := range []struct {
 		task, node, edge string
 	}{
-		{"task-done", "node-done", "edge-done-1"},
-		{"task-active", "node-agent", "edge-start-1"},
+		{"task-6d469652-af94-44c7-ae6b-847040598f31", "node-done", "edge-done-1"},
+		{"task-b0902cf7-d8e7-4c1a-bc16-49a89969c269", "node-agent", "edge-start-1"},
 	} {
 		execSeed(t, db, "task", workflowSeedTaskSQL, fixture.task, "link-1", i+1, fixture.task, now, now)
 		execSeed(t, db, "current node", `INSERT INTO task_current_nodes
@@ -30,16 +32,16 @@ VALUES ('project-terminal', 'Project', ?, ?, '{}')`, now, now)
 VALUES (?, ?, ?, '{"result":"kept"}', '{"transition_parameters":{"done":{"result":"kept"}}}')`,
 			fixture.task, workflowGraphSeedID(t, db, fixture.node), workflowGraphSeedID(t, db, fixture.edge))
 	}
-	execSeed(t, db, "retained Session owner", `UPDATE sessions SET task_id = 'task-done' WHERE id = 'session-terminal'`)
+	execSeed(t, db, "retained Session owner", `UPDATE sessions SET task_id = 'task-6d469652-af94-44c7-ae6b-847040598f31' WHERE id = 'session-terminal'`)
 	execSeed(t, db, "retained Session association", `INSERT INTO session_workflow_node_associations
 (session_id, node_id, associated_at_unix_ms) VALUES ('session-terminal', ?, ?)`,
 		workflowGraphSeedID(t, db, "node-agent"), now)
 	execSeed(t, db, "retained comment", `INSERT INTO task_comments
 (id, task_id, body, author_kind, author_id, created_at_unix_ms, updated_at_unix_ms)
-VALUES ('comment-terminal', 'task-done', 'retained comment', 'user', 'operator', ?, ?)`, now, now)
+VALUES ('comment-terminal', 'task-6d469652-af94-44c7-ae6b-847040598f31', 'retained comment', 'user', 'operator', ?, ?)`, now, now)
 	execSeed(t, db, "pending approval", `INSERT INTO task_pending_approvals
 (id, source_task_id, source_node_id, workflow_version, transition_snapshot_json, materialized_values_json, created_at_unix_ms)
-VALUES ('approval-terminal', 'task-active', ?, 1, json_object('id', ?, 'source_node_id', ?), '{}', ?)`,
+VALUES ('approval-terminal', 'task-b0902cf7-d8e7-4c1a-bc16-49a89969c269', ?, 1, json_object('id', ?, 'source_node_id', ?), '{}', ?)`,
 		workflowGraphSeedID(t, db, "node-agent"), workflowGraphSeedID(t, db, "group-done"), workflowGraphSeedID(t, db, "node-agent"), now)
 	execSeed(t, db, "pending terminal target", `INSERT INTO task_pending_approval_branches
 (approval_id, transition_branch_key, target_snapshot_json, effective_edge_configuration_json, context_source_resolution_json)
@@ -68,8 +70,9 @@ VALUES ('approval-terminal', 'done', json_object('entered_by_edge_id', ?, 'node_
 	if len(branches) != 1 || !branches[0].TargetKey.Valid || branches[0].TargetKey.String != "done" || branches[0].TransitionBranchKey != "done" {
 		t.Fatalf("approval did not resolve its current terminal target: %+v", branches)
 	}
-	var title, body, comment, sessionOwner string
-	if err := store.db.QueryRow(`SELECT title, body FROM tasks WHERE id = 'task-done'`).Scan(&title, &body); err != nil {
+	var title, body, comment string
+	var sessionOwner runtimeids.TaskID
+	if err := store.db.QueryRow(`SELECT title, body FROM tasks WHERE id = X'6d469652af9444c7ae6b847040598f31'`).Scan(&title, &body); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.db.QueryRow(`SELECT body FROM task_comments WHERE id = 'comment-terminal'`).Scan(&comment); err != nil {
@@ -79,14 +82,14 @@ VALUES ('approval-terminal', 'done', json_object('entered_by_edge_id', ?, 'node_
 JOIN session_workflow_node_associations ON session_id = sessions.id WHERE sessions.id = 'session-terminal'`).Scan(&sessionOwner); err != nil {
 		t.Fatal(err)
 	}
-	if title != "Task" || body != "Body" || comment != "retained comment" || sessionOwner != "task-done" {
+	if title != "Task" || body != "Body" || comment != "retained comment" || sessionOwner.String() != "6d469652-af94-44c7-ae6b-847040598f31" {
 		t.Fatalf("completed content changed: %q %q %q %q", title, body, comment, sessionOwner)
 	}
 	for _, task := range []string{"task-done", "task-active"} {
 		var edge []byte
 		var input, prior string
 		if err := store.db.QueryRow(`SELECT entered_by_edge_id, current_input_values_json, prior_node_values_json
-FROM task_current_nodes WHERE task_id = ?`, task).Scan(&edge, &input, &prior); err != nil {
+FROM task_current_nodes WHERE task_id = ?`, idfixture.TaskID(task)).Scan(&edge, &input, &prior); err != nil {
 			t.Fatal(err)
 		}
 		if (edge != nil) != (task == "task-active") {

@@ -55,11 +55,12 @@ func (e *Engine) planAcceptedResponseCalls(
 	local []llm.ToolCall,
 	hosted []hostedToolExecution,
 	outputItems []llm.ResponseItem,
+	native *llm.NativeResponse,
 ) (acceptedResponseCalls, *completedResponsePreflightRejection, error) {
 	if err := workflowPreflightError(e.currentNodeExecutionActive(), local, hosted); err != nil {
 		return acceptedResponseCalls{}, &completedResponsePreflightRejection{cause: err}, nil
 	}
-	prepared, err := prepareExecutorToolCalls(e, local)
+	prepared, err := prepareExecutorToolCalls(e, local, native)
 	if err != nil {
 		return acceptedResponseCalls{}, nil, err
 	}
@@ -496,6 +497,7 @@ func (e *Engine) prepareCompletedResponse(ctx context.Context, stepID string, re
 		resp.ToolCalls,
 		hostedToolExecutions,
 		resp.OutputItems,
+		assistantMsg.NativeResponse,
 	)
 	if err != nil {
 		return preparedCompletedResponse{}, err

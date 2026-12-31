@@ -2,6 +2,7 @@ package sessionruntime
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -243,7 +244,7 @@ func TestWithExactExecutionDoesNotBlockTaskExecutionObservation(t *testing.T) {
 		}
 	})
 	handle, err := startDetachedScriptExecutionForTest(t, authority, DetachedScriptExecutionRequest{
-		Workflow: workflowExecutionRefForTest(t, "task-exact-observation", "node-exact-observation", nil),
+		Workflow: workflowExecutionRefForTest(t, idfixture.TaskID("task-exact-observation"), "node-exact-observation", nil),
 		Command:  ScriptCommand{Path: sleepPath, Args: []string{"30"}},
 	})
 	if err != nil {
@@ -312,7 +313,7 @@ func TestWorkflowTaskExecutionReadSnapshotDoesNotWaitForLifecycleSelection(t *te
 			t.Errorf("close authority: %v", err)
 		}
 	})
-	taskID := workflow.TaskID("task-read-during-selection")
+	taskID := idfixture.TaskID("task-read-during-selection")
 	ref := workflowExecutionRefForTest(t, taskID, workflow.NodeID("node-read-during-selection"), nil)
 	handle, err := startDetachedScriptExecutionForTest(t, authority, DetachedScriptExecutionRequest{
 		Workflow: ref,
@@ -385,7 +386,7 @@ func TestWorkflowManualMoveSelectionDoesNotRetainAuthorityOwnership(t *testing.T
 			t.Errorf("close authority: %v", err)
 		}
 	})
-	taskID := workflow.TaskID("task-manual-move-selection")
+	taskID := idfixture.TaskID("task-manual-move-selection")
 	ref := workflowExecutionRefForTest(t, taskID, workflow.NodeID("node-manual-move-selection"), nil)
 	handle, err := startDetachedScriptExecutionForTest(t, authority, DetachedScriptExecutionRequest{
 		Workflow: ref,
@@ -420,7 +421,7 @@ func TestWorkflowManualMoveSelectionDoesNotRetainAuthorityOwnership(t *testing.T
 	otherLeaseDone := make(chan error, 1)
 	go func() {
 		detached, prepareErr := authority.PrepareDetachedScriptExecution(context.Background(), DetachedScriptExecutionRequest{
-			Workflow: workflowExecutionRefForTest(t, workflow.TaskID("task-other"), workflow.NodeID("node-other"), nil),
+			Workflow: workflowExecutionRefForTest(t, idfixture.TaskID("task-other"), workflow.NodeID("node-other"), nil),
 			Command:  ScriptCommand{Path: sleepPath, Args: []string{"30"}},
 		})
 		if prepareErr == nil {
@@ -800,7 +801,7 @@ func TestExactWorkflowExecutionCannotBeLiveAsAgentAndScript(t *testing.T) {
 		}
 	})
 
-	workflowRef := workflowExecutionRefForTest(t, workflow.TaskID(uuid.NewString()), workflow.NodeID(uuid.NewString()), nil)
+	workflowRef := workflowExecutionRefForTest(t, runtimeids.NewTaskID(), workflow.NodeID(uuid.NewString()), nil)
 	agent, err := startWorkflowAgentExecutionForTest(t, authority, workflowAgentExecutionRequest{
 		Descriptor: mustOpenSessionDescriptor(t, sessionID),
 		Runtime:    &plan,
@@ -853,7 +854,7 @@ func TestDetachedScriptAdmissionRunsAfterValidationAndBeforePublication(t *testi
 	}
 	authority := NewAuthority(AuthorityOptions{})
 	t.Cleanup(func() { _ = authority.Close(context.Background()) })
-	ref := workflowExecutionRefForTest(t, "task-publication-order", "node-publication-order", nil)
+	ref := workflowExecutionRefForTest(t, idfixture.TaskID("task-publication-order"), "node-publication-order", nil)
 	detached, err := authority.PrepareDetachedScriptExecution(context.Background(), DetachedScriptExecutionRequest{
 		Workflow: ref,
 		Command:  ScriptCommand{Path: truePath},
@@ -889,7 +890,7 @@ func TestDetachedScriptAdmissionFailurePublishesNoExactState(t *testing.T) {
 	}
 	authority := NewAuthority(AuthorityOptions{})
 	t.Cleanup(func() { _ = authority.Close(context.Background()) })
-	ref := workflowExecutionRefForTest(t, "task-publication-failure", "node-publication-failure", nil)
+	ref := workflowExecutionRefForTest(t, idfixture.TaskID("task-publication-failure"), "node-publication-failure", nil)
 	detached, err := authority.PrepareDetachedScriptExecution(context.Background(), DetachedScriptExecutionRequest{
 		Workflow: ref,
 		Command:  ScriptCommand{Path: truePath},
@@ -943,7 +944,7 @@ func TestDetachedScriptPublicationDoesNotChangeDispositionAfterOwnerEntry(t *tes
 	authority := NewAuthority(AuthorityOptions{})
 	t.Cleanup(func() { _ = authority.Close(context.Background()) })
 	detached, err := authority.PrepareDetachedScriptExecution(context.Background(), DetachedScriptExecutionRequest{
-		Workflow: workflowExecutionRefForTest(t, "task-publication-cancel", "node-publication-cancel", nil),
+		Workflow: workflowExecutionRefForTest(t, idfixture.TaskID("task-publication-cancel"), "node-publication-cancel", nil),
 		Command:  ScriptCommand{Path: truePath},
 	})
 	if err != nil {
@@ -986,7 +987,7 @@ func TestAuthorityCurrentTaskExecutionTargetsPreservesParallelScriptRuns(t *test
 			t.Errorf("close authority: %v", err)
 		}
 	})
-	taskID := workflow.TaskID("task-a")
+	taskID := idfixture.TaskID("task-a")
 	cancellationGrace := 50 * time.Millisecond
 	handles := make([]ExecutionHandle, 0, 2)
 	for _, nodeID := range []workflow.NodeID{"node-a", "node-b"} {
@@ -1039,7 +1040,7 @@ func TestScopedTaskExecutionSnapshotsExcludeUnrelatedScopesAndRemainImmutable(t 
 		}
 	})
 	grace := 50 * time.Millisecond
-	start := func(projectID string, workflowID runtimeids.WorkflowID, taskID workflow.TaskID) ExecutionHandle {
+	start := func(projectID string, workflowID runtimeids.WorkflowID, taskID runtimeids.TaskID) ExecutionHandle {
 		t.Helper()
 		ref := workflowExecutionRefForTest(t, taskID, workflow.NodeID(uuid.NewString()), nil)
 		ref.ProjectID, ref.WorkflowID = projectID, workflowID
@@ -1052,30 +1053,30 @@ func TestScopedTaskExecutionSnapshotsExcludeUnrelatedScopesAndRemainImmutable(t 
 		}
 		return handle
 	}
-	selected := start("project-a", authorityWorkflowID(t, "a"), "task-a")
-	otherTask := start("project-a", authorityWorkflowID(t, "a"), "task-b")
+	selected := start("project-a", authorityWorkflowID(t, "a"), idfixture.TaskID("task-a"))
+	otherTask := start("project-a", authorityWorkflowID(t, "a"), idfixture.TaskID("task-b"))
 	t.Cleanup(func() {
 		_ = selected.Stop(context.Background())
 		_ = otherTask.Stop(context.Background())
 	})
 
-	snapshot, err := authority.CurrentScopedTaskExecutions("project-a", authorityWorkflowID(t, "a"), "task-a")
+	snapshot, err := authority.CurrentScopedTaskExecutions("project-a", authorityWorkflowID(t, "a"), idfixture.TaskID("task-a"))
 	if err != nil {
 		t.Fatalf("scoped snapshot: %v", err)
 	}
-	if len(snapshot) != 1 || snapshot[0].Ref.CurrentNode.TaskID != "task-a" {
+	if len(snapshot) != 1 || snapshot[0].Ref.CurrentNode.TaskID != idfixture.TaskID("task-a") {
 		t.Fatalf("scoped snapshot included unrelated execution: %+v", snapshot)
 	}
 	snapshot[0].Script.Path = "mutated"
 	authority.mu.Lock()
 	defer authority.mu.Unlock()
-	if wrong, err := authority.CurrentScopedTaskExecutions("project-b", authorityWorkflowID(t, "a"), "task-a"); err != nil || len(wrong) != 0 {
+	if wrong, err := authority.CurrentScopedTaskExecutions("project-b", authorityWorkflowID(t, "a"), idfixture.TaskID("task-a")); err != nil || len(wrong) != 0 {
 		t.Fatalf("unrelated project: %+v, %v", wrong, err)
 	}
-	if wrong, err := authority.CurrentScopedTaskExecutions("project-a", authorityWorkflowID(t, "b"), "task-a"); err != nil || len(wrong) != 0 {
+	if wrong, err := authority.CurrentScopedTaskExecutions("project-a", authorityWorkflowID(t, "b"), idfixture.TaskID("task-a")); err != nil || len(wrong) != 0 {
 		t.Fatalf("unrelated workflow: %+v, %v", wrong, err)
 	}
-	again, err := authority.CurrentScopedTaskExecutions("project-a", authorityWorkflowID(t, "a"), "task-a")
+	again, err := authority.CurrentScopedTaskExecutions("project-a", authorityWorkflowID(t, "a"), idfixture.TaskID("task-a"))
 	if err != nil {
 		t.Fatalf("repeat scoped snapshot: %v", err)
 	}
@@ -1095,7 +1096,7 @@ func TestRunningScriptIsInterruptibleUntilProcessEnds(t *testing.T) {
 			t.Errorf("close authority: %v", err)
 		}
 	})
-	taskID := workflow.TaskID("task-running-script")
+	taskID := idfixture.TaskID("task-running-script")
 	handle, err := startDetachedScriptExecutionForTest(t, authority, DetachedScriptExecutionRequest{
 		Workflow: workflowExecutionRefForTest(t, taskID, "node-running-script", nil),
 		Command:  ScriptCommand{Path: sleepPath, Args: []string{"30"}},
@@ -1133,7 +1134,7 @@ func TestTerminalScriptIsNotRunningWhileCleanupCompletes(t *testing.T) {
 			t.Errorf("close authority: %v", err)
 		}
 	})
-	taskID := workflow.TaskID("task-terminal-script")
+	taskID := idfixture.TaskID("task-terminal-script")
 	ref := workflowExecutionRefForTest(t, taskID, "node-terminal-script", nil)
 	finalizeStarted := make(chan struct{})
 	releaseFinalize := make(chan struct{})
@@ -1219,7 +1220,7 @@ func TestDetachedScriptFinalizerReceivesBoundedOutputAndProcessFailure(t *testin
 			var runErr error
 			finalizeErr := errors.New("finalizer failed")
 			handle, err := startDetachedScriptExecutionForTest(t, authority, DetachedScriptExecutionRequest{
-				Workflow: workflowExecutionRefForTest(t, "task-script-output", "node-script-output", nil),
+				Workflow: workflowExecutionRefForTest(t, idfixture.TaskID("task-script-output"), "node-script-output", nil),
 				Command: ScriptCommand{
 					Path: shellPath, Args: []string{"-c", fmt.Sprintf("printf 123456; printf abcdef >&2; exit %d", exitCode)},
 					OutputLimitBytes: &outputLimit,
@@ -1265,7 +1266,7 @@ func TestScriptStartupFailureLeavesNoWorkflowRunningOrInterruptibleState(t *test
 			t.Errorf("close authority: %v", err)
 		}
 	})
-	taskID := workflow.TaskID("task-script-startup-failure")
+	taskID := idfixture.TaskID("task-script-startup-failure")
 	finalizeStarted := make(chan struct{})
 	releaseFinalize := make(chan struct{})
 	handle, err := startDetachedScriptExecutionForTest(t, authority, DetachedScriptExecutionRequest{
@@ -1668,7 +1669,7 @@ func TestExecutionCleanupAlwaysReleasesWorkflowBinding(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse session id: %v", err)
 			}
-			workflowRef := workflowExecutionRefForTest(t, "task-cleanup-binding", "node-cleanup-binding", nil)
+			workflowRef := workflowExecutionRefForTest(t, idfixture.TaskID("task-cleanup-binding"), "node-cleanup-binding", nil)
 			executionConfig := &workflowruntime.CurrentNodeExecutionConfig{
 				PromptContract: workflowruntime.PromptContract{
 					Instructions: workflowruntime.TaskInstructions{
@@ -1745,7 +1746,7 @@ func TestOrdinaryExecutionCannotStartWithRetainedWorkflowActivation(t *testing.T
 	}
 	workflowRef := workflowExecutionRefForTest(
 		t,
-		workflow.TaskID(uuid.NewString()),
+		runtimeids.NewTaskID(),
 		workflow.NodeID(uuid.NewString()),
 		nil,
 	)
@@ -1966,10 +1967,23 @@ func TestCompletedWorkflowSessionDoesNotStartBackgroundContinuation(t *testing.T
 		t.Fatalf("mark workflow Session contract locked: %v", err)
 	}
 	updates := make(chan runtime.BackgroundShellEvent, 1)
+	notices := make(chan runtime.Event, 1)
 	client := make(lifecycleRequestCaptureClient, 1)
 	plan := authorityTestRuntimePlan(t, fixture, &client, func(event runtime.Event) {
 		if event.Kind == runtime.EventBackgroundUpdated && event.Background != nil {
-			updates <- *event.Background
+			select {
+			case updates <- *event.Background:
+			default:
+			}
+		}
+		if event.Kind == runtime.EventConversationUpdated &&
+			event.CommittedTranscriptChanged &&
+			event.Message.MessageType != nil &&
+			*event.Message.MessageType == llm.MessageTypeBackgroundNotice {
+			select {
+			case notices <- event:
+			default:
+			}
 		}
 	})
 	attachment := openLifecycleRuntime(t, fixture.authority, sessionID, &plan)
@@ -1996,6 +2010,43 @@ func TestCompletedWorkflowSessionDoesNotStartBackgroundContinuation(t *testing.T
 		}
 	case <-time.After(time.Second):
 		t.Fatal("workflow background completion was not appended to the Session")
+	}
+	select {
+	case notice := <-notices:
+		facts := runtime.TranscriptCommittedRowFactsFromEvent(notice)
+		if len(facts) != 1 || facts[0].Notice == nil ||
+			facts[0].Notice.MessageType != llm.MessageTypeBackgroundNotice {
+			t.Fatalf("Workflow completion notice facts = %+v", facts)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Workflow completion notice was not committed to the Session transcript")
+	}
+	var queuedUserWork bool
+	var transcriptPage runtime.TranscriptSegmentPage
+	if err := fixture.authority.WithCurrentRuntime(
+		context.Background(),
+		sessionID,
+		func(_ context.Context, engine *runtime.Engine) error {
+			queuedUserWork = engine.HasQueuedUserWork()
+			var readErr error
+			transcriptPage, readErr = engine.TranscriptNewestSegmentPage()
+			return readErr
+		},
+	); err != nil {
+		t.Fatalf("read completed Workflow Runtime: %v", err)
+	}
+	if queuedUserWork {
+		t.Fatal("passive Workflow completion notice counted as queued model work")
+	}
+	foundCommittedNotice := false
+	for _, entry := range transcriptPage.Snapshot.Entries {
+		if entry.MessageType == llm.MessageTypeBackgroundNotice {
+			foundCommittedNotice = true
+			break
+		}
+	}
+	if !foundCommittedNotice {
+		t.Fatalf("committed Workflow completion notice was not present in transcript page: %+v", transcriptPage.Snapshot.Entries)
 	}
 	select {
 	case request := <-client:
@@ -2415,7 +2466,7 @@ func TestPromptResponseResolvesCurrentExactExecutionScope(t *testing.T) {
 	request := tools.AskQuestionRequest{
 		ToolCallID: runtimeids.ToolCallID(askID), StepID: uuid.NewString(), Question: "Proceed?",
 	}
-	workflowRef := workflowExecutionRefForTest(t, "task-pending-question", "node-pending-question", nil)
+	workflowRef := workflowExecutionRefForTest(t, idfixture.TaskID("task-pending-question"), "node-pending-question", nil)
 	responseDone := make(chan promptAwaitTestResult, 1)
 	releaseExecution := make(chan struct{})
 	handle, err := startWorkflowAgentExecutionForTest(t, authority, workflowAgentExecutionRequest{
@@ -2561,7 +2612,7 @@ func TestPendingPromptKeepsExactExecutionInterruptibleWithoutActiveRuntimeStep(t
 			handle, err := startWorkflowAgentExecutionForTest(t, authority, workflowAgentExecutionRequest{
 				Descriptor: mustOpenSessionDescriptor(t, sessionID),
 				Runtime:    &plan,
-				Workflow:   workflowExecutionRefForTest(t, "task-prompt-interrupt", "node-prompt-interrupt", nil),
+				Workflow:   workflowExecutionRefForTest(t, idfixture.TaskID("task-prompt-interrupt"), "node-prompt-interrupt", nil),
 				Resource:   OpenAgentResource{},
 				Runner: func(ctx context.Context, scope ExecutionScope, _ AgentRuntimeBridge) error {
 					_, awaitErr := authority.AwaitPromptResolution(ctx, scope.ID(), request)
@@ -2618,7 +2669,7 @@ func TestPromptStoreMutationsDoNotRequireAuthorityLock(t *testing.T) {
 	sessionID := runtimeids.NewSessionID()
 	resource := runtimeids.NewSessionResourceRef(sessionID, 1)
 
-	workflowRef := workflowExecutionRefForTest(t, "task-prompt-lock", "node-prompt-lock", nil)
+	workflowRef := workflowExecutionRefForTest(t, idfixture.TaskID("task-prompt-lock"), "node-prompt-lock", nil)
 	scope := newAgentExecutionScope(
 		runtimeids.NewExecutionScopeID(),
 		resource,
@@ -2704,7 +2755,7 @@ func TestCurrentTaskExecutionSnapshotExposesPendingPromptKinds(t *testing.T) {
 	})
 
 	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
-	workflowRef := workflowExecutionRefForTest(t, "task-pending-prompts", "node-pending-prompts", nil)
+	workflowRef := workflowExecutionRefForTest(t, idfixture.TaskID("task-pending-prompts"), "node-pending-prompts", nil)
 	requests := []tools.AskQuestionRequest{
 		{ToolCallID: "question-z", StepID: uuid.NewString(), Question: "Question"},
 		{
@@ -2790,7 +2841,7 @@ func TestCurrentTaskExecutionSnapshotRejectsDuplicatePendingToolCallIDs(t *testi
 
 	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 	request := tools.AskQuestionRequest{ToolCallID: "duplicate-prompt", StepID: uuid.NewString(), Question: "Question"}
-	workflowRef := workflowExecutionRefForTest(t, "task-duplicate-prompt", "node-duplicate-prompt", nil)
+	workflowRef := workflowExecutionRefForTest(t, idfixture.TaskID("task-duplicate-prompt"), "node-duplicate-prompt", nil)
 	handle, err := startWorkflowAgentExecutionForTest(t, authority, workflowAgentExecutionRequest{
 		Descriptor: mustOpenSessionDescriptor(t, sessionID),
 		Runtime:    &plan,
@@ -2821,7 +2872,7 @@ func TestCurrentTaskExecutionSnapshotRejectsDuplicatePendingToolCallIDs(t *testi
 }
 
 func TestTaskExecutionRejectsPendingPromptsForQueuedAndScript(t *testing.T) {
-	ref := workflowExecutionRefForTest(t, "task-invalid-prompt-state", "node-invalid-prompt-state", nil)
+	ref := workflowExecutionRefForTest(t, idfixture.TaskID("task-invalid-prompt-state"), "node-invalid-prompt-state", nil)
 	pending := PendingPromptReferences{"question": {Kind: PendingPromptKindQuestion}}
 	for name, execution := range map[string]TaskExecution{
 		"queued": {
@@ -2862,7 +2913,7 @@ func TestAuthorityResolvePromptBatchUsesExactFullKey(t *testing.T) {
 
 	askID := uuid.NewString()
 	request := tools.AskQuestionRequest{ToolCallID: runtimeids.ToolCallID(askID), StepID: uuid.NewString(), Question: "Proceed?"}
-	workflowRef := workflowExecutionRefForTest(t, "task-exact-prompt", "node-exact-prompt", nil)
+	workflowRef := workflowExecutionRefForTest(t, idfixture.TaskID("task-exact-prompt"), "node-exact-prompt", nil)
 	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 	responseDone := make(chan promptAwaitTestResult, 1)
 	handle, err := startWorkflowAgentExecutionForTest(t, authority, workflowAgentExecutionRequest{
@@ -2924,7 +2975,7 @@ func TestQuestionCompletionReplacesRetainedRuntimeAfterDrain(t *testing.T) {
 	request := tools.AskQuestionRequest{
 		ToolCallID: runtimeids.ToolCallID(askID), StepID: uuid.NewString(), Question: "Proceed?",
 	}
-	workflowRef := workflowExecutionRefForTest(t, "task-question-replacement", "node-question-replacement", nil)
+	workflowRef := workflowExecutionRefForTest(t, idfixture.TaskID("task-question-replacement"), "node-question-replacement", nil)
 	handle, err := startWorkflowAgentExecutionForTest(t, authority, workflowAgentExecutionRequest{
 		Descriptor: mustOpenSessionDescriptor(t, sessionID),
 		Runtime:    &plan,
@@ -2991,7 +3042,7 @@ func authorityWorkflowID(t *testing.T, name string) runtimeids.WorkflowID {
 
 func workflowExecutionRefForTest(
 	t *testing.T,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	nodeID workflow.NodeID,
 	branchKey *workflow.TransitionBranchKey,
 ) WorkflowExecutionRef {
@@ -3064,7 +3115,7 @@ type workflowAgentExecutionRequest struct {
 
 func workflowExecutionRefForTestPointer(
 	t *testing.T,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	nodeID workflow.NodeID,
 	branchKey *workflow.TransitionBranchKey,
 ) *WorkflowExecutionRef {

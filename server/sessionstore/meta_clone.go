@@ -1,7 +1,8 @@
 package session
 
 import (
-	"core/shared/config"
+	"slices"
+
 	"core/shared/textutil"
 )
 
@@ -30,7 +31,9 @@ func cloneMeta(in Meta) Meta {
 	}
 	out.Continuation = cloneContinuationContext(in.Continuation)
 	out.ChatSettings = cloneChatSettingsOverrides(in.ChatSettings)
-	out.RetainedToolSelection = config.CloneToolSelection(in.RetainedToolSelection)
+	if selection := in.RetainedToolSelection; selection != nil {
+		out.RetainedToolSelection = &RetainedToolSelection{Tools: slices.Clone(selection.Tools)}
+	}
 	if in.OriginalThinkingEffort != nil {
 		effort := *in.OriginalThinkingEffort
 		out.OriginalThinkingEffort = &effort
@@ -51,7 +54,6 @@ func cloneMeta(in Meta) Meta {
 	}
 	out.Locked = cloneLockedContract(in.Locked)
 	out.WorkflowSnapshot = cloneWorkflowSnapshot(in.WorkflowSnapshot)
-	out.ActiveWorkflowAssignment = cloneMessageRecord(in.ActiveWorkflowAssignment)
 	out.ActiveWorkflowAssignmentState = cloneActiveWorkflowAssignmentState(in.ActiveWorkflowAssignmentState)
 	return out
 }
@@ -68,16 +70,5 @@ func cloneActiveWorkflowAssignmentState(in *ActiveWorkflowAssignmentState) *Acti
 	if in == nil {
 		return nil
 	}
-	return &ActiveWorkflowAssignmentState{}
-}
-
-func cloneMessageRecord(in *MessageRecord) *MessageRecord {
-	if in == nil {
-		return nil
-	}
-	out, err := normalizeMessageRecord(*in)
-	if err != nil {
-		panic(err)
-	}
-	return &out
+	return &ActiveWorkflowAssignmentState{Identity: textutil.Pointer(in.Identity)}
 }

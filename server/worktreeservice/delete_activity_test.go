@@ -2,6 +2,7 @@ package worktree
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -914,7 +915,7 @@ func TestDeleteWorktreeRejectsSelectedWorkflowBeforeProviderWork(t *testing.T) {
 	client := deleteActivityObservedLLMClient{requests: make(chan struct{}, 1)}
 	_, engine := openDeleteActivityRuntime(t, env, target, blockedSessionID, "delete-selected-workflow", client)
 
-	currentNode, err := workflow.NewCurrentNodeReference("task-delete-selected", "node-selected", nil)
+	currentNode, err := workflow.NewCurrentNodeReference(idfixture.TaskID("task-delete-selected"), "node-selected", nil)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference: %v", err)
 	}
@@ -1185,7 +1186,7 @@ func TestDeleteTaskWorktreeRejectsInFlightStartUnchanged(t *testing.T) {
 
 	deleted := make(chan error, 1)
 	go func() {
-		_, deleteErr := env.service.DeleteTaskWorktree(env.ctx, string(task.ID))
+		_, deleteErr := env.service.DeleteTaskWorktree(env.ctx, task.ID)
 		deleted <- deleteErr
 	}()
 	select {

@@ -41,7 +41,7 @@ await mock.module("@/features/chat", () => ({
         </button>
         <button
           onClick={() => {
-            navigation.openTask("task-1");
+            navigation.openTask("00000000-0000-4000-8000-000000000001");
           }}
         >
           Task
@@ -63,7 +63,7 @@ afterEach(() => {
 });
 
 it("opens same-window Chat from a secondary Task window with its required shell", async () => {
-  const path = "/native-dialog/task-detail?taskID=task-1";
+  const path = "/native-dialog/task-detail?taskID=00000000-0000-4000-8000-000000000001";
   const services = createTaskDetailTestServices(taskDetailResponse, { path });
   vi.spyOn(services.nativeBridge.app, "isMainWindow").mockReturnValue(false);
   vi.spyOn(services.nativeBridge.window, "isFocused").mockResolvedValue(true);

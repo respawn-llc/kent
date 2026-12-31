@@ -96,7 +96,7 @@ type toolExecutionProbe struct {
 }
 
 func (e *Engine) executeToolCalls(ctx context.Context, stepID string, calls []llm.ToolCall) ([]tools.Result, error) {
-	local, err := prepareExecutorToolCalls(e, calls)
+	local, err := prepareExecutorToolCalls(e, calls, nil)
 	if err != nil {
 		return nil, err
 	}

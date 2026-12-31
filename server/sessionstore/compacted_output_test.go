@@ -1,6 +1,7 @@
 package session_test
 
 import (
+	"core/internal/testharness/idfixture"
 	"encoding/json"
 	"path/filepath"
 	"reflect"
@@ -37,10 +38,14 @@ func TestCompactedOutputSurvivesReopenAndClone(t *testing.T) {
 				t.Fatal(err)
 			}
 			assignmentType, assignment := session.MessageTypeWorkflowMode, "source assignment"
+			identity := "source-node"
 			if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{
-				Role: session.MessageRoleDeveloper, MessageType: &assignmentType, Content: &assignment,
+				Role: session.MessageRoleDeveloper, MessageType: &assignmentType, SourcePath: &identity, Content: &assignment,
 			}); err != nil {
 				t.Fatal(err)
+			}
+			if active, err := store.ActiveWorkflowAssignmentIdentity(); err != nil || active == nil || *active != identity {
+				t.Fatalf("active assignment before compaction = %v, %v; want %q", active, err, identity)
 			}
 			if _, err := store.SetUsageState(&session.UsageState{InputTokens: textutil.Value(42)}); err != nil {
 				t.Fatal(err)
@@ -73,7 +78,7 @@ func TestCompactedOutputSurvivesReopenAndClone(t *testing.T) {
 				CompactedOutput: &session.CompactedOutput{
 					Summary: []session.ProviderHistoryItem{item},
 					ContinuingCurrentNode: &session.CompactionCurrentNode{
-						TaskID: "task", NodeID: "node", TransitionBranchKey: textutil.Value(workflow.TransitionBranchKey("branch")),
+						TaskID: idfixture.TaskID("task"), NodeID: "node", TransitionBranchKey: textutil.Value(workflow.TransitionBranchKey("branch")),
 					},
 					PreservedUserMessage: &session.MessageRecord{Role: session.MessageRoleDeveloper, MessageType: &carryoverType, Content: &prompt},
 				},
@@ -89,7 +94,7 @@ func TestCompactedOutputSurvivesReopenAndClone(t *testing.T) {
 			}
 			invalid = record
 			invalidOutput := *record.CompactedOutput
-			invalidOutput.ContinuingCurrentNode = &session.CompactionCurrentNode{TaskID: "task"}
+			invalidOutput.ContinuingCurrentNode = &session.CompactionCurrentNode{TaskID: idfixture.TaskID("task")}
 			invalid.CompactedOutput = &invalidOutput
 			if _, receipt, err := log.BorrowTranscriptWriter().AppendHistoryReplacement(nil, invalid); err == nil || receipt.Committed {
 				t.Fatalf("invalid Current Node origin committed: receipt=%+v err=%v", receipt, err)
@@ -105,7 +110,7 @@ func TestCompactedOutputSurvivesReopenAndClone(t *testing.T) {
 			if meta.UsageState != nil || meta.Locked != nil || meta.OriginalThinkingEffort != nil {
 				t.Fatal("pending summary did not reset outgoing context metadata")
 			}
-			activeAssignment, err := store.ActiveWorkflowAssignmentProjection()
+			activeAssignment, err := store.ActiveWorkflowAssignmentIdentity()
 			if err != nil || activeAssignment != nil {
 				t.Fatalf("completed assignment remains active: %v %v", activeAssignment, err)
 			}
@@ -151,7 +156,7 @@ func assertCopiedPendingCompactedOutput(t *testing.T, store *session.Store, want
 	if err != nil {
 		t.Fatal(err)
 	}
-	assignment, err := store.ActiveWorkflowAssignmentProjection()
+	assignment, err := store.ActiveWorkflowAssignmentIdentity()
 	if err != nil || assignment != nil {
 		t.Fatalf("copy restored completed assignment: %v %v", assignment, err)
 	}

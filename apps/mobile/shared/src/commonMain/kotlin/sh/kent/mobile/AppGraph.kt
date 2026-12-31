@@ -1,12 +1,41 @@
 package sh.kent.mobile
 
-import androidx.compose.runtime.staticCompositionLocalOf
-import dev.zacsweers.metro.DependencyGraph
-import dev.zacsweers.metro.createGraph
+import co.touchlab.kermit.Logger
+import dev.zacsweers.metro.AppScope
+import dev.zacsweers.metro.BindingContainer
+import dev.zacsweers.metro.Provides
+import dev.zacsweers.metro.SingleIn
+import kotlinx.coroutines.flow.catch
+import pro.respawn.flowmvi.savedstate.api.Saver
+import sh.kent.mobile.arch.BuildFlags
+import sh.kent.mobile.data.connection.ConnectionBindings
+import sh.kent.mobile.domain.settings.PrivateSettings
+import sh.kent.mobile.domain.settings.SettingsManager
+import sh.kent.mobile.domain.settings.SettingsStorageFailure
+import sh.kent.mobile.domain.settings.UISettings
+import sh.kent.mobile.local.AppStorage
+import sh.kent.mobile.local.LocalBindings
+import sh.kent.mobile.local.saver
+import sh.kent.mobile.network.NetworkBindings
+import sh.kent.mobile.settings.SettingsState
 
-@DependencyGraph
-interface AppGraph
+@BindingContainer(includes = [LocalBindings::class, ConnectionBindings::class, NetworkBindings::class])
+internal object AppBindings {
+    @Provides
+    @SingleIn(AppScope::class)
+    fun settingsSaver(storage: AppStorage): Saver<SettingsState> = storage.saver(SettingsState.serializer(), "Settings")
+}
 
-internal val LocalAppGraph = staticCompositionLocalOf<AppGraph> { error("App graph was not provided") }
+internal interface AppGraph {
+    val navigation: AppNavigation.Factory
+    val privateSettings: SettingsManager<PrivateSettings>
+    val uiSettings: SettingsManager<UISettings>
+}
 
-fun createAppGraph(): AppGraph = createGraph<AppGraph>()
+internal fun BuildFlags.configureLogging() = if (isDebug) Logger.setTag("Kent") else Logger.setLogWriters(emptyList())
+
+internal fun AppGraph.appearance() = uiSettings.data.catch { cause ->
+    if (cause !is SettingsStorageFailure) throw cause
+    Logger.e(cause) { "Could not load UI settings" }
+    emit(UISettings())
+}

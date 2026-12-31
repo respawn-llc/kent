@@ -2,6 +2,8 @@ package workflowexecution
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
 	"errors"
 	"os/exec"
 	"sync"
@@ -719,15 +721,15 @@ func TestCurrentNodeControllerRejectsOwnershipMismatchWithoutPromptDelivery(t *t
 
 func TestCurrentNodeControllerRejectsAmbiguousPromptScope(t *testing.T) {
 	fixture := newCurrentNodeQuestionFixture(t)
-	taskID := workflow.TaskID("task-question-ambiguous")
+	taskID := idfixture.TaskID("task-question-ambiguous")
 	request := askquestion.AskQuestionRequest{
 		ToolCallID: runtimeids.ToolCallID(uuid.NewString()),
 		StepID:     uuid.NewString(),
 		Question:   "Proceed?",
 	}
-	first := fixture.startPendingPrompt(t, currentNodeReferenceForControllerTest(t, string(taskID), "node-question-a"), request)
+	first := fixture.startPendingPrompt(t, workflow.CurrentNodeReference{TaskID: taskID, NodeID: "node-question-a"}, request)
 	fixture.waitForPendingPrompt(t, taskID, string(request.ToolCallID))
-	second := fixture.startPendingPrompt(t, currentNodeReferenceForControllerTest(t, string(taskID), "node-question-b"), request)
+	second := fixture.startPendingPrompt(t, workflow.CurrentNodeReference{TaskID: taskID, NodeID: "node-question-b"}, request)
 	fixture.waitForAmbiguousPendingPrompt(t, taskID, string(request.ToolCallID))
 
 	if count := fixture.pendingPromptCount(taskID, string(request.ToolCallID)); count != 2 {

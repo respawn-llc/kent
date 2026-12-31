@@ -15,6 +15,7 @@ import (
 	"core/server/workflowruntime"
 	"core/shared/textutil"
 	"core/shared/toolspec"
+	"core/shared/transcriptmodel"
 )
 
 var ErrMissingProviderToolCallID = errors.New("provider tool call id is required")
@@ -239,7 +240,7 @@ type executorToolCall struct {
 	inputErr  error
 }
 
-func prepareExecutorToolCalls(engine *Engine, calls []llm.ToolCall) ([]executorToolCall, error) {
+func prepareExecutorToolCalls(engine *Engine, calls []llm.ToolCall, native *llm.NativeResponse) ([]executorToolCall, error) {
 	prepared := make([]executorToolCall, 0, len(calls))
 	registeredTools := registeredToolIDs(engine)
 	for i := range calls {
@@ -260,6 +261,7 @@ func prepareExecutorToolCalls(engine *Engine, calls []llm.ToolCall) ([]executorT
 			executableCall.Input = executorInputForCustomTool(toolID, customInput)
 		}
 		var inputErr error
+		var shellFields *transcript.ShellArgumentFields
 		if knownTool && toolID != toolspec.ToolCompleteNode && engine != nil && engine.registry != nil {
 			if _, registered := engine.registry.Get(toolID); registered {
 				rawInput := append(json.RawMessage(nil), executableCall.Input...)
@@ -269,13 +271,16 @@ func prepareExecutorToolCalls(engine *Engine, calls []llm.ToolCall) ([]executorT
 					executableCall.Input = rawInput
 				} else {
 					executableCall.Input = input.Canonical
+					if native != nil && toolID == toolspec.ToolWriteStdin {
+						shellFields = input.ShellFields
+					}
 					if input.ValidationError != nil {
 						inputErr = fmt.Errorf("prepare %q input: %w", toolID, input.ValidationError)
 					}
 				}
 			}
 		}
-		normalized, err := normalizeToolCallForTranscriptChecked(executableCall, engine.transcriptWorkingDir())
+		normalized, err := normalizeToolCallForTranscriptChecked(executableCall, engine.transcriptWorkingDir(), shellFields)
 		if err != nil {
 			return nil, fmt.Errorf("normalize accepted tool call presentation: %w", err)
 		}

@@ -1,6 +1,7 @@
 package workflowview
 
 import (
+	"core/shared/runtimeids"
 	"testing"
 
 	"core/server/workflow"
@@ -15,7 +16,7 @@ type staticTaskStatusLiveObservationSource struct {
 func TestTaskDetailOffersResumeForSavedAdmissionWithoutLiveExecution(t *testing.T) {
 	fixture := newCurrentNodeViewFixture(t, false)
 	started := fixture.startTask(t, "saved admission")
-	projected, err := fixture.detail.GetTask(t.Context(), string(started.task.ID))
+	projected, err := fixture.detail.GetTask(t.Context(), started.task.ID)
 	if err != nil {
 		t.Fatalf("TaskDetail.GetTask: %v", err)
 	}
@@ -59,7 +60,7 @@ func TestSavedCurrentNodeStatusAcrossTaskSurfaces(t *testing.T) {
 			if test.ready {
 				fixture.makeCurrentNodeReady(t, started.task.ID)
 			}
-			detail, err := fixture.detail.GetTask(fixture.ctx, string(started.task.ID))
+			detail, err := fixture.detail.GetTask(fixture.ctx, started.task.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -69,7 +70,7 @@ func TestSavedCurrentNodeStatusAcrossTaskSurfaces(t *testing.T) {
 			if len(detail.Status.AttentionTypes) != int(test.attention) {
 				t.Fatalf("status attention types = %v, want %d kinds", detail.Status.AttentionTypes, test.attention)
 			}
-			attention, err := fixture.attention(t).ListTask(fixture.ctx, &taskpb.TaskAttentionListRequest{TaskId: string(started.task.ID)})
+			attention, err := fixture.attention(t).ListTask(fixture.ctx, started.task.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -112,7 +113,7 @@ func TestSavedCurrentNodeStatusAcrossTaskSurfaces(t *testing.T) {
 	}
 }
 
-func (s staticTaskStatusLiveObservationSource) ObserveWorkflowTaskExecutions([]workflow.TaskID) (workflowexecution.WorkflowTaskExecutionObservation, error) {
+func (s staticTaskStatusLiveObservationSource) ObserveWorkflowTaskExecutions([]runtimeids.TaskID) (workflowexecution.WorkflowTaskExecutionObservation, error) {
 	return s.observation, nil
 }
 
@@ -121,7 +122,7 @@ type countingTaskStatusLiveObservationSource struct {
 	calls  *int
 }
 
-func (s countingTaskStatusLiveObservationSource) ObserveWorkflowTaskExecutions(taskIDs []workflow.TaskID) (workflowexecution.WorkflowTaskExecutionObservation, error) {
+func (s countingTaskStatusLiveObservationSource) ObserveWorkflowTaskExecutions(taskIDs []runtimeids.TaskID) (workflowexecution.WorkflowTaskExecutionObservation, error) {
 	*s.calls++
 	return s.source.ObserveWorkflowTaskExecutions(taskIDs)
 }
@@ -130,11 +131,11 @@ func TestTaskDetailProjectsConcurrencyQueuedCurrentNodeAsResumable(t *testing.T)
 	fixture := newCurrentNodeViewFixture(t, false)
 	started := fixture.startTask(t, "concurrency queued")
 	detail := taskDetailWithObservation(t, fixture, workflowexecution.WorkflowTaskExecutionObservation{
-		ConcurrencyQueued: map[workflow.TaskID]bool{started.task.ID: true},
-		Quiescence:        map[workflow.TaskID]bool{started.task.ID: false},
+		ConcurrencyQueued: map[runtimeids.TaskID]bool{started.task.ID: true},
+		Quiescence:        map[runtimeids.TaskID]bool{started.task.ID: false},
 	})
 
-	projected, err := detail.GetTask(t.Context(), string(started.task.ID))
+	projected, err := detail.GetTask(t.Context(), started.task.ID)
 	if err != nil {
 		t.Fatalf("TaskDetail.GetTask: %v", err)
 	}

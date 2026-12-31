@@ -255,13 +255,6 @@ func openPersistedSession(
 	if err := normalizeMetaChatSettings(&s.meta); err != nil {
 		return nil, fmt.Errorf("validate session Chat settings: %w", err)
 	}
-	if s.meta.ActiveWorkflowAssignment != nil {
-		assignment, err := normalizeMessageRecord(*s.meta.ActiveWorkflowAssignment)
-		if err != nil {
-			return nil, fmt.Errorf("validate active workflow assignment: %w", err)
-		}
-		s.meta.ActiveWorkflowAssignment = &assignment
-	}
 	if err := normalizeMetaWorktreeReminder(&s.meta); err != nil {
 		return nil, fmt.Errorf("validate session worktree context: %w", err)
 	}
@@ -288,14 +281,6 @@ func resolvePersistedSessionRecord(persistenceRoot, sessionID string, storeOpts 
 	return ResolvePersistedSessionRecord(context.Background(), storeOpts.resolver, sessionID)
 }
 
-func resolvePersistedSessionMetaForDir(sessionDir string, storeOpts storeOptions) (*Meta, error) {
-	record, err := resolvePersistedSessionRecordForDir(sessionDir, storeOpts)
-	if err != nil {
-		return nil, err
-	}
-	return record.Meta, nil
-}
-
 func resolvePersistedSessionRecordForDir(sessionDir string, storeOpts storeOptions) (PersistedSessionRecord, error) {
 	if storeOpts.resolver == nil {
 		return PersistedSessionRecord{}, ErrPersistedSessionResolverRequired
@@ -309,25 +294,29 @@ func resolvePersistedSessionRecordForDir(sessionDir string, storeOpts storeOptio
 	if err := validatePersistedSessionRecord(sessionID, record); err != nil {
 		return PersistedSessionRecord{}, err
 	}
-	if err := validatePersistedSessionDir(cleanDir, record.SessionDir); err != nil {
-		return PersistedSessionRecord{}, fmt.Errorf(
-			"session %q scoped dir %q does not match authoritative dir %q: %w",
-			sessionID,
-			cleanDir,
-			record.SessionDir,
-			errResolverRecordSessionDirMismatch,
-		)
+	if err := validateScopedSessionDir(sessionID, cleanDir, record.SessionDir); err != nil {
+		return PersistedSessionRecord{}, err
 	}
 	return record, nil
 }
 
+func validateScopedSessionDir(sessionID, expectedDir, authoritativeDir string) error {
+	if err := validatePersistedSessionDir(expectedDir, authoritativeDir); err != nil {
+		return fmt.Errorf(
+			"session %q scoped dir %q does not match authoritative dir %q: %w",
+			sessionID,
+			expectedDir,
+			authoritativeDir,
+			errResolverRecordSessionDirMismatch,
+		)
+	}
+	return nil
+}
+
 func validatePersistedSessionRecord(sessionID string, record PersistedSessionRecord) error {
 	id := strings.TrimSpace(sessionID)
-	if strings.TrimSpace(record.SessionDir) == "" {
-		return fmt.Errorf("session %q: %w", id, errResolverRecordMissingSessionDir)
-	}
-	if !filepath.IsAbs(record.SessionDir) || filepath.Clean(record.SessionDir) != record.SessionDir {
-		return fmt.Errorf("session %q: %w", id, errResolverRecordRelativeSessionDir)
+	if err := validateResolvedSessionDir(id, record.SessionDir); err != nil {
+		return err
 	}
 	if record.Meta == nil {
 		return fmt.Errorf("session %q: %w", id, errResolverRecordMissingMetadata)
@@ -345,6 +334,16 @@ func validatePersistedSessionRecord(sessionID string, record PersistedSessionRec
 			record.Meta.SessionID,
 			errResolverRecordSessionIDMismatch,
 		)
+	}
+	return nil
+}
+
+func validateResolvedSessionDir(sessionID, dir string) error {
+	if strings.TrimSpace(dir) == "" {
+		return fmt.Errorf("session %q: %w", sessionID, errResolverRecordMissingSessionDir)
+	}
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return fmt.Errorf("session %q: %w", sessionID, errResolverRecordRelativeSessionDir)
 	}
 	return nil
 }
@@ -522,8 +521,15 @@ func (s *Store) commitMetadataLocked(next Meta, publishLog func()) (CommitReceip
 	// Inputs to an edit and the observer can both retain nested pointers.
 	next = cloneMeta(next)
 	snapshot := PersistedStoreSnapshot{SessionDir: s.sessionDir, Meta: cloneMeta(next), ContextFacts: s.initialContextFacts.Clone()}
+	if s.persistence == storeCommitted {
+		prior := cloneMeta(s.meta)
+		snapshot.PriorCommittedMeta = &prior
+	}
 	s.mu.Unlock()
-	receipt, err := s.options.observer.ObservePersistedStore(context.Background(), snapshot)
+	receipt, err := s.options.observer.ObservePersistedStore(
+		context.Background(),
+		PersistedStorePublication{Snapshot: snapshot},
+	)
 	if !receipt.Committed {
 		if err == nil {
 			err = errors.New("metadata persistence returned without committing")
@@ -716,19 +722,6 @@ func validateMetaCategory(meta *Meta) error {
 	return nil
 }
 
-func (s *Store) SetCompactionSoonReminderIssued(issued bool) error {
-	_, err := s.updateMetadata(func(meta *Meta) (metadataEdit, error) {
-		if meta.CompactionSoonReminderIssued == issued && s.persistence != storeInitialized {
-			return metadataUnchanged, nil
-		}
-
-		meta.CompactionSoonReminderIssued = issued
-		meta.UpdatedAt = time.Now().UTC()
-		return persistMetadata, nil
-	})
-	return err
-}
-
 func (s *Store) SetWorktreeReminderState(state *WorktreeReminderState) error {
 	var nextState *WorktreeReminderState
 	if state != nil {
@@ -896,7 +889,7 @@ func storeTimestamp(options storeOptions) time.Time {
 func (s *Store) SetUsageState(state *UsageState) (CommitReceipt, error) {
 	normalized := state.Normalized()
 	receipt, err := s.updateMetadata(func(meta *Meta) (metadataEdit, error) {
-		if usageStatesEqual(meta.UsageState, normalized) && s.persistence != storeInitialized {
+		if meta.UsageState.Equal(normalized) && s.persistence != storeInitialized {
 			return metadataUnchanged, nil
 		}
 
@@ -1059,8 +1052,7 @@ func (state *UsageState) Normalized() *UsageState {
 	return &normalized
 }
 
-func usageStatesEqual(left, right *UsageState) bool {
-	left = left.Normalized()
+func (left *UsageState) Equal(right *UsageState) bool {
 	if left == nil || right == nil {
 		return left == nil && right == nil
 	}
