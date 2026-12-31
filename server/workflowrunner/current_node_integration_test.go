@@ -340,7 +340,7 @@ func newCurrentNodeRunnerFixtureForConfig(
 	if err != nil {
 		t.Fatalf("new Task dependency counter: %v", err)
 	}
-	starter, err := NewStarter(cfg.Settings, metadataStore, store, connectionResolver, nil, StarterOptions{
+	starter, err := NewStarter(cfg.Settings, metadataStore, store, connectionResolver, StarterOptions{
 		ConnectionRotation: connectionRotation,
 		WorkspaceConfig:    chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, loadOptions, connectionResolver.LoadWorkspace),
 		RuntimeAuthority:   fixture.authority,
@@ -578,7 +578,7 @@ func (f *currentNodeRunnerFixture) restartRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new restarted Task dependency counter: %v", err)
 	}
-	f.starter, err = NewStarter(f.cfg.Settings, f.metadata, f.store, connectionResolver, nil, StarterOptions{
+	f.starter, err = NewStarter(f.cfg.Settings, f.metadata, f.store, connectionResolver, StarterOptions{
 		WorkspaceConfig:  chatcontext.NewFixedRootWorkspaceResolver(f.metadata, f.cfg.WorkspaceRoot, config.LoadOptions{}, connectionResolver.LoadWorkspace),
 		RuntimeAuthority: f.authority,
 		TaskDependencies: dependencyCounter,
@@ -738,7 +738,7 @@ func (f *currentNodeRunnerFixture) workflowExecutionOwned(reference workflow.Cur
 	if err != nil {
 		return false, err
 	}
-	for _, execution := range snapshots[reference.TaskID].Executions {
+	for _, execution := range snapshots[reference.TaskID] {
 		if execution.Ref.CurrentNode.Equal(reference) {
 			return true, nil
 		}
@@ -4958,7 +4958,7 @@ func TestWorkflowHandoffDeliversBackgroundNoticeToSuccessorQuestion(t *testing.T
 		t.Fatalf("read successor execution prompt state: %v", err)
 	}
 	foundPendingQuestion := false
-	for _, taskExecution := range taskExecutions[task.ID].Executions {
+	for _, taskExecution := range taskExecutions[task.ID] {
 		if !taskExecution.Ref.CurrentNode.Equal(successor) || taskExecution.Agent == nil {
 			continue
 		}
@@ -5016,9 +5016,7 @@ func TestWorkflowHandoffDeliversBackgroundNoticeToSuccessorQuestion(t *testing.T
 	answer := "accepted successor answer"
 	results, err := f.authority.ResolvePromptBatch(t.Context(), sessionID, pendingStepID, []sessionruntime.PromptAnswerCommand{{
 		ToolCallID: questionCallID,
-		Payload: sessionruntime.PromptQuestionAnswerCommand{
-			Answer: askquestion.AskQuestionAnswer{Freeform: textutil.Value(answer)},
-		},
+		Payload:    askquestion.AskQuestionAnswer{Freeform: textutil.Value(answer)},
 	}})
 	if err != nil || len(results) != 1 || results[0].Outcome != sessionruntime.PromptAnswerOutcomeResolved {
 		t.Fatalf("resolve successor Question = (%+v, %v)", results, err)

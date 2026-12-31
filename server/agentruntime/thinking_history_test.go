@@ -59,7 +59,7 @@ func testConfigurationHistoryReopen(t *testing.T, replacement bool) {
 	if !found {
 		t.Fatal("configuration update missing from reopened request")
 	}
-	messages := reopened.transcriptRuntimeState().SnapshotMessages()
+	messages := reopened.transcriptState.SnapshotMessages()
 	if len(messages) != 1 || messages[0].Role != llm.RoleUser {
 		t.Fatalf("non-message configuration projected as message: %+v", messages)
 	}

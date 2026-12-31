@@ -45,11 +45,11 @@ func TestAuthorityManualMoveSelectionCancelsPendingQuestionsAndClosesPromptAdmis
 	})
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		snapshot, snapshotErr := currentScopedTaskExecutionSnapshot(authority, ref.ProjectID, ref.WorkflowID, taskID)
+		snapshot, snapshotErr := authority.CurrentScopedTaskExecutions(ref.ProjectID, ref.WorkflowID, taskID)
 		if snapshotErr != nil {
 			t.Fatalf("CurrentScopedTaskExecutionSnapshot: %v", snapshotErr)
 		}
-		if len(snapshot.Executions) == 1 && !snapshot.Executions[0].Queued {
+		if len(snapshot) == 1 && !snapshot[0].Queued {
 			break
 		}
 		if time.Now().After(deadline) {

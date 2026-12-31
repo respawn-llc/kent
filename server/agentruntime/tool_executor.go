@@ -18,28 +18,17 @@ import (
 	"core/shared/transcriptmodel"
 )
 
-type defaultToolExecutor struct {
-	engine *Engine
-}
-
 var ErrMissingProviderToolCallID = errors.New("provider tool call id is required")
 
-func (t *defaultToolExecutor) ExecuteToolCalls(
+func (e *Engine) executePreparedToolCalls(
 	ctx context.Context,
 	stepID string,
 	preparedCalls []executorToolCall,
 	collector *resultGroupCollector,
+	questionBatch tools.QuestionBatch,
 ) error {
-	e := t.engine
 	callErrs := make([]error, len(preparedCalls))
 	wg := sync.WaitGroup{}
-	var questionBatch *tools.AskQuestionBatchMetadata
-	for _, prepared := range preparedCalls {
-		if prepared.askQuestionBatch != nil {
-			questionBatch = prepared.askQuestionBatch.Clone()
-			break
-		}
-	}
 	if collector == nil {
 		return errors.New("tool execution requires a result group collector")
 	}
@@ -47,7 +36,7 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 	defer cancelExecution()
 	executionCtx = tools.WithEffectBarrier(
 		executionCtx,
-		t.resultGroupEffectBarrier(
+		e.resultGroupEffectBarrier(
 			executionCtx,
 			stepID,
 			collector,
@@ -66,11 +55,11 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 			break
 		}
 		executableCall := prepared.call
-		var batch *tools.AskQuestionBatchMetadata
+		var announcement tools.QuestionBatch
 		if i == 0 {
-			batch = questionBatch
+			announcement = questionBatch
 		}
-		if err := e.steer(stepID, steering.ToolStarted[*outputReducer](executableCall, batch)); err != nil {
+		if err := e.steer(stepID, steering.ToolStarted[*outputReducer](executableCall, announcement)); err != nil {
 			abort(i, fmt.Errorf(
 				"persist tool started (call_id=%s tool=%s): %w",
 				executableCall.ID,
@@ -80,7 +69,13 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 			break
 		}
 		wg.Go(func() {
-			res, completed, callErr := e.executePreparedToolCall(executionCtx, stepID, prepared)
+			var batch tools.QuestionBatch
+			if questionBatch != nil {
+				if _, candidate := questionBatch.Position(executableCall.ID); candidate {
+					batch = questionBatch
+				}
+			}
+			res, completed, callErr := e.executePreparedToolCall(executionCtx, stepID, prepared, batch)
 			if fatal := collector.fatalSnapshot(); fatal != nil {
 				return
 			}
@@ -91,7 +86,7 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 			report := steering.ResultGroupReport[*outputReducer](
 				collector,
 				res,
-				prepared.askQuestionBatch,
+				batch,
 			)
 			if err := e.steer(stepID, report); err != nil {
 				abort(i, errors.Join(callErr, fmt.Errorf(
@@ -113,7 +108,7 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 	return errors.Join(callErrs...)
 }
 
-func (t *defaultToolExecutor) resultGroupEffectBarrier(
+func (e *Engine) resultGroupEffectBarrier(
 	ctx context.Context,
 	stepID string,
 	collector *resultGroupCollector,
@@ -130,7 +125,7 @@ func (t *defaultToolExecutor) resultGroupEffectBarrier(
 			collector,
 			cancel,
 			func() error {
-				return t.engine.steer(
+				return e.steer(
 					stepID, steering.ResultGroupFlush[*outputReducer](collector),
 				)
 			},
@@ -172,6 +167,7 @@ func (e *Engine) executePreparedToolCall(
 	ctx context.Context,
 	stepID string,
 	prepared executorToolCall,
+	batch tools.QuestionBatch,
 ) (tools.Result, bool, error) {
 	call, toolID := prepared.call, prepared.toolID
 	ctx = tools.WithExecutionIdentity(ctx, tools.ExecutionIdentity{
@@ -182,14 +178,14 @@ func (e *Engine) executePreparedToolCall(
 	ctx = tools.WithApprovalLifecycle(ctx, approvalLifecycle)
 	toolCall := tools.Call{
 		ID: call.ID, Name: toolID, Input: call.Input, StepID: stepID,
-		AskQuestionBatch: prepared.askQuestionBatch,
+		AskQuestionBatch: batch,
 	}
 	if !prepared.knownTool {
 		return tools.Result{CallID: call.ID, Name: toolspec.ID(call.Name), IsError: true, Output: mustJSON(map[string]any{"error": "unknown tool"}), Summary: textutil.Value("unknown tool")}, true, nil
 	}
 	if toolID == toolspec.ToolCompleteNode {
 		result, err := e.executeCompleteNodeTool(ctx, stepID, call)
-		e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
+		e.recordAgentActivity(stepID, e.transcriptState.now())
 		return result, true, err
 	}
 	if prepared.inputErr != nil {
@@ -219,7 +215,7 @@ func (e *Engine) executePreparedToolCall(
 		}
 	}
 	if toolID != toolspec.ToolAskQuestion && approvalLifecycle.CountsAsToolActivity() {
-		e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
+		e.recordAgentActivity(stepID, e.transcriptState.now())
 	}
 	result.CallID = call.ID
 	result.Name = toolID
@@ -238,11 +234,10 @@ func toolResultHasCompletedOutcome(result tools.Result) bool {
 }
 
 type executorToolCall struct {
-	call             llm.ToolCall
-	toolID           toolspec.ID
-	knownTool        bool
-	inputErr         error
-	askQuestionBatch *tools.AskQuestionBatchMetadata
+	call      llm.ToolCall
+	toolID    toolspec.ID
+	knownTool bool
+	inputErr  error
 }
 
 func prepareExecutorToolCalls(engine *Engine, calls []llm.ToolCall, native *llm.NativeResponse) ([]executorToolCall, error) {
@@ -299,8 +294,7 @@ func prepareExecutorToolCalls(engine *Engine, calls []llm.ToolCall, native *llm.
 	return prepared, nil
 }
 
-func prepareQuestionBatch(engine *Engine, stepID string, prepared []executorToolCall) {
-	var candidates []*executorToolCall
+func prepareQuestionBatch(engine *Engine, prepared []executorToolCall) (tools.QuestionBatch, error) {
 	var ids []string
 	for i := range prepared {
 		candidate := &prepared[i]
@@ -310,18 +304,12 @@ func prepareQuestionBatch(engine *Engine, stepID string, prepared []executorTool
 		if _, err := tools.DecodeAskQuestionToolRequest(candidate.call.ID, candidate.call.Input); err != nil {
 			continue
 		}
-		candidates = append(candidates, candidate)
 		ids = append(ids, string(candidate.call.ID))
 	}
-	for ordinal, candidate := range candidates {
-		candidate.askQuestionBatch = &tools.AskQuestionBatchMetadata{
-			Origin:           tools.AskQuestionOriginModelTool,
-			StepID:           stepID,
-			ToolCallID:       candidate.call.ID,
-			BatchToolCallIDs: append([]string(nil), ids...),
-			CandidateOrdinal: ordinal,
-		}
+	if len(ids) == 0 {
+		return nil, nil
 	}
+	return tools.NewQuestionBatch(ids)
 }
 
 func registeredToolIDs(engine *Engine) []toolspec.ID {

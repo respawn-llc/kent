@@ -343,7 +343,7 @@ func (e *Engine) compactNow(
 		return compactionResult{}, session.CommitReceipt{}, errCompactionDisabledModeNone
 	}
 
-	input, replacementEnd, appendPosition := e.transcriptRuntimeState().snapshotWithAppendPosition()
+	input, replacementEnd, appendPosition := e.transcriptState.snapshotWithAppendPosition()
 	if len(input) == 0 {
 		return compactionResult{}, session.CommitReceipt{}, nil
 	}
@@ -377,7 +377,7 @@ func (e *Engine) compactNow(
 	var priorInstructions *session.CompactionPreservedInstructions
 	var candidates []session.PreservedInstruction
 	if e.cfg.Decision != nil {
-		priorInstructions, candidates = e.transcriptRuntimeState().compactionCandidates()
+		priorInstructions, candidates = e.transcriptState.compactionCandidates()
 	}
 	var result compactionResult
 	remote := e.contextPolicy.CompactionMode == contextpb.CompactionMode_COMPACTION_MODE_PROVIDER_NATIVE

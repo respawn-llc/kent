@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -57,7 +57,7 @@ type authorityRuntimeEntry struct {
 	// readers can observe the current phase during a slow publication.
 	publicationMu sync.Mutex
 	phase         atomic.Uint32
-	pending       atomic.Pointer[map[string]runtimeview.PendingPromptSnapshot]
+	pending       atomic.Pointer[pendingPrompts]
 	batch         *pendingQuestionBatch
 }
 
@@ -151,7 +151,7 @@ func (r *RuntimeRegistry) ResourceDraining(_ context.Context, resource sessionru
 	entry.publicationMu.Unlock()
 
 	sessionID := ref.SessionID().String()
-	for _, snapshot := range listPendingPrompts(pending) {
+	for _, snapshot := range pending {
 		r.publishPromptResolution(entry, sessionID, snapshot)
 	}
 	activityErr := r.publishCurrentRuntimeActivity(entry)
@@ -358,10 +358,10 @@ func (r *RuntimeRegistry) publishRuntimeEvent(entry *authorityRuntimeEntry, evt 
 		var err error
 		if entry.ready() {
 			if batch := evt.PreparedQuestionBatch; batch != nil {
-				if evt.StepID == nil || *evt.StepID != batch.StepID {
-					err = fmt.Errorf("prepared Question batch has a mismatched Step")
+				if evt.StepID == nil {
+					err = fmt.Errorf("prepared Question batch has no Step")
 				} else {
-					err = entry.prepareBatch(batch.StepID, batch.BatchToolCallIDs)
+					err = entry.prepareBatch(*evt.StepID, batch)
 					changed = err == nil
 				}
 			} else if evt.StepID == nil || evt.FinishedQuestionCandidate == nil {
@@ -428,7 +428,7 @@ func (r *RuntimeRegistry) finishStepQuestionBatch(entry *authorityRuntimeEntry, 
 	}
 	if len(batch.unmaterialized) > 0 {
 		clear(batch.unmaterialized)
-		entry.storePrompts(maps.Clone(entry.prompts()))
+		entry.storePrompts(slices.Clone(entry.prompts()))
 		r.publishQuestionBatchPending(entry, stepID)
 	}
 	r.finishQuestionBatchIfIdle(entry)
@@ -436,7 +436,7 @@ func (r *RuntimeRegistry) finishStepQuestionBatch(entry *authorityRuntimeEntry, 
 
 func (r *RuntimeRegistry) publishQuestionBatchPending(entry *authorityRuntimeEntry, stepID string) {
 	id := entry.ref.SessionID().String()
-	for _, pending := range listPendingPrompts(entry.prompts()) {
+	for _, pending := range entry.prompts() {
 		if pending.Request.StepID == stepID {
 			publishPendingPrompt(entry.sessionFeed, id, pending, pendingPromptEventPending)
 		}
@@ -842,7 +842,7 @@ func (r *RuntimeRegistry) publishPromptResolution(entry *authorityRuntimeEntry, 
 }
 
 func (r *RuntimeRegistry) ListPendingPrompts(sessionID string) []runtimeview.PendingPromptSnapshot {
-	return listPendingPrompts(r.authorityEntryBySession(sessionID).prompts())
+	return r.authorityEntryBySession(sessionID).prompts().clone()
 }
 
 func (r *RuntimeRegistry) SetSleepObserver(observer func(active bool)) {

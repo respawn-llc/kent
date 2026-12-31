@@ -119,19 +119,19 @@ func TestSessionQuestionBatchAttentionSurvivesGapBetweenAdmissions(t *testing.T)
 	ref := registryTestResourceRef(sessionID)
 	stepID := registryTestStepID
 	ids := []string{"ask-a", "ask-b"}
-	batch := askquestion.AskQuestionBatchMetadata{StepID: stepID, BatchToolCallIDs: ids}
+	batch, err := askquestion.NewQuestionBatch(ids)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := registry.PublishAuthorityRuntimeEvent(ref, runtime.Event{
-		Kind: runtime.EventToolCallStarted, StepID: &stepID, PreparedQuestionBatch: &batch,
+		Kind: runtime.EventToolCallStarted, StepID: &stepID, PreparedQuestionBatch: batch,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	scope := runtimeids.NewExecutionScopeID()
 	admit := func(index int) {
-		member := batch
-		member.ToolCallID = runtimeids.ToolCallID(ids[index])
-		member.CandidateOrdinal = index
 		projectPendingPromptResourceForTest(registry, ref, scope, askquestion.AskQuestionRequest{
-			ToolCallID: member.ToolCallID, StepID: stepID, Question: "Choose an option", QuestionBatch: &member,
+			ToolCallID: runtimeids.ToolCallID(ids[index]), StepID: stepID, Question: "Choose an option", QuestionBatch: batch,
 		}, time.Now().UTC())
 	}
 	admit(0)
@@ -312,7 +312,7 @@ func TestRuntimeRegistryResolvesTaskQuestionAttentionWhenLastCandidateFinishes(t
 	}
 }
 
-func TestRuntimeRegistryPublishesTaskApprovalPromptAsDurablyClearedQuestionAttention(t *testing.T) {
+func TestRuntimeRegistryResolvesTaskApprovalQuestionAttentionWithExactPrompt(t *testing.T) {
 	broker := attentionnotify.NewBroker()
 	registry := NewRuntimeRegistry(testharness.OpenStore(t, t.TempDir())).WithAttentionNotifications(broker, testharness.SessionNavigationBinding)
 	engine := newRegistryTestRuntime(t, nil)
@@ -369,13 +369,9 @@ func TestRuntimeRegistryPublishesTaskApprovalPromptAsDurablyClearedQuestionAtten
 		t.Fatalf("task-scoped approval prompt must not publish approval attention: %+v", pending)
 	}
 	resolvePendingPromptForTest(registry, engine.SessionID(), "approval-1")
-	if event, err := desktopSub.Next(shortRegistryContext(t)); err == nil {
-		t.Fatalf("prompt response resolved task approval before durable clear: %+v", event)
-	}
-	registry.MarkTaskApprovalQuestionCleared(target, "approval-1")
 	resolved := nextRegistryAttentionEvent(t, desktopSub)
 	if !resolvedQuestionIDMatches(resolved, "approval-1") {
-		t.Fatalf("durable clear resolved event = %+v", resolved)
+		t.Fatalf("resolved event = %+v", resolved)
 	}
 }
 
@@ -546,17 +542,15 @@ func shortRegistryContext(t *testing.T) context.Context {
 
 func taskBatchAskRequest(sessionID, id string) askquestion.AskQuestionRequest {
 	currentNodeID := "node-1"
+	batch, err := askquestion.NewQuestionBatch([]string{"ask-1", "ask-2"})
+	if err != nil {
+		panic(err)
+	}
 	return askquestion.AskQuestionRequest{
-		ToolCallID: runtimeids.ToolCallID(id),
-		StepID:     registryTestStepID,
-		Question:   "Proceed?",
-		QuestionBatch: &askquestion.AskQuestionBatchMetadata{
-			Origin:           askquestion.AskQuestionOriginModelTool,
-			StepID:           registryTestStepID,
-			ToolCallID:       runtimeids.ToolCallID(id),
-			BatchToolCallIDs: []string{"ask-1", "ask-2"},
-			CandidateOrdinal: 0,
-		},
+		ToolCallID:    runtimeids.ToolCallID(id),
+		StepID:        registryTestStepID,
+		Question:      "Proceed?",
+		QuestionBatch: batch,
 		AttentionTarget: &clientui.AttentionNotificationTarget{
 			Kind:          clientui.AttentionNotificationTargetWorkflowTask,
 			WorkflowID:    registryTestWorkflowID(),

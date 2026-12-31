@@ -438,11 +438,11 @@ func TestHistoryReplacementPrunesPriorToolWorkingState(t *testing.T) {
 
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	for _, call := range calls {
-		if _, ok := engine.transcriptRuntimeState().ToolCompletionSnapshot(call.ID); ok {
+		if _, ok := engine.transcriptState.ToolCompletionSnapshot(call.ID); ok {
 			t.Fatalf("history replacement retained prior tool completion %q", call.ID)
 		}
 	}
-	items := engine.transcriptRuntimeState().SnapshotItems()
+	items := engine.transcriptState.SnapshotItems()
 	if len(items) != 2 {
 		t.Fatalf("active provider items = %+v, want summary and active input", items)
 	}

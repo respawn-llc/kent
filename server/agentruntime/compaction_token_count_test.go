@@ -54,7 +54,7 @@ func TestMissingContextMeasurementUsesEstimateInsteadOfBilling(t *testing.T) {
 	if err := seedMessages(engine, textutil.Value(runtimeTestStepID("context-fallback")), steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("request without context measurement")}); err != nil {
 		t.Fatal(err)
 	}
-	items := engine.transcriptRuntimeState().SnapshotItems()
+	items := engine.transcriptState.SnapshotItems()
 	candidate := newSuccessfulRequestCandidate(engine.connectionSnapshot().TokenEstimator, llm.Request{Model: "grok-4.7", Items: items, ReasoningEffort: "high"}, llm.Response{
 		Usage: llm.Usage{InputTokens: textutil.Value(1900), OutputTokens: textutil.Value(100)},
 	})
@@ -138,7 +138,7 @@ func TestShouldAutoCompactUsesModelVisibleEncryptedReasoningEstimate(t *testing.
 				t.Fatalf("persist reasoning history: %v", err)
 			}
 
-			request := llm.Request{Items: engine.transcriptRuntimeState().SnapshotItems()}
+			request := llm.Request{Items: engine.transcriptState.SnapshotItems()}
 			candidate := newSuccessfulRequestCandidate(test.estimator, request, llm.Response{
 				Usage: llm.Usage{InputTokens: textutil.Value(900), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 900, MeasurementPoint: llm.ContextMeasurementInput}},
 			})

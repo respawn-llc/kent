@@ -94,7 +94,7 @@ func TestManualCompactionPreservesSelectedUserMessage(t *testing.T) {
 	}
 	buildActiveTurnRequestForTest(t, eng, nil, true)
 
-	messages := eng.transcriptRuntimeState().SnapshotMessages()
+	messages := eng.transcriptState.SnapshotMessages()
 	if len(messages) == 0 {
 		t.Fatal("expected messages after manual compaction")
 	}
@@ -164,7 +164,7 @@ func TestManualLocalCompactionRebuildsCanonicalContextOrder(t *testing.T) {
 	scheduleManualCompactionAndWait(t, eng)
 	buildActiveTurnRequestForTest(t, eng, nil, true)
 
-	messages := eng.transcriptRuntimeState().SnapshotMessages()
+	messages := eng.transcriptState.SnapshotMessages()
 	if len(messages) < 6 {
 		t.Fatalf("expected canonical post-compaction messages, got %+v", messages)
 	}
@@ -215,7 +215,7 @@ func TestHandoffCompactionPlacesAtomicHeadlessContextBeforeFutureMessage(t *test
 	}
 	buildActiveTurnRequestForTest(t, eng, nil, true)
 
-	messages := eng.transcriptRuntimeState().SnapshotMessages()
+	messages := eng.transcriptState.SnapshotMessages()
 	futureIdx := -1
 	headlessIdx := -1
 	goalIdx := -1
@@ -274,9 +274,9 @@ func TestManualLocalCompactionOmitsCarryoverWithoutNewUserMessageSincePreviousCo
 	scheduleManualCompactionAndWait(t, eng)
 
 	buildActiveTurnRequestForTest(t, eng, nil, true)
-	for _, message := range eng.transcriptRuntimeState().SnapshotMessages() {
+	for _, message := range eng.transcriptState.SnapshotMessages() {
 		if message.MessageType != nil && *message.MessageType == llm.MessageTypeCompactionPreservedUserMessage {
-			t.Fatalf("did not expect compaction-preserved user message message when no user message followed prior compaction, got %+v", eng.transcriptRuntimeState().SnapshotMessages())
+			t.Fatalf("did not expect compaction-preserved user message message when no user message followed prior compaction, got %+v", eng.transcriptState.SnapshotMessages())
 		}
 	}
 }

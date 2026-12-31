@@ -222,7 +222,7 @@ func TestPersistedSessionCrashWithBlockedPrefixRepairsWholeUncommittedGroup(t *t
 			len(collector.readyPrefix()),
 		)
 	}
-	if _, found := engine.transcriptRuntimeState().ToolCompletionSnapshot(calls[1].ID); found {
+	if _, found := engine.transcriptState.ToolCompletionSnapshot(calls[1].ID); found {
 		t.Fatal("later in-memory result projected before the blocked prefix")
 	}
 	if _, _, found := completionRecordCount(t, store, string(calls[1].ID)); found {
@@ -446,7 +446,7 @@ func runPersistedEffectRecoveryCase(
 		gate.FailAfterCommit(cause)
 	case persistedEffectProjectionFailure:
 		callbackObserver.Arm(func() {
-			engine.transcriptRuntimeState().CompleteLiveTool("hosted")
+			engine.transcriptState.CompleteLiveTool("hosted")
 		})
 	}
 
@@ -469,7 +469,7 @@ func runPersistedEffectRecoveryCase(
 		t.Fatalf("%s approval handler calls = %d, want none", toolID, brokerCalls)
 	}
 	assertPersistedEffectContents(t, fixture)
-	if _, found := engine.transcriptRuntimeState().ToolCompletionSnapshot(fixture.call.ID); found {
+	if _, found := engine.transcriptState.ToolCompletionSnapshot(fixture.call.ID); found {
 		t.Fatalf("%s blocked effect projected a semantic completion", toolID)
 	}
 

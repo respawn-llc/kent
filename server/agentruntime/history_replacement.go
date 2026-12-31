@@ -22,14 +22,14 @@ func (e *Engine) installHistoryReplacement(record session.EventRecord, replaceme
 	if replacement.Output != nil {
 		e.setGenerationContext(pendingGenerationContext{replacement: replacement})
 		// The original commits already own the transcript rows.
-		e.transcriptRuntimeState().BeginGeneration(*replacement.CommittedEntryStart, entries, replacement.Output.backgroundNotices)
+		e.transcriptState.BeginGeneration(*replacement.CommittedEntryStart, entries, replacement.Output.backgroundNotices)
 	} else {
 		e.setGenerationContext(preparedGenerationContext{})
-		e.transcriptRuntimeState().ReplaceHistoryAtCommittedEntryStart(
+		e.transcriptState.ReplaceHistoryAtCommittedEntryStart(
 			record.StepID(), replacement.Items, replacement.CommittedEntryStart, entries,
 		)
 	}
-	e.transcriptRuntimeState().SeedLastCommittedAssistantFinalAnswerIfAbsent(replacement.LastCommittedAssistantFinalAnswer)
+	e.transcriptState.SeedLastCommittedAssistantFinalAnswerIfAbsent(replacement.LastCommittedAssistantFinalAnswer)
 	mode := session.CompactionMode(replacement.Mode)
 	if err := e.compaction.SetHistoryReplacementMode(mode); err != nil {
 		return nil, fmt.Errorf("install history replacement mode: %w", err)

@@ -325,7 +325,6 @@ func (e *Engine) scheduleQueuedUserInjections() bool {
 	if e == nil {
 		return false
 	}
-	e.ensureLifecycle()
 	// Schedule at acceptance even while compaction or another step is busy.
 	// The worker waits for that step; its completion keeps the execution owner
 	// (including Questions and Approvals) attached until queued work finishes.
@@ -362,7 +361,7 @@ func (e *Engine) scheduleQueuedUserInjections() bool {
 // CancelScheduledModelWork prevents continuation beyond the canceled execution,
 // including when its current Step has already entered terminal publication.
 func (e *Engine) CancelScheduledModelWork() {
-	e.goalLoopState().Stop()
+	e.goalLoop.Stop()
 	e.queuedUserWorkMu.Lock()
 	defer e.queuedUserWorkMu.Unlock()
 	if e.queuedUserWorker != nil {

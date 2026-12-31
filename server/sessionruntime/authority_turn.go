@@ -176,7 +176,7 @@ func (a *Authority) publishAgentExecution(resource *agentResource, workflow *Wor
 		ctx:       runCtx,
 		cancel:    cancel,
 		done:      make(chan struct{}),
-		prompts:   newExecutionPromptStore(a, scope, a.options.PromptFeed),
+		prompts:   newExecutionPromptStore(scope, a.options.PromptFeed),
 		workflow:  workflowBinding,
 		phase:     executionPhaseRunning,
 		admission: admission,

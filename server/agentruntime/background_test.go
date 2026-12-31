@@ -397,7 +397,7 @@ func TestInvalidWriteStdinCompletionProvenanceFailsWithoutPersistence(t *testing
 			if fatal, ok := resultGroupFatalFromError(err); !ok || fatal.Committed || !errors.As(err, &provenanceErr) {
 				t.Fatalf("persist invalid completion error = %v, want uncommitted group with typed provenance error", err)
 			}
-			if _, found := engine.transcriptRuntimeState().ToolCompletionSnapshot(call.ID); found {
+			if _, found := engine.transcriptState.ToolCompletionSnapshot(call.ID); found {
 				t.Fatal("invalid completion provenance was applied to runtime state")
 			}
 		})

@@ -208,7 +208,7 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 		BackgroundShellManager: manager,
 	})
 	reopenedReminder := false
-	for _, item := range reopened.transcriptRuntimeState().SnapshotItems() {
+	for _, item := range reopened.transcriptState.SnapshotItems() {
 		if item.Type != llm.ResponseItemTypeMessage || item.Content == nil ||
 			item.Role == nil || *item.Role != llm.RoleDeveloper || item.MessageType != nil {
 			continue
@@ -224,7 +224,7 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 		}
 	}
 	if !reopenedReminder {
-		t.Fatalf("reopened replacement omitted running shell reminder: %+v", reopened.transcriptRuntimeState().SnapshotItems())
+		t.Fatalf("reopened replacement omitted running shell reminder: %+v", reopened.transcriptState.SnapshotItems())
 	}
 }
 
@@ -377,14 +377,14 @@ func TestCompactionDispatchCapturesShellsStartedAndFinishedDuringIdleInterval(t 
 		t.Fatalf("fresh instructions/preserved users/continuations = %t/%d/%d, want true/one/one", latestInstructionsSeen, preservedUsers, continuations)
 	}
 	if reminderIndex < 0 {
-		t.Fatalf("replacement omitted running shell reminder: %+v", eng.transcriptRuntimeState().SnapshotItems())
+		t.Fatalf("replacement omitted running shell reminder: %+v", eng.transcriptState.SnapshotItems())
 	}
 	if !strings.Contains(reminder, startedLater.SessionID) ||
 		strings.Contains(reminder, remaining.SessionID) || strings.Contains(reminder, finishing.SessionID) {
 		t.Fatalf("running shell reminder membership = %q, want only the shell started while dormant", reminder)
 	}
 	if environmentIndex < 0 || reminderIndex != environmentIndex-1 {
-		t.Fatalf("running shell reminder must immediately precede Environment: items=%+v", eng.transcriptRuntimeState().SnapshotItems())
+		t.Fatalf("running shell reminder must immediately precede Environment: items=%+v", eng.transcriptState.SnapshotItems())
 	}
 	if err := manager.Kill(startedLater.SessionID); err != nil {
 		t.Fatalf("complete shell after dispatch: %v", err)
@@ -504,7 +504,7 @@ func TestCompactionRunningShellReminderNormalizesAndLimitsCommandPreview(t *test
 	wantPreview := string([]rune(normalizedCommand)[:compactionRunningShellCommandPreviewLimit-1]) + "…"
 	prefix := shell.SessionID + ": `"
 	var preview string
-	for _, item := range eng.transcriptRuntimeState().SnapshotItems() {
+	for _, item := range eng.transcriptState.SnapshotItems() {
 		if item.Type != llm.ResponseItemTypeMessage ||
 			item.Role == nil ||
 			*item.Role != llm.RoleDeveloper ||
@@ -523,7 +523,7 @@ func TestCompactionRunningShellReminderNormalizesAndLimitsCommandPreview(t *test
 		}
 	}
 	if preview == "" {
-		t.Fatalf("replacement omitted running shell command preview: %+v", eng.transcriptRuntimeState().SnapshotItems())
+		t.Fatalf("replacement omitted running shell command preview: %+v", eng.transcriptState.SnapshotItems())
 	}
 	if preview != wantPreview {
 		t.Fatalf("running shell command preview = %q, want normalized first %d Unicode code points %q", preview, compactionRunningShellCommandPreviewLimit, wantPreview)

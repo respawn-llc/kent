@@ -54,7 +54,7 @@ func TestReplaceHistoryDoesNotMutateRuntimeStateWhenEventAppendFails(t *testing.
 		t.Fatalf("uncommitted history replacement outcome: receipt=%+v error=%v", receipt, err)
 	}
 
-	items := engine.transcriptRuntimeState().SnapshotItems()
+	items := engine.transcriptState.SnapshotItems()
 	if len(items) != 1 ||
 		items[0].Type != llm.ResponseItemTypeMessage ||
 		items[0].Role == nil ||
@@ -335,7 +335,7 @@ func TestHistoryReplacementAppendObserverFailureUpdatesLiveActiveListForNextTurn
 		t.Fatalf("committed replacement outcome: receipt=%+v error=%v", receipt, err)
 	}
 
-	active := engine.transcriptRuntimeState().SnapshotItems()
+	active := engine.transcriptState.SnapshotItems()
 	if len(active) != 1 ||
 		active[0].Type != llm.ResponseItemTypeMessage ||
 		active[0].Role == nil ||
@@ -792,7 +792,7 @@ func TestCompactionDispatchTaskAwarenessErrorRetainsPendingSummary(t *testing.T)
 		t.Fatalf("pending compaction outcome: receipt=%+v error=%v", receipt, err)
 	}
 	awareness.err = countErr
-	before := engine.transcriptRuntimeState().SnapshotItems()
+	before := engine.transcriptState.SnapshotItems()
 	err = withActiveTestRun(t, engine, ActiveKindUserTurn, func(ctx context.Context, stepID string) error {
 		_, err := engine.buildActiveTurnDispatchRequest(ctx, stepID, nil, true)
 		return err
@@ -800,7 +800,7 @@ func TestCompactionDispatchTaskAwarenessErrorRetainsPendingSummary(t *testing.T)
 	if !errors.Is(err, countErr) {
 		t.Fatalf("comment-count failure dispatch outcome: %v", err)
 	}
-	if after := engine.transcriptRuntimeState().SnapshotItems(); !reflect.DeepEqual(after, before) {
+	if after := engine.transcriptState.SnapshotItems(); !reflect.DeepEqual(after, before) {
 		t.Fatalf("comment-count failure changed pending items: before=%+v after=%+v", before, after)
 	}
 
@@ -923,7 +923,7 @@ func TestWorkflowBudgetResetFailureKeepsCommittedReplacementLive(t *testing.T) {
 		t.Fatalf("committed replacement generation = %d, want 1", engine.compaction.Count())
 	}
 
-	items := engine.transcriptRuntimeState().SnapshotItems()
+	items := engine.transcriptState.SnapshotItems()
 	if len(items) != 1 ||
 		items[0].Type != llm.ResponseItemTypeMessage ||
 		items[0].Role == nil ||

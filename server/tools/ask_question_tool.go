@@ -31,7 +31,7 @@ type AskQuestionRequest struct {
 	Origin                 AskQuestionOrigin                     `json:"-"`
 	StepID                 string                                `json:"-"`
 	ToolCallID             runtimeids.ToolCallID                 `json:"-"`
-	QuestionBatch          *AskQuestionBatchMetadata             `json:"-"`
+	QuestionBatch          QuestionBatch                         `json:"-"`
 	AttentionTarget        *clientui.AttentionNotificationTarget `json:"-"`
 }
 
@@ -53,9 +53,6 @@ func (r AskQuestionRequest) Clone() AskQuestionRequest {
 	r.Suggestions = append([]string(nil), r.Suggestions...)
 	r.ApprovalOptions = append([]AskQuestionApprovalOption(nil), r.ApprovalOptions...)
 	r.AccessTargets = append([]FileAccessTarget(nil), r.AccessTargets...)
-	if r.QuestionBatch != nil {
-		r.QuestionBatch = r.QuestionBatch.Clone()
-	}
 	if r.AttentionTarget != nil {
 		target := *r.AttentionTarget
 		target.WorkflowID = textutil.Pointer(target.WorkflowID)
@@ -334,11 +331,7 @@ func (t *AskQuestionTool) Call(ctx context.Context, c Call) (Result, error) {
 	}
 	req.Origin = AskQuestionOriginModelTool
 	req.StepID = c.StepID
-	if c.AskQuestionBatch != nil {
-		req.QuestionBatch = c.AskQuestionBatch.Clone()
-		req.Origin = req.QuestionBatch.Origin
-		req.StepID = req.QuestionBatch.StepID
-	}
+	req.QuestionBatch = c.AskQuestionBatch
 	askStartedAt := time.Now()
 	resolution, err := t.broker.Ask(ctx, req)
 	if err != nil {

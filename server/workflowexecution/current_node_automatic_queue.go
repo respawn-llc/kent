@@ -94,13 +94,6 @@ func (q *currentNodeAutomaticQueue) clear() {
 	*q = currentNodeAutomaticQueue{}
 }
 
-func (q *currentNodeAutomaticQueue) collectQueuedAgents(queued map[runtimeids.TaskID][]workflow.CurrentNodeReference) {
-	for element := q.global.agents.Front(); element != nil; element = element.Next() {
-		ref := element.Value.(*currentNodeAutomaticQueueEntry).reference
-		queued[ref.TaskID] = append(queued[ref.TaskID], ref)
-	}
-}
-
 func (q *currentNodeAutomaticQueue) selectEntry(lastTask *runtimeids.TaskID, agentAvailable bool) *currentNodeAutomaticQueueEntry {
 	if lastTask != nil {
 		if candidate := q.tasks[*lastTask].first(agentAvailable); candidate != nil {

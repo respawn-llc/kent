@@ -179,7 +179,7 @@ func TestBackgroundCompletionUsesFinishTimeAndKeepsNewerActivity(t *testing.T) {
 	if err := seedMessages(engine, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("prior work")}); err != nil {
 		t.Fatal(err)
 	}
-	engine.transcriptRuntimeState().now = func() time.Time { return newer }
+	engine.transcriptState.now = func() time.Time { return newer }
 	if _, err := runStepLoopInActiveTestRun(t, t.Context(), engine); err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func TestLongToolWorkAndAccessWaitsAtGenerationBoundary(t *testing.T) {
 			}
 			engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: handler}),
 				Config{Model: "gpt-6-sol", IdleResumeReminderSeconds: textutil.Value(3600)})
-			engine.transcriptRuntimeState().now = func() time.Time { return time.Unix(0, clock.Load()) }
+			engine.transcriptState.now = func() time.Time { return time.Unix(0, clock.Load()) }
 			if _, err := engine.SubmitUserMessage(t.Context(), "work"); err != nil {
 				t.Fatal(err)
 			}

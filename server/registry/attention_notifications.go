@@ -104,7 +104,7 @@ func (r *RuntimeRegistry) publishAttentionPending(entry *authorityRuntimeEntry, 
 		batch := entry.batch
 		notification.ID = batch.attentionID()
 		question := *notification.Question
-		question.DisplayCount = len(batch.toolCallIDs)
+		question.DisplayCount = batch.roster.Len()
 		notification.Question = &question
 		if err := r.attentionBroker.PublishPendingTo(notification, attentionnotify.DesktopOnly); err != nil {
 			logAttentionNotificationOperationFailure("publish Session Question batch", sessionID, string(req.ToolCallID), err)
@@ -201,9 +201,6 @@ func (r *RuntimeRegistry) publishAttentionResolved(sessionID string, snapshot ru
 	if isTaskQuestionBatch(req) {
 		return
 	}
-	if req.IsTaskScopedApprovalQuestion() {
-		return
-	}
 	id := clientui.AttentionNotificationID{
 		Kind: promptNotificationKind(req),
 		UUID: strings.TrimSpace(string(req.ToolCallID)),
@@ -214,19 +211,6 @@ func (r *RuntimeRegistry) publishAttentionResolved(sessionID string, snapshot ru
 	}
 	if err := r.attentionBroker.PublishResolvedTo(&sessionID, id, time.Now().UTC(), destination); err != nil {
 		logAttentionNotificationOperationFailure("publish resolved prompt", sessionID, string(req.ToolCallID), err)
-	}
-}
-
-func (r *RuntimeRegistry) MarkTaskApprovalQuestionCleared(target clientui.AttentionNotificationTarget, askID string) {
-	if r == nil || r.attentionBroker == nil {
-		return
-	}
-	id := clientui.AttentionNotificationID{
-		Kind: clientui.AttentionNotificationKindQuestion,
-		UUID: strings.TrimSpace(askID),
-	}
-	if err := r.attentionBroker.PublishResolved(&target.SessionID, id, time.Now().UTC()); err != nil {
-		logAttentionNotificationOperationFailure("publish task approval question resolved", target.SessionID, askID, err)
 	}
 }
 

@@ -2,7 +2,6 @@ package registry
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -18,31 +17,26 @@ import (
 
 type pendingQuestionBatch struct {
 	stepID             string
-	toolCallIDs        []string
+	roster             askquestion.QuestionBatch
 	unmaterialized     map[string]struct{}
 	notificationID     *string
 	attentionPublished bool
 }
 
-func (e *authorityRuntimeEntry) prepareBatch(stepID string, toolCallIDs []string) error {
+func (e *authorityRuntimeEntry) prepareBatch(stepID string, batch askquestion.QuestionBatch) error {
 	if _, err := runtimeids.ParseStepID(stepID); err != nil {
 		return err
 	}
+	toolCallIDs := batch.ToolCallIDs()
 	if len(toolCallIDs) == 0 {
 		return fmt.Errorf("prepared Question batch is empty")
 	}
 	unmaterialized := make(map[string]struct{}, len(toolCallIDs))
 	for _, id := range toolCallIDs {
-		if err := runtimeids.ToolCallID(id).Validate(); err != nil {
-			return err
-		}
-		if _, exists := unmaterialized[id]; exists {
-			return fmt.Errorf("prepared Question batch repeats tool call %q", id)
-		}
 		unmaterialized[id] = struct{}{}
 	}
 	e.batch = &pendingQuestionBatch{
-		stepID: stepID, toolCallIDs: slices.Clone(toolCallIDs), unmaterialized: unmaterialized,
+		stepID: stepID, roster: batch, unmaterialized: unmaterialized,
 	}
 	return nil
 }
@@ -56,27 +50,27 @@ func (e *authorityRuntimeEntry) finishCandidate(stepID, toolCallID string) bool 
 		return false
 	}
 	delete(batch.unmaterialized, toolCallID)
-	e.storePrompts(maps.Clone(e.prompts()))
+	e.storePrompts(slices.Clone(e.prompts()))
 	return true
 }
 
 // publicationMu owns mutations. Readers use the latest immutable projection.
-func (e *authorityRuntimeEntry) storePrompts(pending map[string]runtimeview.PendingPromptSnapshot) {
+func (e *authorityRuntimeEntry) storePrompts(pending pendingPrompts) {
 	if len(pending) == 0 {
 		e.pending.Store(nil)
 		return
 	}
 	if batch := e.batch; batch != nil {
 		projection := &clientui.QuestionBatch{
-			ToolCallIDs: batch.toolCallIDs, UnmaterializedCount: uint32(len(batch.unmaterialized)),
+			ToolCallIDs: batch.roster.ToolCallIDs(), UnmaterializedCount: uint32(len(batch.unmaterialized)),
 		}
-		for id, item := range pending {
+		for i, item := range pending {
 			if item.Request.StepID == batch.stepID {
-				item.Batch = projection
-				pending[id] = item
+				pending[i].Batch = projection
 			}
 		}
 	}
+	pending.sort()
 	e.pending.Store(&pending)
 }
 
@@ -85,14 +79,14 @@ func (e *authorityRuntimeEntry) beginPrompt(scopeID runtimeids.ExecutionScopeID,
 	var notificationID *string
 	if req.QuestionBatch != nil {
 		batch := e.batch
-		if batch == nil || batch.stepID != req.StepID || !slices.Equal(batch.toolCallIDs, req.QuestionBatch.BatchToolCallIDs) {
+		if batch == nil || batch.stepID != req.StepID || !batch.roster.Equal(req.QuestionBatch) {
 			return runtimeview.PendingPromptSnapshot{}, false, false
 		}
 		if _, awaiting := batch.unmaterialized[toolCallID]; !awaiting {
 			return runtimeview.PendingPromptSnapshot{}, false, false
 		}
 		delete(batch.unmaterialized, toolCallID)
-		if len(batch.toolCallIDs) > 1 && !req.Approval &&
+		if batch.roster.Len() > 1 && !req.Approval &&
 			(req.AttentionTarget == nil || req.AttentionTarget.Kind == clientui.AttentionNotificationTargetSessionPrompt) {
 			if batch.notificationID == nil {
 				batch.notificationID = new(uuid.NewString())
@@ -101,31 +95,39 @@ func (e *authorityRuntimeEntry) beginPrompt(scopeID runtimeids.ExecutionScopeID,
 			notificationID = batch.notificationID
 		}
 	}
-	pending := maps.Clone(e.prompts())
-	if pending == nil {
-		pending = make(map[string]runtimeview.PendingPromptSnapshot)
+	pending := slices.Clone(e.prompts())
+	if i := pending.index(toolCallID); i != nil {
+		pending = slices.Delete(pending, *i, *i+1)
 	}
-	pending[toolCallID] = runtimeview.PendingPromptSnapshot{
+	pending = append(pending, runtimeview.PendingPromptSnapshot{
 		Request: req.Clone(), CreatedAt: createdAt, ScopeID: scopeID, QuestionBatchNotificationID: notificationID,
-	}
+	})
 	e.storePrompts(pending)
-	return clonePendingPromptSnapshot(pending[toolCallID]), true, firstBatchQuestion
+	return pending[*pending.index(toolCallID)], true, firstBatchQuestion
 }
 
 func (e *authorityRuntimeEntry) completePrompt(scopeID runtimeids.ExecutionScopeID, requestID string) (runtimeview.PendingPromptSnapshot, bool) {
-	askID := strings.TrimSpace(requestID)
 	pending := e.prompts()
-	entry, exists := pending[askID]
-	if !exists || entry.ScopeID != scopeID {
+	i := pending.index(strings.TrimSpace(requestID))
+	if i == nil || pending[*i].ScopeID != scopeID {
 		return runtimeview.PendingPromptSnapshot{}, false
 	}
-	next := maps.Clone(pending)
-	delete(next, askID)
-	e.storePrompts(next)
-	return clonePendingPromptSnapshot(entry), true
+	e.storePrompts(slices.Delete(slices.Clone(pending), *i, *i+1))
+	return pending[*i], true
 }
 
-func (e *authorityRuntimeEntry) prompts() map[string]runtimeview.PendingPromptSnapshot {
+type pendingPrompts []runtimeview.PendingPromptSnapshot
+
+func (items pendingPrompts) index(id string) *int {
+	for i, item := range items {
+		if strings.TrimSpace(string(item.Request.ToolCallID)) == id {
+			return &i
+		}
+	}
+	return nil
+}
+
+func (e *authorityRuntimeEntry) prompts() pendingPrompts {
 	if e != nil {
 		if pending := e.pending.Load(); pending != nil {
 			return *pending
@@ -134,11 +136,9 @@ func (e *authorityRuntimeEntry) prompts() map[string]runtimeview.PendingPromptSn
 	return nil
 }
 
-func listPendingPrompts(pending map[string]runtimeview.PendingPromptSnapshot) []runtimeview.PendingPromptSnapshot {
-	items := make([]runtimeview.PendingPromptSnapshot, 0, len(pending))
+func (items pendingPrompts) sort() {
 	stepCreatedAt := make(map[string]time.Time)
-	for _, item := range pending {
-		items = append(items, clonePendingPromptSnapshot(item))
+	for _, item := range items {
 		createdAt, exists := stepCreatedAt[item.Request.StepID]
 		if !exists || item.CreatedAt.Before(createdAt) {
 			stepCreatedAt[item.Request.StepID] = item.CreatedAt
@@ -155,18 +155,21 @@ func listPendingPrompts(pending map[string]runtimeview.PendingPromptSnapshot) []
 		}
 		return sessionruntime.SameStepPendingPromptOrderLess(left.Request, left.CreatedAt, right.Request, right.CreatedAt)
 	})
-	return items
 }
 
-func clonePendingPromptSnapshot(snapshot runtimeview.PendingPromptSnapshot) runtimeview.PendingPromptSnapshot {
-	snapshot.Request = snapshot.Request.Clone()
-	if snapshot.QuestionBatchNotificationID != nil {
-		snapshot.QuestionBatchNotificationID = new(*snapshot.QuestionBatchNotificationID)
+func (items pendingPrompts) clone() []runtimeview.PendingPromptSnapshot {
+	out := make([]runtimeview.PendingPromptSnapshot, len(items))
+	for i, snapshot := range items {
+		snapshot.Request = snapshot.Request.Clone()
+		if snapshot.QuestionBatchNotificationID != nil {
+			snapshot.QuestionBatchNotificationID = new(*snapshot.QuestionBatchNotificationID)
+		}
+		if snapshot.Batch != nil {
+			batch := *snapshot.Batch
+			batch.ToolCallIDs = slices.Clone(batch.ToolCallIDs)
+			snapshot.Batch = &batch
+		}
+		out[i] = snapshot
 	}
-	if snapshot.Batch != nil {
-		batch := *snapshot.Batch
-		batch.ToolCallIDs = append([]string(nil), batch.ToolCallIDs...)
-		snapshot.Batch = &batch
-	}
-	return snapshot
+	return out
 }
