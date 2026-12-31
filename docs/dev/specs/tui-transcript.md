@@ -37,7 +37,7 @@
 - Live streaming, ordinary committed emission, startup hydration, and Scratch Rehydration emit every user turn, assistant commentary turn, and assistant final turn from its complete source Markdown. These paths never substitute condensed text, a compact label, a line-limited preview, or an ellipsis for that source.
 - Assistant finalization matches the committed entry to its Streaming Message identity and compares only with the active stream source. If committed text extends the streamed source, Ongoing Mode emits only the missing suffix. Any other mismatch without a real connection gap is a developer error.
 - **Pending tool activity lives only in the Mutable Band. It shows a loading spinner until the tool finishes. Once the tool finishes, Ongoing Mode must emit its completed row at the first opportunity without breaking up an assistant message.**
-- Messages in TUI use icon-like, single-symbol glyphs: `@` for web search, `§` for Reviewer feedback, `⇄` for file edits (edit/patch tools), `$` for shell tool calls including failed shell exits, `⚠` for warnings, `!` for Reviewer errors, other error notices, and default tool errors, `⚙` for Thinking updates, Headless Mode entry/exit, Workflow Mode entry/exit, Worktree Mode entry/exit, and Session rebind notices, `ℹ` for other neutral notices, and `?` for questions.
+- Messages in TUI use icon-like, single-symbol glyphs: `@` for web search, `§` for Reviewer feedback, `⇄` for file edits (edit/patch tools), `$` for shell tool calls including failed shell exits, `⚠` for warnings including Reviewer generation failures, `!` for error notices and default tool errors, `⚙` for Thinking updates, Headless Mode entry/exit, Workflow Mode entry/exit, Worktree Mode entry/exit, and Session rebind notices, `ℹ` for other neutral notices, and `?` for questions.
 - The first immutable row of every user turn uses `❯`. The first immutable row of every final assistant response uses `❮`, including responses entering scrollback through source-backed streaming promotion. Later logical lines begin at column one with no role-prefix padding. Terminal soft wraps reflow naturally. Width-formatted constructs may reserve the first-line prefix width in their layout budget without adding leading padding.
 - **Pending tool-call previews in live region use the same rendering/layout as committed tool-call previews, with no pending-only labels.**
 - In Ongoing Mode and collapsed Detail Mode, Shell input must use the [Desktop Shell input preview](desktop-chat.md#tools-and-processes), including the one-line width limit, supplied input for running and failed calls, and poll duration.
@@ -128,7 +128,7 @@
 - `compaction_soon_reminder`: `D`
 - Reviewer feedback uses `O` when `reviewer.verbose_output` is enabled and `OC` when it is disabled. Every nonempty Reviewer result creates one feedback row when the suggestions are issued, before the follow-up begins. `O` renders the complete ordered Markdown suggestion list in ongoing scrollback without truncation or ellipsis. `OC` renders the suggestion count in ongoing and collapsed Detail. Expanded Detail renders the complete ordered Markdown suggestion list.
 - A successful Reviewer follow-up creates a separate `OC` outcome row after the follow-up. The outcome reports whether Kent applied the suggestions or made no changes.
-- Reviewer errors use `O` and show their complete failure detail.
+- Reviewer generation failures use `OC`. Ongoing Mode and collapsed Detail Mode show the compact warning. Expanding the warning with Enter in Detail Mode must show the complete failure detail.
 - Reviewer phase changes and completion create no transcript row.
 - `background_notice`: `OC`
 - `custom_tool_call_output`: follows the tool call/result row it belongs to.
@@ -149,7 +149,7 @@
 - tool calls: `OC`
 - Reviewer feedback: `OC` or `O` as defined above.
 - Reviewer outcome: `OC`.
-- Reviewer errors: `O`.
+- Reviewer generation failures: `OC`.
 - Reasoning Trace progress updates: `D`. Their live first bold span is projected into Thinking Status while the model is reasoning. Detail keeps persisted Reasoning Traces faint and treats them as plain text. The server presentation projection removes only outer literal `**` delimiters. The TUI must not repeat that cleanup. A Reasoning Trace is not expandable unless expansion exposes additional content. Ongoing scrollback must not contain Reasoning Trace rows.
 - Kent decides which messages become transcript entries and which role they use.
 - The TUI decides how each role appears in Ongoing Mode and Detail Mode.
@@ -181,13 +181,13 @@
 - Worktree-enter rows use the faint foreground system-notice style.
 - Worktree-exit rows use full-strength foreground text.
 - `subagents` developer-context rows use the faint foreground system-notice style.
-- Reviewer feedback rows use success text. Reviewer error rows use error text.
+- Reviewer feedback rows use success text. Reviewer generation failures use warning text.
 - Cache warnings and non-interrupting warnings use warning text. Compaction reminders use warning text in ongoing and collapsed Detail, and normal notice text when expanded.
 - Error rows use the Error color for both symbol and text, including interruption rows. Error rows may use faintness when their presentation requires it.
 - Background shell completion notices use full-strength foreground text and are separate transcript rows from shell tool calls/results, but join the tool-activity visual group so no blank separator appears between them.
 - Moving a shell to the background ends its mutable live-tool presentation. The backgrounded tool row is immutable ongoing scrollback, and completion is represented by a separate immutable notice.
 - The rendering matrix applies to ongoing and detail modes. Mode-specific compact/full rules may change which content is selected. Expanded compaction summary and reminder content uses the normal notice role. Other selected content uses its semantic role.
-- Role symbols use their own semantic colors. Successful tools use Success. Shell tools with raw output use Warning. Backgrounded shell tools use Secondary. Non-zero foreground shell exits keep `$` and use Error. Other failed tools use Error. Reviewer feedback uses Success and Reviewer errors use Error. Compact compaction uses Secondary. Goal and Workflow use Primary. Background shell completion uses Primary regardless of exit status. Warnings use Warning and errors use Error.
+- Role symbols use their own semantic colors. Successful tools use Success. Shell tools with raw output use Warning. Backgrounded shell tools use Secondary. Non-zero foreground shell exits keep `$` and use Error. Other failed tools use Error. Reviewer feedback uses Success. Compact compaction uses Secondary. Goal and Workflow use Primary. Background shell completion uses Primary regardless of exit status. Warnings use Warning and errors use Error.
 - Kent determines status from typed facts, not display text.
 - Kent must not invent a semantic color for an unspecified symbol.
 - Tool previews are input-first. Shell previews show the typed command from tool metadata. Patch/edit previews show structured patch paths and diff add/remove counts or lines. Other tool previews show typed compact/input metadata. Tool result summaries and error summaries do not replace the input preview.
@@ -366,7 +366,9 @@
 
 ## Notifications
 
-- Ring terminal bell when a new `ask_question` is shown.
+- For ordinary Session Questions, the TUI must notify when the first Question of a [batch](core-runtime-tools.md#questions-and-approvals) is shown, not when later Questions in that batch are shown.
+- The TUI must notify each time a new Workflow Task Question is shown.
+- When the terminal is focused, the TUI must ring the bell for these Question notifications.
 - The TUI must consume Session-scoped server turn-end attention events under the [Runtime Steering And Model Loop](runtime-steering-loop.md#turn-end-attention) contract.
 - Each received turn-end event must request an unfocused terminal notification without waiting for queued work.
 - Notifications never delay queued model work.
@@ -374,7 +376,7 @@
 - Reviewer activity must not defer or otherwise change turn-end notification eligibility or preview selection.
 - Turn-end notifications must not consolidate separate completed turns.
 - Turn-end text includes assistant preview when available, else `<session title>: turn complete`.
-- Ask notifications include `<session title>: Question: <question>` or `<session title>: Action required: <question>`.
+- A notification for a batch of several ordinary Session Questions must include the Question count in the description, not the Session title. Other Question notifications use `<session title>: Question: <question>`. Approval notifications use `<session title>: Action required: <question>`.
 - Every text-bearing terminal notification is limited to 80 characters, including the Session title and label. Longer text keeps the first 77 characters and adds `...`.
 - Markdown previews use the same visible text as the transcript, including displayed link destinations, before truncation.
 - Rendered preview whitespace and line breaks collapse to single spaces before composition.
@@ -432,7 +434,6 @@
 - Reviewer status is best-effort live state.
 - Reconnect, Runtime replacement, or restart may show no earlier review.
 - Reviewer phase changes and completion create no transcript row.
-- A Reviewer generation failure creates one expanded Reviewer error row later when the Runtime can receive it.
 - If suggestions exist, Kent later creates one Reviewer feedback row and requests one ordinary main-agent follow-up.
 - The Reviewer feedback row must contain every Markdown suggestion in order and use their count as its compact summary.
 - A follow-up that returns a nonblank final answer succeeds. Kent shows that answer and then creates a separate Reviewer outcome row that reports the suggestions as applied.

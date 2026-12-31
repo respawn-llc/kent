@@ -156,7 +156,6 @@ export interface ChatTranscriptPayloadByKind {
     Preview?: string | null;
     ExitCode?: number | null;
     UserRequestedKill: boolean;
-    NoticeSuppressed: boolean;
     Diagnostic?: ChatDiagnostic | null;
   }>;
   prompt: PromptUpdate;

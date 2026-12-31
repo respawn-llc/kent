@@ -91,7 +91,7 @@ INSERT INTO tasks (
     id, project_workflow_link_id, workflow_revision_seen, task_seq, short_id,
     title, body, created_at_unix_ms, updated_at_unix_ms, metadata_json
 ) VALUES (
-    'task-migrated-approval-fanout',
+    'task-12345678-1234-4234-8234-123456780001',
     'link-migrated-approval-fanout',
     1,
     1,
@@ -107,7 +107,7 @@ INSERT INTO task_node_placements (
     id, task_id, node_id, state, created_at_unix_ms, updated_at_unix_ms
 ) VALUES (
     'placement-migrated-approval-fanout',
-    'task-migrated-approval-fanout',
+    'task-12345678-1234-4234-8234-123456780001',
     'node-source',
     'waiting_approval',
     ?,
@@ -134,7 +134,7 @@ INSERT INTO task_transitions (
     commentary, output_values_json, created_at_unix_ms, applied_at_unix_ms
 ) VALUES (
     'transition-migrated-start',
-    'task-migrated-approval-fanout',
+    'task-12345678-1234-4234-8234-123456780001',
     'backlog',
     'Backlog',
     'start',
@@ -178,7 +178,7 @@ INSERT INTO task_transitions (
     commentary, output_values_json, created_at_unix_ms
 ) VALUES (
     'transition-migrated-approval-fanout',
-    'task-migrated-approval-fanout',
+    'task-12345678-1234-4234-8234-123456780001',
     'run-migrated-approval-fanout',
     'placement-migrated-approval-fanout',
     'source',
@@ -236,8 +236,12 @@ INSERT INTO workflow_edges (id,transition_group_id,edge_key,target_node_id,requi
 ('edge-replacement-a','group-replacement-a','next','node-target-b',0,'new_session','[]','[]'),
 ('edge-replacement-b','group-replacement-b','done','node-done',0,'new_session','[]','[]');
 UPDATE workflow_edges SET prompt_template = 'Continue the task' WHERE target_node_id != 'node-done'`)
+	migratedTaskID, err := runtimeids.ParseTaskID("12345678-1234-4234-8234-123456780001")
+	if err != nil {
+		t.Fatal(err)
+	}
 	metadataStore := migrateLegacyCurrentStateDatabase(t, root, db)
-	if _, err := metadataStore.DB().ExecContext(t.Context(), `UPDATE tasks SET execution_target_mode = 'none', execution_target_provenance = 'resolved', pending_initial_managed_branch_name = NULL WHERE id = ?`, "task-migrated-approval-fanout"); err != nil {
+	if _, err := metadataStore.DB().ExecContext(t.Context(), `UPDATE tasks SET execution_target_mode = 'none', execution_target_provenance = 'resolved', pending_initial_managed_branch_name = NULL WHERE id = ?`, migratedTaskID); err != nil {
 		t.Fatal(err)
 	}
 	store, err := New(metadataStore, WithRoleResolver(testsetup.QuestionsEnabled("coder")))
@@ -245,7 +249,7 @@ UPDATE workflow_edges SET prompt_template = 'Continue the task' WHERE target_nod
 		t.Fatalf("workflowstore.New: %v", err)
 	}
 
-	approvals, err := store.ListPendingApprovals(t.Context(), workflow.TaskID("task-migrated-approval-fanout"))
+	approvals, err := store.ListPendingApprovals(t.Context(), migratedTaskID)
 	if err != nil {
 		t.Fatalf("ListPendingApprovals after migration: %v", err)
 	}
@@ -336,7 +340,7 @@ func TestResolveCurrentSessionStartContextUsesMigratedDirectOwnership(t *testing
 	const (
 		projectID  = "project-migrated-session-context"
 		workflowID = "workflow-22222222-2222-4222-8222-222222222222"
-		taskID     = "task-migrated-session-context"
+		taskID     = "task-12345678-1234-4234-8234-123456780002"
 		sessionID  = "550e8400-e29b-41d4-a716-446655440090"
 		runID      = "run-migrated-session-context"
 	)
@@ -491,7 +495,7 @@ INSERT INTO task_runs (
 	if _, err := runtimeids.GraphEntityIDBlob(string(startEdgeID)); err != nil {
 		t.Fatalf("migrated context entering Edge ID %q: %v", startEdgeID, err)
 	}
-	if input.Task.ID != workflow.TaskID(taskID) ||
+	if input.Task.ID.String() != "12345678-1234-4234-8234-123456780002" ||
 		input.Node.Key != "agent" ||
 		input.CurrentNode.EnteredByEdgeID == nil ||
 		*input.CurrentNode.EnteredByEdgeID != startEdgeID {

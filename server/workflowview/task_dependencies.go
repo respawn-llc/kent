@@ -2,6 +2,7 @@ package workflowview
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"errors"
 	"fmt"
 	"sort"
@@ -30,11 +31,11 @@ func NewTaskDependencies(projection *TaskStatusProjection, counter *TaskDependen
 	return &TaskDependencies{TaskDependencyCounter: counter, projection: projection}, nil
 }
 
-func (d *TaskDependencies) ListTaskDependencies(ctx context.Context, taskID string, requested *taskpb.DependencyDirection) (*taskpb.DependencyListSuccess, error) {
+func (d *TaskDependencies) ListTaskDependencies(ctx context.Context, taskID runtimeids.TaskID, requested *taskpb.DependencyDirection) (*taskpb.DependencyListSuccess, error) {
 	if d == nil {
 		return nil, errors.New("task dependencies are required")
 	}
-	subject, err := d.queries.GetTask(ctx, strings.TrimSpace(taskID))
+	subject, err := d.queries.GetTask(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +48,7 @@ func (d *TaskDependencies) ListTaskDependencies(ctx context.Context, taskID stri
 		return nil, err
 	}
 	result := &taskpb.DependencyListSuccess{
-		TaskId: subject.ID, ShortId: subject.ShortID,
+		TaskId: subject.ID.String(), ShortId: subject.ShortID,
 		Directions: make([]*taskpb.DependencyListDirection, 0, len(facts.Directions)),
 	}
 	for _, direction := range facts.Directions {
@@ -64,7 +65,7 @@ func (d *TaskDependencies) ListTaskDependencies(ctx context.Context, taskID stri
 
 func (d *TaskDependencies) projectTaskDependencies(
 	ctx context.Context,
-	taskID string,
+	taskID runtimeids.TaskID,
 	observation TaskStatusObservation,
 ) (*taskpb.TaskDependencies, error) {
 	rows, err := d.queries.ListTaskDependencyProjectionRows(ctx, sqlitegen.ListTaskDependencyProjectionRowsParams{
@@ -83,13 +84,13 @@ func (d *TaskDependencies) projectTaskDependencies(
 	}
 	blocks := &taskpb.DependencyDirectionProjection{Direction: taskpb.DependencyDirection_DEPENDENCY_DIRECTION_BLOCKS}
 	result.Directions = []*taskpb.DependencyDirectionProjection{blockers, blocks}
-	seen := make(map[string]struct{}, len(rows))
+	seen := make(map[runtimeids.TaskID]struct{}, len(rows))
 	for _, row := range rows {
 		direction, err := protoapi.TaskDependencyDirection.Encode(row.Direction)
 		if err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(row.TaskID) == "" || strings.TrimSpace(row.ShortID.String) == "" || !row.Title.Valid || row.WorkflowID == nil {
+		if strings.TrimSpace(row.ShortID.String) == "" || !row.Title.Valid || row.WorkflowID == nil {
 			return nil, fmt.Errorf("task %q dependency projection returned incomplete related Task %q", taskID, row.TaskID)
 		}
 		if _, duplicate := seen[row.TaskID]; duplicate {
@@ -102,7 +103,7 @@ func (d *TaskDependencies) projectTaskDependencies(
 			return nil, err
 		}
 		item := &taskpb.DependencyItem{
-			TaskId: row.TaskID, ShortId: row.ShortID.String, Title: row.Title.String,
+			TaskId: row.TaskID.String(), ShortId: row.ShortID.String, Title: row.Title.String,
 			WorkflowId: row.WorkflowID.String(), Status: status,
 		}
 		if direction == blockers.Direction {

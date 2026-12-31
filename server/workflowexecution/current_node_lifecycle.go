@@ -17,7 +17,7 @@ var ErrManualMoveLifecycleConflict = errors.New("workflow task has a non-interru
 
 func (c *CurrentNodeController) StartTask(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	candidate *workflowstore.ExecutionTargetCandidate,
 ) (workflowstore.StartTaskResult, error) {
 	if c == nil {
@@ -130,7 +130,7 @@ type TaskResumePreflight struct {
 	CurrentNodes []workflow.CurrentNode
 }
 
-func (c *CurrentNodeController) ResumeTask(ctx context.Context, taskID workflow.TaskID, candidate *workflowstore.ExecutionTargetCandidate) (TaskResumeResult, error) {
+func (c *CurrentNodeController) ResumeTask(ctx context.Context, taskID runtimeids.TaskID, candidate *workflowstore.ExecutionTargetCandidate) (TaskResumeResult, error) {
 	result, _, err := c.resumeTask(ctx, taskID, candidate, nil)
 	return result, err
 }
@@ -240,7 +240,7 @@ func (c *CurrentNodeController) promoteAdmissionLocked(entry *currentNodeAutomat
 // bypasses the automatic concurrency limit.
 func (c *CurrentNodeController) PromoteConcurrencyQueuedTask(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 ) ([]workflow.CurrentNode, bool, error) {
 	if c == nil {
 		return nil, false, errors.New("current node workflow controller is required")
@@ -269,7 +269,7 @@ func (c *CurrentNodeController) PromoteConcurrencyQueuedTask(
 }
 
 type TaskResumeConflictError struct {
-	TaskID workflow.TaskID
+	TaskID runtimeids.TaskID
 }
 
 func (e *TaskResumeConflictError) Error() string {
@@ -278,7 +278,7 @@ func (e *TaskResumeConflictError) Error() string {
 
 func (c *CurrentNodeController) PreflightTaskResume(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 ) (TaskResumePreflight, error) {
 	if c == nil {
 		return TaskResumePreflight{}, errors.New("current node workflow controller is required")
@@ -312,7 +312,7 @@ type taskResumeClassification struct {
 
 func (c *CurrentNodeController) classifyTaskResume(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	selected *workflow.CurrentNodeReference,
 ) (taskResumeClassification, error) {
 	c.mu.Lock()
@@ -395,7 +395,7 @@ func (r *taskResumeClassification) observeLive(c *CurrentNodeController, node wo
 
 func (c *CurrentNodeController) resumeTask(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	candidate *workflowstore.ExecutionTargetCandidate,
 	watch *workflow.CurrentNodeReference,
 ) (TaskResumeResult, *currentNodeAdmissionCompletion, error) {
@@ -682,11 +682,11 @@ func (c *CurrentNodeController) ApplyManualMove(
 // controller owns live, admitted, or automatic work for the Task. Callers
 // hold the Task mutation lane while invoking it and applying the durable
 // replacement.
-func (c *CurrentNodeController) EnsureTaskQuiescent(taskID workflow.TaskID) error {
+func (c *CurrentNodeController) EnsureTaskQuiescent(taskID runtimeids.TaskID) error {
 	if c == nil {
 		return errors.New("current node workflow controller is required")
 	}
-	if taskID == "" {
+	if taskID.IsZero() {
 		return errors.New("workflow task id is required")
 	}
 	live, err := c.authority.HasLiveWorkflowTaskExecution(taskID)
@@ -701,7 +701,7 @@ func (c *CurrentNodeController) EnsureTaskQuiescent(taskID workflow.TaskID) erro
 	return c.ensureTaskQuiescentLocked(taskID)
 }
 
-func (c *CurrentNodeController) ensureTaskQuiescentLocked(taskID workflow.TaskID) error {
+func (c *CurrentNodeController) ensureTaskQuiescentLocked(taskID runtimeids.TaskID) error {
 	if err := c.ensureTaskAvailableLocked(taskID); err != nil {
 		return err
 	}
@@ -711,11 +711,11 @@ func (c *CurrentNodeController) ensureTaskQuiescentLocked(taskID workflow.TaskID
 	return nil
 }
 
-func (c *CurrentNodeController) taskExecutionQuiescentLocked(taskID workflow.TaskID) bool {
+func (c *CurrentNodeController) taskExecutionQuiescentLocked(taskID runtimeids.TaskID) bool {
 	return !c.interrupts.taskActive(taskID) && !c.taskHasAdmissionsLocked(taskID)
 }
 
-func (c *CurrentNodeController) taskHasAdmissionsLocked(taskID workflow.TaskID) bool {
+func (c *CurrentNodeController) taskHasAdmissionsLocked(taskID runtimeids.TaskID) bool {
 	for _, admission := range c.admissions {
 		if admission.reference.TaskID == taskID {
 			return true
@@ -724,7 +724,7 @@ func (c *CurrentNodeController) taskHasAdmissionsLocked(taskID workflow.TaskID) 
 	return false
 }
 
-func (c *CurrentNodeController) ensureTaskAvailableLocked(taskID workflow.TaskID) error {
+func (c *CurrentNodeController) ensureTaskAvailableLocked(taskID runtimeids.TaskID) error {
 	if err := c.ensureAvailableLocked(); err != nil {
 		return err
 	}

@@ -705,11 +705,10 @@ func TestOutsideWorkspaceToolsInheritTypedApprovalBarrierFromCallContext(t *test
 					return barrierErr
 				},
 			)
-			ctx = tools.WithExecutionIdentity(ctx, tools.ExecutionIdentity{
+			ctx, _ = tools.BeginExecution(ctx, tools.ExecutionIdentity{
 				StepID:     "22222222-2222-4222-8222-222222222222",
 				ToolCallID: runtimeids.ToolCallID(toolCallID),
 			})
-			ctx = tools.WithApprovalLifecycle(ctx, tools.NewApprovalLifecycle())
 			handler, ok := registry.Get(test.toolID)
 			if !ok {
 				t.Fatalf("missing %s handler", test.toolID)
@@ -827,13 +826,16 @@ func TestRuntimewireGeneratedPolicyPreservedAcrossWorkspaceRebind(t *testing.T) 
 		t.Fatalf("mkdir generated root: %v", err)
 	}
 	binding, _, _, err := NewLocalToolRegistryBinding(LocalToolRegistryOptions{WorkspaceMembership: emptyWorkspaceMembership{}, FilesystemContext: runtimewirefixture.FilesystemContext(t, t.TempDir()),
-		Enabled:             []toolspec.ID{toolspec.ToolPatch},
+		AllowNonCwdEdits:    true,
 		MinimumExecToBgTime: 15 * time.Second,
 		ShellOutputMaxChars: 16_000,
 		SupportsVision:      func() bool { return true },
 		GlobalConfigDir:     configRoot})
 	if err != nil {
 		t.Fatalf("new local tool registry binding: %v", err)
+	}
+	if err := binding.ReplaceEnabledTools([]toolspec.ID{toolspec.ToolPatch}); err != nil {
+		t.Fatal(err)
 	}
 	if err := binding.ReplaceFilesystemContext(runtimewirefixture.FilesystemContext(t, t.TempDir())); err != nil {
 		t.Fatalf("rebind: %v", err)
@@ -847,8 +849,11 @@ func TestRuntimewireGeneratedPolicyPreservedAcrossWorkspaceRebind(t *testing.T) 
 	if err != nil {
 		t.Fatalf("patch call: %v", err)
 	}
-	if !result.IsError || !strings.Contains(string(result.Output), filepath.Join(configRoot, "skills")+string(filepath.Separator)) {
-		t.Fatalf("expected generated denial after rebind, got error=%t output=%s", result.IsError, string(result.Output))
+	if !result.IsError {
+		t.Fatal("patch accepted a generated file after refresh and rebind")
+	}
+	if _, err := os.Stat(filepath.Join(generatedRoot, "after-rebind.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("generated patch created file, stat err=%v", err)
 	}
 }
 
@@ -1053,7 +1058,7 @@ func TestReplaceFilesystemContextReplacesMutationManagedWorktreePolicyWithoutRes
 	if err != nil {
 		t.Fatalf("new local tool registry binding: %v", err)
 	}
-	next := initial.Clone()
+	next := initial
 	next.ManagedWorktree = managed
 	if err := binding.ReplaceFilesystemContext(next); err != nil {
 		t.Fatalf("ReplaceFilesystemContext: %v", err)
@@ -1155,12 +1160,11 @@ func callRuntimeWireTool(t *testing.T, registry *tools.Registry, id toolspec.ID,
 	}
 	toolCallID := "runtimewire-" + string(id)
 	shortID := testsetup.ShellLogSessionShortID(t)
-	ctx := tools.WithExecutionIdentity(context.Background(), tools.ExecutionIdentity{
+	ctx, _ := tools.BeginExecution(context.Background(), tools.ExecutionIdentity{
 		StepID:         "22222222-2222-4222-8222-222222222222",
 		ToolCallID:     runtimeids.ToolCallID(toolCallID),
 		SessionShortID: shortID,
 	})
-	ctx = tools.WithApprovalLifecycle(ctx, tools.NewApprovalLifecycle())
 	result, err := handler.Call(ctx, tools.Call{
 		ID:    runtimeids.ToolCallID(toolCallID),
 		Name:  id,
@@ -1513,6 +1517,13 @@ func TestNewFilesystemContextValidatesNamedRoots(t *testing.T) {
 
 func TestNewFilesystemContextRequiresAvailableMandatoryRoots(t *testing.T) {
 	executionRoot := t.TempDir()
+	file := filepath.Join(executionRoot, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewFilesystemContext(file, executionRoot, "test"); err == nil {
+		t.Fatal("accepted regular file as working directory")
+	}
 	if _, err := NewFilesystemContext(filepath.Join(executionRoot, "missing"), executionRoot, "test"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing working directory error = %v, want os.ErrNotExist", err)
 	}

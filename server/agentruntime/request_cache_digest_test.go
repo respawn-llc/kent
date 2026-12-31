@@ -94,7 +94,7 @@ func TestPromptCacheDigestFollowsHistoryReplacement(t *testing.T) {
 	check()
 	source.prepareGeneration(testPromptCacheRequest("simulation", "replaced checkpoint").Items, nil, nil)
 	check()
-	source.BeginGeneration(nil, 0, nil)
+	source.BeginGeneration(0, nil, nil)
 	if err := source.AppendMessage(nil, llm.Message{Role: llm.RoleUser, Content: textutil.Value("fresh")}, nil); err != nil {
 		t.Fatal(err)
 	}

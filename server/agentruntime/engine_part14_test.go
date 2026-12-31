@@ -94,7 +94,7 @@ func TestManualCompactionPreservesSelectedUserMessage(t *testing.T) {
 	}
 	buildActiveTurnRequestForTest(t, eng, nil, true)
 
-	messages := eng.transcriptRuntimeState().SnapshotMessages()
+	messages := eng.transcriptState.SnapshotMessages()
 	if len(messages) == 0 {
 		t.Fatal("expected messages after manual compaction")
 	}
@@ -164,7 +164,7 @@ func TestManualLocalCompactionRebuildsCanonicalContextOrder(t *testing.T) {
 	scheduleManualCompactionAndWait(t, eng)
 	buildActiveTurnRequestForTest(t, eng, nil, true)
 
-	messages := eng.transcriptRuntimeState().SnapshotMessages()
+	messages := eng.transcriptState.SnapshotMessages()
 	if len(messages) < 6 {
 		t.Fatalf("expected canonical post-compaction messages, got %+v", messages)
 	}
@@ -196,7 +196,7 @@ func TestHandoffCompactionPlacesAtomicHeadlessContextBeforeFutureMessage(t *test
 		Usage:     llm.Usage{InputTokens: textutil.Value(1000), OutputTokens: textutil.Value(100), WindowTokens: 200000, ContextUsage: &llm.ContextUsage{Tokens: 1000, MeasurementPoint: llm.ContextMeasurementInput}},
 	}}}
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Decision: testCompactionDecision(), Model: "gpt-6-sol", CompactionMode: "local", HeadlessMode: true})
-	if _, err := eng.SetGoal(t.Context(), "survive handoff compaction", session.GoalActorUser); err != nil {
+	if _, err := eng.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "survive handoff compaction", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
 	if err := store.SetHeadlessActive(true); err != nil {
@@ -215,7 +215,7 @@ func TestHandoffCompactionPlacesAtomicHeadlessContextBeforeFutureMessage(t *test
 	}
 	buildActiveTurnRequestForTest(t, eng, nil, true)
 
-	messages := eng.transcriptRuntimeState().SnapshotMessages()
+	messages := eng.transcriptState.SnapshotMessages()
 	futureIdx := -1
 	headlessIdx := -1
 	goalIdx := -1
@@ -274,9 +274,9 @@ func TestManualLocalCompactionOmitsCarryoverWithoutNewUserMessageSincePreviousCo
 	scheduleManualCompactionAndWait(t, eng)
 
 	buildActiveTurnRequestForTest(t, eng, nil, true)
-	for _, message := range eng.transcriptRuntimeState().SnapshotMessages() {
+	for _, message := range eng.transcriptState.SnapshotMessages() {
 		if message.MessageType != nil && *message.MessageType == llm.MessageTypeCompactionPreservedUserMessage {
-			t.Fatalf("did not expect compaction-preserved user message message when no user message followed prior compaction, got %+v", eng.transcriptRuntimeState().SnapshotMessages())
+			t.Fatalf("did not expect compaction-preserved user message message when no user message followed prior compaction, got %+v", eng.transcriptState.SnapshotMessages())
 		}
 	}
 }
@@ -293,7 +293,7 @@ func TestReopenedManualCompactionKeepsOrderedSelectedMessages(t *testing.T) {
 	}
 
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Decision: testCompactionDecision(), Model: "gpt-6-sol", CompactionMode: "local"})
-	if _, err := eng.SetGoal(t.Context(), "survive process reopen", session.GoalActorUser); err != nil {
+	if _, err := eng.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "survive process reopen", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
 	if err := eng.drainRuntimeOperations(t.Context()); err != nil {
@@ -314,16 +314,8 @@ func TestReopenedManualCompactionKeepsOrderedSelectedMessages(t *testing.T) {
 		t.Fatalf("reopen store: %v", err)
 	}
 	restored := mustNewExecTestEngine(t, reopenedStore, &fakeClient{}, Config{Decision: testCompactionDecision(), CompactionMode: "local"})
-	var reminders [][]string
-	for _, fact := range TranscriptCommittedRowFactsFromSnapshot(mustEngineNewestSegmentPage(t, restored).Snapshot) {
-		if fact.Notice != nil && fact.Notice.Reason == transcript.NoticeReasonPreservedInstructions {
-			reminders = append(reminders, fact.Notice.PreservedInstructions)
-		}
-	}
-	if len(reminders) != 1 || !slices.Equal(reminders[0], want) {
-		t.Fatalf("reopened reminders=%q, want one reminder with %q", reminders, want)
-	}
 	request := buildActiveTurnRequestForTest(t, restored, nil, true)
+	assertReminderPage(t, mustEngineNewestSegmentPage(t, restored), providerReminderBody(t, request), len(want))
 	assertProviderPreservedInstructions(t, request, strings.TrimSpace(prompts.CompactionPreservedInstructions), want)
 	assertSingleActiveGoalContinuation(t, request.Items, "survive process reopen")
 }
@@ -362,6 +354,7 @@ func TestReopenedCompactionUsesSavedReminderIntroduction(t *testing.T) {
 	})
 	request := buildActiveTurnRequestForTest(t, reopened, nil, true)
 	assertProviderPreservedInstructions(t, request, introduction, instructions)
+	assertReminderPage(t, mustEngineNewestSegmentPage(t, reopened), providerReminderBody(t, request), len(instructions))
 
 	if err := seedMessages(reopened, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("new candidate")}); err != nil {
 		t.Fatal(err)
@@ -371,16 +364,41 @@ func TestReopenedCompactionUsesSavedReminderIntroduction(t *testing.T) {
 	if !attempted {
 		t.Fatal("expected the next selection to reach the Decision provider")
 	}
-	for _, row := range TranscriptCommittedRowFactsFromSnapshot(mustEngineNewestSegmentPage(t, reopened).Snapshot) {
-		if row.Notice != nil && row.Notice.Reason == transcript.NoticeReasonPreservedInstructions && !slices.Equal(row.Notice.PreservedInstructions, instructions) {
-			t.Fatalf("failed selection changed the prior originals: %q", row.Notice.PreservedInstructions)
+	request = buildActiveTurnRequestForTest(t, reopened, nil, true)
+	assertProviderPreservedInstructions(t, request, introduction, instructions)
+	assertReminderPage(t, mustEngineNewestSegmentPage(t, reopened), providerReminderBody(t, request), len(instructions))
+}
+
+func assertReminderPage(t *testing.T, page TranscriptSegmentPage, body string, count int) {
+	t.Helper()
+	want := PreservedInstructions{Count: count, Body: body}
+	var reminders []PreservedInstructions
+	for _, row := range TranscriptCommittedRowFactsFromSnapshot(page.Snapshot) {
+		if row.Notice != nil && row.Notice.Reason == transcript.NoticeReasonPreservedInstructions {
+			reminders = append(reminders, *row.Notice.PreservedInstructions)
 		}
 	}
-	assertProviderPreservedInstructions(t, buildActiveTurnRequestForTest(t, reopened, nil, true), introduction, instructions)
+	if len(reminders) != 1 || reminders[0] != want {
+		t.Fatalf("reminders = %+v, want exactly %+v", reminders, want)
+	}
 }
 
 func assertProviderPreservedInstructions(t *testing.T, request llm.Request, introduction string, instructions []string) {
 	t.Helper()
+	body := providerReminderBody(t, request)
+	if !strings.HasPrefix(body, introduction+"\n\n") {
+		t.Fatalf("provider reminder did not use the saved introduction: %q", body)
+	}
+	for _, instruction := range instructions {
+		if !strings.Contains(body, instruction) {
+			t.Fatalf("provider reminder lost original instruction %q", instruction)
+		}
+	}
+}
+
+func providerReminderBody(t *testing.T, request llm.Request) string {
+	t.Helper()
+	var body string
 	carryoverMessages := 0
 	for _, item := range request.Items {
 		if item.Type != llm.ResponseItemTypeMessage || item.Role == nil {
@@ -396,16 +414,10 @@ func assertProviderPreservedInstructions(t *testing.T, request llm.Request, intr
 		if *item.Role != llm.RoleDeveloper || item.Content == nil {
 			t.Fatalf("preserved instructions must reach the provider as a developer message: %+v", item)
 		}
-		if !strings.HasPrefix(*item.Content, introduction+"\n\n") {
-			t.Fatalf("provider reminder did not use the saved introduction: %q", *item.Content)
-		}
-		for _, instruction := range instructions {
-			if !strings.Contains(*item.Content, instruction) {
-				t.Fatalf("provider reminder lost original instruction %q", instruction)
-			}
-		}
+		body = *item.Content
 	}
 	if carryoverMessages != 1 {
 		t.Fatalf("provider reminder count = %d, want 1", carryoverMessages)
 	}
+	return body
 }

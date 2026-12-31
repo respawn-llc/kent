@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"errors"
 	"fmt"
 	"io"
@@ -798,7 +799,7 @@ func TestGatewayRejectsMethodsBeforeHandshake(t *testing.T) {
 
 	sendGatewayDescriptor(t, conn, "1",
 		taskpb.File_kent_api_workflow_task_read_proto.Services().ByName("TaskReadService").Methods().ByName("Get"),
-		&taskpb.GetRequest{TaskId: proto.String("task-1")})
+		&taskpb.GetRequest{TaskId: proto.String(idfixture.UUID("task-1"))})
 	var response []byte
 	if err := websocket.Message.Receive(conn, &response); err == nil {
 		t.Fatalf("pre-handshake application traffic unexpectedly received %+v", response)

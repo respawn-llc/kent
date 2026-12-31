@@ -28,7 +28,7 @@ func reviewerErrorChatEntryFromSessionRecord(
 ) ChatEntry {
 	return ChatEntry{
 		StepID:              exactStepIDPointer(stepID),
-		Visibility:          transcript.EntryVisibilityOngoing,
+		Visibility:          transcript.EntryVisibilityOngoingCollapsed,
 		CommittedProvenance: cloneTranscriptCommittedRowProvenance(provenance),
 		ReviewerError: &ReviewerErrorChatEntry{
 			ID:     record.ID,

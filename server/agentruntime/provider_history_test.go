@@ -66,7 +66,7 @@ func TestProviderHistoryTokenEstimateMatchesDispatch(t *testing.T) {
 	check("appended after replacement")
 	chat.AppendConfigurationItem(llm.ResponseItem{Type: llm.ResponseItemTypeConfigurationUpdate, ConfigurationEffort: textutil.Value("high")})
 	check("configuration")
-	chat.BeginGeneration(nil, 0, nil)
+	chat.BeginGeneration(0, nil, nil)
 	check("empty generation")
 	chat.prepareGeneration(history, nil, nil)
 	check("generation")
@@ -196,7 +196,7 @@ func TestProviderHistoryAssembledRequestOwnsItsInputs(t *testing.T) {
 	history := testPromptCacheRequest("simulation", "stored").Items
 	persistRetainedItems(t, store, history)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	if err := engine.transcriptRuntimeState().AppendMessage(nil, llm.Message{Role: llm.RoleUser, Content: textutil.Value("active")}, nil); err != nil {
+	if err := engine.transcriptState.AppendMessage(nil, llm.Message{Role: llm.RoleUser, Content: textutil.Value("active")}, nil); err != nil {
 		t.Fatal(err)
 	}
 	extra := testPromptCacheRequest("simulation", "extra").Items
@@ -210,7 +210,7 @@ func TestProviderHistoryAssembledRequestOwnsItsInputs(t *testing.T) {
 	}
 	first := assemble()
 	want := llm.CloneResponseItems(first.Items)
-	expected := append(engine.transcriptRuntimeState().SnapshotItems(), extra...)
+	expected := append(engine.transcriptState.SnapshotItems(), extra...)
 	if !reflect.DeepEqual(want, expected) {
 		t.Fatal("request lost the ordering of the checkpoint, active tail or additional input")
 	}

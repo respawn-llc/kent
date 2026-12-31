@@ -4,8 +4,8 @@ import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 
 import { appI18n } from "@/i18n";
-import { useCurrentWindowChromeTitle } from "@/app-facade";
 import { createTestServices, TestAppProviders } from "@/test-support/app-services";
+import { WindowChromeTitleProbe } from "@/test-support/window-chrome-title-probe";
 import { ChatShell, type SelectedSession } from "./ChatShell";
 
 const selectedSession: SelectedSession = {
@@ -35,7 +35,7 @@ function renderShell(
         sessionName={sessionName}
         state={state}
       />
-      <WindowTitleProbe />
+      <WindowChromeTitleProbe />
     </TestAppProviders>,
   );
   return {
@@ -55,12 +55,6 @@ it("passes one selected Session context to both required ready slots", () => {
   expect(screen.getByTestId("composer-slot")).toBeInTheDocument();
 });
 
-it("leaves the global chrome title absent when the Session has no authoritative name", () => {
-  renderShell({ kind: "ready" }, null);
-
-  expect(screen.getByTestId("window-title")).toHaveTextContent("");
-});
-
 it("suppresses both slots and invokes the supplied Retry operation in the error state", async () => {
   const retry = vi.fn();
   renderShell({ diagnostic: "diagnostic", kind: "error", onRetry: retry });
@@ -71,8 +65,3 @@ it("suppresses both slots and invokes the supplied Retry operation in the error 
   await userEvent.setup().click(screen.getByRole("button", { name: appI18n.t("app.retry") }));
   expect(retry).toHaveBeenCalledTimes(1);
 });
-
-function WindowTitleProbe() {
-  const title = useCurrentWindowChromeTitle();
-  return <div data-testid="window-title">{title ?? ""}</div>;
-}

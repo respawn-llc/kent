@@ -12,7 +12,7 @@
   "filesApproval": "Session wants to access {{fileCount}} files",
   "taskInterrupted": "Task {{shortID}} was interrupted",
   "questionTitle": "Question",
-  "questionsTitle": "{{count}} questions",
+  "questionBatchDescription": "{{count}} questions · {{preview}}",
   "approvalTitle": "Action required",
   "questionFallback": "question from agent",
   "approvalFallback": "action required",

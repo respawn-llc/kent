@@ -49,7 +49,7 @@ func TestSessionWorkspaceRetargeterRejectsInvalidDestinationBeforeScheduling(t *
 			client := &selfRetargetRuntimeClient{}
 			engine := f.openRuntimeWithClient(t, client)
 			workflowID := uuid.New()
-			linkID, taskID := uuid.NewString(), uuid.NewString()
+			linkID, taskID := uuid.NewString(), runtimeids.NewTaskID()
 			for _, seed := range []struct {
 				query string
 				args  []any
@@ -131,7 +131,11 @@ func (o *blockingSessionMetadataObserver) Arm() {
 	o.block = true
 }
 
-func (o *blockingSessionMetadataObserver) ObservePersistedStore(ctx context.Context, snapshot session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
+func (o *blockingSessionMetadataObserver) ObservePersistedStore(
+	ctx context.Context,
+	publication session.PersistedStorePublication,
+) (session.CommitReceipt, error) {
+	snapshot := publication.Snapshot
 	o.mu.Lock()
 	block := o.block
 	o.block = false
@@ -1330,7 +1334,7 @@ func TestSessionWorkspaceRetargeterPreservesSameProjectWorkspaceSnapshot(t *test
 
 	var rebound tools.FilesystemContext
 	if err := fixture.authority.RunSessionMaintenance(context.Background(), fixture.childID.String(), func(_ context.Context, _ *session.Store, maintenance *sessionruntime.ActiveRuntimeMaintenance) error {
-		rebound = maintenance.PreviousFilesystemContext.Clone()
+		rebound = maintenance.PreviousFilesystemContext
 		return nil
 	}); err != nil {
 		t.Fatalf("inspect same-project filesystem context: %v", err)
@@ -1366,7 +1370,7 @@ func TestSessionWorkspaceRetargeterRestoresArtifactOwnershipAndRuntimeWorkdirAft
 	beforeWorkdir := fixture.runtimeWorkdir(t)
 	var beforeContext tools.FilesystemContext
 	if err := fixture.authority.RunSessionMaintenance(context.Background(), fixture.childID.String(), func(_ context.Context, _ *session.Store, maintenance *sessionruntime.ActiveRuntimeMaintenance) error {
-		beforeContext = maintenance.PreviousFilesystemContext.Clone()
+		beforeContext = maintenance.PreviousFilesystemContext
 		return nil
 	}); err != nil {
 		t.Fatalf("inspect pre-failure filesystem context: %v", err)
@@ -1389,7 +1393,7 @@ func TestSessionWorkspaceRetargeterRestoresArtifactOwnershipAndRuntimeWorkdirAft
 	}
 	var afterContext tools.FilesystemContext
 	if err := fixture.authority.RunSessionMaintenance(context.Background(), fixture.childID.String(), func(_ context.Context, _ *session.Store, maintenance *sessionruntime.ActiveRuntimeMaintenance) error {
-		afterContext = maintenance.PreviousFilesystemContext.Clone()
+		afterContext = maintenance.PreviousFilesystemContext
 		return nil
 	}); err != nil {
 		t.Fatalf("inspect post-failure filesystem context: %v", err)

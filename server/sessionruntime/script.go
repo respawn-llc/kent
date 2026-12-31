@@ -75,7 +75,7 @@ func (a *Authority) PrepareDetachedScriptExecution(
 	execution := &execution{
 		authority: a, scope: scope, script: &TaskScriptExecutionTarget{Path: req.Command.Path},
 		ctx: runCtx, cancel: cancel, done: make(chan struct{}),
-		prompts: newExecutionPromptStore(a, scope, a.options.PromptFeed), phase: executionPhaseQueued,
+		prompts: newExecutionPromptStore(scope, a.options.PromptFeed), phase: executionPhaseQueued,
 	}
 	return &DetachedScriptExecution{
 		authority: a, execution: execution, process: process,

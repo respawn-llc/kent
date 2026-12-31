@@ -7,7 +7,7 @@ describe("Workflow Project event search effects", () => {
     const event = {
       action: "updated",
       occurredAtUnixMs: 1,
-      primaryEntityID: "task-1",
+      primaryEntityID: "00000000-0000-4000-8000-000000000001",
       projectID: "project-1",
       relatedIDs: [],
       resource: "task",

@@ -1,0 +1,13 @@
+package sh.kent.mobile.domain
+
+data class PeerIdentity(val serverId: String, val version: String)
+
+sealed interface ConnectionFailure {
+    data class VersionMismatch(val required: String) : ConnectionFailure
+    data object Unreachable : ConnectionFailure
+    data object InvalidResponse : ConnectionFailure
+    data object Server : ConnectionFailure
+    data object PlatformBlocked : ConnectionFailure
+}
+
+class ConnectionException(val failure: ConnectionFailure, cause: Exception? = null) : Exception(null, cause)

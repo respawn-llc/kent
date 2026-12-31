@@ -210,7 +210,7 @@ it("creates a Backlog Task from a board with a non-ready Workflow", async () => 
     selectedBoard(nonReadyWorkflow, [column("backlog", "Backlog", { isBacklog: true })]),
   );
   const createTask = vi.spyOn(harness.services.api, "createTask").mockResolvedValue({
-    id: "task-created",
+    id: "00000000-0000-4000-8000-000000002002",
     shortID: "KNT-42",
     title: "New task",
     workflowID: "workflow-1",

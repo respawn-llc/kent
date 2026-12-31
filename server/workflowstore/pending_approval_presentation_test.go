@@ -27,7 +27,7 @@ func TestPendingApprovalPresentationDoesNotWaitForTaskRowUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = writer.Rollback() }()
-	if _, err := store.queries.WithTx(writer).AcquireManualMoveTaskWriteLock(ctx, string(empty.ID)); err != nil {
+	if _, err := store.queries.WithTx(writer).AcquireManualMoveTaskWriteLock(ctx, empty.ID); err != nil {
 		t.Fatal(err)
 	}
 

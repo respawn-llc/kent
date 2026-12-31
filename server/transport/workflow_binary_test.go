@@ -1,7 +1,9 @@
 package transport
 
 import (
+	"bytes"
 	"context"
+	"core/internal/testharness/idfixture"
 	"database/sql"
 	"errors"
 	"net/http/httptest"
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"core/internal/testharness/httpclient"
 	"core/internal/testharness/testsetup"
@@ -17,8 +20,10 @@ import (
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
 	"core/server/workflowstore"
+	worktree "core/server/worktreeservice"
 	"core/shared/apicontract"
 	remoteclient "core/shared/client"
+	"core/shared/config"
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	serverpb "core/shared/protoapi/gen/kent/api/server"
@@ -46,6 +51,30 @@ func (s *taskCreateConflictService) CreateWorkflowTask(context.Context, *taskpb.
 type taskStartResolutionFailureService struct {
 	apicontract.WorkflowService
 	failure error
+}
+
+type taskStartGitFailureRunner struct {
+	delegate   *testsetup.GitEmulator
+	branchName string
+	addOutput  []byte
+	addFailed  bool
+}
+
+func (r *taskStartGitFailureRunner) Output(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	if len(args) >= 4 && slices.Equal(args[:4], []string{"worktree", "add", "-b", r.branchName}) {
+		r.addFailed = true
+		return nil, errors.New(string(r.addOutput))
+	}
+	return r.delegate.Output(ctx, dir, args...)
+}
+
+func (r *taskStartGitFailureRunner) Run(ctx context.Context, dir string, args ...string) ([]byte, int, error) {
+	if r.addFailed && slices.Equal(args, []string{
+		"rev-parse", "--verify", "--quiet", "refs/heads/" + r.branchName + "^{object}",
+	}) {
+		return []byte("branch exists"), 0, nil
+	}
+	return r.delegate.Run(ctx, dir, args...)
 }
 
 type taskMoveValidationService struct {
@@ -179,6 +208,113 @@ func TestTaskStartDefaultBranchResolutionFailureRoundTrip(t *testing.T) {
 	}
 }
 
+func TestTaskStartPreservesGitCheckoutDiagnostic(t *testing.T) {
+	const branchName = "feature/task-start-git-cause"
+	const injectedDiagnosticTail = "git-lfs filter-process: git-lfs: command not found \xff"
+	const diagnosticTail = "git-lfs filter-process: git-lfs: command not found \uFFFD"
+	injectedDiagnostic := append(bytes.Repeat([]byte{'x'}, 16<<20), []byte(injectedDiagnosticTail)...)
+	runner := &taskStartGitFailureRunner{
+		delegate:   testsetup.NewGitEmulator(),
+		branchName: branchName,
+		addOutput:  injectedDiagnostic,
+	}
+	app, _ := newGatewayTestCoreWithGitInspectorFactory(
+		t,
+		true,
+		true,
+		testsetup.OpenMemoryRecordStore,
+		false,
+		func(workspace string) *worktree.GitInspector {
+			runner.delegate.RegisterRepository(t, workspace)
+			return worktree.NewGitInspector(runner)
+		},
+	)
+	defer func() { _ = app.Close() }()
+	settings := app.Config().Settings
+	settings.Subagents["coder"] = config.SubagentRole{
+		AgentCallable:    true,
+		WorkflowSubagent: true,
+		Sources: map[string]config.Origin{
+			"agent_callable":    {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "agent_callable"}},
+			"workflow_subagent": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "workflow_subagent"}},
+		},
+	}
+	server := newGatewayHTTPTestServer(t, app)
+	defer server.Close()
+	task := createGatewaySearchableTask(t, app)
+	remote, err := remoteclient.DialRemote(
+		t.Context(),
+		remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)),
+	)
+	if err != nil {
+		t.Fatalf("DialRemote: %v", err)
+	}
+	defer func() { _ = remote.Close() }()
+
+	setupOperationID := worktreecontract.NewSetupOperationID()
+	setupSubscription, err := remote.SubscribeWorktreeSetup(t.Context(), &worktreepb.SetupSubscribeRequest{
+		SetupOperationId: setupOperationID.String(),
+	})
+	if err != nil {
+		t.Fatalf("SubscribeWorktreeSetup: %v", err)
+	}
+	defer func() { _ = setupSubscription.Close() }()
+
+	result, err := remote.StartWorkflowTask(t.Context(), &taskpb.StartRequest{
+		TaskId:           task.Id,
+		SetupOperationId: setupOperationID.String(),
+		ExecutionTarget: &taskpb.ExecutionTargetSelection{
+			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD,
+		},
+		BranchName: proto.String(branchName),
+	})
+	var branchErr *serverapi.WorkflowTaskInitialBranchError
+	if result != nil ||
+		!errors.As(err, &branchErr) ||
+		branchErr.Reason != serverapi.WorkflowTaskInitialBranchErrorReasonLocalCollision ||
+		branchErr.BranchName != branchName {
+		t.Fatalf("StartWorkflowTask = %+v, %T %v; want local collision for %q", result, err, err, branchName)
+	}
+	cause := errors.Unwrap(branchErr)
+	if cause == nil {
+		t.Fatal("StartWorkflowTask lost the Git diagnostic cause")
+	}
+	projectedDiagnostic := cause.Error()
+	if !utf8.ValidString(projectedDiagnostic) ||
+		!strings.Contains(projectedDiagnostic, diagnosticTail) {
+		t.Fatalf(
+			"StartWorkflowTask diagnostic is valid=%t, gitDiagnosticPresent=%t",
+			utf8.ValidString(projectedDiagnostic),
+			strings.Contains(projectedDiagnostic, diagnosticTail),
+		)
+	}
+
+	setupEvent, err := setupSubscription.Next(t.Context())
+	if err != nil {
+		t.Fatalf("read Task Start setup event: %v", err)
+	}
+	setupDiagnostic := setupEvent.GetFailed().GetDiagnostic()
+	if !utf8.ValidString(setupDiagnostic) ||
+		!strings.Contains(setupDiagnostic, diagnosticTail) ||
+		utf8.RuneCountInString(setupDiagnostic) > serverapi.WorkflowTaskInitialBranchDiagnosticMaxRunes {
+		t.Fatalf(
+			"Task Start setup diagnostic is valid=%t, gitDiagnosticPresent=%t, runeCount=%d",
+			utf8.ValidString(setupDiagnostic),
+			strings.Contains(setupDiagnostic, diagnosticTail),
+			utf8.RuneCountInString(setupDiagnostic),
+		)
+	}
+
+	detail, err := remote.GetWorkflowTask(t.Context(), &taskpb.GetRequest{TaskId: proto.String(task.Id)})
+	if err != nil {
+		t.Fatalf("GetWorkflowTask after failed Start: %v", err)
+	}
+	if detail.GetTask().GetStatus().GetKind() != taskpb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG ||
+		detail.GetTask().GetExecutionTarget() != nil {
+		t.Fatalf("Task after failed Start = %+v; want Backlog without locked Execution Target", detail.GetTask())
+	}
+}
+
 func TestWorkflowBinaryTaskUnicodeBodyCreateReadEditRoundTrip(t *testing.T) {
 	app, server := newGatewayTestServer(t)
 	defer server.Close()
@@ -274,7 +410,7 @@ func TestTaskDeleteBranchCleanupRoundTrip(t *testing.T) {
 				}
 				facts := created.Worktree.Topology.GetRegistered().Kent
 				updated, err := store.Queries().BindInitialTaskManagedWorktree(t.Context(), sqlitegen.BindInitialTaskManagedWorktreeParams{
-					TaskID: task.Id, ManagedWorktreeID: sql.NullString{String: facts.WorktreeId, Valid: true},
+					TaskID: idfixture.ParseTaskID(task.Id), ManagedWorktreeID: sql.NullString{String: facts.WorktreeId, Valid: true},
 					UpdatedAtUnixMs: time.Now().UnixMilli(),
 				})
 				if err != nil || updated != 1 {
@@ -346,7 +482,7 @@ func TestTaskDeleteBlockedWorktreeRoundTrip(t *testing.T) {
 	}
 	for _, taskID := range []string{first.Id, second.Task.Id} {
 		updated, err := store.Queries().BindInitialTaskManagedWorktree(t.Context(), sqlitegen.BindInitialTaskManagedWorktreeParams{
-			TaskID: taskID, ManagedWorktreeID: sql.NullString{String: worktreeID, Valid: true},
+			TaskID: idfixture.ParseTaskID(taskID), ManagedWorktreeID: sql.NullString{String: worktreeID, Valid: true},
 			UpdatedAtUnixMs: time.Now().UnixMilli(),
 		})
 		if err != nil || updated != 1 {
@@ -602,7 +738,7 @@ func TestWorkflowBinaryAuthenticationAndReadiness(t *testing.T) {
 			if !errors.Is(err, test.want) {
 				t.Fatalf("Create failure = %v, want %v", err, test.want)
 			}
-			_, err = remote.UpdateWorkflowTaskLabels(t.Context(), &taskpb.LabelsUpdateRequest{TaskId: "task-1"})
+			_, err = remote.UpdateWorkflowTaskLabels(t.Context(), &taskpb.LabelsUpdateRequest{TaskId: idfixture.UUID("task-1")})
 			if !errors.Is(err, test.want) {
 				t.Fatalf("Task label update failure = %v, want %v", err, test.want)
 			}

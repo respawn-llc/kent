@@ -150,7 +150,7 @@ func (e *execution) finish(runErr error, stopErr error) {
 		}
 		e.resource.releasePin()
 		if abort {
-			closeErr = authority.retireExactResource(context.Background(), e.resource, runtime.QueuedUserMessageFailureClosing)
+			closeErr = authority.retireExactResource(context.Background(), e.resource, runtime.QueuedUserMessageFailureClosing, executionErr)
 		}
 	}
 	finalErr := executionErr
@@ -165,12 +165,28 @@ func (e *execution) finish(runErr error, stopErr error) {
 	close(e.done)
 }
 
-func runtimeAbortFromError(err error) (bool, error) {
-	type runtimeAbort interface {
-		RuntimeAbortDisposition() (committed bool, cause error)
-	}
-	var abort runtimeAbort
+type runtimeAbortDisposition interface {
+	RuntimeAbortDisposition() (committed bool, cause error)
+}
+
+func runtimeAbortDispositionFromError(err error) (runtimeAbortDisposition, bool) {
+	var abort runtimeAbortDisposition
 	if !errors.As(err, &abort) {
+		return nil, false
+	}
+	return abort, true
+}
+
+// IsRuntimeAbort reports whether err carries the Runtime-abort disposition used
+// by the Session Runtime owner to retire a failed Engine.
+func IsRuntimeAbort(err error) bool {
+	_, ok := runtimeAbortDispositionFromError(err)
+	return ok
+}
+
+func runtimeAbortFromError(err error) (bool, error) {
+	abort, ok := runtimeAbortDispositionFromError(err)
+	if !ok {
 		return false, nil
 	}
 	_, cause := abort.RuntimeAbortDisposition()
@@ -350,7 +366,6 @@ func (e PromptBatchInvariantError) Error() string {
 }
 
 type executionPromptStore struct {
-	authority *Authority
 	// mu is the sole synchronization for pending prompts. Prompt lifecycle
 	// mutations must not acquire Authority.mu because status snapshots hold it
 	// while reading live execution state.
@@ -362,12 +377,11 @@ type executionPromptStore struct {
 	promptFollowUps map[promptFollowUpKey]*promptFollowUpSubscription
 }
 
-func newExecutionPromptStore(authority *Authority, scope ExecutionScope, feed ExecutionPromptFeed) executionPromptStore {
+func newExecutionPromptStore(scope ExecutionScope, feed ExecutionPromptFeed) executionPromptStore {
 	return executionPromptStore{
-		authority: authority,
-		scope:     scope,
-		feed:      feed,
-		pending:   make(map[string]*executionPromptEntry),
+		scope:   scope,
+		feed:    feed,
+		pending: make(map[string]*executionPromptEntry),
 	}
 }
 
@@ -389,9 +403,6 @@ func (s *executionPromptStore) Await(ctx context.Context, req tools.AskQuestionR
 	if req.Approval {
 		entry.response = make(chan executionPromptResult)
 		entry.approval = newApprovalPromptLifecycle()
-	}
-	if s.authority == nil {
-		return nil, errors.New("session runtime authority is required")
 	}
 	s.mu.Lock()
 	if s.closed {
@@ -440,9 +451,6 @@ func (s *executionPromptStore) Await(ctx context.Context, req tools.AskQuestionR
 func (s *executionPromptStore) Close(err error) error {
 	if err == nil {
 		err = context.Canceled
-	}
-	if s.authority == nil {
-		return nil
 	}
 	s.mu.Lock()
 	closure := s.closeLocked(err)
@@ -504,19 +512,6 @@ func (s *executionPromptStore) closeApprovals(
 		closeErr = errors.Join(closeErr, s.closeApproval(entry, closure.err, waitForClaim))
 	}
 	return closeErr
-}
-
-func (s *executionPromptStore) hasPending() bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return len(s.pending) != 0
-}
-
-func (s *executionPromptStore) hasPendingID(requestID string) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	_, exists := s.pending[requestID]
-	return exists
 }
 
 func (s *executionPromptStore) tryPendingReferences() (PendingPromptReferences, bool, error) {
@@ -588,9 +583,4 @@ func (a *Authority) sessionExecution(sessionID runtimeids.SessionID) *execution 
 	execution := resource.current
 	resource.mu.Unlock()
 	return execution
-}
-
-func cloneExecutionPromptSnapshot(snapshot ExecutionPromptSnapshot) ExecutionPromptSnapshot {
-	snapshot.Request = snapshot.Request.Clone()
-	return snapshot
 }

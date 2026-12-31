@@ -116,7 +116,6 @@ describe("Chat Main View admission", () => {
       Command: "sleep 10",
       Workdir: "/workspace",
       UserRequestedKill: false,
-      NoticeSuppressed: false,
     };
     await act(async () => {
       fixture.handlers[0]?.onEvent({

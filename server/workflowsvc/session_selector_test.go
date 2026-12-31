@@ -1,11 +1,13 @@
 package workflowsvc
 
 import (
+	"core/internal/testharness/idfixture"
+
 	"errors"
 	"testing"
 
 	"core/server/sessionstore"
-	"core/server/workflow"
+
 	"core/shared/protoapi"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
@@ -46,7 +48,7 @@ func TestWorkflowForcedCompletionResolvesSessionSelectors(t *testing.T) {
 			linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 			task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 			started := startWorkflowServiceTask(t, ctx, service, task.Task.Id)
-			id := bindWorkflowServiceSessionToTask(t, service, store, binding, workflow.TaskID(task.Task.Id), started.CurrentNodes[0])
+			id := bindWorkflowServiceSessionToTask(t, service, store, binding, idfixture.ParseTaskID(task.Task.Id), started.CurrentNodes[0])
 			record, err := store.ResolvePersistedSession(ctx, id.String())
 			if err != nil {
 				t.Fatal(err)

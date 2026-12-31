@@ -28,7 +28,7 @@ func TestTaskSearchRawFTS5UsesMarkerFreeKnownColumnSnippets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("raw Search: %v", err)
 	}
-	if len(response.Groups) != 1 || response.Groups[0].TaskId != string(task.ID) {
+	if len(response.Groups) != 1 || response.Groups[0].TaskId != task.ID.String() {
 		t.Fatalf("raw search response = %+v", response)
 	}
 	hits := response.Groups[0].Hits
@@ -56,7 +56,7 @@ func TestTaskSearchRawFTS5PreservesSourceLocalExpressionSemantics(t *testing.T) 
 	if err != nil {
 		t.Fatalf("raw Search: %v", err)
 	}
-	if len(response.Groups) != 1 || response.Groups[0].TaskId != string(task.ID) {
+	if len(response.Groups) != 1 || response.Groups[0].TaskId != task.ID.String() {
 		t.Fatalf("raw response = %+v", response)
 	}
 	hits := response.Groups[0].Hits
@@ -116,7 +116,7 @@ func TestTaskSearchRawFTS5PreservesSourceLocalExpressionSemantics(t *testing.T) 
 				t.Fatalf("raw Search: %v", err)
 			}
 			if len(filtered.Groups) != 1 ||
-				filtered.Groups[0].TaskId != string(task.ID) ||
+				filtered.Groups[0].TaskId != task.ID.String() ||
 				len(filtered.Groups[0].Hits) != 1 ||
 				filtered.Groups[0].Hits[0].Source.Kind != test.wantKind {
 				t.Fatalf("raw %s response = %+v", test.name, filtered)
@@ -269,7 +269,7 @@ END`); err != nil {
 	if err != nil {
 		t.Fatalf("Search across persistence drift: %v", err)
 	}
-	if len(response.Groups) != 1 || response.Groups[0].TaskId != string(healthy.ID) {
+	if len(response.Groups) != 1 || response.Groups[0].TaskId != healthy.ID.String() {
 		t.Fatalf("Search across persistence drift = %+v, want the valid indexed Task", response)
 	}
 }
@@ -292,8 +292,8 @@ func TestTaskSearchRanksEquivalentBodyBeforeComment(t *testing.T) {
 		t.Fatalf("Search: %v", err)
 	}
 	if len(response.Groups) != 2 ||
-		response.Groups[0].TaskId != string(bodyTask.ID) ||
-		response.Groups[1].TaskId != string(commentTask.ID) {
+		response.Groups[0].TaskId != bodyTask.ID.String() ||
+		response.Groups[1].TaskId != commentTask.ID.String() {
 		t.Fatalf("ranked groups = %+v", response.Groups)
 	}
 }

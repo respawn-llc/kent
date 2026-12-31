@@ -2,68 +2,101 @@ package workflowsvc
 
 import (
 	"context"
-	"crypto/sha256"
-	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
-	"unicode/utf8"
 
 	"core/server/chatcontext"
+	"core/server/metadata"
 	"core/server/workflow"
 	"core/server/workflowconfig"
 	"core/server/workflowfile"
 	"core/server/workflowstore"
-	"core/shared/config"
+	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
+	"core/shared/runtimeids"
+	"core/shared/workflowcontract"
 )
 
-// ApplyWorkflowFile observes the selected file once. A GUI edit supplies its
-// rename information only for the exact bytes it installed.
-func (s *Service) ApplyWorkflowFile(ctx context.Context, path string, workspaceID *string, settings chatcontext.FixedRootWorkspaceResolver, saved *workflowfile.SavedEdit, confirmation *workflowstore.GraphImpactCounts) (workflowstore.FileApplyResult, error) {
-	sourceError := func(err error) (workflowstore.FileApplyResult, error) {
-		return workflowstore.FileApplyResult{Outcome: workflowstore.FileSourceError, SourceError: err}, nil
-	}
-	if workspaceID != nil {
-		workspaceID = new(strings.TrimSpace(*workspaceID))
-	}
-	if workspaceID != nil && !filepath.IsAbs(path) {
-		w, err := s.metadata.GetWorkspaceByID(ctx, *workspaceID)
+type workflowFileApplyOptions struct {
+	project      *string
+	confirmation *workflowstore.GraphImpactCounts
+	saved        *workflowfile.SavedEdit
+}
+
+func (s *Service) ApplyWorkflowFile(ctx context.Context, req *pb.FileApplyRequest, settings chatcontext.FixedRootWorkspaceResolver) (*pb.FileApplyResponse, error) {
+	return observeTaskOperation(ctx, s.currentNodeExecution, func(owned context.Context) (*pb.FileApplyResponse, error) {
+		f, err := s.readFileTarget(owned, req.Selection)
 		if err != nil {
-			return workflowstore.FileApplyResult{}, err
+			return nil, err
 		}
-		path = filepath.Join(w.CanonicalRootPath, path)
+		return s.applySelectedWorkflowFile(owned, f, settings, workflowFileApplyOptions{confirmation: workflowFileConfirmation(req.Confirmation)}, nil)
+	})
+}
+
+func (s *Service) AttachWorkflowFile(ctx context.Context, req *pb.FileAttachRequest, settings chatcontext.FixedRootWorkspaceResolver) (*pb.FileApplyResponse, error) {
+	return observeTaskOperation(ctx, s.currentNodeExecution, func(owned context.Context) (*pb.FileApplyResponse, error) {
+		opts := workflowFileApplyOptions{project: new(strings.TrimSpace(req.ProjectId))}
+		f, err := s.readSelectedWorkflowFile(owned, req.Selection, opts.project, nil)
+		if err != nil {
+			return nil, err
+		}
+		return s.applySelectedWorkflowFile(owned, f, settings, opts, nil)
+	})
+}
+
+func (f *WorkflowFileSelection) requireWorkflowID(id runtimeids.WorkflowID) {
+	if f.id != nil && *f.id != id {
+		conflict := metadata.WorkflowSourceConflict{Reason: metadata.SourceUUIDChanged, ID: id, Path: f.Source.Path, Claims: []runtimeids.WorkflowID{*f.id}}
+		f.identityConflict(conflict)
 	}
-	resolved, err := config.ResolveExistingPathRealPath(path)
+}
+
+func (s *Service) LocateWorkflowFile(ctx context.Context, req *pb.FileLocateRequest) (*pb.FileSourceStatus, error) {
+	id, err := runtimeids.WorkflowIDFromProto(req.WorkflowId)
 	if err != nil {
-		return sourceError(err)
+		return nil, err
 	}
-	if !utf8.ValidString(resolved) {
-		return sourceError(fmt.Errorf("invalid UTF-8 in Workflow path %q", resolved))
+	return observeTaskOperation(ctx, s.currentNodeExecution, func(owned context.Context) (*pb.FileSourceStatus, error) {
+		f, err := s.readSelectedWorkflowFile(owned, req.Selection, nil, nil)
+		f.requireWorkflowID(id)
+		if err != nil || f.Source.Diagnostic != nil {
+			return f.Source, err
+		}
+		revision, err := s.store.LocateWorkflowFile(owned, f.applyRequest())
+		return f.Source, f.observeRevision(revision, err)
+	})
+}
+
+func (s *Service) applySelectedWorkflowFile(ctx context.Context, f WorkflowFileSelection, settings chatcontext.FixedRootWorkspaceResolver, opts workflowFileApplyOptions, apply workflowstore.FileApply) (*pb.FileApplyResponse, error) {
+	if f.Source.Diagnostic != nil {
+		return f.applyResponse(workflowstore.FileApplyResult{}, nil)
 	}
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return sourceError(err)
+	req := f.applyRequest()
+	req.Confirmation, req.SavedEdit, req.AttachProject = opts.confirmation, opts.saved, opts.project
+	req.ReadRoles = workflowFileRoleLoader(settings)
+	id := req.Definition.ID
+	var result workflowstore.FileApplyResult
+	var err error
+	if apply == nil {
+		result, err = runWorkflowGraphMutation(ctx, s, id, func(ctx context.Context) (workflowstore.FileApplyResult, error) {
+			return s.store.ApplyWorkflowFile(ctx, req)
+		})
+	} else {
+		result, err = apply(req)
 	}
-	if !info.Mode().IsRegular() {
-		return sourceError(fmt.Errorf("expected a regular Workflow file at %q", resolved))
+	if result.Outcome == workflowstore.FileApplied {
+		s.publishLinkedWorkflowEvent(ctx, id, workflowcontract.EventActionGraphSaved)
 	}
-	data, err := os.ReadFile(resolved)
-	if err != nil {
-		return sourceError(err)
+	if link := result.Link; link != nil {
+		s.publishProjectWorkflowEvent(ctx, link.ProjectID, id, workflowcontract.EventResourceWorkflowLink, workflowcontract.EventActionLinked, link.ID)
 	}
-	doc, err := workflowfile.Decode(data)
-	if err != nil {
-		return sourceError(workflowfile.DecodeError{Path: resolved, Cause: err})
-	}
-	req := workflowstore.FileApplyRequest{Definition: doc.Definition, Path: resolved, WorkspaceID: workspaceID, Hash: sha256.Sum256(data), Confirmation: confirmation, SavedEdit: saved}
-	req.ReadRoles = func(root *string) (workflow.RoleResolver, error) {
+	return f.applyResponse(result, err)
+}
+
+func workflowFileRoleLoader(settings chatcontext.FixedRootWorkspaceResolver) func(*string) (workflow.RoleResolver, error) {
+	return func(root *string) (workflow.RoleResolver, error) {
 		app, err := settings.ReadSettings(root)
 		if err != nil {
 			return nil, err
 		}
 		return workflowconfig.Catalog{App: app}, nil
 	}
-	return runWorkflowGraphMutation(ctx, s, doc.ID, func(ctx context.Context) (workflowstore.FileApplyResult, error) {
-		return s.store.ApplyWorkflowFile(ctx, req)
-	})
 }

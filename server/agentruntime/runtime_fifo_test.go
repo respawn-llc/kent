@@ -349,7 +349,7 @@ func TestIndeterminateWorktreeRetiresBeforeQueuedTransition(t *testing.T) {
 func testIndeterminateWorktreeRetiresBeforeQueuedTransition(t *testing.T) {
 	engine := pendingWorkTestEngine(t, Config{
 		Model:                 "gpt-6-sol",
-		LifecycleRuntimeAbort: func() error { return ErrEngineClosed },
+		LifecycleRuntimeAbort: func(error) error { return ErrEngineClosed },
 	})
 	release := pendingWorkTestHoldStep(t, engine, ActiveKindUserTurn)
 	started := make(chan struct{}, 1)

@@ -160,7 +160,7 @@ type targetSessionIntentWire struct {
 }
 
 type RetainedTargetUnavailableError struct {
-	TaskID       TaskID
+	TaskID       runtimeids.TaskID
 	SourceNodeID NodeID
 	TargetNodeID NodeID
 }

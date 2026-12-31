@@ -1,6 +1,8 @@
 package workflowexecution
 
 import (
+	"core/internal/testharness/idfixture"
+
 	"fmt"
 	"testing"
 
@@ -16,7 +18,7 @@ func TestCurrentNodeControllerLargeMixedKindQueueSelection(t *testing.T) {
 		}
 		queue.append(&currentNodeAdmission{
 			reference: workflow.CurrentNodeReference{
-				TaskID: workflow.TaskID("task-large-mixed-kind-queue"),
+				TaskID: idfixture.TaskID("task-large-mixed-kind-queue"),
 				NodeID: workflow.NodeID(fmt.Sprintf("node-%d", index)),
 			},
 			nodeKind: nodeKind,
@@ -42,8 +44,8 @@ func TestCurrentNodeControllerLargeMixedKindQueueSelection(t *testing.T) {
 
 func TestCurrentNodeAutomaticQueueSelectionPreservesTaskLocalityAndFIFO(t *testing.T) {
 	queue := currentNodeAutomaticQueue{}
-	taskOne := workflow.TaskID("task-automatic-queue-one")
-	taskTwo := workflow.TaskID("task-automatic-queue-two")
+	taskOne := idfixture.TaskID("task-automatic-queue-one")
+	taskTwo := idfixture.TaskID("task-automatic-queue-two")
 	entries := []*currentNodeAdmission{
 		{reference: workflow.CurrentNodeReference{TaskID: taskOne, NodeID: "agent-one"}, nodeKind: workflow.NodeKindAgent},
 		{reference: workflow.CurrentNodeReference{TaskID: taskTwo, NodeID: "script-two"}, nodeKind: workflow.NodeKindScript},
@@ -77,10 +79,10 @@ func TestCurrentNodeAutomaticQueueSelectionPreservesTaskLocalityAndFIFO(t *testi
 func TestCurrentNodeAutomaticQueueRemovalKeepsEligibleSiblingOrder(t *testing.T) {
 	queue := currentNodeAutomaticQueue{}
 	entries := []*currentNodeAdmission{
-		{reference: workflow.CurrentNodeReference{TaskID: "task-a", NodeID: "agent-a"}, nodeKind: workflow.NodeKindAgent},
-		{reference: workflow.CurrentNodeReference{TaskID: "task-a", NodeID: "script-a"}, nodeKind: workflow.NodeKindScript},
-		{reference: workflow.CurrentNodeReference{TaskID: "task-b", NodeID: "agent-b"}, nodeKind: workflow.NodeKindAgent},
-		{reference: workflow.CurrentNodeReference{TaskID: "task-b", NodeID: "script-b"}, nodeKind: workflow.NodeKindScript},
+		{reference: workflow.CurrentNodeReference{TaskID: idfixture.TaskID("task-a"), NodeID: "agent-a"}, nodeKind: workflow.NodeKindAgent},
+		{reference: workflow.CurrentNodeReference{TaskID: idfixture.TaskID("task-a"), NodeID: "script-a"}, nodeKind: workflow.NodeKindScript},
+		{reference: workflow.CurrentNodeReference{TaskID: idfixture.TaskID("task-b"), NodeID: "agent-b"}, nodeKind: workflow.NodeKindAgent},
+		{reference: workflow.CurrentNodeReference{TaskID: idfixture.TaskID("task-b"), NodeID: "script-b"}, nodeKind: workflow.NodeKindScript},
 	}
 	for _, entry := range entries {
 		queue.append(entry)

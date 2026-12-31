@@ -2,6 +2,9 @@ package sqlitegen
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+	"core/shared/runtimeids"
+
 	"reflect"
 	"testing"
 )
@@ -16,7 +19,7 @@ CREATE TABLE project_labels (
 	ordinal INTEGER NOT NULL
 );
 CREATE TABLE task_label_assignments (
-	task_id TEXT NOT NULL,
+	task_id BLOB NOT NULL,
 	label_id TEXT NOT NULL,
 	PRIMARY KEY (task_id, label_id)
 );`); err != nil {
@@ -44,21 +47,21 @@ INSERT INTO project_labels (id, name, ordinal) VALUES
 	('label-alpha', 'alpha', 2),
 	('label-unrelated', 'Unrelated', 1);
 INSERT INTO task_label_assignments (task_id, label_id) VALUES
-	('task-selected', 'label-zulu'),
-	('task-selected', 'label-alpha'),
-	('task-unselected', 'label-unrelated');`); err != nil {
+	(X'435d887d74b943c5a595fda410bbbd35', 'label-zulu'),
+	(X'435d887d74b943c5a595fda410bbbd35', 'label-alpha'),
+	(X'b947df0bba01432898c5b576a6db8a10', 'label-unrelated');`); err != nil {
 		t.Fatalf("seed query-plan fixture: %v", err)
 	}
 	rows, err := New(db).ListTaskAssignedLabelsByTasks(
 		context.Background(),
-		[]string{"task-selected", "task-selected-empty"},
+		[]runtimeids.TaskID{idfixture.TaskID("task-selected"), idfixture.TaskID("task-selected-empty")},
 	)
 	if err != nil {
 		t.Fatalf("ListTaskAssignedLabelsByTasks: %v", err)
 	}
 	want := []ListTaskAssignedLabelsByTasksRow{
-		{TaskID: "task-selected", LabelID: "label-zulu", LabelName: "Zulu"},
-		{TaskID: "task-selected", LabelID: "label-alpha", LabelName: "alpha"},
+		{TaskID: idfixture.TaskID("task-selected"), LabelID: "label-zulu", LabelName: "Zulu"},
+		{TaskID: idfixture.TaskID("task-selected"), LabelID: "label-alpha", LabelName: "alpha"},
 	}
 	if !reflect.DeepEqual(rows, want) {
 		t.Fatalf("selected task label rows = %+v, want %+v", rows, want)

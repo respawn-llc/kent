@@ -109,7 +109,6 @@ func projectPendingPromptResourceForTest(
 	request askquestion.AskQuestionRequest,
 	createdAt time.Time,
 ) {
-	id := resource.SessionID().String()
 	entry := registry.authorityEntryByRef(resource)
 	if entry == nil {
 		return
@@ -119,16 +118,12 @@ func projectPendingPromptResourceForTest(
 		entry.publicationMu.Unlock()
 		return
 	}
-	if batch := request.QuestionBatch; batch != nil && (entry.batch == nil || entry.batch.stepID != batch.StepID) {
-		if err := entry.prepareBatch(batch.StepID, batch.BatchToolCallIDs); err != nil {
+	if batch := request.QuestionBatch; batch != nil && (entry.batch == nil || entry.batch.stepID != request.StepID) {
+		if err := entry.prepareBatch(request.StepID, batch); err != nil {
 			panic(err)
 		}
 	}
-	snapshot, admitted := entry.beginPrompt(scopeID, request, createdAt)
-	if admitted {
-		publishPendingPrompt(entry.sessionFeed, id, snapshot, pendingPromptEventPending)
-		registry.publishPromptAttention(entry, snapshot)
-	}
+	_, admitted := registry.projectPendingPrompt(entry, scopeID, request, createdAt)
 	entry.publicationMu.Unlock()
 	if admitted {
 		_ = registry.publishCurrentRuntimeActivity(entry)
@@ -147,13 +142,12 @@ func resolvePendingPromptResourceForTest(
 		return
 	}
 	entry.publicationMu.Lock()
-	snapshot, resolved := entry.completePrompt(scopeID, requestID)
-	if resolved {
-		registry.finishQuestionBatchIfIdle(entry)
-	}
+	snapshot, resolved := registry.projectResolvedPrompt(entry, scopeID, requestID)
 	entry.publicationMu.Unlock()
 	if resolved {
-		registry.publishPromptResolution(entry, id, snapshot)
+		if err := registry.publishTaskQuestionCleared(id, snapshot); err != nil {
+			panic(err)
+		}
 		_ = registry.publishCurrentRuntimeActivity(entry)
 	}
 }

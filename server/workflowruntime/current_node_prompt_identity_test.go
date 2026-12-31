@@ -1,6 +1,8 @@
 package workflowruntime
 
 import (
+	"core/internal/testharness/idfixture"
+
 	"testing"
 
 	"core/server/workflow"
@@ -9,11 +11,11 @@ import (
 func TestCurrentNodePromptIdentityDistinguishesParallelBranches(t *testing.T) {
 	implementation := workflow.TransitionBranchKey("implementation")
 	review := workflow.TransitionBranchKey("review")
-	implementationRef, err := workflow.NewCurrentNodeReference("task-1", "node-1", &implementation)
+	implementationRef, err := workflow.NewCurrentNodeReference(idfixture.TaskID("task-1"), "node-1", &implementation)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference implementation: %v", err)
 	}
-	reviewRef, err := workflow.NewCurrentNodeReference("task-1", "node-1", &review)
+	reviewRef, err := workflow.NewCurrentNodeReference(idfixture.TaskID("task-1"), "node-1", &review)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference review: %v", err)
 	}

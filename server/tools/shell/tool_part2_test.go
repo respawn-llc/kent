@@ -112,8 +112,8 @@ func TestWriteStdinCompletionLeavesBackgroundNoticeEventUnsuppressed(t *testing.
 
 	select {
 	case evt := <-events:
-		if evt.NoticeSuppressed {
-			t.Fatalf("completion event notice must remain unsuppressed after write_stdin harvest, got %+v", evt)
+		if evt.Type != EventCompleted || evt.Snapshot.ExitCode == nil || *evt.Snapshot.ExitCode != 0 {
+			t.Fatalf("completion after write_stdin harvest: %+v", evt)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for completion event")
@@ -139,9 +139,6 @@ func TestWriteStdinFallbackCompletionLeavesBackgroundNoticeEventUnsuppressed(t *
 	case evt := <-events:
 		if evt.completion == nil || evt.completion.source != completionOutputFallback {
 			t.Fatalf("expected fallback completion event, got %+v", evt)
-		}
-		if evt.NoticeSuppressed {
-			t.Fatalf("fallback completion event notice must remain unsuppressed after write_stdin harvest, got %+v", evt)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for fallback completion event")
@@ -186,9 +183,6 @@ func TestSharedManagerWriteStdinHarvestLeavesProcessOwnerNoticeUnsuppressed(t *t
 	case evt := <-events:
 		if evt.Snapshot.OwnerSessionID != "process-owner" {
 			t.Fatalf("terminal event owner = %q, want process-owner", evt.Snapshot.OwnerSessionID)
-		}
-		if evt.NoticeSuppressed {
-			t.Fatalf("process owner terminal event must remain unsuppressed after shared-manager harvest, got %+v", evt)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for owner terminal event")
@@ -243,10 +237,7 @@ func TestTerminalEventEmissionHoldsPollingInteractionLock(t *testing.T) {
 	}
 	close(releaseTerminalHandler)
 	select {
-	case evt := <-events:
-		if evt.NoticeSuppressed {
-			t.Fatalf("terminal event claimed notice suppression before polling could acquire the lock: %+v", evt)
-		}
+	case <-events:
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for terminal event")
 	}
