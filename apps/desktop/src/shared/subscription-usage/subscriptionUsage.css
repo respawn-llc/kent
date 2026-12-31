@@ -1,14 +1,7 @@
 .subscription-usage {
-  --usage-available-height: var(--radix-popover-content-available-height);
-  --usage-viewport-inset: 5rem;
   display: grid;
   min-width: 0;
   gap: var(--space-3);
-}
-
-.subscription-usage[data-placement="chat"] {
-  --usage-available-height: var(--hover-popover-available-height);
-  --usage-viewport-inset: 9rem;
 }
 
 .subscription-usage-header,
@@ -28,7 +21,10 @@
 .subscription-usage-viewport {
   position: relative;
   display: grid;
-  max-height: max(var(--space-6), calc(var(--usage-available-height, 100dvh) - var(--usage-viewport-inset)));
+}
+
+.subscription-usage[data-placement="chrome"] .subscription-usage-viewport {
+  max-height: max(var(--space-6), calc(var(--radix-popover-content-available-height, 100dvh) - 5rem));
 }
 
 .subscription-usage-opening-layout {

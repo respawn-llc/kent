@@ -16,14 +16,16 @@ import "./subscriptionUsage.css";
 export type UsageModel = ReturnType<typeof createSubscriptionUsageModel>;
 
 const openingConnectionLimit = 5;
-const unknownQuotaLayout = [1];
 const estimatedConnectionHeight = 80;
+type QuotaWindowSlot = Readonly<{ key: string; reset: boolean; breakdown: boolean }>;
+const unknownQuotaLayout: readonly QuotaWindowSlot[] = [
+  { key: "unknown-quota", reset: true, breakdown: false },
+];
 
 export function UsageContent({
   model,
   placement,
 }: Readonly<{ model: UsageModel; placement: "chrome" | "chat" }>) {
-  const { t } = useTranslation();
   const state = useAtomValue(model.state);
   const busy = useAtomValue(model.busy);
   const retry = useAtomSet(model.retry);
@@ -32,15 +34,18 @@ export function UsageContent({
   const [openingLayout] = useState(() => {
     const rows = state.rows.slice(0, openingConnectionLimit);
     return rows.length === 0
-      ? [unknownQuotaLayout]
-      : rows.map(({ data }) =>
-          data == null
-            ? unknownQuotaLayout
-            : data.windows.map((window) =>
-                Number(window.resetAt !== null) +
-                Number(presentUsageWindow(window, data.source).contributions !== null),
-              ),
-        );
+      ? [{ key: "unknown-connection", windows: unknownQuotaLayout }]
+      : rows.map(({ id, data }) => ({
+          key: id,
+          windows:
+            data == null
+              ? unknownQuotaLayout
+              : data.windows.map((window) => ({
+                  key: quotaWindowKey(window),
+                  reset: window.resetAt !== null,
+                  breakdown: presentUsageWindow(window, data.source).contributions !== null,
+                })),
+        }));
   });
   const showSection = placement === "chrome" || !state.hidden;
   const renderRow = (row: UsageRow, index: number) => (
@@ -54,30 +59,20 @@ export function UsageContent({
     >
       <div className="subscription-usage-header">
         {showSection && (
-          <>
-            <strong>{t("subscriptionUsage.title")}</strong>
-            {state.failed ? (
-              <Button
-                onClick={() => {
-                  retry(undefined);
-                }}
-                size="icon-sm"
-                loading={busy}
-                disabled={busy}
-                className="transition-transform active:scale-90"
-              >
-                <RotateCw size={14} />
-              </Button>
-            ) : busy && !state.rows.some((row) => row.pending) ? (
-              <Spinner size="sm" />
-            ) : null}
-          </>
+          <UsageHeader
+            failed={state.failed}
+            busy={busy}
+            rows={state.rows}
+            retry={() => {
+              retry(undefined);
+            }}
+          />
         )}
       </div>
       <div className="subscription-usage-viewport">
         <div className="subscription-usage-opening-layout" aria-hidden="true">
-          {openingLayout.map((windows, index) => (
-            <ConnectionRow key={index} index={index} count={openingLayout.length} name={null}>
+          {openingLayout.map(({ key, windows }, index) => (
+            <ConnectionRow key={key} index={index} count={openingLayout.length} name={null}>
               {windows.length > 0 && <QuotaPlaceholder windows={windows} shimmer={false} />}
             </ConnectionRow>
           ))}
@@ -116,6 +111,33 @@ export function UsageContent({
 
 type UsageRow = Atom.Type<UsageModel["state"]>["rows"][number];
 
+function UsageHeader({
+  failed,
+  busy,
+  rows,
+  retry,
+}: Readonly<{ failed: boolean; busy: boolean; rows: readonly UsageRow[]; retry(): void }>) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <strong>{t("subscriptionUsage.title")}</strong>
+      {failed ? (
+        <Button
+          onClick={retry}
+          size="icon-sm"
+          loading={busy}
+          disabled={busy}
+          className="transition-transform active:scale-90"
+        >
+          <RotateCw size={14} />
+        </Button>
+      ) : busy && !rows.some((row) => row.pending) ? (
+        <Spinner size="sm" />
+      ) : null}
+    </>
+  );
+}
+
 function ConnectionRow({
   index,
   count,
@@ -153,16 +175,24 @@ function ConnectionUsage({ row, index, count }: Readonly<{ row: UsageRow; index:
   );
 }
 
-function QuotaPlaceholder({ windows, shimmer }: Readonly<{ windows: readonly number[]; shimmer: boolean }>) {
+function QuotaPlaceholder({
+  windows,
+  shimmer,
+}: Readonly<{ windows: readonly QuotaWindowSlot[]; shimmer: boolean }>) {
   return (
     <div className="subscription-usage-placeholder" aria-hidden="true">
       <div className="subscription-usage-windows invisible">
-        {windows.map((detailCount, index) => (
+        {windows.map(({ key, reset, breakdown }) => (
           <QuotaWindowLayout
-            key={index}
+            key={key}
             label={null}
             segments={[]}
-            details={Array.from({ length: detailCount }, (_, line) => <span key={line} />)}
+            details={
+              <>
+                {breakdown && <span />}
+                {reset && <span />}
+              </>
+            }
           />
         ))}
       </div>
@@ -179,6 +209,10 @@ function QuotaPlaceholder({ windows, shimmer }: Readonly<{ windows: readonly num
 
 const clock = Atom.make(Stream.tick("1 second").pipe(Stream.mapEffect(() => Clock.currentTimeMillis)));
 
+function quotaWindowKey(window: SubscriptionWindow) {
+  return JSON.stringify([window.bucket, window.durationSeconds, window.limitName, window.meteredFeature]);
+}
+
 function UsageWindows({ usage }: Readonly<{ usage: SubscriptionUsage }>) {
   const [initialTime] = useState(Date.now);
   const tick = useAtomValue(clock);
@@ -187,12 +221,7 @@ function UsageWindows({ usage }: Readonly<{ usage: SubscriptionUsage }>) {
   return (
     <div className="subscription-usage-windows">
       {usage.windows.map((window) => (
-        <UsageWindow
-          key={JSON.stringify([window.bucket, window.durationSeconds, window.limitName, window.meteredFeature])}
-          window={window}
-          source={usage.source}
-          now={now}
-        />
+        <UsageWindow key={quotaWindowKey(window)} window={window} source={usage.source} now={now} />
       ))}
     </div>
   );
@@ -221,7 +250,9 @@ function UsageWindow({
           </span>
           <span>
             {t(
-              presentation.kind === "remaining" ? "subscriptionUsage.remaining" : "subscriptionUsage.consumed",
+              presentation.kind === "remaining"
+                ? "subscriptionUsage.remaining"
+                : "subscriptionUsage.consumed",
               {
                 percent: new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 1 }).format(
                   presentation.percent,
