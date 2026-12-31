@@ -340,7 +340,7 @@ func parseAgentMentionPath(source []byte, start, limit int) (string, int, bool) 
 		for end := start + 1; end < limit; {
 			r, width := utf8.DecodeRune(source[end:])
 			if r == '\n' || r == '\r' || unicode.IsControl(r) {
-				return "", agentMentionLineEnd(source, end, limit), false
+				return "", end, false
 			}
 			if r == '>' {
 				if end == start+1 {
@@ -385,7 +385,7 @@ func parseAgentMentionPath(source []byte, start, limit int) (string, int, bool) 
 }
 
 func agentMentionDrivePrefix(source []byte, pathStart, colon, width, limit int) bool {
-	if os.PathSeparator != '\\' || width != 1 || colon+width > limit {
+	if os.PathSeparator != '\\' || width != 1 || colon != pathStart+1 || colon+width > limit {
 		return false
 	}
 	return filepath.VolumeName(string(source[pathStart:colon+width])) != ""
@@ -393,11 +393,4 @@ func agentMentionDrivePrefix(source []byte, pathStart, colon, width, limit int) 
 
 func unescapeAgentMentionSpaces(path string) string {
 	return strings.ReplaceAll(path, `\ `, " ")
-}
-
-func agentMentionLineEnd(source []byte, start, limit int) int {
-	if newline := bytes.IndexAny(source[start:limit], "\r\n"); newline >= 0 {
-		return start + newline
-	}
-	return limit
 }

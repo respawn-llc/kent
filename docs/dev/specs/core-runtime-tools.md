@@ -73,7 +73,7 @@
 
 Kent must expand mentions independently in each global and Workspace or Worktree root `AGENTS.md` it loads. Kent must append the full contents of included files after the original instructions in the same developer message. Mentions must not cause Kent to discover additional instruction files automatically.
 
-Kent must resolve relative mentions from the directory of the file that contains them, after following symlinks. Kent must expand `~/` relative to the server user's home directory. Mentions may reference readable regular text files outside the project through absolute paths, parent paths or symlinks. Kent must not request approval for these reads.
+Kent must resolve ordinary relative mentions from the directory of the file that contains them, after following symlinks. Kent must use Go's `filepath.Abs` behavior for Windows drive-relative and current-drive-rooted mentions. Kent must expand `~/` relative to the server user's home directory. Mentions may reference readable regular text files outside the project through absolute paths, parent paths or symlinks. Kent must not request approval for these reads.
 
 Kent must follow mentions in source order under the same limits as the original `AGENTS.md`. After appending a file, Kent must follow its mentions before continuing with the next sibling. Kent must stop cycles. Each appended file must use the same H1 template and blank line as `AGENTS.md`. Its heading must identify the resolved target using the model-facing path rules.
 
@@ -83,7 +83,7 @@ In `AGENTS.md` and files with the extensions `.md`, `.mdx` or `.markdown`, Kent 
 
 Kent must accept Unicode names, including emoji, and names without extensions. Kent must accept both `@<./path with spaces.md>` and `@./path\ with\ spaces.md`. The closing `>` must occur on the same line.
 
-Unescaped whitespace, control characters and Windows-reserved filename characters must end a bare path. Kent must accept `/` as a path separator on every platform. On Windows, Kent must also recognize drive prefixes and `\` separators. Kent must treat punctuation such as commas, periods and `#` as literal filename characters.
+Unescaped whitespace, control characters and Windows-reserved filename characters must end a bare path. Kent must accept `/` as a path separator on every platform. On Windows, Kent must also recognize drive prefixes and `\` separators. Kent must use Go's `filepath.Abs` behavior for drive-relative paths and paths rooted on the current drive. Kent must treat punctuation such as commas, periods and `#` as literal filename characters.
 
 Kent must accept UTF-8 text without NUL bytes regardless of extension. Kent must not unpack or convert files. Kent must skip mentioned files larger than 272 KiB before reading their contents. For missing, inaccessible, non-regular, binary or individually oversized files, Kent must keep other eligible files and give no user or model warning.
 

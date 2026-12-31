@@ -244,6 +244,7 @@ func TestMetaContextBuildPreservesWindowsNativeMentionPaths(t *testing.T) {
 		angled   bool
 	}{
 		{label: "absolute drive", spelling: targetPath, angled: true},
+		{label: "bare absolute followed by colon", spelling: targetPath + ":followup"},
 		{label: "volume rooted", spelling: rootedPath},
 		{label: "drive relative", spelling: volume + strings.ReplaceAll(relativePath, " ", `\ `)},
 	}
@@ -334,17 +335,21 @@ func TestMetaContextBuildKeepsMentionsOutsideMarkdownCodeSpans(t *testing.T) {
 	t.Parallel()
 
 	workspace := t.TempDir()
-	rootContent := "[`sample`](https://example.test \"read @rules.md\")\nRead @rules.md` @code.md `\n"
-	rulesBody := "outside-code-span rule"
+	rootContent := "[`sample`](https://example.test \"read @title-rules.md\")\nRead @outside-rules.md` @code.md `\n"
+	titleRulesBody := "rule from Markdown link title"
+	outsideRulesBody := "rule before Markdown code span"
 	codeBody := "inside-code-span rule"
 	if err := os.WriteFile(filepath.Join(workspace, agentsFileName), []byte(rootContent), 0o600); err != nil {
 		t.Fatalf("write root instructions: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(workspace, "rules.md"), []byte(rulesBody), 0o600); err != nil {
-		t.Fatalf("write outside-code target: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(workspace, "code.md"), []byte(codeBody), 0o600); err != nil {
-		t.Fatalf("write inside-code target: %v", err)
+	for path, body := range map[string]string{
+		"title-rules.md":   titleRulesBody,
+		"outside-rules.md": outsideRulesBody,
+		"code.md":          codeBody,
+	} {
+		if err := os.WriteFile(filepath.Join(workspace, path), []byte(body), 0o600); err != nil {
+			t.Fatalf("write target %q: %v", path, err)
+		}
 	}
 
 	result, err := newMetaContextBuilder(workspace, "", "", config.SkillPolicy{}, time.Time{}).
@@ -354,8 +359,57 @@ func TestMetaContextBuildKeepsMentionsOutsideMarkdownCodeSpans(t *testing.T) {
 		t.Fatalf("build meta context: %v", err)
 	}
 	content := messageContent(result.Agents[0])
-	if strings.Count(content, rulesBody) != 1 || strings.Contains(content, codeBody) {
+	if strings.Count(content, titleRulesBody) != 1 ||
+		strings.Count(content, outsideRulesBody) != 1 ||
+		strings.Contains(content, codeBody) {
 		t.Fatalf("code-span boundary content = %q", content)
+	}
+}
+
+func TestMetaContextBuildFindsAngleMentionAfterMalformedControl(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		rootContent string
+		sourceBody  string
+	}{
+		{
+			name:        "Markdown",
+			rootContent: "@<broken\t @<./space name.md>\n",
+		},
+		{
+			name:        "plain text",
+			rootContent: "@source.txt\n",
+			sourceBody:  "@<broken\t @<./space name.md>\n",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			if err := os.WriteFile(filepath.Join(workspace, agentsFileName), []byte(test.rootContent), 0o600); err != nil {
+				t.Fatalf("write root instructions: %v", err)
+			}
+			if test.sourceBody != "" {
+				if err := os.WriteFile(filepath.Join(workspace, "source.txt"), []byte(test.sourceBody), 0o600); err != nil {
+					t.Fatalf("write plain-text source: %v", err)
+				}
+			}
+			targetBody := "valid same-line angle mention after malformed control"
+			if err := os.WriteFile(filepath.Join(workspace, "space name.md"), []byte(targetBody), 0o600); err != nil {
+				t.Fatalf("write angle mention target: %v", err)
+			}
+
+			result, err := newMetaContextBuilder(workspace, "", "", config.SkillPolicy{}, time.Time{}).
+				withGlobalConfigDir(filepath.Join(t.TempDir(), "global")).
+				Build(metaContextBuildOptions{IncludeAgents: true})
+			if err != nil {
+				t.Fatalf("build meta context: %v", err)
+			}
+			if !strings.Contains(messageContent(result.Agents[0]), targetBody) {
+				t.Fatal("valid angle mention after the malformed candidate was omitted")
+			}
+		})
 	}
 }
 
@@ -549,6 +603,48 @@ func TestMetaContextBuildDiscardsNestedAdditionsAtTheOneHundredFirstRequest(t *t
 	}
 	if strings.Contains(content, siblingBody) || strings.Contains(content, nestedBody) {
 		t.Fatalf("overflow retained a partial nested expansion: %q", content)
+	}
+	extractOverflowNote := func(content, root string) string {
+		t.Helper()
+		rootIndex := strings.Index(content, root)
+		if rootIndex < 0 {
+			t.Fatal("overflow omitted the original root instructions")
+		}
+		suffix := content[rootIndex+len(root):]
+		if !strings.HasPrefix(suffix, "\n\n") {
+			t.Fatal("overflow omitted the separator before its note")
+		}
+		note := strings.TrimPrefix(suffix, "\n\n")
+		noteLines := strings.Split(note, "\n")
+		if len(noteLines) != 2 || noteLines[0] == "" || noteLines[1] == "" {
+			t.Fatalf("overflow note has %d non-empty lines, want two", len(noteLines))
+		}
+		return note
+	}
+	lookupNote := extractOverflowNote(content, rootContent)
+
+	sizeWorkspace := t.TempDir()
+	sizeRoot := "@large.md\n"
+	if err := os.WriteFile(filepath.Join(sizeWorkspace, agentsFileName), []byte(sizeRoot), 0o600); err != nil {
+		t.Fatalf("write size-overflow root: %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(sizeWorkspace, "large.md"),
+		[]byte(strings.Repeat("x", agentMentionMaxFileBytes)),
+		0o600,
+	); err != nil {
+		t.Fatalf("write size-overflow target: %v", err)
+	}
+	sizeResult, err := newMetaContextBuilder(sizeWorkspace, "", "", config.SkillPolicy{}, time.Time{}).
+		withGlobalConfigDir(filepath.Join(t.TempDir(), "global")).
+		Build(metaContextBuildOptions{IncludeAgents: true})
+	if err != nil {
+		t.Fatalf("build size-overflow meta context: %v", err)
+	}
+	sizeContent := messageContent(sizeResult.Agents[0])
+	sizeNote := extractOverflowNote(sizeContent, sizeRoot)
+	if sizeNote != lookupNote {
+		t.Fatal("lookup and size overflow did not append the same note")
 	}
 }
 
