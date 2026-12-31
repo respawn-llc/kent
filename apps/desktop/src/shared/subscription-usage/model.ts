@@ -80,11 +80,12 @@ export function createSubscriptionUsageModel({
     return {
       rows: ids.map((id, index) => {
         const result = results[index];
+        const error = knownFailure ? prerequisite.error : (result?.error ?? null);
         return {
           id,
           data: result?.data,
-          error: knownFailure ? prerequisite.error : (result?.error ?? null),
-          fetching: result?.isFetching === true,
+          error,
+          pending: result?.data === undefined && error === null,
         };
       }),
       error: knownFailure ? null : prerequisite.error,

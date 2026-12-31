@@ -1981,10 +1981,23 @@ func TestCompletedWorkflowSessionDoesNotStartBackgroundContinuation(t *testing.T
 		t.Fatalf("mark workflow Session contract locked: %v", err)
 	}
 	updates := make(chan runtime.BackgroundShellEvent, 1)
+	notices := make(chan runtime.Event, 1)
 	client := make(lifecycleRequestCaptureClient, 1)
 	plan := authorityTestRuntimePlan(t, fixture, &client, func(event runtime.Event) {
 		if event.Kind == runtime.EventBackgroundUpdated && event.Background != nil {
-			updates <- *event.Background
+			select {
+			case updates <- *event.Background:
+			default:
+			}
+		}
+		if event.Kind == runtime.EventConversationUpdated &&
+			event.CommittedTranscriptChanged &&
+			event.Message.MessageType != nil &&
+			*event.Message.MessageType == llm.MessageTypeBackgroundNotice {
+			select {
+			case notices <- event:
+			default:
+			}
 		}
 	})
 	attachment := openLifecycleRuntime(t, fixture.authority, sessionID, &plan)
@@ -2011,6 +2024,43 @@ func TestCompletedWorkflowSessionDoesNotStartBackgroundContinuation(t *testing.T
 		}
 	case <-time.After(time.Second):
 		t.Fatal("workflow background completion was not appended to the Session")
+	}
+	select {
+	case notice := <-notices:
+		facts := runtime.TranscriptCommittedRowFactsFromEvent(notice)
+		if len(facts) != 1 || facts[0].Notice == nil ||
+			facts[0].Notice.MessageType != llm.MessageTypeBackgroundNotice {
+			t.Fatalf("Workflow completion notice facts = %+v", facts)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Workflow completion notice was not committed to the Session transcript")
+	}
+	var queuedUserWork bool
+	var transcriptPage runtime.TranscriptSegmentPage
+	if err := fixture.authority.WithCurrentRuntime(
+		context.Background(),
+		sessionID,
+		func(_ context.Context, engine *runtime.Engine) error {
+			queuedUserWork = engine.HasQueuedUserWork()
+			var readErr error
+			transcriptPage, readErr = engine.TranscriptNewestSegmentPage()
+			return readErr
+		},
+	); err != nil {
+		t.Fatalf("read completed Workflow Runtime: %v", err)
+	}
+	if queuedUserWork {
+		t.Fatal("passive Workflow completion notice counted as queued model work")
+	}
+	foundCommittedNotice := false
+	for _, entry := range transcriptPage.Snapshot.Entries {
+		if entry.MessageType == llm.MessageTypeBackgroundNotice {
+			foundCommittedNotice = true
+			break
+		}
+	}
+	if !foundCommittedNotice {
+		t.Fatalf("committed Workflow completion notice was not present in transcript page: %+v", transcriptPage.Snapshot.Entries)
 	}
 	select {
 	case request := <-client:

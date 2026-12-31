@@ -31,6 +31,7 @@ func validateCompactionEngine(engine CompactionEngine) error {
 // CompactedOutput retains the immutable result of compaction until an operation
 // supplies its generation context. It is not yet a prepared provider history.
 type CompactedOutput struct {
+	BackgroundNotices     []ProviderHistoryItem            `json:"background_notices,omitempty"`
 	PreservedInstructions *CompactionPreservedInstructions `json:"preserved_instructions,omitempty"`
 	Summary               []ProviderHistoryItem            `json:"summary"`
 	ContinuingCurrentNode *CompactionCurrentNode           `json:"continuing_current_node,omitempty"`
@@ -60,6 +61,16 @@ func (node CompactionCurrentNode) Reference() (workflow.CurrentNodeReference, er
 
 func normalizeCompactedOutput(record CompactedOutput) (CompactedOutput, error) {
 	var err error
+	record.BackgroundNotices, err = normalizeProviderHistoryItems(record.BackgroundNotices)
+	if err != nil {
+		return CompactedOutput{}, err
+	}
+	for _, item := range record.BackgroundNotices {
+		if item.Type != ProviderHistoryItemTypeMessage || item.Role == nil || *item.Role != MessageRoleDeveloper ||
+			item.MessageType == nil || *item.MessageType != MessageTypeBackgroundNotice {
+			return CompactedOutput{}, errors.New("compacted background notices require developer background messages")
+		}
+	}
 	if node := textutil.Pointer(record.ContinuingCurrentNode); node != nil {
 		if _, err := node.Reference(); err != nil {
 			return CompactedOutput{}, fmt.Errorf("continuing Current Node: %w", err)
