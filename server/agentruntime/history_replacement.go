@@ -13,6 +13,8 @@ import (
 // Both live commits and bounded restoration install the same durable generation.
 // Preparation changes readiness, not the completed compaction's lifecycle.
 func (e *Engine) installHistoryReplacement(record session.EventRecord, replacement historyReplacementPayload) ([]ChatEntry, error) {
+	e.requestCache.ReplaceHistory(replacement.CacheMetadata, e.promptCacheKeys()...)
+	e.resetLocalDiagnostics()
 	entries, err := committedCompactionEntries(record, transcriptEntriesFromHistoryReplacement(replacement))
 	if err != nil {
 		return nil, err
@@ -28,9 +30,6 @@ func (e *Engine) installHistoryReplacement(record session.EventRecord, replaceme
 		)
 	}
 	e.transcriptRuntimeState().SeedLastCommittedAssistantFinalAnswerIfAbsent(replacement.LastCommittedAssistantFinalAnswer)
-	if cache := e.modelRequests().RequestCache(); cache != nil {
-		cache.RestoreMetadata(replacement.CacheMetadata)
-	}
 	mode := session.CompactionMode(replacement.Mode)
 	if err := e.compaction.SetHistoryReplacementMode(mode); err != nil {
 		return nil, fmt.Errorf("install history replacement mode: %w", err)

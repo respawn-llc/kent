@@ -240,16 +240,3 @@ func (m Meta) IsModelSpawnedSubagent() bool {
 type ActiveWorkflowAssignmentState struct {
 	Identity *string `json:"identity,omitempty"`
 }
-
-// PromptFacingMetadataSnapshot captures metadata that Session planning may
-// change before a Workflow assignment commits.
-type PromptFacingMetadataSnapshot struct {
-	ConnectionID                  *config.ConnectionID
-	Name                          *string
-	FirstPromptPreview            string
-	Continuation                  *ContinuationContext
-	ChatSettings                  *ChatSettingsOverrides
-	Locked                        *LockedContract
-	WorkflowSnapshot              *WorkflowSnapshot
-	ActiveWorkflowAssignmentState *ActiveWorkflowAssignmentState
-}

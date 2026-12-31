@@ -423,10 +423,10 @@ func transcriptCompactionStatus(evt runtime.Event) (*transcriptpb.CompactionStat
 }
 
 func transcriptGoalStatus(update runtime.GoalStatusUpdate) (*runtimepb.GoalView, error) {
-	if update.Cleared {
+	if update.State == nil {
 		return &runtimepb.GoalView{}, nil
 	}
-	return transcriptGoalStatusFromRuntime(&update.State)
+	return transcriptGoalStatusFromRuntime(update.State)
 }
 
 type transcriptBackgroundActivityFacts struct {

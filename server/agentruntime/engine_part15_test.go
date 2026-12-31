@@ -124,7 +124,7 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 		GlobalConfigDir:        globalConfigDir,
 		BackgroundShellManager: manager,
 	})
-	if _, err := eng.SetGoal(t.Context(), "preserve atomic goal context", session.GoalActorUser); err != nil {
+	if _, err := eng.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "preserve atomic goal context", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
 	if err := eng.drainRuntimeOperations(t.Context()); err != nil {

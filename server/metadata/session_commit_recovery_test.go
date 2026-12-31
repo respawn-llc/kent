@@ -154,7 +154,7 @@ func TestSessionCommitFailureRecoversFromDatabaseOutcome(t *testing.T) {
 				t.Fatalf("set Goal: receipt=%+v error=%v", receipt, err)
 			}
 			fault.err, fault.committed = errors.New("clear Goal commit acknowledgement failed"), committed
-			_, receipt, err = chat.ClearGoal(session.GoalActorUser)
+			_, receipt, err = chat.ClearGoal()
 			if fault.err != nil {
 				t.Fatal("clear Goal did not reach the faulted commit")
 			}

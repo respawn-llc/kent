@@ -716,7 +716,7 @@ func TestWorkflowPostCompletionBoundarySurvivesLocalDiagnosticUntilGoalNotice(t 
 	if !engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("local diagnostic steering consumed the post-completion boundary")
 	}
-	receipt, err := engine.steerRuntimeWithCommitReceipt(steering.GoalNoticeAndStatus[*outputReducer](GoalNoticeClear, GoalStatusUpdate{Cleared: true}))
+	receipt, err := engine.steerRuntimeWithCommitReceipt(steering.GoalNoticeAndStatus[*outputReducer](GoalNoticeClear, GoalStatusUpdate{}))
 	if err != nil || !receipt.Committed || engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatalf("goal notice should consume the boundary: receipt=%+v err=%v", receipt, err)
 	}

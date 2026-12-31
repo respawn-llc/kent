@@ -102,7 +102,7 @@ func (e *Engine) assembleRequest(ctx context.Context, extra []llm.ResponseItem, 
 		return requestAssembly{}, err
 	}
 
-	req, err := e.requestShape(ctx, locked, liveGeneration, allowTools, nil)
+	req, err := e.requestShape(ctx, locked, generationRequest, allowTools, nil)
 	if err != nil {
 		return requestAssembly{}, err
 	}
@@ -144,8 +144,7 @@ func (e *Engine) applyGenerationSettings(ctx context.Context, req *llm.Request, 
 type requestPurpose uint8
 
 const (
-	liveGeneration requestPurpose = iota
-	generationEstimate
+	generationRequest requestPurpose = iota
 	compactionSummary
 )
 
@@ -164,12 +163,7 @@ func (e *Engine) requestShape(ctx context.Context, locked session.LockedContract
 		requestTools = []llm.Tool{}
 	}
 
-	systemPrompt := ""
-	if purpose == liveGeneration {
-		systemPrompt, err = e.systemPrompt(locked)
-	} else {
-		systemPrompt, err = e.systemPromptWithoutBackfill(locked)
-	}
+	systemPrompt, err := e.systemPrompt(locked)
 	if err != nil {
 		return llm.Request{}, err
 	}
@@ -361,28 +355,6 @@ func (e *Engine) workflowCompletionMode(prompt *workflowruntime.PromptContract) 
 }
 
 func (e *Engine) systemPrompt(locked session.LockedContract) (string, error) {
-	if locked.HasSystemPrompt {
-		return strings.TrimSpace(locked.SystemPrompt), nil
-	}
-	if prompt := strings.TrimSpace(locked.SystemPrompt); prompt != "" {
-		return prompt, nil
-	}
-	prompt, err := e.buildSystemPromptSnapshotForRoot(locked, e.systemPromptWorkspaceRoot())
-	if err != nil {
-		return "", err
-	}
-	if err := e.store.BackfillLockedSystemPrompt(prompt); err != nil {
-		return "", err
-	}
-	if meta := e.store.Meta(); meta.Locked != nil && meta.Locked.HasSystemPrompt {
-		persisted := strings.TrimSpace(meta.Locked.SystemPrompt)
-		prompt = persisted
-	}
-	e.lockedContractState().FillSystemPrompt(prompt)
-	return prompt, nil
-}
-
-func (e *Engine) systemPromptWithoutBackfill(locked session.LockedContract) (string, error) {
 	if locked.HasSystemPrompt {
 		return strings.TrimSpace(locked.SystemPrompt), nil
 	}

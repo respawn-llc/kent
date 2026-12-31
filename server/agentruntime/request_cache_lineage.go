@@ -35,7 +35,6 @@ const (
 type requestCacheLineage struct {
 	request                session.CacheRequestObservationRecord
 	lastCachedInputTokens  *int
-	pendingCause           transcript.CacheWarningReason
 	suppressNextNonPostfix bool
 }
 
@@ -96,64 +95,13 @@ func (t *requestCacheTracker) Prepare(req llm.Request, purpose modelcontract.Pro
 		return observation, nil
 	}
 	if metadataChanged || (!previous.suppressNextNonPostfix && !shape.HasPrefix(previous.request.ChunkCount, previous.request.TerminalHash)) {
-		reason := transcript.CacheWarningReasonNonPostfix
-		if strings.TrimSpace(string(previous.pendingCause)) != "" {
-			reason = previous.pendingCause
-		}
 		warning := transcript.CacheWarning{
-			Scope: req.PromptCacheScope, Reason: reason,
+			Scope: req.PromptCacheScope, Reason: transcript.CacheWarningReasonNonPostfix,
 			CacheKey: textutil.Value(cacheKey),
 		}
 		observation.exactWarning = &warning
 	}
 	return observation, nil
-}
-
-func (t *requestCacheTracker) RecordInvalidation(cacheKey string, reason transcript.CacheWarningReason) {
-	cacheKey = strings.TrimSpace(cacheKey)
-	if cacheKey == "" || strings.TrimSpace(string(reason)) == "" {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	state, ok := t.lineage[cacheKey]
-	if !ok {
-		return
-	}
-	state.pendingCause = reason
-	t.lineage[cacheKey] = state
-}
-
-func (t *requestCacheTracker) Clear(cacheKey string) {
-	cacheKey = strings.TrimSpace(cacheKey)
-	if cacheKey == "" {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	delete(t.lineage, cacheKey)
-}
-
-func (t *requestCacheTracker) ResetAfterHistoryReplacement(cacheKey string) {
-	cacheKey = strings.TrimSpace(cacheKey)
-	if cacheKey == "" {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	state, ok := t.lineage[cacheKey]
-	if !ok {
-		return
-	}
-	state.request = session.CacheRequestObservationRecord{
-		DigestVersion: session.CacheDigestV1,
-		CacheKey:      &cacheKey,
-		Scope:         state.request.Scope,
-		MetadataHash:  state.request.MetadataHash,
-	}
-	state.pendingCause = ""
-	state.suppressNextNonPostfix = true
-	t.lineage[cacheKey] = state
 }
 
 func (t *requestCacheTracker) SnapshotMetadata(cacheKeys ...string) []session.CacheMetadataObservation {
@@ -175,9 +123,15 @@ func (t *requestCacheTracker) SnapshotMetadata(cacheKeys ...string) []session.Ca
 	return observations
 }
 
-func (t *requestCacheTracker) RestoreMetadata(observations []session.CacheMetadataObservation) {
+func (t *requestCacheTracker) ReplaceHistory(observations []session.CacheMetadataObservation, cacheKeys ...string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	for _, key := range cacheKeys {
+		if state, ok := t.lineage[key]; ok {
+			state.suppressNextNonPostfix = true
+			t.lineage[key] = state
+		}
+	}
 	for _, observation := range observations {
 		state := t.lineage[observation.CacheKey]
 		state.request = session.CacheRequestObservationRecord{
@@ -186,23 +140,16 @@ func (t *requestCacheTracker) RestoreMetadata(observations []session.CacheMetada
 			Scope:         &observation.Scope,
 			MetadataHash:  textutil.Value(observation.MetadataHash),
 		}
-		state.pendingCause = ""
 		state.suppressNextNonPostfix = true
 		t.lineage[observation.CacheKey] = state
 	}
 }
 
-func (e *Engine) resetPromptCacheObservationBaselines() {
-	if e == nil {
-		return
-	}
-	cache := e.modelRequests().RequestCache()
-	if cache == nil {
-		return
-	}
-	cache.ResetAfterHistoryReplacement(e.conversationPromptCacheKey(e.SessionID()))
-	cache.ResetAfterHistoryReplacement(e.conversationPromptCacheKey(reviewerSessionID(e.SessionID())))
+func (e *Engine) promptCacheKeys() []string {
+	id := e.SessionID()
+	return []string{e.conversationPromptCacheKey(id), e.conversationPromptCacheKey(reviewerSessionID(id))}
 }
+
 func (t *requestCacheTracker) RecordResponse(response session.CacheResponseObservationRecord) {
 	request := response.CacheRequest()
 	if request == nil {
@@ -218,7 +165,6 @@ func (t *requestCacheTracker) RecordResponse(response session.CacheResponseObser
 		}
 	} else {
 		state.request = *request
-		state.pendingCause = ""
 		state.suppressNextNonPostfix = false
 	}
 	state.lastCachedInputTokens = textutil.Pointer(response.CachedInputTokens)
@@ -226,7 +172,7 @@ func (t *requestCacheTracker) RecordResponse(response session.CacheResponseObser
 }
 
 func (e *Engine) observePromptCacheRequest(stepID string, prepared preparedCacheRequestObservation) error {
-	if e == nil || e.modelRequests().RequestCache() == nil || prepared.request.CacheKey == nil {
+	if e == nil || e.requestCache == nil || prepared.request.CacheKey == nil {
 		return nil
 	}
 	return e.steer(stepID, steering.CacheRequest[*outputReducer](prepared.request))
@@ -282,7 +228,7 @@ func (e *Engine) prepareObservedDispatch(
 			return cacheObservedRequest{}, errors.New("reasoning omission warning persistence returned without a durable commit")
 		}
 	}
-	prepared, err := e.modelRequests().RequestCache().Prepare(request, purpose)
+	prepared, err := e.requestCache.Prepare(request, purpose)
 	if err != nil {
 		return cacheObservedRequest{}, err
 	}
@@ -395,7 +341,7 @@ func (out *outputReducer) ProviderObservation(response session.CacheResponseObse
 		if err != nil {
 			return errors.Join(appendErr, err)
 		}
-		out.modelRequests().RequestCache().RecordResponse(payload.(session.CacheResponseObservationRecord))
+		out.requestCache.RecordResponse(payload.(session.CacheResponseObservationRecord))
 	}
 	if warning == nil {
 		return appendErr

@@ -156,7 +156,7 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsRuntimeOwners(t *testing.T)
 		t.Fatalf("steer active owner events: %v", err)
 	}
 	engine.setLastUsage(llm.Usage{InputTokens: textutil.Value(123), WindowTokens: 1000, ContextUsage: &llm.ContextUsage{Tokens: 123, MeasurementPoint: llm.ContextMeasurementInput}})
-	if _, err := engine.SetGoal(t.Context(), "ship the owner snapshot", session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "ship the owner snapshot", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatalf("set goal: %v", err)
 	}
 	snapshot := hydrationSnapshot(t, engine)

@@ -795,7 +795,7 @@ func TestForkAtUserMessageCopiesGoalSnapshot(t *testing.T) {
 				t.Fatalf("SetGoal: %v", err)
 			}
 			if tc.status != GoalStatusActive {
-				if _, _, _, err := parent.SetGoalStatus(tc.status, GoalActorUser); err != nil {
+				if _, _, err := parent.SetGoalStatus(tc.status); err != nil {
 					t.Fatalf("SetGoalStatus(%s): %v", tc.status, err)
 				}
 			}
@@ -835,7 +835,7 @@ func TestForkAtUserMessageCopiesGoalSnapshot(t *testing.T) {
 				t.Fatalf("fork goal = %+v, want %+v", *forkGoal, wantGoal)
 			}
 
-			if _, _, err := forked.ClearGoal(GoalActorUser); err != nil {
+			if _, _, err := forked.ClearGoal(); err != nil {
 				t.Fatalf("ClearGoal on fork: %v", err)
 			}
 			if forked.Meta().Goal != nil {

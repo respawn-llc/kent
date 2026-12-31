@@ -249,11 +249,7 @@ func (out *outputReducer) PreparedModelInput(input steeringPreparedModelInput) e
 }
 
 func (out *outputReducer) GoalNoticeAndStatus(kind GoalNoticeKind, update GoalStatusUpdate) error {
-	var goal *session.GoalState
-	if !update.Cleared {
-		goal = &update.State
-	}
-	err := out.PersistedGoalNotice(kind, goal)
+	err := out.PersistedGoalNotice(kind, update.State)
 	if !out.receipt.Committed {
 		return err
 	}
@@ -625,12 +621,7 @@ func (e *outputReducer) replaceHistoryRaw(stepID string, payload historyReplacem
 	projectedStart := e.CommittedTranscriptEntryCount()
 	payload.CommittedEntryStart = &projectedStart
 	payload.LatestRollbackCandidate = e.transcriptRuntimeState().LatestRollbackCandidate()
-	if cache := e.modelRequests().RequestCache(); cache != nil {
-		payload.CacheMetadata = cache.SnapshotMetadata(
-			e.conversationPromptCacheKey(e.SessionID()),
-			e.conversationPromptCacheKey(reviewerSessionID(e.SessionID())),
-		)
-	}
+	payload.CacheMetadata = e.requestCache.SnapshotMetadata(e.promptCacheKeys()...)
 	record, adaptErr := sessionHistoryReplacementRecordFromRuntime(payload)
 	if adaptErr != nil {
 		return session.CommitReceipt{}, fmt.Errorf("adapt history replacement record: %w", adaptErr)
@@ -642,7 +633,7 @@ func (e *outputReducer) replaceHistoryRaw(stepID string, payload historyReplacem
 	if appendErr != nil && !receipt.Committed {
 		return receipt, appendErr
 	}
-	e.invalidateCompactedRuntime()
+	e.compaction.SetSoonReminderIssued(false)
 	entries, installErr := e.installHistoryReplacement(appended, payload)
 	if installErr != nil {
 		return receipt, errors.Join(appendErr, installErr)

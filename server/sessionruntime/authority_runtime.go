@@ -91,9 +91,7 @@ func (a *Authority) retireExactResource(ctx context.Context, resource *agentReso
 		return nil
 	}
 	sessionID := resource.ref.SessionID()
-	gate, releaseGate := a.gateFor(sessionID)
-	defer releaseGate()
-	gate.lock.Lock()
+	gate := a.lockSessionUntilReady(sessionID)
 
 	a.mu.Lock()
 	admitted := a.resources[sessionID] == resource
@@ -101,13 +99,13 @@ func (a *Authority) retireExactResource(ctx context.Context, resource *agentReso
 	resource.mu.Lock()
 	if !admitted || resource.state == AgentResourceClosed || (abort != nil && resource.state == AgentResourceDraining) {
 		resource.mu.Unlock()
-		gate.lock.Unlock()
+		gate.unlock()
 		return nil
 	}
 	if resource.state != AgentResourceReady {
 		descriptor := resource.descriptorLocked()
 		resource.mu.Unlock()
-		gate.lock.Unlock()
+		gate.unlock()
 		return fmt.Errorf(
 			"retire resource %s generation %d from state %d",
 			descriptor.Ref.SessionID(),
@@ -119,9 +117,9 @@ func (a *Authority) retireExactResource(ctx context.Context, resource *agentReso
 	if abort != nil {
 		// A failing Step can still have callbacks that need Session admission
 		// to finish. Draining already excludes a replacement.
-		gate.lock.Unlock()
+		gate.unlock()
 	} else {
-		defer gate.lock.Unlock()
+		defer gate.unlock()
 	}
 	_, err := a.finishAdmittedResourceRetirement(ctx, resource, reason, engine)
 	return err

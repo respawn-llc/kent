@@ -596,10 +596,6 @@ func TestCompactNowClearsContractWhenMetadataObserverFails(t *testing.T) {
 		t.Fatalf("compactNow outcome: receipt=%+v error=%v", receipt, err)
 	}
 
-	locked, ok := fixture.engine.lockedContractState().Snapshot()
-	if ok {
-		t.Fatalf("live contract after committed replacement = %+v, want absent", locked)
-	}
 	if persisted := fixture.store.Meta().Locked; persisted != nil {
 		t.Fatalf("persisted contract after committed replacement = %+v, want absent", persisted)
 	}

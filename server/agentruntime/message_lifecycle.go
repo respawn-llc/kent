@@ -132,7 +132,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 			// Cache requests are observational. The following response record
 			// reconstructs the cache tracker state.
 		case session.CacheResponseObservationRecord:
-			if cache := e.modelRequests().RequestCache(); cache != nil && payload.CacheKey != nil {
+			if cache := e.requestCache; cache != nil && payload.CacheKey != nil {
 				cache.RecordResponse(payload)
 			}
 		case session.HistoryReplacementRecord:
@@ -146,14 +146,12 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 					item.Attribution = producingEvidence.infer(item.Attribution, stepIDPointer, modelcontract.ProviderOperationPurposeCompaction)
 				}
 			}
-			e.resetLocalDiagnostics()
 			manualEligible = false
 			clear(generationsByStep)
 			if _, err := e.installHistoryReplacement(record, replacement); err != nil {
 				return err
 			}
 			rollbackLocator.ObserveCompaction(replacement.LatestRollbackCandidate)
-			e.resetPromptCacheObservationBaselines()
 			reminderIssued = false
 		case session.GenerationContextRecord:
 			if _, err := e.installGenerationContext(record); err != nil {

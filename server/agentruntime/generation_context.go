@@ -312,13 +312,6 @@ func compactedOutputRecord(output compactionOutput) (session.CompactedOutput, er
 	return record, nil
 }
 
-func (e *Engine) invalidateCompactedRuntime() {
-	e.lockedContractState().Clear()
-	e.resetPromptCacheObservationBaselines()
-	e.resetLocalDiagnostics()
-	e.compaction.SetSoonReminderIssued(false)
-}
-
 func (e *Engine) finishCompactionCommit(stepID string) error {
 	return errors.Join(
 		e.emitRaw(Event{Kind: EventConversationUpdated, StepID: exactStepIDPointer(stepID)}),

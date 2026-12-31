@@ -465,43 +465,10 @@ func (s *Store) Meta() Meta {
 	return cloneMeta(s.meta)
 }
 
-func (s *Store) PromptFacingMetadataSnapshot() PromptFacingMetadataSnapshot {
-	meta := s.Meta()
-	if meta.ChatSettings != nil {
-		meta.ChatSettings.Thinking = nil
-	}
-	return PromptFacingMetadataSnapshot{
-		ConnectionID:                  meta.ConnectionID,
-		Name:                          meta.Name,
-		FirstPromptPreview:            meta.FirstPromptPreview,
-		Continuation:                  cloneContinuationContext(meta.Continuation),
-		ChatSettings:                  cloneChatSettingsOverrides(meta.ChatSettings),
-		Locked:                        cloneLockedContract(meta.Locked),
-		WorkflowSnapshot:              cloneWorkflowSnapshot(meta.WorkflowSnapshot),
-		ActiveWorkflowAssignmentState: meta.ActiveWorkflowAssignmentState,
-	}
-}
-
-func (s *Store) RestorePromptFacingMetadata(snapshot PromptFacingMetadataSnapshot) error {
-	return s.mutateAndPersist(func(meta *Meta) error {
-		meta.Name = textutil.Pointer(snapshot.Name)
-		meta.ConnectionID = textutil.Pointer(snapshot.ConnectionID)
-		meta.FirstPromptPreview = snapshot.FirstPromptPreview
-		meta.Continuation = cloneContinuationContext(snapshot.Continuation)
-		settings := cloneChatSettingsOverrides(snapshot.ChatSettings)
-		if meta.ChatSettings != nil && meta.ChatSettings.Thinking != nil {
-			if settings == nil {
-				settings = &ChatSettingsOverrides{}
-			}
-			settings.Thinking = meta.ChatSettings.Thinking
-		}
-		meta.ChatSettings = settings
-		meta.Locked = cloneLockedContract(snapshot.Locked)
-		meta.WorkflowSnapshot = cloneWorkflowSnapshot(snapshot.WorkflowSnapshot)
-		meta.ActiveWorkflowAssignmentState = cloneActiveWorkflowAssignmentState(snapshot.ActiveWorkflowAssignmentState)
-		meta.UpdatedAt = time.Now().UTC()
-		return nil
-	})
+func (s *Store) LockedContract() *LockedContract {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cloneLockedContract(s.meta.Locked)
 }
 
 func (s *Store) mutateAndPersist(mutator func(*Meta) error) error {
@@ -837,56 +804,55 @@ func normalizeMetaSessionRebindReminder(meta *Meta) error {
 
 func (s *Store) SetGoal(objective string, actor GoalActor) (GoalState, CommitReceipt, error) {
 	return s.changeGoal(func(next *Meta) (GoalState, bool, error) {
-		goal, err := prepareActiveGoalState(GoalState{Objective: objective}, actor, next.Goal, storeTimestamp(s.options))
-		next.Goal = cloneGoalState(&goal)
-		return goal, true, err
-	})
-}
-
-func (s *Store) ValidateGoalSet(objective string, actor GoalActor) error {
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := prepareActiveGoalState(
-		GoalState{Objective: objective},
-		actor,
-		s.meta.Goal,
-		storeTimestamp(s.options),
-	)
-	return err
-}
-
-func (s *Store) SetGoalStatus(status GoalStatus, actor GoalActor) (GoalState, bool, CommitReceipt, error) {
-	return s.transitionGoalStatus(status, actor, nil)
-}
-
-func (s *Store) CompleteGoalIfActive(expectedID string, actor GoalActor) (GoalState, bool, CommitReceipt, error) {
-	return s.transitionGoalStatus(GoalStatusComplete, actor, func(current GoalState) bool {
-		return current.ID == expectedID && current.Status == GoalStatusActive
-	})
-}
-
-func (s *Store) transitionGoalStatus(
-	status GoalStatus,
-	actor GoalActor,
-	allow func(GoalState) bool,
-) (GoalState, bool, CommitReceipt, error) {
-	goal, receipt, err := s.changeGoal(func(next *Meta) (GoalState, bool, error) {
-		goal, transitioned, err := prepareGoalStatusState(next.Goal, status, actor, allow, storeTimestamp(s.options))
-		if transitioned {
-			next.Goal = cloneGoalState(&goal)
+		if normalizeGoalActor(actor) == GoalActorAgent && next.Goal != nil && next.Goal.Status != GoalStatusComplete {
+			return GoalState{}, false, GoalAgentOverwriteBlockedError{Goal: *next.Goal}
 		}
-		return goal, transitioned, err
+		now := storeTimestamp(s.options).UTC().Round(0)
+		goal := GoalState{
+			ID: uuid.NewString(), Objective: strings.TrimSpace(objective), Status: GoalStatusActive,
+			CreatedAt: now, UpdatedAt: now,
+		}
+		next.Goal = &goal
+		return goal, true, nil
 	})
-	return goal, receipt.Committed, receipt, err
 }
 
-func (s *Store) ClearGoal(actor GoalActor) (GoalState, CommitReceipt, error) {
+func (s *Store) SetGoalStatus(status GoalStatus) (GoalState, CommitReceipt, error) {
+	return s.transitionGoalStatus(status, nil)
+}
+
+func (s *Store) CompleteGoalIfActive(expectedID string) (GoalState, CommitReceipt, error) {
+	return s.transitionGoalStatus(GoalStatusComplete, &expectedID)
+}
+
+func (s *Store) transitionGoalStatus(status GoalStatus, expectedActiveID *string) (GoalState, CommitReceipt, error) {
+	normalized, err := normalizeGoalStatus(status)
+	if err != nil {
+		return GoalState{}, CommitReceipt{}, err
+	}
 	return s.changeGoal(func(next *Meta) (GoalState, bool, error) {
-		goal, err := prepareGoalClearState(next.Goal, actor)
+		goal := cloneGoalState(next.Goal)
+		if expectedActiveID != nil && (goal == nil || goal.ID != *expectedActiveID || goal.Status != GoalStatusActive) {
+			return GoalState{}, false, nil
+		}
+		if goal == nil {
+			return GoalState{}, false, errors.New("goal is not set")
+		}
+		goal.Status = normalized
+		goal.UpdatedAt = storeTimestamp(s.options)
+		next.Goal = goal
+		return *goal, true, nil
+	})
+}
+
+func (s *Store) ClearGoal() (GoalState, CommitReceipt, error) {
+	return s.changeGoal(func(next *Meta) (GoalState, bool, error) {
+		goal := cloneGoalState(next.Goal)
+		if goal == nil {
+			return GoalState{}, false, errors.New("goal is not set")
+		}
 		next.Goal = nil
-		return goal, true, err
+		return *goal, true, nil
 	})
 }
 
@@ -912,68 +878,6 @@ func (s *Store) changeGoal(change func(*Meta) (GoalState, bool, error)) (GoalSta
 	return goal, receipt, err
 }
 
-func prepareActiveGoalState(
-	goal GoalState,
-	actor GoalActor,
-	current *GoalState,
-	now time.Time,
-) (GoalState, error) {
-	goal.Objective = strings.TrimSpace(goal.Objective)
-	goal.ID = strings.TrimSpace(goal.ID)
-	if goal.ID == "" {
-		goal.ID = uuid.NewString()
-	}
-	goal.Status = GoalStatusActive
-	normalizedActor := normalizeGoalActor(actor)
-	current = cloneGoalState(current)
-	if normalizedActor == GoalActorAgent && current != nil && current.Status != GoalStatusComplete {
-		return GoalState{}, GoalAgentOverwriteBlockedError{Goal: *current}
-	}
-	if goal.CreatedAt.IsZero() {
-		goal.CreatedAt = now
-	}
-	if goal.UpdatedAt.IsZero() {
-		goal.UpdatedAt = goal.CreatedAt
-	}
-	goal.CreatedAt = goal.CreatedAt.UTC().Round(0)
-	goal.UpdatedAt = goal.UpdatedAt.UTC().Round(0)
-	return goal, nil
-}
-
-func prepareGoalStatusState(
-	current *GoalState,
-	status GoalStatus,
-	actor GoalActor,
-	allow func(GoalState) bool,
-	now time.Time,
-) (GoalState, bool, error) {
-	normalizedStatus, err := normalizeGoalStatus(status)
-	if err != nil {
-		return GoalState{}, false, err
-	}
-	current = cloneGoalState(current)
-	if current == nil {
-		if allow != nil {
-			return GoalState{}, false, nil
-		}
-		return GoalState{}, false, errors.New("goal is not set")
-	}
-	if allow != nil && !allow(*current) {
-		return GoalState{}, false, nil
-	}
-	current.Status = normalizedStatus
-	current.UpdatedAt = now.UTC().Round(0)
-	return *current, true, nil
-}
-
-func prepareGoalClearState(current *GoalState, actor GoalActor) (GoalState, error) {
-	current = cloneGoalState(current)
-	if current == nil {
-		return GoalState{}, errors.New("goal is not set")
-	}
-	return *current, nil
-}
-
 func storeTimestamp(options storeOptions) time.Time {
 	now := time.Now().UTC()
 	if options.now != nil {
@@ -983,7 +887,7 @@ func storeTimestamp(options storeOptions) time.Time {
 }
 
 func (s *Store) SetUsageState(state *UsageState) (CommitReceipt, error) {
-	normalized := normalizeUsageState(state)
+	normalized := state.Normalized()
 	receipt, err := s.updateMetadata(func(meta *Meta) (metadataEdit, error) {
 		if meta.UsageState.Equal(normalized) && s.persistence != storeInitialized {
 			return metadataUnchanged, nil
@@ -1060,36 +964,6 @@ func (s *Store) BackfillLockedProviderContract(contract LockedProviderCapabiliti
 	return err
 }
 
-func (s *Store) BackfillLockedSystemPrompt(systemPrompt string) error {
-	trimmed := strings.TrimSpace(systemPrompt)
-	_, err := s.updateMetadata(func(meta *Meta) (metadataEdit, error) {
-		if meta.Locked == nil || meta.Locked.HasSystemPrompt {
-			return metadataUnchanged, nil
-		}
-
-		meta.Locked.SystemPrompt = trimmed
-		meta.Locked.HasSystemPrompt = true
-		meta.UpdatedAt = time.Now().UTC()
-		return persistMetadata, nil
-	})
-	return err
-}
-
-func (s *Store) BackfillLockedReviewerPrompt(reviewerPrompt string) error {
-	trimmed := strings.TrimSpace(reviewerPrompt)
-	_, err := s.updateMetadata(func(meta *Meta) (metadataEdit, error) {
-		if meta.Locked == nil || meta.Locked.HasReviewerPrompt {
-			return metadataUnchanged, nil
-		}
-
-		meta.Locked.ReviewerPrompt = trimmed
-		meta.Locked.HasReviewerPrompt = true
-		meta.UpdatedAt = time.Now().UTC()
-		return persistMetadata, nil
-	})
-	return err
-}
-
 func (s *Store) RefreshLockedMainPromptSnapshot(snapshot LockedMainPromptSnapshot) (LockedContractMutationResult, error) {
 	return s.mutateLockedContractWithCommitStatus(func(locked *LockedContract) {
 		snapshot.SystemPrompt = strings.TrimSpace(snapshot.SystemPrompt)
@@ -1136,7 +1010,7 @@ func (s *Store) requireMetadataPersistenceLocked() error {
 	return nil
 }
 
-func normalizeUsageState(state *UsageState) *UsageState {
+func (state *UsageState) Normalized() *UsageState {
 	if state == nil {
 		return nil
 	}

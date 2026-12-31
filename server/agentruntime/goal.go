@@ -35,19 +35,25 @@ const (
 
 type GoalCommandResult struct {
 	session.GoalState
-	Disposition     GoalCommandDisposition
-	Cleared         bool
-	Availability    *session.GoalAvailability
-	MetadataReceipt session.CommitReceipt
-	NoticeReceipt   session.CommitReceipt
+	Disposition  GoalCommandDisposition
+	Cleared      bool
+	Availability *session.GoalAvailability
 }
 
-type CurrentGoalOperation interface{ currentGoalOperation() }
+type CurrentGoalOperation interface {
+	currentGoalOperation()
+	GoalActor() session.GoalActor
+}
 
 func (result GoalCommandResult) Accepted() bool {
-	return result.Disposition == GoalCommandNoop ||
-		result.MetadataReceipt.Committed ||
-		result.NoticeReceipt.Committed
+	return result.Disposition == GoalCommandNoop || result.Disposition == GoalCommandApplied
+}
+
+func (result GoalCommandResult) currentGoal() *session.GoalState {
+	if result.Cleared {
+		return nil
+	}
+	return &result.GoalState
 }
 
 type CurrentGoalSet struct {
@@ -55,40 +61,86 @@ type CurrentGoalSet struct {
 	Actor     session.GoalActor
 }
 
-func (CurrentGoalSet) currentGoalOperation() {}
+func (CurrentGoalSet) currentGoalOperation()           {}
+func (op CurrentGoalSet) GoalActor() session.GoalActor { return op.Actor }
 
 type CurrentGoalStatus struct {
 	Status session.GoalStatus
 	Actor  session.GoalActor
 }
 
-func (CurrentGoalStatus) currentGoalOperation() {}
+func (CurrentGoalStatus) currentGoalOperation()           {}
+func (op CurrentGoalStatus) GoalActor() session.GoalActor { return op.Actor }
 
 type CurrentGoalClear struct{ Actor session.GoalActor }
 
-func (CurrentGoalClear) currentGoalOperation() {}
+func (CurrentGoalClear) currentGoalOperation()           {}
+func (op CurrentGoalClear) GoalActor() session.GoalActor { return op.Actor }
 
-func goalCommandResult(
-	disposition GoalCommandDisposition,
-	goal session.GoalState,
-	cleared bool,
-	metadataReceipt session.CommitReceipt,
-	noticeReceipt session.CommitReceipt,
-) GoalCommandResult {
-	return GoalCommandResult{
-		GoalState:       goal,
-		Disposition:     disposition,
-		Cleared:         cleared,
-		MetadataReceipt: metadataReceipt,
-		NoticeReceipt:   noticeReceipt,
+type GoalLoopPolicy uint8
+
+const (
+	goalLoopPassive GoalLoopPolicy = iota + 1
+	GoalPreserveRuntime
+	GoalStartOrContinue
+)
+
+func ApplyDormantGoal(store *session.Store, operation CurrentGoalOperation) (GoalCommandResult, error) {
+	result, kind, err := persistGoal(store, operation, nil, goalLoopPassive)
+	if err != nil || result.Disposition != GoalCommandApplied {
+		return result, err
 	}
+	_, err = SteerPersistedGoalNotice(store, kind, result.currentGoal())
+	return result, err
+}
+
+func persistGoal(store *session.Store, operation CurrentGoalOperation, live *Engine, policy GoalLoopPolicy) (GoalCommandResult, GoalNoticeKind, error) {
+	if store == nil {
+		return GoalCommandResult{}, 0, errors.New("session store is required")
+	}
+	availability, err := store.GoalAvailability()
+	if err != nil {
+		return GoalCommandResult{}, 0, err
+	}
+	result := GoalCommandResult{Availability: &availability}
+	var receipt session.CommitReceipt
+	var kind GoalNoticeKind
+	switch op := operation.(type) {
+	case CurrentGoalSet:
+		kind = GoalNoticeSet
+		result.GoalState, receipt, err = store.SetGoal(op.Objective, op.Actor)
+	case CurrentGoalStatus:
+		if current := store.Meta().Goal; current != nil && current.Status == op.Status {
+			if live == nil || op.Status != session.GoalStatusActive || live.GoalLoopContinuationEnforced() || live.CurrentNodeExecutionConfigured() {
+				result.GoalState, result.Disposition = *current, GoalCommandNoop
+				return result, GoalNoticeStatus, nil
+			}
+		}
+		if op.Status == session.GoalStatusActive && policy != goalLoopPassive {
+			if err := live.RequireGoalLoopStartAllowed(); err != nil {
+				return GoalCommandResult{}, GoalNoticeStatus, err
+			}
+		}
+		kind = GoalNoticeStatus
+		result.GoalState, receipt, err = store.SetGoalStatus(op.Status)
+	case CurrentGoalClear:
+		kind = GoalNoticeClear
+		result.GoalState, receipt, err = store.ClearGoal()
+		result.Cleared = receipt.Committed
+	default:
+		return GoalCommandResult{}, 0, errors.New("invalid goal mutation")
+	}
+	if receipt.Committed {
+		result.Disposition = GoalCommandApplied
+	}
+	return result, kind, err
 }
 
 func (e *Engine) Goal() *session.GoalState {
 	if e == nil || e.store == nil {
 		return nil
 	}
-	return cloneRuntimeGoal(e.store.Meta().Goal)
+	return e.store.Meta().Goal
 }
 
 func (e *Engine) GoalAvailability() (session.GoalAvailability, error) {
@@ -96,13 +148,6 @@ func (e *Engine) GoalAvailability() (session.GoalAvailability, error) {
 		return 0, errors.New("runtime session store is required")
 	}
 	return e.store.GoalAvailability()
-}
-
-func (e *Engine) GoalMutationAvailability() *session.GoalAvailability {
-	if e == nil || e.store == nil {
-		return nil
-	}
-	return e.store.GoalMutationAvailability()
 }
 
 func (e *Engine) GoalLoopRunning() bool {
@@ -123,26 +168,14 @@ func (e *Engine) GoalLoopContinuationEnforced() bool {
 	return e.goalLoopState().ContinuationEnforced() && e.goalActive()
 }
 
-func (e *Engine) SetGoal(ctx context.Context, objective string, actor session.GoalActor) (GoalCommandResult, error) {
-	return e.publishGoalMutation(e.setGoalRuntime(objective, actor, false))
+func (e *Engine) ApplyGoal(_ context.Context, operation CurrentGoalOperation, policy GoalLoopPolicy) (GoalCommandResult, error) {
+	if policy != GoalPreserveRuntime && policy != GoalStartOrContinue {
+		return GoalCommandResult{}, errors.New("invalid Goal execution policy")
+	}
+	return e.publishGoalMutation(e.applyGoal(operation, policy))
 }
 
-func (e *Engine) SetGoalAndStartLoop(ctx context.Context, objective string, actor session.GoalActor) (GoalCommandResult, error) {
-	return e.publishGoalMutation(e.setGoalRuntime(objective, actor, true))
-}
-
-func (e *Engine) setGoalRuntime(objective string, actor session.GoalActor, startLoop bool) (GoalCommandResult, error) {
-	return e.mutateGoal(func() (GoalCommandResult, error) {
-		if startLoop {
-			if err := e.RequireGoalLoopStartAllowed(); err != nil {
-				return GoalCommandResult{}, err
-			}
-		}
-		return e.setGoalRaw(objective, actor, startLoop)
-	})
-}
-
-func (e *Engine) mutateGoal(apply func() (GoalCommandResult, error)) (GoalCommandResult, error) {
+func (e *Engine) applyGoal(operation CurrentGoalOperation, policy GoalLoopPolicy) (GoalCommandResult, error) {
 	if e == nil {
 		return GoalCommandResult{}, ErrEngineClosed
 	}
@@ -151,7 +184,21 @@ func (e *Engine) mutateGoal(apply func() (GoalCommandResult, error)) (GoalComman
 	if e.closed.Load() {
 		return GoalCommandResult{}, ErrEngineClosed
 	}
-	return apply()
+	if _, set := operation.(CurrentGoalSet); set && policy == GoalStartOrContinue {
+		if err := e.RequireGoalLoopStartAllowed(); err != nil {
+			return GoalCommandResult{}, err
+		}
+	}
+	result, kind, err := persistGoal(e.store, operation, e, policy)
+	if result.Disposition != GoalCommandApplied || (err != nil && kind != GoalNoticeSet) {
+		return result, err
+	}
+	update := GoalStatusUpdate{State: result.currentGoal()}
+	accepted, noticeErr := e.enqueueGoalNotice(kind, update)
+	if policy == GoalStartOrContinue && !result.Cleared && result.Status == session.GoalStatusActive {
+		return result, errors.Join(err, noticeErr, e.startGoalLoop(accepted))
+	}
+	return result, errors.Join(err, noticeErr)
 }
 
 // Stop can hold the Session resource while interrupting the active Step.
@@ -163,156 +210,21 @@ func (e *Engine) publishGoalMutation(result GoalCommandResult, err error) (GoalC
 	return result, err
 }
 
-func (e *Engine) ValidateGoalSet(objective string, actor session.GoalActor) error {
-	if e == nil || e.store == nil {
-		return fmt.Errorf("runtime engine is required")
-	}
-	return e.store.ValidateGoalSet(objective, actor)
-}
-
-func (e *Engine) setGoalRaw(objective string, actor session.GoalActor, startLoop bool) (GoalCommandResult, error) {
-	if e == nil || e.store == nil {
-		return GoalCommandResult{}, fmt.Errorf("runtime engine is required")
-	}
-	objective = strings.TrimSpace(objective)
-	availability, err := e.GoalAvailability()
-	if err != nil {
-		return GoalCommandResult{}, err
-	}
-	goal, metadataReceipt, err := e.store.SetGoal(objective, actor)
-	result := goalCommandResult(GoalCommandApplied, goal, false, metadataReceipt, session.CommitReceipt{})
-	result.Availability = &availability
-	if !metadataReceipt.Committed {
-		return result, err
-	}
-	metadataErr := err
-	noticeAccepted, noticeErr := e.enqueueGoalNotice(
-		GoalNoticeSet,
-		goalStatusUpdateFromState(goal, &availability),
-	)
-	if !startLoop {
-		return result, errors.Join(metadataErr, noticeErr)
-	}
-	return result, errors.Join(metadataErr, noticeErr, e.startGoalLoop(noticeAccepted))
-}
-
-func (e *Engine) SetGoalStatus(ctx context.Context, status session.GoalStatus, actor session.GoalActor) (GoalCommandResult, error) {
-	return e.publishGoalMutation(e.setGoalStatusRuntime(status, actor, true, false))
-}
-
-func (e *Engine) SetGoalStatusWithoutGoalLoopStart(ctx context.Context, status session.GoalStatus, actor session.GoalActor) (GoalCommandResult, error) {
-	return e.publishGoalMutation(e.setGoalStatusRuntime(status, actor, false, false))
-}
-
-func (e *Engine) SetGoalStatusAndStartLoop(ctx context.Context, status session.GoalStatus, actor session.GoalActor) (GoalCommandResult, error) {
-	return e.publishGoalMutation(e.setGoalStatusRuntime(status, actor, true, true))
-}
-
-func (e *Engine) setGoalStatusRuntime(status session.GoalStatus, actor session.GoalActor, requireGoalLoopStart bool, startLoop bool) (GoalCommandResult, error) {
-	return e.mutateGoal(func() (GoalCommandResult, error) {
-		return e.setGoalStatusRaw(status, actor, requireGoalLoopStart, startLoop)
-	})
-}
-
-func (e *Engine) setGoalStatusRaw(status session.GoalStatus, actor session.GoalActor, requireGoalLoopStart bool, startLoop bool) (GoalCommandResult, error) {
-	if e == nil || e.store == nil {
-		return GoalCommandResult{}, fmt.Errorf("runtime engine is required")
-	}
-	availability, err := e.GoalAvailability()
-	if err != nil {
-		return GoalCommandResult{}, err
-	}
-	if current := e.Goal(); current != nil && current.Status == status {
-		if status != session.GoalStatusActive || e.GoalLoopContinuationEnforced() || e.CurrentNodeExecutionConfigured() {
-			result := goalCommandResult(GoalCommandNoop, *current, false, session.CommitReceipt{}, session.CommitReceipt{})
-			result.Availability = &availability
-			return result, nil
-		}
-	}
-	if status == session.GoalStatusActive && requireGoalLoopStart {
-		if err := e.RequireGoalLoopStartAllowed(); err != nil {
-			return GoalCommandResult{}, err
-		}
-	}
-	goal, transitioned, metadataReceipt, err := e.store.SetGoalStatus(status, actor)
-	disposition := GoalCommandApplied
-	if err == nil && !transitioned {
-		disposition = GoalCommandNoop
-	}
-	result := goalCommandResult(disposition, goal, false, metadataReceipt, session.CommitReceipt{})
-	result.Availability = &availability
-	if err != nil || !transitioned || !metadataReceipt.Committed {
-		return result, err
-	}
-	noticeAccepted, noticeErr := e.enqueueGoalNotice(
-		GoalNoticeStatus,
-		goalStatusUpdateFromState(goal, &availability),
-	)
-	if !startLoop || status != session.GoalStatusActive {
-		return result, noticeErr
-	}
-	return result, errors.Join(noticeErr, e.startGoalLoop(noticeAccepted))
-}
-
 func (e *Engine) ApplyGoalForStep(expectedStep runtimeids.StepID, operation CurrentGoalOperation) (GoalCommandResult, error) {
 	if e == nil {
 		return GoalCommandResult{}, ErrEngineClosed
 	}
 	var result GoalCommandResult
-	applied, err := e.stepLifecycle.WithActiveStep(func(stepID string) error {
-		stepID = strings.TrimSpace(stepID)
-		if stepID == "" {
-			return errors.New("active Step identity is required")
-		}
-		if stepID != expectedStep.String() {
-			return ErrAgentGoalStepInactive
-		}
+	err := e.stepLifecycle.withGoalStep(expectedStep, func() error {
 		var err error
-		startLoop := !e.currentNodeExecutionActive()
-		switch operation := operation.(type) {
-		case CurrentGoalSet:
-			result, err = e.setGoalRuntime(operation.Objective, operation.Actor, startLoop)
-		case CurrentGoalStatus:
-			result, err = e.setGoalStatusRuntime(operation.Status, operation.Actor, startLoop, startLoop)
-		case CurrentGoalClear:
-			result, err = e.clearGoalRuntime(operation.Actor)
-		default:
-			return errors.New("invalid goal mutation")
+		policy := GoalStartOrContinue
+		if e.currentNodeExecutionActive() {
+			policy = goalLoopPassive
 		}
+		result, err = e.applyGoal(operation, policy)
 		return err
 	})
-	if err == nil && !applied {
-		err = ErrAgentGoalStepInactive
-	}
 	return e.publishGoalMutation(result, err)
-}
-
-func (e *Engine) ClearGoal(ctx context.Context, actor session.GoalActor) (GoalCommandResult, error) {
-	return e.publishGoalMutation(e.clearGoalRuntime(actor))
-}
-
-func (e *Engine) clearGoalRuntime(actor session.GoalActor) (GoalCommandResult, error) {
-	return e.mutateGoal(func() (GoalCommandResult, error) {
-		return e.clearGoalRaw(actor)
-	})
-}
-
-func (e *Engine) clearGoalRaw(actor session.GoalActor) (GoalCommandResult, error) {
-	if e == nil || e.store == nil {
-		return GoalCommandResult{}, fmt.Errorf("runtime engine is required")
-	}
-	availability, err := e.GoalAvailability()
-	if err != nil {
-		return GoalCommandResult{}, err
-	}
-	goal, metadataReceipt, err := e.store.ClearGoal(actor)
-	result := goalCommandResult(GoalCommandApplied, goal, true, metadataReceipt, session.CommitReceipt{})
-	result.Availability = &availability
-	if !metadataReceipt.Committed || err != nil {
-		return result, err
-	}
-	_, noticeErr := e.enqueueGoalNotice(GoalNoticeClear, goalStatusClearUpdate(&availability))
-	return result, noticeErr
 }
 
 // Goal metadata is committed before admission here. Only model-visible feedback
@@ -344,7 +256,7 @@ func (r runtimeReducer) GoalNotice(ctx context.Context, n goalNotice) (struct{},
 	var err error
 	if _, fresh := e.generationContextSnapshot().(freshGenerationContext); fresh && kind == GoalNoticeSet && !e.workflowPromptActive() {
 		err = e.initializeFreshMetaContext(ctx, func(result metaContextBuildResult) (session.CommitReceipt, error) {
-			message, err := goalNoticeMessage(kind, &update.State)
+			message, err := goalNoticeMessage(kind, update.State)
 			if err != nil {
 				return session.CommitReceipt{}, err
 			}
@@ -381,30 +293,21 @@ func (e *Engine) cascadeCompleteActiveGoalOnWorkflowCompletion(stepID string) {
 	reportErr := func(err error) {
 		_ = e.steer(stepID, steering.OperatorFeedback[*outputReducer]("Failed to auto-complete active goal on workflow completion: "+err.Error(), nil))
 	}
-	availability, err := e.GoalAvailability()
+	if _, err := e.GoalAvailability(); err != nil {
+		reportErr(err)
+		return
+	}
+	completed, receipt, err := e.store.CompleteGoalIfActive(goal.ID)
 	if err != nil {
 		reportErr(err)
 		return
 	}
-	completed, transitioned, _, err := e.store.CompleteGoalIfActive(goal.ID, session.GoalActorSystem)
-	if err != nil {
-		reportErr(err)
+	if !receipt.Committed {
 		return
 	}
-	if !transitioned {
-		return
-	}
-	if _, err := e.enqueueGoalNotice(GoalNoticeStatus, goalStatusUpdateFromState(completed, &availability)); err != nil {
+	if _, err := e.enqueueGoalNotice(GoalNoticeStatus, GoalStatusUpdate{State: &completed}); err != nil {
 		reportErr(err)
 	}
-}
-
-func goalStatusUpdateFromState(goal session.GoalState, availability *session.GoalAvailability) GoalStatusUpdate {
-	return GoalStatusUpdate{State: goal}
-}
-
-func goalStatusClearUpdate(availability *session.GoalAvailability) GoalStatusUpdate {
-	return GoalStatusUpdate{Cleared: true}
 }
 
 func (e *Engine) StartGoalLoop() error {
@@ -732,12 +635,4 @@ func strconvQuoteForGoalPreview(objective string) string {
 		preview = string(runes[:goalObjectivePreviewMaxRunes]) + "..."
 	}
 	return fmt.Sprintf("%q", preview)
-}
-
-func cloneRuntimeGoal(goal *session.GoalState) *session.GoalState {
-	if goal == nil {
-		return nil
-	}
-	copyGoal := *goal
-	return &copyGoal
 }
