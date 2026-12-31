@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from "react";
+import { useState, type ReactNode } from "react";
 import { useAtomValue, useAtomSet } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -15,6 +15,10 @@ import "./subscriptionUsage.css";
 
 export type UsageModel = ReturnType<typeof createSubscriptionUsageModel>;
 
+const openingConnectionLimit = 5;
+const unknownQuotaLayout = [1];
+const estimatedConnectionHeight = 80;
+
 export function UsageContent({
   model,
   placement,
@@ -25,22 +29,28 @@ export function UsageContent({
   const retry = useAtomSet(model.retry);
   // Opening establishes the viewport. A later catalog or quota result changes
   // its contents without changing the size of the open popover.
-  const [viewportRows] = useState(() =>
-    placement === "chrome" ? Math.max(1, Math.min(5, state.rows.length)) : 1,
-  );
+  const [openingLayout] = useState(() => {
+    const rows = state.rows.slice(0, openingConnectionLimit);
+    return rows.length === 0
+      ? [unknownQuotaLayout]
+      : rows.map(({ data }) =>
+          data == null
+            ? unknownQuotaLayout
+            : data.windows.map((window) =>
+                Number(window.resetAt !== null) +
+                Number(presentUsageWindow(window, data.source).contributions !== null),
+              ),
+        );
+  });
   const showSection = placement === "chrome" || !state.hidden;
-  const viewportStyle: CSSProperties & Record<"--usage-row-count", number> = {
-    "--usage-row-count": viewportRows,
-  };
   const renderRow = (row: UsageRow, index: number) => (
-    <ConnectionUsage key={row.id} row={row} hasNextRow={index + 1 < state.rows.length} />
+    <ConnectionUsage key={row.id} row={row} index={index} count={state.rows.length} />
   );
   return (
     <section
       className="subscription-usage"
       data-placement={placement}
       data-omitted={showSection ? undefined : true}
-      style={viewportStyle}
     >
       <div className="subscription-usage-header">
         {showSection && (
@@ -65,23 +75,35 @@ export function UsageContent({
         )}
       </div>
       <div className="subscription-usage-viewport">
+        <div className="subscription-usage-opening-layout" aria-hidden="true">
+          {openingLayout.map((windows, index) => (
+            <ConnectionRow key={index} index={index} count={openingLayout.length} name={null}>
+              {windows.length > 0 && <QuotaPlaceholder windows={windows} shimmer={false} />}
+            </ConnectionRow>
+          ))}
+        </div>
         {showSection &&
-          (placement === "chrome" && state.error === null ? (
+          (placement === "chrome" && state.error === null && state.rows.length > 0 ? (
             <VirtualizedInfiniteList
               items={state.rows}
               getItemKey={(row) => row.id}
               renderItem={renderRow}
-              estimateSize={() => 176}
+              estimateSize={() => estimatedConnectionHeight}
               hasNextPage={false}
               isFetchingNextPage={false}
               onLoadMore={() => undefined}
               rowSpacing="tight"
+              getItemWrapperProps={() => ({ className: "pb-0!" })}
               className="subscription-usage-scroll"
             />
           ) : (
             <div className="subscription-usage-scroll">
               {state.error !== null ? (
                 <ErrorState surface="plain" fullPage={false} body={errorMessage(state.error)} />
+              ) : state.rows.length === 0 && busy ? (
+                <ConnectionRow index={0} count={1} name={null}>
+                  <QuotaPlaceholder windows={unknownQuotaLayout} shimmer />
+                </ConnectionRow>
               ) : (
                 state.rows.map(renderRow)
               )}
@@ -94,19 +116,63 @@ export function UsageContent({
 
 type UsageRow = Atom.Type<UsageModel["state"]>["rows"][number];
 
-function ConnectionUsage({ row, hasNextRow }: Readonly<{ row: UsageRow; hasNextRow: boolean }>) {
+function ConnectionRow({
+  index,
+  count,
+  name,
+  children,
+}: Readonly<{ index: number; count: number; name: ReactNode; children: ReactNode }>) {
   return (
-    <div className="subscription-usage-connection" data-has-next-row={hasNextRow || undefined}>
-      <div className="subscription-usage-name">
-        <strong title={row.id}>{row.id}</strong>
-        {row.data?.plan != null && <span title={row.data.plan}>{row.data.plan}</span>}
+    <div
+      className="subscription-usage-connection"
+      data-first={index === 0 || undefined}
+      data-last={index + 1 === count || undefined}
+    >
+      <div className="subscription-usage-name">{name}</div>
+      {children}
+    </div>
+  );
+}
+
+function ConnectionUsage({ row, index, count }: Readonly<{ row: UsageRow; index: number; count: number }>) {
+  return (
+    <ConnectionRow
+      index={index}
+      count={count}
+      name={
+        <>
+          <strong title={row.id}>{row.id}</strong>
+          {row.data?.plan != null && <span title={row.data.plan}>{row.data.plan}</span>}
+        </>
+      }
+    >
+      {row.pending && <QuotaPlaceholder windows={unknownQuotaLayout} shimmer />}
+      {row.data != null && <UsageWindows usage={row.data} />}
+      {row.error !== null && <div className="subscription-usage-error">{errorMessage(row.error)}</div>}
+    </ConnectionRow>
+  );
+}
+
+function QuotaPlaceholder({ windows, shimmer }: Readonly<{ windows: readonly number[]; shimmer: boolean }>) {
+  return (
+    <div className="subscription-usage-placeholder" aria-hidden="true">
+      <div className="subscription-usage-windows invisible">
+        {windows.map((detailCount, index) => (
+          <QuotaWindowLayout
+            key={index}
+            label={null}
+            segments={[]}
+            details={Array.from({ length: detailCount }, (_, line) => <span key={line} />)}
+          />
+        ))}
       </div>
-      <Shimmer loading={row.pending} className="min-h-28 rounded-md">
-        <div className="grid gap-[var(--space-3)]">
-          {row.data != null && <UsageWindows usage={row.data} />}
-          {row.error !== null && <div className="subscription-usage-error">{errorMessage(row.error)}</div>}
+      {shimmer && (
+        <div className="absolute inset-0">
+          <Shimmer loading className="h-full rounded-md">
+            {null}
+          </Shimmer>
         </div>
-      </Shimmer>
+      )}
     </div>
   );
 }
@@ -117,14 +183,19 @@ function UsageWindows({ usage }: Readonly<{ usage: SubscriptionUsage }>) {
   const [initialTime] = useState(Date.now);
   const tick = useAtomValue(clock);
   const now = AsyncResult.isSuccess(tick) ? tick.value : initialTime;
-  return usage.windows.map((window) => (
-    <UsageWindow
-      key={JSON.stringify([window.bucket, window.durationSeconds, window.limitName, window.meteredFeature])}
-      window={window}
-      source={usage.source}
-      now={now}
-    />
-  ));
+  if (usage.windows.length === 0) return null;
+  return (
+    <div className="subscription-usage-windows">
+      {usage.windows.map((window) => (
+        <UsageWindow
+          key={JSON.stringify([window.bucket, window.durationSeconds, window.limitName, window.meteredFeature])}
+          window={window}
+          source={usage.source}
+          now={now}
+        />
+      ))}
+    </div>
+  );
 }
 
 function UsageWindow({
@@ -135,31 +206,33 @@ function UsageWindow({
   const { t, i18n } = useTranslation();
   const presentation = presentUsageWindow(window, source);
   return (
-    <div className="subscription-usage-window">
-      <div className="subscription-usage-window-label">
-        <span>
-          {window.bucket === "additional"
-            ? t("subscriptionUsage.additional", {
-                duration: formatDuration(window.durationSeconds, i18n.language),
-              })
-            : formatDuration(window.durationSeconds, i18n.language)}
-          {window.limitName === null ? null : ` · ${window.limitName}`}
-          {window.meteredFeature === null ? null : ` · ${window.meteredFeature}`}
-        </span>
-        <span>
-          {t(
-            presentation.kind === "remaining" ? "subscriptionUsage.remaining" : "subscriptionUsage.consumed",
-            {
-              percent: new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 1 }).format(
-                presentation.percent,
-              ),
-            },
-          )}
-        </span>
-      </div>
-      <LinearBar segments={presentation.segments} />
-      {(window.resetAt !== null || presentation.contributions !== null) && (
-        <div className="subscription-usage-details">
+    <QuotaWindowLayout
+      segments={presentation.segments}
+      label={
+        <>
+          <span>
+            {window.bucket === "additional"
+              ? t("subscriptionUsage.additional", {
+                  duration: formatDuration(window.durationSeconds, i18n.language),
+                })
+              : formatDuration(window.durationSeconds, i18n.language)}
+            {window.limitName === null ? null : ` · ${window.limitName}`}
+            {window.meteredFeature === null ? null : ` · ${window.meteredFeature}`}
+          </span>
+          <span>
+            {t(
+              presentation.kind === "remaining" ? "subscriptionUsage.remaining" : "subscriptionUsage.consumed",
+              {
+                percent: new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 1 }).format(
+                  presentation.percent,
+                ),
+              },
+            )}
+          </span>
+        </>
+      }
+      details={
+        <>
           {presentation.contributions !== null && (
             <span>{t("subscriptionUsage.breakdown", presentation.contributions)}</span>
           )}
@@ -170,8 +243,26 @@ function UsageWindow({
               })}
             </span>
           )}
-        </div>
-      )}
+        </>
+      }
+    />
+  );
+}
+
+function QuotaWindowLayout({
+  label,
+  segments,
+  details,
+}: Readonly<{
+  label: ReactNode;
+  segments: Parameters<typeof LinearBar>[0]["segments"];
+  details: ReactNode;
+}>) {
+  return (
+    <div className="subscription-usage-window">
+      <div className="subscription-usage-window-label">{label}</div>
+      <LinearBar segments={segments} />
+      <div className="subscription-usage-details">{details}</div>
     </div>
   );
 }

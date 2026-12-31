@@ -1,5 +1,4 @@
 .subscription-usage {
-  --usage-row-height: 11rem;
   --usage-available-height: var(--radix-popover-content-available-height);
   --usage-viewport-inset: 5rem;
   display: grid;
@@ -14,8 +13,7 @@
 
 .subscription-usage-header,
 .subscription-usage-name,
-.subscription-usage-window-label,
-.subscription-usage-details {
+.subscription-usage-window-label {
   display: flex;
   min-width: 0;
   justify-content: space-between;
@@ -28,16 +26,19 @@
 }
 
 .subscription-usage-viewport {
-  height: min(
-    calc(var(--usage-row-count) * var(--usage-row-height)),
-    max(var(--space-6), calc(var(--usage-available-height, 100dvh) - var(--usage-viewport-inset)))
-  );
-  min-height: 0;
+  position: relative;
+  display: grid;
+  max-height: max(var(--space-6), calc(var(--usage-available-height, 100dvh) - var(--usage-viewport-inset)));
+}
+
+.subscription-usage-opening-layout {
+  visibility: hidden;
+  overflow: clip;
 }
 
 .subscription-usage-scroll {
-  height: 100%;
-  min-height: 0;
+  position: absolute;
+  inset: 0;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -45,18 +46,23 @@
 
 .subscription-usage-connection {
   display: grid;
-  min-height: var(--usage-row-height);
-  grid-template-rows: auto;
-  grid-auto-rows: min-content;
-  align-content: start;
   min-width: 0;
-  gap: var(--space-3);
-  padding-block: var(--space-3);
-  border-bottom: 1px solid transparent;
+  gap: var(--space-2);
 }
 
-.subscription-usage-connection[data-has-next-row] {
-  border-bottom-color: var(--color-outline);
+.subscription-usage-connection:not([data-first]) {
+  padding-block-start: var(--space-2);
+}
+
+.subscription-usage-connection:not([data-last]) {
+  padding-block-end: var(--space-2);
+  border-block-end: 1px solid var(--color-outline);
+}
+
+.subscription-usage-name,
+.subscription-usage-window-label,
+.subscription-usage-details > span {
+  min-block-size: 1lh;
 }
 
 .subscription-usage-name > * {
@@ -75,11 +81,28 @@
   gap: var(--space-1);
 }
 
+.subscription-usage-windows,
+.subscription-usage-details {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.subscription-usage-details:empty {
+  display: none;
+}
+
 .subscription-usage-window-label,
 .subscription-usage-details {
+  overflow-wrap: anywhere;
+}
+
+.subscription-usage-window-label {
   align-items: baseline;
   flex-wrap: wrap;
-  overflow-wrap: anywhere;
+}
+
+.subscription-usage-placeholder {
+  position: relative;
 }
 
 .subscription-usage-error {
