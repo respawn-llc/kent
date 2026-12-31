@@ -4,9 +4,47 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	"core/internal/testharness/testsetup"
 )
+
+func TestTaskPRURLWaitsForConcurrentTitleEdit(t *testing.T) {
+	ctx, store, binding := newTestStoreContext(t)
+	createLinkedValidWorkflow(t, ctx, store, binding.ProjectID)
+	task := createDefaultTask(t, ctx, store, binding.ProjectID)
+	writer, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback() }()
+	title := "Edited during PR creation"
+	if _, err := writer.ExecContext(ctx, "UPDATE tasks SET title = ? WHERE id = ?", title, task.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	url := "https://git.example/team/repo/pull/42"
+	done := make(chan error, 1)
+	go func() {
+		_, err := store.UpdateTask(ctx, UpdateTaskRequest{TaskID: task.ID, PRURLChange: &TaskPRURLChange{URL: &url}})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("PR edit returned before title commit: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := writer.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	row, err := store.queries.GetTask(ctx, string(task.ID))
+	if err != nil || row.Title != title || !row.PrUrl.Valid || row.PrUrl.String != url {
+		t.Fatalf("concurrent edits: title=%q pr=%v err=%v", row.Title, row.PrUrl, err)
+	}
+}
 
 func TestTaskPRURLSet(t *testing.T) {
 	ctx, store, binding := newTestStoreContext(t)

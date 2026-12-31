@@ -46,7 +46,7 @@ func (s *Store) CreateProjectLabel(ctx context.Context, projectID string, rawNam
 	}
 	id := label.NewID()
 	now := s.now().UnixMilli()
-	return withProjectLabelTransaction(ctx, s, func(q *sqlitegen.Queries) (ProjectLabelRecord, error) {
+	return withProjectLabelTransaction(ctx, s, nil, func(q *sqlitegen.Queries) (ProjectLabelRecord, error) {
 		current, err := loadProjectLabelCatalog(ctx, q, trimmedProjectID)
 		if err != nil {
 			return ProjectLabelRecord{}, err
@@ -105,7 +105,7 @@ func (s *Store) CreateProjectLabel(ctx context.Context, projectID string, rawNam
 
 func (s *Store) ListProjectLabels(ctx context.Context, projectID string) ([]ProjectLabelRecord, error) {
 	trimmedProjectID := strings.TrimSpace(projectID)
-	return withProjectLabelTransaction(ctx, s, func(q *sqlitegen.Queries) ([]ProjectLabelRecord, error) {
+	return withProjectLabelTransaction(ctx, s, &sql.TxOptions{ReadOnly: true}, func(q *sqlitegen.Queries) ([]ProjectLabelRecord, error) {
 		return loadProjectLabelCatalog(ctx, q, trimmedProjectID)
 	})
 }
@@ -116,7 +116,7 @@ func (s *Store) RenameProjectLabel(ctx context.Context, projectID string, id lab
 	if err != nil {
 		return ProjectLabelRecord{}, err
 	}
-	return withProjectLabelTransaction(ctx, s, func(q *sqlitegen.Queries) (ProjectLabelRecord, error) {
+	return withProjectLabelTransaction(ctx, s, nil, func(q *sqlitegen.Queries) (ProjectLabelRecord, error) {
 		row, err := q.RenameProjectLabel(ctx, sqlitegen.RenameProjectLabelParams{
 			Name:            name.String(),
 			UpdatedAtUnixMs: s.now().UnixMilli(),
@@ -147,7 +147,7 @@ func (s *Store) RenameProjectLabel(ctx context.Context, projectID string, id lab
 
 func (s *Store) DeleteProjectLabel(ctx context.Context, projectID string, id label.ID) (ProjectLabelRecord, error) {
 	trimmedProjectID := strings.TrimSpace(projectID)
-	return withProjectLabelTransaction(ctx, s, func(q *sqlitegen.Queries) (ProjectLabelRecord, error) {
+	return withProjectLabelTransaction(ctx, s, nil, func(q *sqlitegen.Queries) (ProjectLabelRecord, error) {
 		current, err := loadProjectLabelCatalog(ctx, q, trimmedProjectID)
 		if err != nil {
 			return ProjectLabelRecord{}, err
@@ -194,7 +194,7 @@ func (s *Store) DeleteProjectLabel(ctx context.Context, projectID string, id lab
 
 func (s *Store) ReorderProjectLabels(ctx context.Context, projectID string, ids []label.ID) (ProjectLabelReorderResult, error) {
 	trimmedProjectID := strings.TrimSpace(projectID)
-	return withProjectLabelTransaction(ctx, s, func(q *sqlitegen.Queries) (ProjectLabelReorderResult, error) {
+	return withProjectLabelTransaction(ctx, s, nil, func(q *sqlitegen.Queries) (ProjectLabelReorderResult, error) {
 		current, err := loadProjectLabelCatalog(ctx, q, trimmedProjectID)
 		if err != nil {
 			return ProjectLabelReorderResult{}, err
@@ -308,7 +308,7 @@ func requireProjectForLabels(ctx context.Context, q *sqlitegen.Queries, projectI
 }
 
 func (s *Store) GetTaskLabelIDs(ctx context.Context, taskID workflow.TaskID) ([]label.ID, error) {
-	return withProjectLabelTransaction(ctx, s, func(q *sqlitegen.Queries) ([]label.ID, error) {
+	return withProjectLabelTransaction(ctx, s, &sql.TxOptions{ReadOnly: true}, func(q *sqlitegen.Queries) ([]label.ID, error) {
 		if _, err := taskProjectForLabels(ctx, q, taskID); err != nil {
 			return nil, err
 		}
@@ -325,7 +325,7 @@ func (s *Store) UpdateTaskLabels(ctx context.Context, req TaskLabelUpdateRequest
 	if err != nil {
 		return nil, err
 	}
-	return withProjectLabelTransaction(ctx, s, func(q *sqlitegen.Queries) ([]label.ID, error) {
+	return withProjectLabelTransaction(ctx, s, nil, func(q *sqlitegen.Queries) ([]label.ID, error) {
 		taskProjectID, err := q.AcquireTaskLabelWriteLock(ctx, string(req.TaskID))
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -489,10 +489,11 @@ func listTaskLabelIDs(ctx context.Context, q *sqlitegen.Queries, taskID workflow
 func withProjectLabelTransaction[T any](
 	ctx context.Context,
 	s *Store,
+	options *sql.TxOptions,
 	operation func(*sqlitegen.Queries) (T, error),
 ) (T, error) {
 	var zero T
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, options)
 	if err != nil {
 		return zero, err
 	}
