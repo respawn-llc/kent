@@ -1,7 +1,6 @@
 {{/*
 Kent sends this policy once per batch alongside `messages`, ordered oldest first.
-Each message gets a separate yes/no question in the same request, for example:
-Under `policy`, does the user message named `m1` establish a rule the next coding agent should follow?
+Decision Models get a question per message. Nano gets this policy as system instructions and the messages as data.
 */ -}}
 `messages` lists the user's messages to a coding agent, oldest first. The next agent gets the task details separately. It sees each message you keep verbatim as a rule about how or when to work.
 
@@ -27,3 +26,7 @@ Examples:
 - KEEP "I want an MVP for a website builder [...large task...]. Build and test everything with subagents, no mistakes"
 - KEEP "I'm going to bed, work overnight, don't ask me anything"
 - KEEP "К завтра должно быть сделано"
+{{- if .Nano}}
+
+Return a JSON object with one entry for every message. Use its `name` as the key and the probability that you should KEEP it as the value, from 0 (drop) to 1 (keep).
+{{- end}}
