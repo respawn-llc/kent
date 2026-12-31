@@ -389,6 +389,7 @@
 - Headless Run and unfiltered watch must use the numbered-option answer template for an access request. When rendering an access request, the terminal must resolve labels locally from the live prompt's ordered typed Approval decisions.
 - Unfiltered Task watch must use the same answer templates with its Task or Session target and any required Project selector.
 - Run watch renders a Final answer and continuation hint through the same presentation as Run wait.
+- Run, Run wait, and Run watch must present [automatic resource cleanup](shared-resource-leases.md#session-completion-and-interruption) on stderr in text modes, including quiet Run, and in the existing top-level warnings array in JSON mode. The warning must not replace the Run result.
 - Human Run wait and watch use the no-final-result presentation and exit code 1.
 - Run watch prints authoritative reason and diagnostic text for Execution error and Interrupted outcomes.
 - Human Run watch exits 0 after a Question or Final answer, 1 after an Execution error, and 130 after an Interrupted outcome or explicit stop.
@@ -480,7 +481,8 @@
 - Once JSON mode is recognizable, the command writes exactly one JSON object to stdout and writes no human text to stderr for success, usage failure, target resolution failure, connection or startup failure, observation failure, or observer cancellation.
 - A successful observed result contains `status`, `target`, and an always-present non-empty `outcomes` array.
 - Run wait and watch with `--force` must include the possible-deadlock override warning in the observation envelope's top-level `warnings` array.
-- The only other allowed top-level warning is a remote-close failure after the command opened a remote.
+- Run wait and watch must also include the [automatic resource cleanup warning](shared-resource-leases.md#session-completion-and-interruption) when the observed Run cleared claims, including on a no-final result.
+- A remote-close failure after the command opened a remote is the only other allowed top-level warning. Task wait and watch do not include Run-only warnings.
 - Run commands use the parsed requested Session as `target: {"session_id":"…"}` and as a Run Question's `answer_target`. They do not derive either identity from the response's top-level Session field.
 - Task commands use the resolved persistent Task as `target: {"task_id":"…"}` and do not derive it from the response or duplicate the Task Short ID.
 - A Task Question uses its typed Question Session as `answer_target` because one Task may expose Questions from different Sessions.

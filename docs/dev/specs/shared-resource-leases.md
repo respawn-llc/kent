@@ -28,6 +28,11 @@ Six QA agents can share two emulators by claiming the same resource name with a 
 - A command in an agent shell must use the Session identified by `KENT_SESSION_ID`. Scripts that the agent launches must act for that same Session.
 - Only the calling Session may own a grant or pending claim. Kent must reject a mutation without that Session identity. An agent must not use `--force` to impersonate another Session or release its lease.
 
+## Agent discovery
+
+- The built-in Kent dogfooding skill must make shared resource coordination discoverable from its model-visible description and explain it in the skill body.
+- The skill must tell agents to find the Project's shared resource convention in its instructions, prefer the shared command if provided, and otherwise use the same resource name and slot mapping across worktrees. It must tell agents how to inspect the pool and contact holders by numeric Session ID.
+
 ## CLI and scripted use
 
 ```text
@@ -39,6 +44,7 @@ The first command requests a device slot for up to 90 minutes of waiting. That d
 
 - The CLI must support claiming, listing, inspecting ownership and queues, releasing a lease and cancelling a pending claim. Callers must be able to inspect resources without acquiring them.
 - Claim results must distinguish a new acquisition from reuse and identify the resource, effective capacity, owner, slot and grant ID.
+- On a new acquisition, the CLI must explain that the lease belongs to the Session, has no expiry, and survives the claiming shell exiting. The explanation must not alter machine-readable stdout.
 - Inspection must show holders, lease age, waiting order and blockers. It must identify Sessions by their [ordinary CLI selectors](cli-commands.md#session-selectors-and-presentation).
 - The CLI must support both human output and machine-readable results for scripts. Warnings and progress must not contaminate machine-readable stdout.
 - `kent resource release <id>` must release the Session's current lease by resource name.
@@ -71,10 +77,12 @@ The first command requests a device slot for up to 90 minutes of waiting. That d
 
 ## Session completion and interruption
 
-- Before voluntary Goal completion, Agent Node completion or the end of a headless run, Kent must reject completion if the Session still holds a lease or has a pending claim, except for the deliberate headless exit below.
-- The rejection must identify each blocker and tell the agent how to release it or cancel its wait. The agent must be able to act on the rejection before trying to finish again.
-- When a headless completion attempt is rejected, Kent must keep the same run open. The attempt must not count as a finished turn or produce a successful final result.
-- After that rejection, the headless agent may deliberately finish with an empty final answer. Kent must use the model's last final answer from that run as the actual final answer everywhere it presents or returns the run result, not the empty response. Kent must immediately release the Session's leases and cancel its pending claims without an expiry timer. It must preserve the saved Session. It must not stop independent background shells.
+- Before voluntary Goal or Agent Node completion, Kent must reject completion if the Session holds a lease or has a pending claim.
+- A resource rejection must identify each blocker, tell the agent how to release it or cancel its wait if no longer needed, and advise checking work that may still use the resource.
+- On the first attempt to finish a headless Run with live claims, Kent must refuse the finish and keep the same Run open for work or cleanup. The attempt must not count as a finished turn or produce a successful final result.
+- The refusal must warn that the next attempt to finish the Run will release any remaining leases and cancel any remaining waits without stopping independent background work.
+- After that refusal, Kent must accept the next actual Run finish. Kent must use its nonblank final answer as the Run result, or use the most recent prior nonblank final from the same Run if the answer is empty.
+- On that finish, Kent must immediately release the Session's remaining leases and cancel its remaining waits. Run, Wait, and Watch must show a warning separate from the answer that identifies only the leases Kent released and the waits Kent cancelled. If nothing was cleared, Kent must omit the cleanup warning.
 - The same check must cover every [Agent Node completion mode](workflow-orchestration.md#node-completion), including `kent task complete`. It must apply to the completing Session, not unrelated branches.
 - Finishing a headless run must not delete the Session.
 - Ordinary interactive turn end, client detachment and idle Runtime retirement must not release leases. A background shell may still be using the resource.
@@ -87,5 +95,6 @@ The first command requests a device slot for up to 90 minutes of waiting. That d
 - When an ordinary interactive agent ends its turn still holding newly acquired leases, Kent must preserve its answer and immediately give it one developer follow-up about those holdings.
 - The reminder must let the agent use or release the lease, or deliberately stay idle by ending with an empty answer. Keeping the same lease must not trigger another follow-up.
 - Kent must not wake the agent periodically, repeat the reminder just because another message arrived or schedule reminders by model step count.
-- Kent must report changed holdings. After compaction it must provide a fresh developer reminder like the [running-shell reminder](core-runtime-tools.md#compaction), listing the Session's current leases, slots, grant IDs and how to release them.
-- Kent must omit an empty holdings snapshot. It must deliver reminders through the ordinary developer context and steering rules without rewriting previous messages.
+- Kent must report changes to grants and pending claims during authorized model work. After compaction, it must provide a fresh developer reminder like the [running-shell reminder](core-runtime-tools.md#compaction). It must list current grants with their slots, grant IDs and release commands, and separately list outstanding waits with their resource names, deadlines, holder [Session selectors](cli-commands.md#session-selectors-and-presentation) and inspection and cancellation commands.
+- Kent must show pending claims even when the Session has no grants or the original CLI disconnected. After promotion, cancellation or timeout, subsequent reminders must reflect the current state. The reason for the work belongs in ordinary agent handoff context, not a required claim purpose.
+- Kent must omit an empty current-claims snapshot. It must deliver reminders through the ordinary developer context and steering rules without rewriting previous messages.
