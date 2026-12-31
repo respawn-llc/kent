@@ -222,6 +222,7 @@ func (c *CurrentNodeController) ManualMove(
 	if strings.TrimSpace(string(taskID)) == "" {
 		return workflowstore.ManualMoveResult{}, errors.New("workflow task id is required")
 	}
+	initialRequiresExecutionTarget := prepared.RequiresExecutionTarget()
 	for {
 		var (
 			stopHandles    []sessionruntime.ExecutionHandle
@@ -239,8 +240,8 @@ func (c *CurrentNodeController) ManualMove(
 			if err != nil {
 				return err
 			}
-			prepared = current
 			if current.IsNoOp() {
+				prepared = current
 				moved = workflowstore.ManualMoveResult{
 					Outcome:      workflowstore.ManualMoveResultOutcomeNoOp,
 					CurrentNodes: current.CurrentNodes(),
@@ -248,6 +249,10 @@ func (c *CurrentNodeController) ManualMove(
 				moveReady = true
 				return nil
 			}
+			if current.RequiresExecutionTarget() != initialRequiresExecutionTarget {
+				return ErrManualMoveLifecycleConflict
+			}
+			prepared = current
 
 			// Census admissions before selecting live scopes. An Agent publishes
 			// its scope outside the Task lane, so it may finish startup while
@@ -337,7 +342,7 @@ func (c *CurrentNodeController) ManualMove(
 				return nil
 			}
 			var candidate *workflowstore.ExecutionTargetCandidate
-			if prepareTarget != nil {
+			if prepared.RequiresExecutionTarget() && prepareTarget != nil {
 				candidate, err = prepareTarget(ctx)
 				if err != nil {
 					return err

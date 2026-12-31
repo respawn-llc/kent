@@ -1673,9 +1673,6 @@ func (s *Service) moveWorkflowTask(ctx context.Context, req *taskpb.MoveRequest)
 	var root preparedInitiatingActionTarget
 	moved, err := s.currentNodeExecution.ManualMove(ctx, prepared, func(ctx context.Context) (*workflowstore.ExecutionTargetCandidate, error) {
 		root = preparedInitiatingActionTarget{}
-		if !prepared.RequiresExecutionTarget() {
-			return nil, nil
-		}
 		fresh, err := s.preflightInitiatingActionTarget(ctx, taskID, selection, target.initialBranchAssertion)
 		if err != nil {
 			return nil, err
