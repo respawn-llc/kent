@@ -15,10 +15,15 @@ func TestHistoricalWorkflowRejectsInvalidTaskIDs(t *testing.T) {
 	for _, raw := range []string{
 		"task-1", "task-aaaaaaaa-aaaa-1aaa-8aaa-aaaaaaaaaaaa",
 		"task-AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", "task-task-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		"task- aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "task-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa ",
 	} {
 		var node CompactionCurrentNode
 		if err := json.Unmarshal([]byte(fmt.Sprintf(`{"task_id":%q,"node_id":"node"}`, raw)), &node); err == nil {
 			t.Errorf("accepted invalid continuing task %q", raw)
+		}
+		key := "workflow-current-node/" + raw + "/node/branch/review"
+		if got := StoredWorkflowAssignmentIdentity(&key); got == nil || *got != key {
+			t.Errorf("resolved invalid assignment %q", key)
 		}
 	}
 }
