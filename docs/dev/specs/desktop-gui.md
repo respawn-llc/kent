@@ -61,6 +61,7 @@ The browser is an unsupported developer fixture for checking shared UI when cont
 - The shortcut must do nothing when the focused text field has no submission action.
 - The shortcut must not change the field's ordinary Enter behavior.
 - Desktop uses localized user-facing text, accessible controls, standard compact loading, error, and empty states, and motion that respects reduced-motion preference. On macOS and Linux, top chrome uses a contrast fade for readability. Windows uses progressive blur without a darkening fade.
+- Shimmer placeholders must crossfade into their content using the UI kit’s fast motion timing. Reduced motion must show the replacement immediately.
 - Dialogs, popups, confirmation flows, and dropdowns only collect an operator result, except for read-only subscription-usage inspection. Result-collecting surfaces close before returning that result to their parent destination. The parent destination owns navigation, server requests, pending state, failures, and retries through its action paths.
 - Project creation and Project and Task deletion use in-window dialogs. Confirmation results that are inapplicable do nothing.
 - Cards are reserved for board Task cards. Navigation, browsing, and selection collections use list rows.
