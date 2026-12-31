@@ -710,7 +710,8 @@
 
 - Every Task must keep its UUIDv4 identity. Kent must accept and present full Task IDs only as bare canonical UUIDv4 text.
 - For an invalid full Task ID, Kent must report the standard UUID validation error.
-- Kent must not resolve prefixed Task IDs in saved Session history.
+- Only when reading stored Session metadata, Kent must recognize `task-` followed by a canonical UUIDv4 in a compaction's continuing Current Node reference or a Workflow assignment identity. Both identify the same Task as the bare UUID. This exception lasts only while Kent reads those historical storage formats.
+- Kent must preserve the original transcript bytes, offsets, and message content. It must not resolve prefixed Task IDs in conversation text. New metadata must use bare UUIDs.
 - Project keys are uppercase, globally unique within a persistence root, 2-8 chars, and match `^[A-Z][A-Z0-9]{1,7}$`.
 - Project creation chooses a key explicitly. The default suggestion can use the first three letters of the project name.
 - A Project without a Project Key receives one before Kent creates its first Task Short ID. Kent derives the suggestion from the Project name and resolves collisions.
