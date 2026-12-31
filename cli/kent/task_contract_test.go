@@ -526,7 +526,7 @@ func TestTaskSetupGuidanceContracts(t *testing.T) {
 		start.RetainedRoot == nil ||
 		*start.RetainedRoot != "/tmp/retained" ||
 		start.RetainedPreviousRoot == nil ||
-		len(start.Actions) != 5 ||
+		len(start.Actions) != 4 ||
 		start.Actions[0].Kind != taskSetupActionRetry ||
 		start.Actions[0].Args[2] != "start" ||
 		start.Actions[0].Args[len(start.Actions[0].Args)-1] != "head" {
@@ -599,7 +599,7 @@ func TestTaskMoveSetupRecoveryPreservesStructuredInput(t *testing.T) {
 		*guidance.RetainedRoot != "/tmp/retained" ||
 		guidance.RetainedPreviousRoot == nil ||
 		*guidance.RetainedPreviousRoot != "/tmp/previous" ||
-		len(guidance.Actions) != 5 ||
+		len(guidance.Actions) != 4 ||
 		!slices.Contains(guidance.Actions[0].Args, `{"plan":{"summary":"done"}}`) {
 		t.Fatalf("move setup guidance=%+v err=%v", guidance, err)
 	}

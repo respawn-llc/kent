@@ -1699,9 +1699,6 @@ func (s *Service) moveWorkflowTask(ctx context.Context, req *taskpb.MoveRequest)
 	var required *taskpb.SelectionRequired
 	var moved workflowstore.ManualMoveResult
 	err = s.taskMutations.Run(ctx, taskID, func(ctx context.Context) error {
-		if err := s.currentNodeExecution.EnsureTaskQuiescent(taskID); err != nil {
-			return err
-		}
 		if prepared.RequiresExecutionTarget() {
 			fresh, err := s.preflightInitiatingActionTarget(ctx, taskID, selection, target.initialBranchAssertion)
 			if err != nil {

@@ -784,49 +784,6 @@ func TestServiceManualMoveApprovalAppliesImmediately(t *testing.T) {
 	}
 }
 
-func TestServiceManualMoveRevalidatesTaskQuiescenceBeforeDurableApply(t *testing.T) {
-	ctx, service, binding := newWorkflowServiceTestContext(t)
-	workflowID := createWorkflowServiceChainedWorkflow(t, ctx, service)
-	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
-	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	definition, err := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
-	if err != nil {
-		t.Fatalf("GetWorkflow: %v", err)
-	}
-	targetNodeID := workflowServiceNodeIDByKey(t, definition.Definition, "plan")
-	execution := newManualMoveExecutionStub(service)
-	execution.quiescentErrors = []error{workflowexecution.ErrTaskExecutionNotQuiescent}
-	service.currentNodeExecution = execution
-
-	_, err = service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
-		TaskId:       task.Task.Id,
-		TargetNodeId: targetNodeID,
-		ExecutionTarget: &taskpb.ExecutionTargetSelection{
-			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE,
-		},
-	})
-	if !errors.Is(err, workflowexecution.ErrTaskExecutionNotQuiescent) {
-		t.Fatalf("MoveWorkflowTask quiescence error = %v, want %v", err, workflowexecution.ErrTaskExecutionNotQuiescent)
-	}
-	currentNodes, err := service.store.ListCurrentNodes(ctx, workflow.TaskID(task.Task.Id))
-	if err != nil {
-		t.Fatalf("ListCurrentNodes: %v", err)
-	}
-	if len(currentNodes) != 1 || currentNodes[0].Reference.NodeID == workflow.NodeID(targetNodeID) {
-		t.Fatalf("current nodes after rejected move = %+v, want original backlog Current Node", currentNodes)
-	}
-	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, workflow.TaskID(task.Task.Id))
-	if err != nil {
-		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
-	}
-	if targetContext.Task.ExecutionTarget != nil {
-		t.Fatalf("rejected move execution target = %+v, want target unlocked", targetContext.Task.ExecutionTarget)
-	}
-	if len(execution.quiescentTaskIDs) != 1 {
-		t.Fatalf("quiescence checks = %v, want durable revalidation only", execution.quiescentTaskIDs)
-	}
-}
-
 func TestServiceGraphMutationsUseStoreEditPolicyInsteadOfTaskWideQuiescence(t *testing.T) {
 	service, binding, _ := newWorkflowServiceTestServiceWithRoleResolver(t, testsetup.QuestionsEnabled("coder", "explorer"))
 	ctx := context.Background()

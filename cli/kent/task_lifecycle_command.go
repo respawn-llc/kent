@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -844,7 +845,6 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 			return 1
 		}
 		targetNodeID := positionals[1]
-		var targetNodeKey *string
 		if _, err := runtimeids.ParseCanonicalUUIDv4(targetNodeID, "target node ID"); err != nil {
 			definition, err := resolveWorkflowDefinition(context.Background(), remote, workflowID)
 			if err != nil {
@@ -855,7 +855,6 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 			for _, node := range definition.Nodes {
 				if node.Key == positionals[1] {
 					targetNodeID = node.Id
-					targetNodeKey = proto.String(node.Key)
 					found = true
 					break
 				}
@@ -872,17 +871,6 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 				)
 				return 1
 			}
-		}
-		destinationKeyForRetry := func() (string, error) {
-			if targetNodeKey != nil {
-				return *targetNodeKey, nil
-			}
-			return taskMoveDestinationKey(
-				context.Background(),
-				remote,
-				task,
-				targetNodeID,
-			)
 		}
 		preview, err := remote.PreviewWorkflowTaskMove(context.Background(), &taskpb.MovePreviewRequest{
 			TaskId: taskID, TargetNodeId: targetNodeID,
@@ -943,13 +931,9 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 			recoveryCommentary = commentary
 		}
 		humanRecoveryArgs := func() ([]string, error) {
-			targetNodeKey, err := destinationKeyForRetry()
-			if err != nil {
-				return nil, err
-			}
 			return taskMoveRecoveryArgs(
 				positionals[0],
-				targetNodeKey,
+				positionals[1],
 				recoveryProject,
 				recoveryCommentary,
 				transitionKey,
@@ -1385,7 +1369,13 @@ func taskTargetActions(
 		return nil, err
 	}
 	actions := []taskSetupAction{{Kind: taskSetupActionRetry, Args: retryArgs}}
-	return append(actions, choices...), nil
+	for _, choice := range choices {
+		if slices.Equal(retryArgs, choice.Args) {
+			continue
+		}
+		actions = append(actions, choice)
+	}
+	return actions, nil
 }
 
 func taskTargetChoiceActions(base []string, branchName *string) ([]taskSetupAction, error) {
