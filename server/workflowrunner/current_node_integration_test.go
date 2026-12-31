@@ -614,9 +614,13 @@ func (f *currentNodeRunnerFixture) restartRuntime(t *testing.T) {
 
 func (f *currentNodeRunnerFixture) waitForCurrentNode(t *testing.T, taskID runtimeids.TaskID, predicate func([]workflow.CurrentNode) bool) []workflow.CurrentNode {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), currentNodeRunnerWait)
+	defer cancel()
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
 	for {
 		changed := f.events.subscribe()
-		nodes, err := f.store.ListCurrentNodes(context.Background(), taskID)
+		nodes, err := f.store.ListCurrentNodes(ctx, taskID)
 		if err != nil {
 			t.Fatalf("list Current Nodes: %v", err)
 		}
@@ -625,8 +629,9 @@ func (f *currentNodeRunnerFixture) waitForCurrentNode(t *testing.T, taskID runti
 		}
 		select {
 		case <-changed:
-		case <-t.Context().Done():
-			t.Fatalf("Current Nodes = %+v did not reach expected state: %v", nodes, context.Cause(t.Context()))
+		case <-poll.C:
+		case <-ctx.Done():
+			t.Fatalf("Current Nodes = %+v did not reach expected state: %v", nodes, context.Cause(ctx))
 		}
 	}
 }
