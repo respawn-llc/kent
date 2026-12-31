@@ -13,13 +13,12 @@ import {
 import { Button, ControlTooltip, DisabledInteractionGuard, TextInput } from "@/ui";
 import { createConnectionViewModel } from "./ConnectionViewModel";
 
-export function ConnectionForm({
-  startup,
-  onBack,
-}: Readonly<
+type ConnectionFormProps = Readonly<
   | { startup: (address: string) => Promise<void>; onBack: () => void }
   | { startup?: never; onBack?: never }
->) {
+>;
+
+function useConnectionForm({ startup, onBack }: ConnectionFormProps) {
   const services = useAppServices();
   const client = useQueryClient();
   const status = useStatusController();
@@ -38,12 +37,28 @@ export function ConnectionForm({
   useEffect(() => {
     if (action.isSuccess) onBack?.();
   }, [action.isSuccess, onBack]);
+  return {
+    action,
+    address: draft ?? snapshot.saved.serverAddress,
+    error: addressError ? t("settings.invalidAddress") : undefined,
+    connect,
+    edit: (address: string) => {
+      setDraft(address);
+      if (action.isError) action.reset();
+    },
+  };
+}
+
+export function ConnectionForm(props: ConnectionFormProps) {
+  const { t } = useTranslation();
+  const { startup, onBack } = props;
+  const { action, address, error, connect, edit } = useConnectionForm(props);
   return (
     <form
       className="grid w-full min-w-0 gap-[var(--space-5)] text-left"
       onSubmit={(event) => {
         event.preventDefault();
-        action.submit(draft ?? snapshot.saved.serverAddress);
+        action.submit(address);
       }}
     >
       <TextInput
@@ -53,12 +68,9 @@ export function ConnectionForm({
         autoFocus={Boolean(startup)}
         readOnly={action.isPending && Boolean(startup)}
         className={startup ? "font-mono text-sm" : "font-mono"}
-        value={draft ?? snapshot.saved.serverAddress}
-        error={addressError ? t("settings.invalidAddress") : undefined}
-        onChange={(event) => {
-          setDraft(event.target.value);
-          if (action.isError) action.reset();
-        }}
+        value={address}
+        error={error}
+        onChange={(event) => edit(event.target.value)}
         action={
           startup ? undefined : (
             <ControlTooltip label={t("settings.saveConnection")} className="shrink-0">
