@@ -71,7 +71,7 @@ type WorkflowGraphSaveBlocker struct {
 type FileReferenceConflict struct {
 	Reason                  FileReferenceReason
 	Transition, Destination *workflow.ModelKey
-	TaskID                  workflow.TaskID
+	TaskID                  runtimeids.TaskID
 	SessionID               *string
 	NodeID                  *workflow.NodeID
 	Branch                  *workflow.BranchKey
@@ -221,16 +221,19 @@ func (s *Store) planGraph(ctx context.Context, q *sqlitegen.Queries, req Workflo
 			return workflowGraphSavePlan{}, err
 		}
 	}
-	plan.ValidationResults = workflowscript.EvaluateDefinition(def, []workflow.ValidationContext{
-		workflow.ValidationContextDraft,
-		workflow.ValidationContextExecution,
-	}, opts, root)
+	plan.ValidationResults = evaluateWorkflowGraph(def, opts, root)
 	validation := plan.ValidationResults[workflow.ValidationContextDraft]
 	blockingValidationErrors := validation.BlockingErrors()
 	if len(blockingValidationErrors) > 0 {
 		plan.Blockers = append(plan.Blockers, draftValidationBlocker(blockingValidationErrors))
 	}
 	return plan, nil
+}
+
+func evaluateWorkflowGraph(def workflow.Definition, opts workflow.ValidationOptions, root *string) map[workflow.ValidationContext]workflow.ValidationResult {
+	return workflowscript.EvaluateDefinition(def, []workflow.ValidationContext{
+		workflow.ValidationContextDraft, workflow.ValidationContextExecution,
+	}, opts, root)
 }
 
 func (s *Store) SaveWorkflowGraph(ctx context.Context, req WorkflowGraphSaveRequest) (WorkflowGraphSaveResult, error) {

@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"core/prompts"
@@ -40,24 +39,6 @@ type PersistedWorkflowAssignmentContext struct {
 
 type WorkflowAssignmentSteer struct {
 	deferred eiq.Deferred[session.CommitReceipt]
-}
-
-func PersistedWorkflowAssignmentIdentity(store *session.Store) (*string, error) {
-	assignment, err := store.ActiveWorkflowAssignmentProjection()
-	if err != nil {
-		return nil, err
-	}
-	if assignment == nil ||
-		assignment.MessageType == nil ||
-		*assignment.MessageType != session.MessageTypeWorkflowMode ||
-		assignment.SourcePath == nil {
-		return nil, nil
-	}
-	identity := strings.TrimSpace(*assignment.SourcePath)
-	if identity == "" {
-		return nil, nil
-	}
-	return &identity, nil
 }
 
 func (e *Engine) ActiveWorkflowAssignmentIdentity(ctx context.Context) (*string, error) {
@@ -194,7 +175,7 @@ func SteerPersistedWorkflowAssignment(
 	var err error
 	inject := true
 	if deliveryContext.Delivery == workflowruntime.TaskPromptDeliveryResume {
-		currentIdentity, identityErr := PersistedWorkflowAssignmentIdentity(store)
+		currentIdentity, identityErr := store.ActiveWorkflowAssignmentIdentity()
 		if identityErr != nil {
 			return session.CommitReceipt{}, identityErr
 		}

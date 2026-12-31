@@ -38,7 +38,10 @@ func TestPreservedUserMessageHasDescriptiveSummaryAndKeepsSavedText(t *testing.T
 }
 
 func TestPreservedInstructionsRenderInOriginalOrder(t *testing.T) {
-	for _, instructions := range [][]string{{"Use the approved fixture.\n\n---\n\nCheck its output."}, {"Use the approved fixture.", "Keep **this text** literal.\nCheck the final output."}} {
+	for _, instructions := range []*transcriptpb.PreservedInstructions{
+		{Count: 1, Body: "  Saved introduction\n\nUse the approved fixture.\n\n---\n\nCheck its output."},
+		{Count: 2, Body: "Introduction\n\n2025-04-02\n09:17   Use the approved fixture.\n14:20 Keep **this text** literal.\nCheck the final output.  \n"},
+	} {
 		row := &transcriptpb.CommittedRow{
 			Visibility: transcriptpb.EntryVisibility_ENTRY_VISIBILITY_ONGOING_COLLAPSED,
 			Integrity:  transcriptpb.RowIntegrity_ROW_INTEGRITY_VALID,
@@ -54,11 +57,11 @@ func TestPreservedInstructionsRenderInOriginalOrder(t *testing.T) {
 			t.Fatalf("expected the same summary in detail and ongoing, expandable in detail: %+v, %+v", detail, ongoing)
 		}
 		summary := detail.Collapsed[0].Plain()
-		if !slices.Contains(strings.Fields(summary), strconv.Itoa(len(instructions))) {
-			t.Fatalf("summary %q does not show the instruction count %d", summary, len(instructions))
+		if !slices.Contains(strings.Fields(summary), strconv.Itoa(int(instructions.Count))) {
+			t.Fatalf("summary %q does not show the instruction count %d", summary, instructions.Count)
 		}
 		content := PlainLines(detail.Expanded)
-		wantLines := strings.Split(strings.Join(instructions, "\n\n"), "\n")
+		wantLines := strings.Split(instructions.Body, "\n")
 		if len(content) != len(wantLines) {
 			t.Fatalf("rendered %d lines, want %d: %q", len(content), len(wantLines), content)
 		}

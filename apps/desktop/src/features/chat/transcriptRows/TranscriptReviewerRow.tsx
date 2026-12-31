@@ -1,12 +1,11 @@
 import { useTranslation } from "react-i18next";
-import { CircleX, Gavel } from "lucide-react";
+import { Gavel, TriangleAlert } from "lucide-react";
 
 import { EntryVisibility, type ChatTranscriptCommittedRow } from "@/api";
 import { StaticMarkdown } from "@/ui/markdown";
 
 import { reviewerFeedbackCopyText } from "./transcriptReviewerPolicy";
 import { TranscriptFlatRow } from "./TranscriptFlatRow";
-import { TranscriptDiagnosticRow } from "./TranscriptDiagnosticRow";
 
 export function TranscriptReviewerRow({ row }: Readonly<{ row: ChatTranscriptCommittedRow }>) {
   const { t } = useTranslation();
@@ -36,7 +35,15 @@ export function TranscriptReviewerRow({ row }: Readonly<{ row: ChatTranscriptCom
       />
     );
   }
+  const firstLine = branch.value.detail.split("\n", 1)[0]?.trim() ?? "";
   return (
-    <TranscriptDiagnosticRow text={branch.value.detail} icon={<CircleX className="size-4" />} tone="error" />
+    <TranscriptFlatRow
+      body={<p className="chat-transcript-row-body">{branch.value.detail}</p>}
+      copyText={branch.value.detail}
+      defaultExpanded={false}
+      icon={<TriangleAlert className="size-4" />}
+      iconTone="warning"
+      summary={t("chatTranscript.reviewerError", { detail: firstLine })}
+    />
   );
 }

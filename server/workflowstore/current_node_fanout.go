@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,7 +12,7 @@ import (
 	"core/server/workflow"
 )
 
-func validateFanoutTargets(taskID workflow.TaskID, targets []workflow.CurrentNode) error {
+func validateFanoutTargets(taskID runtimeids.TaskID, targets []workflow.CurrentNode) error {
 	if len(targets) < 2 {
 		return errors.New("fan-out requires multiple target branches")
 	}
@@ -35,20 +36,20 @@ func validateFanoutTargets(taskID workflow.TaskID, targets []workflow.CurrentNod
 func insertTaskFanoutTargets(
 	ctx context.Context,
 	q *sqlitegen.Queries,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	targets []workflow.CurrentNode,
 	associatedAt time.Time,
 ) error {
 	if err := validateFanoutTargets(taskID, targets); err != nil {
 		return err
 	}
-	if err := q.InsertTaskActiveFanout(ctx, string(taskID)); err != nil {
+	if err := q.InsertTaskActiveFanout(ctx, taskID); err != nil {
 		return err
 	}
 	for _, target := range targets {
 		branchKey, _ := target.Reference.TransitionBranchKey()
 		if err := q.InsertTaskActiveFanoutBranch(ctx, sqlitegen.InsertTaskActiveFanoutBranchParams{
-			TaskID:              string(taskID),
+			TaskID:              taskID,
 			TransitionBranchKey: string(branchKey),
 		}); err != nil {
 			return err

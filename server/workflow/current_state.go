@@ -18,14 +18,14 @@ import (
 type TransitionBranchKey string
 
 type CurrentNodeReference struct {
-	TaskID              TaskID
+	TaskID              runtimeids.TaskID
 	NodeID              NodeID
 	transitionBranchKey *TransitionBranchKey
 }
 
-func NewCurrentNodeReference(taskID TaskID, nodeID NodeID, transitionBranchKey *TransitionBranchKey) (CurrentNodeReference, error) {
+func NewCurrentNodeReference(taskID runtimeids.TaskID, nodeID NodeID, transitionBranchKey *TransitionBranchKey) (CurrentNodeReference, error) {
 	ref := CurrentNodeReference{
-		TaskID: TaskID(strings.TrimSpace(string(taskID))),
+		TaskID: taskID,
 		NodeID: NodeID(strings.TrimSpace(string(nodeID))),
 	}
 	if transitionBranchKey != nil {
@@ -39,7 +39,7 @@ func NewCurrentNodeReference(taskID TaskID, nodeID NodeID, transitionBranchKey *
 }
 
 func (r CurrentNodeReference) Validate() error {
-	if r.TaskID == "" {
+	if r.TaskID.IsZero() {
 		return fmt.Errorf("current node task id is required")
 	}
 	if r.NodeID == "" {
@@ -53,7 +53,7 @@ func (r CurrentNodeReference) Validate() error {
 
 func (r CurrentNodeReference) Less(other CurrentNodeReference) bool {
 	if r.TaskID != other.TaskID {
-		return r.TaskID < other.TaskID
+		return r.TaskID.String() < other.TaskID.String()
 	}
 	if r.NodeID != other.NodeID {
 		return r.NodeID < other.NodeID
@@ -93,14 +93,14 @@ type CurrentNodeReferenceKey interface {
 }
 
 type serialCurrentNodeReferenceKey struct {
-	taskID TaskID
+	taskID runtimeids.TaskID
 	nodeID NodeID
 }
 
 func (serialCurrentNodeReferenceKey) currentNodeReferenceKey() {}
 
 type branchCurrentNodeReferenceKey struct {
-	taskID    TaskID
+	taskID    runtimeids.TaskID
 	nodeID    NodeID
 	branchKey TransitionBranchKey
 }

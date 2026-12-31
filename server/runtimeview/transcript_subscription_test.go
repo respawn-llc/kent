@@ -251,6 +251,96 @@ func TestTranscriptProjectionOwnsNestedDeletionPresentation(t *testing.T) {
 	}
 }
 
+func TestShellInputPresentationProjectsThroughLiveStartAndCompletion(t *testing.T) {
+	inputText := "  first line\nsecond line  "
+	metaValue := tools.BuildCallTranscriptMeta(
+		string(toolspec.ToolWriteStdin),
+		tools.ToolCallContext{},
+		json.RawMessage(`{"session_id":12,"chars":"  first line\nsecond line  "}`),
+	)
+	meta := &metaValue
+	if meta.ShellInput == nil || *meta.ShellInput != inputText {
+		t.Fatalf("Shell input call metadata = %+v", meta)
+	}
+
+	starts, err := transcriptToolStartsFromRuntime([]runtime.TranscriptLiveToolStart{{
+		StepID:       "22222222-2222-4222-8222-222222222222",
+		ToolCallID:   "stdin-live",
+		ToolName:     string(toolspec.ToolWriteStdin),
+		Presentation: meta,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(starts) != 1 || starts[0].Presentation == nil || starts[0].Presentation.ShellInput == nil {
+		t.Fatalf("live Shell input start = %v", starts)
+	}
+	if got := *starts[0].Presentation.ShellInput; got != inputText {
+		t.Fatalf("live Shell input start text = %q, want %q", got, inputText)
+	}
+
+	row, err := transcriptRowFromFact(runtime.TranscriptCommittedRowFact{
+		Kind:       runtime.TranscriptCommittedRowFactTool,
+		Visibility: transcript.EntryVisibilityOngoingCollapsed,
+		Integrity:  transcript.RowIntegrityValid,
+		Locator:    transcript.CommittedRowLocator{EventSequence: 1, RowOrdinal: 1},
+		Tool: &runtime.TranscriptToolRowFact{
+			ToolCallID:   "stdin-live",
+			ToolName:     string(toolspec.ToolWriteStdin),
+			Presentation: meta,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.GetTool() == nil || row.GetTool().Presentation == nil || row.GetTool().Presentation.ShellInput == nil {
+		t.Fatalf("live Shell input completion = %v", row)
+	}
+	if got := *row.GetTool().Presentation.ShellInput; got != inputText {
+		t.Fatalf("live Shell input completion text = %q, want %q", got, inputText)
+	}
+}
+
+func TestShellInputPresentationPreservesWhitespaceOnlyInput(t *testing.T) {
+	inputText := " \t\n "
+	meta := tools.BuildCallTranscriptMeta(
+		string(toolspec.ToolWriteStdin),
+		tools.ToolCallContext{},
+		json.RawMessage(`{"session_id":12,"chars":" \t\n "}`),
+	)
+
+	projected, err := ToolPresentationToProto(&meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if projected.ShellInput == nil || *projected.ShellInput != inputText {
+		t.Fatalf("whitespace-only Shell input = %v, want %q", projected.ShellInput, inputText)
+	}
+}
+
+func TestShellInputPollPresentationOmitsInput(t *testing.T) {
+	meta := tools.BuildCallTranscriptMeta(
+		string(toolspec.ToolWriteStdin),
+		tools.ToolCallContext{},
+		json.RawMessage(`{"session_id":12,"yield_time_ms":1000}`),
+	)
+	expectedSummary := meta.CompactText
+
+	projected, err := ToolPresentationToProto(&meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if projected.ShellInput != nil {
+		t.Fatalf("poll Shell input = %q, want absent", *projected.ShellInput)
+	}
+	if projected.GetShellSessionId() != 12 || projected.GetShellPollMs() != 1000 {
+		t.Fatalf("poll lost its target or wait: %v", projected)
+	}
+	if projected.GetCompactText() != expectedSummary {
+		t.Fatalf("poll compact summary = %q, want supplied summary %q", projected.GetCompactText(), expectedSummary)
+	}
+}
+
 func TestTranscriptCacheWarningProjectionPreservesAbsentTokenLoss(t *testing.T) {
 	notice, err := transcriptNoticeFromFact(nil, &runtime.TranscriptNoticeRowFact{
 		Reason:   transcript.NoticeReasonCacheWarning,
@@ -320,7 +410,7 @@ func TestTranscriptCompactionProjectionCarriesTypedFactsWithoutServerPresentatio
 }
 
 func TestTranscriptPreservedInstructionsRoundTrip(t *testing.T) {
-	instructions := []string{"Keep tests green.\nPreserve this line break.", "  Keep indentation."}
+	instructions := &runtime.PreservedInstructions{Count: 2, Body: "  Saved introduction\n\n09:30 Keep tests green.\nPreserve this line break.\n09:31   Keep indentation.  \n"}
 	notice, err := transcriptNoticeFromFact(nil, &runtime.TranscriptNoticeRowFact{
 		Reason:                transcript.NoticeReasonPreservedInstructions,
 		Severity:              transcript.NoticeSeverityInfo,
@@ -341,7 +431,7 @@ func TestTranscriptPreservedInstructionsRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if decoded.Reason != transcriptpb.NoticeReason_NOTICE_REASON_PRESERVED_INSTRUCTIONS ||
-		!reflect.DeepEqual(decoded.PreservedInstructions, instructions) {
+		decoded.PreservedInstructions.GetBody() != instructions.Body || int(decoded.PreservedInstructions.GetCount()) != instructions.Count {
 		t.Fatalf("decoded notice = %v", decoded)
 	}
 }

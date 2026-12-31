@@ -54,7 +54,7 @@ function renderTaskDetailHost(child: ReactElement) {
   };
   const services = createTaskDetailTestServices(taskDetailResponse, { nativeBridge });
   const router = createRouter({
-    history: createMemoryHistory({ initialEntries: ["/tasks/task-1"] }),
+    history: createMemoryHistory({ initialEntries: ["/tasks/00000000-0000-4000-8000-000000000001"] }),
     routeTree: createRootRoute(),
   });
   return render(
@@ -71,7 +71,7 @@ it.each([
   ["production", false, true],
 ] as const)("renders the %s main-window Task Detail actions", async (_name, enabled, hasChat) => {
   globalThis.__KENT_TEST_ENV__.DEV = enabled;
-  renderTaskDetailHost(<StandaloneTaskRoute taskId="task-1" />);
+  renderTaskDetailHost(<StandaloneTaskRoute taskId="00000000-0000-4000-8000-000000000001" />);
 
   const flow = await screen.findByTestId("task-detail-action-flow");
   const openInCli = within(flow).queryByRole("button", {
@@ -105,7 +105,7 @@ it.each([
 });
 
 it("keeps native Task Detail on its CLI action without a Chat action", async () => {
-  renderTaskDetailHost(<TaskDetailWindowRoute taskID="task-1" />);
+  renderTaskDetailHost(<TaskDetailWindowRoute taskID="00000000-0000-4000-8000-000000000001" />);
 
   const flow = await screen.findByTestId("task-detail-action-flow");
   expect(

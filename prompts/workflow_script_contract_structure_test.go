@@ -42,7 +42,7 @@ func TestEmbeddedWorkflowScriptExampleGuardRejectsDuplicateAuthority(t *testing.
 	t.Run("unknown execution identity", func(t *testing.T) {
 		findings := analyzeWorkflowScriptExamples([]byte("```json\n" + `{
   "_kent": {
-    "task_id": "task-1",
+    "task_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
     "node_id": "node-1",
     "execution_id": "scope-1"
   }
@@ -53,7 +53,7 @@ func TestEmbeddedWorkflowScriptExampleGuardRejectsDuplicateAuthority(t *testing.
 	t.Run("missing Current Node identity", func(t *testing.T) {
 		findings := analyzeWorkflowScriptExamples([]byte("```json\n" + `{
   "_kent": {
-    "task_id": "task-1"
+    "task_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
   }
 }` + "\n```\n"))
 		assertWorkflowScriptFinding(t, findings, findingIncompleteWorkflowScriptIdentity)

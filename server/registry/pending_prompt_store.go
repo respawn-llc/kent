@@ -12,12 +12,14 @@ import (
 	askquestion "core/server/tools"
 	"core/shared/clientui"
 	"core/shared/runtimeids"
+	"github.com/google/uuid"
 )
 
 type pendingQuestionBatch struct {
 	stepID             string
 	roster             askquestion.QuestionBatch
 	unmaterialized     map[string]struct{}
+	notificationID     *string
 	attentionPublished bool
 }
 
@@ -72,25 +74,36 @@ func (e *authorityRuntimeEntry) storePrompts(pending pendingPrompts) {
 	e.pending.Store(&pending)
 }
 
-func (e *authorityRuntimeEntry) beginPrompt(scopeID runtimeids.ExecutionScopeID, req askquestion.AskQuestionRequest, createdAt time.Time) (runtimeview.PendingPromptSnapshot, bool) {
+func (e *authorityRuntimeEntry) beginPrompt(scopeID runtimeids.ExecutionScopeID, req askquestion.AskQuestionRequest, createdAt time.Time) (snapshot runtimeview.PendingPromptSnapshot, admitted, firstBatchQuestion bool) {
 	toolCallID := strings.TrimSpace(string(req.ToolCallID))
+	var notificationID *string
 	if req.QuestionBatch != nil {
 		batch := e.batch
 		if batch == nil || batch.stepID != req.StepID || !batch.roster.Equal(req.QuestionBatch) {
-			return runtimeview.PendingPromptSnapshot{}, false
+			return runtimeview.PendingPromptSnapshot{}, false, false
 		}
 		if _, awaiting := batch.unmaterialized[toolCallID]; !awaiting {
-			return runtimeview.PendingPromptSnapshot{}, false
+			return runtimeview.PendingPromptSnapshot{}, false, false
 		}
 		delete(batch.unmaterialized, toolCallID)
+		if batch.roster.Len() > 1 && !req.Approval &&
+			(req.AttentionTarget == nil || req.AttentionTarget.Kind == clientui.AttentionNotificationTargetSessionPrompt) {
+			if batch.notificationID == nil {
+				batch.notificationID = new(uuid.NewString())
+				firstBatchQuestion = true
+			}
+			notificationID = batch.notificationID
+		}
 	}
 	pending := slices.Clone(e.prompts())
 	if i := pending.index(toolCallID); i != nil {
 		pending = slices.Delete(pending, *i, *i+1)
 	}
-	pending = append(pending, runtimeview.PendingPromptSnapshot{Request: req.Clone(), CreatedAt: createdAt, ScopeID: scopeID})
+	pending = append(pending, runtimeview.PendingPromptSnapshot{
+		Request: req.Clone(), CreatedAt: createdAt, ScopeID: scopeID, QuestionBatchNotificationID: notificationID,
+	})
 	e.storePrompts(pending)
-	return pending[*pending.index(toolCallID)], true
+	return pending[*pending.index(toolCallID)], true, firstBatchQuestion
 }
 
 func (e *authorityRuntimeEntry) completePrompt(scopeID runtimeids.ExecutionScopeID, requestID string) (runtimeview.PendingPromptSnapshot, bool) {
@@ -148,6 +161,9 @@ func (items pendingPrompts) clone() []runtimeview.PendingPromptSnapshot {
 	out := make([]runtimeview.PendingPromptSnapshot, len(items))
 	for i, snapshot := range items {
 		snapshot.Request = snapshot.Request.Clone()
+		if snapshot.QuestionBatchNotificationID != nil {
+			snapshot.QuestionBatchNotificationID = new(*snapshot.QuestionBatchNotificationID)
+		}
 		if snapshot.Batch != nil {
 			batch := *snapshot.Batch
 			batch.ToolCallIDs = slices.Clone(batch.ToolCallIDs)

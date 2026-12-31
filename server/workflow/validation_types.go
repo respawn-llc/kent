@@ -151,6 +151,7 @@ type ValidationError struct {
 	TransitionGroupID *TransitionGroupID
 	EdgeID            *EdgeID
 	FieldName         string
+	ParameterIndex    *int
 	InputName         string
 	Placeholder       string
 	ProviderEdgeID    *EdgeID

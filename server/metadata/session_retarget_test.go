@@ -2,12 +2,12 @@ package metadata
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"core/internal/testharness/idfixture"
 	"core/server/sessionstore"
 	"core/shared/config"
 	"core/shared/serverapi"
@@ -115,8 +115,8 @@ func TestWorkflowSessionCannotMoveAcrossProjects(t *testing.T) {
 	seedWorkflowGraph(t, f.store.db, f.source.ProjectID, now)
 	execSeed(t, f.store.db, "Workflow Task", `INSERT INTO tasks
 		(id, project_workflow_link_id, workflow_revision_seen, task_seq, short_id, title, body, created_at_unix_ms, updated_at_unix_ms, metadata_json)
-		VALUES ('task-move', 'link-1', 1, 1, 'BLD-1', 'Move', '', ?, ?, '{}')`, now, now)
-	execSeed(t, f.store.db, "Workflow Session", "UPDATE sessions SET task_id = ? WHERE id = ?", "task-move", f.session.Meta().SessionID)
+		VALUES (X'87179091cf9b4c21960f8201269978d6', 'link-1', 1, 1, 'BLD-1', 'Move', '', ?, ?, '{}')`, now, now)
+	execSeed(t, f.store.db, "Workflow Session", "UPDATE sessions SET task_id = ? WHERE id = ?", idfixture.TaskID("task-move"), f.session.Meta().SessionID)
 	_, err := f.store.PlanSessionWorkspaceRetarget(t.Context(), SessionWorkspaceRetargetRequest{
 		SessionID: f.session.Meta().SessionID, WorkspaceRoot: f.targetProject.CanonicalRoot, ProjectID: &f.targetProject.ProjectID,
 	})
@@ -276,62 +276,5 @@ func TestPlanSessionWorkspaceRetargetRejectsExplicitForeignBindingWithoutMutatio
 	}
 	if !belongs {
 		t.Fatal("failed plan changed session ownership")
-	}
-}
-
-func TestSessionSnapshotImportAndRetargetRemoveLegacyWorkflowMetadata(t *testing.T) {
-	t.Parallel()
-	fixture := newSessionRetargetFixture(t)
-	ctx := context.Background()
-	sessionID := fixture.session.Meta().SessionID
-	if _, err := fixture.store.db.ExecContext(ctx, `
-UPDATE sessions
-SET metadata_json = json_set(metadata_json, '$.workflow_session', json_object('run_id', 'stale-run'))
-WHERE id = ?`, sessionID); err != nil {
-		t.Fatalf("seed stale workflow metadata: %v", err)
-	}
-	record, err := fixture.store.ResolvePersistedSession(ctx, sessionID)
-	if err != nil {
-		t.Fatalf("ResolvePersistedSession before import: %v", err)
-	}
-	if err := fixture.store.ImportSessionSnapshot(ctx, session.PersistedStoreSnapshot{
-		SessionDir: record.SessionDir,
-		Meta:       *record.Meta,
-	}); err != nil {
-		t.Fatalf("ImportSessionSnapshot: %v", err)
-	}
-	assertWorkflowSessionMetadataAbsent(t, fixture.store, sessionID)
-	if _, err := fixture.store.db.ExecContext(ctx, `
-UPDATE sessions
-SET metadata_json = json_set(metadata_json, '$.workflow_session', json_object('run_id', 'stale-run'))
-WHERE id = ?`, sessionID); err != nil {
-		t.Fatalf("restore stale workflow metadata: %v", err)
-	}
-	targetProjectID := fixture.targetProject.ProjectID
-	plan, err := fixture.store.PlanSessionWorkspaceRetarget(ctx, SessionWorkspaceRetargetRequest{
-		SessionID:     sessionID,
-		WorkspaceRoot: t.TempDir(),
-		ProjectID:     &targetProjectID,
-	})
-	if err != nil {
-		t.Fatalf("PlanSessionWorkspaceRetarget: %v", err)
-	}
-	if _, err := fixture.store.CommitSessionWorkspaceRetarget(ctx, plan, time.Now().UTC()); err != nil {
-		t.Fatalf("CommitSessionWorkspaceRetarget: %v", err)
-	}
-	assertWorkflowSessionMetadataAbsent(t, fixture.store, sessionID)
-}
-
-func assertWorkflowSessionMetadataAbsent(t *testing.T, store *Store, sessionID string) {
-	t.Helper()
-	var workflowMetadata sql.NullString
-	if err := store.db.QueryRowContext(t.Context(), `
-SELECT json_type(metadata_json, '$.workflow_session')
-FROM sessions
-WHERE id = ?`, sessionID).Scan(&workflowMetadata); err != nil {
-		t.Fatalf("query workflow session metadata: %v", err)
-	}
-	if workflowMetadata.Valid {
-		t.Fatalf("workflow session metadata = %q, want absent", workflowMetadata.String)
 	}
 }

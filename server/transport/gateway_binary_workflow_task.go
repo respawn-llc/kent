@@ -252,10 +252,10 @@ func binaryTaskDependencyFailure(failure workflow.TaskDependencyPolicyError) pro
 		return binaryInternalFailure(failure)
 	}
 	detail := &taskpb.DependencyErrorDetails{
-		Reason: reason, BlockerTaskId: string(failure.BlockerTaskID), BlockedTaskId: string(failure.BlockedTaskID),
+		Reason: reason, BlockerTaskId: failure.BlockerTaskID.String(), BlockedTaskId: failure.BlockedTaskID.String(),
 	}
 	if failure.MissingTaskID != nil {
-		value := string(*failure.MissingTaskID)
+		value := failure.MissingTaskID.String()
 		detail.MissingTaskId = &value
 	}
 	if failure.CurrentCount != nil {
@@ -284,6 +284,9 @@ func binaryTaskSearchFailure(request *taskpb.SearchRequest, err error) proto.Mes
 }
 
 func binaryTaskGetFailure(request *taskpb.GetRequest, err error) proto.Message {
+	if errors.Is(err, serverapi.ErrWorkflowTaskShortIDAmbiguous) {
+		return &taskpb.TaskShortIDAmbiguousDetails{ShortId: request.GetShortId()}
+	}
 	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, serverapi.ErrWorkflowTaskNotFound) {
 		return &taskpb.TaskNotFoundDetails{TaskId: request.TaskId, ProjectId: request.ProjectId, ShortId: request.ShortId}
 	}

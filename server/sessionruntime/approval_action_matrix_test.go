@@ -113,8 +113,11 @@ type approvalActionHarness struct {
 
 type approvalActionMetadataObserver struct{ store *metadata.Store }
 
-func (o approvalActionMetadataObserver) ObservePersistedStore(ctx context.Context, snapshot session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
-	if err := o.store.ImportSessionSnapshot(ctx, snapshot); err != nil {
+func (o approvalActionMetadataObserver) ObservePersistedStore(
+	ctx context.Context,
+	publication session.PersistedStorePublication,
+) (session.CommitReceipt, error) {
+	if err := o.store.ImportSessionSnapshot(ctx, publication.Snapshot); err != nil {
 		return session.CommitReceipt{}, err
 	}
 	return session.CommitReceipt{Committed: true}, nil

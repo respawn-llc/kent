@@ -29,7 +29,7 @@ func TestQuestionCandidateFinishesEvenWhenResultReportFails(t *testing.T) {
 	defer release()
 	calls, err := prepareExecutorToolCalls(engine, []llm.ToolCall{
 		{ID: "candidate", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Proceed?"}`)},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

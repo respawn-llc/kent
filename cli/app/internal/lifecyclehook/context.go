@@ -35,15 +35,20 @@ func (c *EventContext) AcceptSessionIdentity(identity *transcriptpb.SessionIdent
 	c.mu.Unlock()
 }
 
-func (c *EventContext) AcceptSessionStatus(status *transcriptpb.SessionStatus) {
-	c.mu.Lock()
-	if status.Workflow == nil {
-		c.context.WorkflowTaskID = nil
-	} else {
-		taskID := lifecyclecontract.WorkflowTaskID(status.Workflow.TaskId)
-		c.context.WorkflowTaskID = &taskID
+func (c *EventContext) AcceptSessionStatus(status *transcriptpb.SessionStatus) error {
+	var taskID *runtimeids.TaskID
+	var err error
+	if status.Workflow != nil {
+		var parsed runtimeids.TaskID
+		parsed, err = runtimeids.TaskIDFromProto(status.Workflow.TaskId)
+		if err == nil {
+			taskID = &parsed
+		}
 	}
+	c.mu.Lock()
+	c.context.WorkflowTaskID = taskID
 	c.mu.Unlock()
+	return err
 }
 
 func (c *EventContext) Snapshot() lifecyclecontract.Context {

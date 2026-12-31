@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"core/server/llm"
@@ -22,7 +21,8 @@ func (e *Engine) installHistoryReplacement(record session.EventRecord, replaceme
 	}
 	if replacement.Output != nil {
 		e.setGenerationContext(pendingGenerationContext{replacement: replacement})
-		e.transcriptState.BeginGeneration(record.StepID(), *replacement.CommittedEntryStart, entries)
+		// The original commits already own the transcript rows.
+		e.transcriptState.BeginGeneration(*replacement.CommittedEntryStart, entries, replacement.Output.backgroundNotices)
 	} else {
 		e.setGenerationContext(preparedGenerationContext{})
 		e.transcriptState.ReplaceHistoryAtCommittedEntryStart(
@@ -101,14 +101,6 @@ func transcriptEntriesFromHistoryReplacement(replacement historyReplacementPaylo
 	}
 	walker.Flush()
 	if output := replacement.Output; output != nil {
-		if messages := output.preservedMessages(); len(messages) > 0 {
-			messageType := llm.MessageTypeCompactionPreservedUserMessage
-			entries = append(entries, ChatEntry{
-				Visibility:            messageTypeTranscriptVisibility(&messageType),
-				Role:                  string(transcript.EntryRoleCompactionPreservedUserMessage),
-				PreservedInstructions: slices.Clone(messages),
-			})
-		}
 		for _, message := range []*llm.Message{output.preservedUserMessage, output.futureAgentMessage} {
 			if message != nil {
 				entries = append(entries, VisibleChatEntriesFromMessage(*message)...)

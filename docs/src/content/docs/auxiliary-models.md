@@ -19,7 +19,7 @@ model = "gpt-6-luna"
 
 For a local model whose context window Kent cannot determine, also set `model_context_window` to its actual token limit.
 
-Set `nano.features.session_naming = false` to disable automatic naming. Nano settings follow the normal [configuration precedence](../config/#precedence), so a worktree can select another model or disable naming.
+Set `nano.features.session_naming = false` to disable nano-generated titles. With nano naming disabled at creation, new unnamed interactive and standalone headless sessions get a name such as `Coder Low: 138`. Nano settings follow the normal [configuration precedence](../config/#precedence), so a worktree can select another model or disable nano-generated titles.
 
 ### Review answers with the supervisor
 
@@ -94,7 +94,7 @@ threshold = 0.65
 | `nano.model_context_window`                         | int                    | model context window              | Required if Kent cannot determine the window. Minimum `2500`.                                  |
 | `nano.timeout_seconds`                              | int                    | `120`                             | Inference timeout, including retries, starting when capacity is available. Must be positive.   |
 | `nano.concurrency`                                  | int                    | `5`                               | Simultaneous nano calls across workspaces. Set only in global configuration. Must be positive. |
-| `nano.features.session_naming`                      | bool                   | `true`                            | Automatic naming when nano is configured.                                                      |
+| `nano.features.session_naming`                      | bool                   | `true`                            | Generate session titles with nano when configured.                                             |
 | `nano.model_capabilities.supports_reasoning_effort` | bool                   | model capability                  | Override reasoning-effort support for a custom model.                                          |
 | `nano.model_capabilities.supports_vision_inputs`    | bool                   | model capability                  | Override image and PDF input support for a custom model.                                       |
 

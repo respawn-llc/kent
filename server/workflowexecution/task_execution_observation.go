@@ -6,32 +6,32 @@ import (
 	"maps"
 
 	"core/server/sessionruntime"
-	"core/server/workflow"
+	"core/shared/runtimeids"
 )
 
 // WorkflowTaskExecutionObservation is a stale-tolerant read-model snapshot.
 // Runtime and Controller facts may come from different completed refreshes.
 type WorkflowTaskExecutionObservation struct {
 	Executions        sessionruntime.TaskExecutions
-	ConcurrencyQueued map[workflow.TaskID]bool
-	Quiescence        map[workflow.TaskID]bool
+	ConcurrencyQueued map[runtimeids.TaskID]bool
+	Quiescence        map[runtimeids.TaskID]bool
 }
 
 type workflowTaskControllerReadSnapshot struct {
-	concurrencyQueued map[workflow.TaskID]bool
-	quiescence        map[workflow.TaskID]bool
+	concurrencyQueued map[runtimeids.TaskID]bool
+	quiescence        map[runtimeids.TaskID]bool
 	closed            bool
 }
 
 // ObserveWorkflowTaskExecutions opportunistically refreshes the Controller
 // projection without waiting for lifecycle ownership.
-func (c *CurrentNodeController) ObserveWorkflowTaskExecutions(taskIDs []workflow.TaskID) (WorkflowTaskExecutionObservation, error) {
+func (c *CurrentNodeController) ObserveWorkflowTaskExecutions(taskIDs []runtimeids.TaskID) (WorkflowTaskExecutionObservation, error) {
 	if c == nil {
 		return WorkflowTaskExecutionObservation{}, errors.New("current node workflow controller is required")
 	}
-	selected := make(map[workflow.TaskID]struct{}, len(taskIDs))
+	selected := make(map[runtimeids.TaskID]struct{}, len(taskIDs))
 	for _, taskID := range taskIDs {
-		if taskID == "" {
+		if taskID.IsZero() {
 			return WorkflowTaskExecutionObservation{}, errors.New("workflow task id is required")
 		}
 		if _, exists := selected[taskID]; exists {
@@ -46,8 +46,8 @@ func (c *CurrentNodeController) ObserveWorkflowTaskExecutions(taskIDs []workflow
 	}
 	if c.mu.TryLock() {
 		snapshot := &workflowTaskControllerReadSnapshot{
-			concurrencyQueued: map[workflow.TaskID]bool{},
-			quiescence:        map[workflow.TaskID]bool{},
+			concurrencyQueued: map[runtimeids.TaskID]bool{},
+			quiescence:        map[runtimeids.TaskID]bool{},
 			closed:            c.closed,
 		}
 		if c.agentCapacityActive >= c.agentConcurrency {
@@ -70,7 +70,7 @@ func (c *CurrentNodeController) ObserveWorkflowTaskExecutions(taskIDs []workflow
 	observation := WorkflowTaskExecutionObservation{
 		Executions:        executions,
 		ConcurrencyQueued: maps.Clone(current.concurrencyQueued),
-		Quiescence:        make(map[workflow.TaskID]bool, len(selected)),
+		Quiescence:        make(map[runtimeids.TaskID]bool, len(selected)),
 	}
 	for taskID := range selected {
 		observation.Quiescence[taskID] = current.quiescence[taskID] && len(observation.Executions[taskID]) == 0
