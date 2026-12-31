@@ -477,25 +477,6 @@ func (s *currentNodeCompletionExecutionStub) ApplyPendingApproval(ctx context.Co
 	return s.store.CommitPendingApproval(ctx, plan, sessions)
 }
 
-func (s *currentNodeCompletionExecutionStub) applyManualMove(
-	ctx context.Context,
-	prepared workflowstore.ManualMovePreparation,
-	candidate *workflowstore.ExecutionTargetCandidate,
-) (workflowstore.ManualMoveResult, error) {
-	if s.store == nil {
-		return workflowstore.ManualMoveResult{}, errors.New("workflow store is required")
-	}
-	plan, err := s.store.PlanManualMove(ctx, prepared, candidate)
-	if err != nil {
-		return workflowstore.ManualMoveResult{}, err
-	}
-	sessions, err := s.manualMoveAssignments(ctx, plan.StartContexts())
-	if err != nil {
-		return workflowstore.ManualMoveResult{}, err
-	}
-	return s.store.CommitManualMove(ctx, plan, sessions)
-}
-
 func (s *currentNodeCompletionExecutionStub) Interrupt(context.Context, workflowexecution.InterruptSelector) error {
 	return nil
 }
@@ -509,31 +490,11 @@ func (*currentNodeCompletionExecutionStub) StartTaskOperation(ctx context.Contex
 }
 
 func (s *currentNodeCompletionExecutionStub) ManualMove(
-	ctx context.Context,
-	prepared workflowstore.ManualMovePreparation,
-	prepareTarget func(context.Context) (*workflowstore.ExecutionTargetCandidate, error),
+	context.Context,
+	workflowstore.ManualMovePreparation,
+	func(context.Context) (*workflowstore.ExecutionTargetCandidate, error),
 ) (workflowstore.ManualMoveResult, error) {
-	if s.store == nil {
-		return workflowstore.ManualMoveResult{}, errors.New("workflow store is required")
-	}
-	preview, err := s.store.PreviewManualMove(ctx, prepared.Request())
-	if err != nil {
-		return workflowstore.ManualMoveResult{}, err
-	}
-	if preview.Outcome == workflowstore.ManualMovePreviewOutcomeNoOp {
-		return workflowstore.ManualMoveResult{
-			Outcome:      workflowstore.ManualMoveResultOutcomeNoOp,
-			CurrentNodes: preview.CurrentNodes,
-		}, nil
-	}
-	var candidate *workflowstore.ExecutionTargetCandidate
-	if prepareTarget != nil {
-		candidate, err = prepareTarget(ctx)
-		if err != nil {
-			return workflowstore.ManualMoveResult{}, err
-		}
-	}
-	return s.applyManualMove(ctx, prepared, candidate)
+	return workflowstore.ManualMoveResult{}, errors.New("Manual Move requires a real Current Node controller")
 }
 
 func (*currentNodeCompletionExecutionStub) EnsureTaskQuiescent(workflow.TaskID) error {

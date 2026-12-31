@@ -179,6 +179,7 @@ func TestExecutableMoveDependencyPreflightRequiresExplicitProceed(t *testing.T) 
 	targetNodeID := workflowServiceNodeIDByKey(t, definition.Definition, "plan")
 	execution := newManualMoveExecutionStub(service)
 	service.currentNodeExecution = execution
+	useRealManualMoveController(t, service, execution)
 	targets := &recordingExecutionTargetInfrastructure{}
 	service.executionTargets = targets
 

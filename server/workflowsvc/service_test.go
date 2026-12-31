@@ -27,6 +27,7 @@ import (
 	"core/server/workflow"
 	"core/server/workflow/label"
 	"core/server/workflowexecution"
+	"core/server/workflowruntime"
 	"core/server/workflowscript"
 	"core/server/workflowstore"
 	"core/server/workflowview"
@@ -383,6 +384,10 @@ func TestServiceCompletedReopenRequestsReplacementWithoutMovingTask(t *testing.T
 			task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 			execution := newManualMoveExecutionStub(service)
 			service.currentNodeExecution = execution
+			useRealManualMoveController(t, service, execution)
+			unavailable := &serverapi.WorkflowLockedExecutionTargetError{Cause: serverapi.WorkflowLockedExecutionTargetCauseMissingBranch}
+			infrastructure := &recordingExecutionTargetInfrastructure{restoreErr: unavailable}
+			service.executionTargets = infrastructure
 			root, err := config.CanonicalWorkspaceRoot(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
@@ -402,13 +407,17 @@ func TestServiceCompletedReopenRequestsReplacementWithoutMovingTask(t *testing.T
 				t.Fatal(err)
 			}
 			terminal := workflowServiceNodeIDByKind(t, definition.Definition, "terminal")
-			if _, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{TaskId: task.Task.Id, TargetNodeId: terminal}); err != nil {
+			infrastructure.restoreTaskID = ""
+			directMove, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{TaskId: task.Task.Id, TargetNodeId: terminal})
+			if err != nil {
 				t.Fatal(err)
 			}
-			infrastructure := &recordingExecutionTargetInfrastructure{
-				restoreErr: &serverapi.WorkflowLockedExecutionTargetError{Cause: serverapi.WorkflowLockedExecutionTargetCauseMissingBranch},
+			if directMove.GetApplied() == nil {
+				t.Fatalf("direct Terminal move = %+v, want applied", directMove)
 			}
-			service.executionTargets = infrastructure
+			if infrastructure.restoreTaskID != "" {
+				t.Fatalf("direct move consulted execution-target restoration for Task %s", infrastructure.restoreTaskID)
+			}
 			before, err := service.store.GetTaskExecutionTargetContext(ctx, workflow.TaskID(task.Task.Id))
 			if err != nil {
 				t.Fatal(err)
@@ -435,7 +444,6 @@ func TestServiceCompletedReopenRequestsReplacementWithoutMovingTask(t *testing.T
 			if mode == workflowcontract.ExecutionTargetModeCustomRef {
 				move.ExecutionTarget.CustomRef = &requested
 			}
-			unavailable := infrastructure.restoreErr
 			infrastructure.restoreErr = nil
 			if _, err := service.MoveWorkflowTask(ctx, move); !errors.Is(err, workflowstore.ErrExecutionTargetAlreadyLocked) {
 				t.Fatalf("healthy original allowed replacement: %v", err)
@@ -454,8 +462,17 @@ func TestServiceCompletedReopenRequestsReplacementWithoutMovingTask(t *testing.T
 				!reflect.DeepEqual(reused.Task.ManagedWorktreeID, before.Task.ManagedWorktreeID) {
 				t.Fatalf("reuse changed target: %+v: %v", reused.Task, err)
 			}
-			if _, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{TaskId: task.Task.Id, TargetNodeId: terminal}); err != nil {
+			infrastructure.restoreErr = unavailable
+			infrastructure.restoreTaskID = ""
+			directMove, err = service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{TaskId: task.Task.Id, TargetNodeId: terminal})
+			if err != nil {
 				t.Fatal(err)
+			}
+			if directMove.GetApplied() == nil {
+				t.Fatalf("direct Terminal move after reopen = %+v, want applied", directMove)
+			}
+			if infrastructure.restoreTaskID != "" {
+				t.Fatalf("direct move consulted execution-target restoration for Task %s", infrastructure.restoreTaskID)
 			}
 			before, err = service.store.GetTaskExecutionTargetContext(ctx, workflow.TaskID(task.Task.Id))
 			if err != nil {
@@ -538,6 +555,7 @@ func TestServiceManualMoveExecutableSelectsTargetThenStartsCurrentNode(t *testin
 	targetNodeID := workflowServiceNodeIDByKey(t, definition.Definition, "plan")
 	execution := newManualMoveExecutionStub(service)
 	service.currentNodeExecution = execution
+	useRealManualMoveController(t, service, execution)
 
 	selectionRequired, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
 		TaskId:       task.Task.Id,
@@ -601,6 +619,7 @@ func TestServiceManualMoveReturnsLateTargetSelectionRequirement(t *testing.T) {
 		})
 	}
 	service.currentNodeExecution = execution
+	useRealManualMoveController(t, service, execution)
 
 	result, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
 		TaskId: task.Task.Id, TargetNodeId: targetNodeID,
@@ -729,6 +748,7 @@ func TestServiceManualMoveStaleFinalRevalidationReturnsNoOpWithoutSideEffects(t 
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	execution := newManualMoveExecutionStub(service)
 	service.currentNodeExecution = execution
+	useRealManualMoveController(t, service, execution)
 	startWorkflowServiceTask(t, ctx, service, task.Task.Id)
 	definition, err := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
 	if err != nil {
@@ -794,6 +814,7 @@ func TestServiceManualMoveApprovalAppliesImmediately(t *testing.T) {
 	targetNodeID := workflowServiceNodeIDByKey(t, definition.Definition, "implement")
 	execution := newManualMoveExecutionStub(service)
 	service.currentNodeExecution = execution
+	useRealManualMoveController(t, service, execution)
 	startWorkflowServiceTask(t, ctx, service, task.Task.Id)
 	execution.started = nil
 
@@ -2225,6 +2246,7 @@ type recordingExecutionTargetInfrastructure struct {
 
 type manualMoveExecutionStub struct {
 	currentNodeCompletionExecutionStub
+	controller       *workflowexecution.CurrentNodeController
 	calls            []string
 	started          []workflow.CurrentNodeReference
 	quiescentErr     error
@@ -2282,6 +2304,39 @@ func newManualMoveExecutionStub(service *Service) *manualMoveExecutionStub {
 	}
 }
 
+func newRealManualMoveController(t *testing.T, service *Service) *workflowexecution.CurrentNodeController {
+	t.Helper()
+	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
+	controller, err := workflowexecution.NewCurrentNodeController(
+		service.store,
+		pendingAgentControllerRunner{
+			prepare: workflowServiceTestManualMoveAssignments(t, service.metadata),
+			assign: func(context.Context) (workflowexecution.AgentStart, error) {
+				return func(context.Context, workflowruntime.TaskPromptDelivery, func(), *workflowexecution.CurrentNodeController) (sessionruntime.ExecutionHandle, error) {
+					return nil, errors.New("test Agent execution is not started")
+				}, nil
+			},
+		},
+		authority,
+		service.taskMutations,
+		workflowexecution.CurrentNodeControllerConfig{AgentConcurrency: 1},
+	)
+	if err != nil {
+		t.Fatalf("NewCurrentNodeController: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := errors.Join(controller.Close(), authority.Close(context.Background())); err != nil {
+			t.Errorf("close Manual Move controller: %v", err)
+		}
+	})
+	return controller
+}
+
+func useRealManualMoveController(t *testing.T, service *Service, execution *manualMoveExecutionStub) {
+	t.Helper()
+	execution.controller = newRealManualMoveController(t, service)
+}
+
 func workflowServiceManualMoveAssignments(service *Service) func(context.Context, []workflowstore.CurrentNodeStartContext) ([]workflowstore.PlannedCurrentNodeSession, error) {
 	switch execution := service.currentNodeExecution.(type) {
 	case *currentNodeCompletionExecutionStub:
@@ -2323,7 +2378,10 @@ func (s *manualMoveExecutionStub) ManualMove(
 	if s.interruptHook != nil {
 		s.interruptHook()
 	}
-	moved, err := s.currentNodeCompletionExecutionStub.ManualMove(ctx, prepared, prepareTarget)
+	if s.controller == nil {
+		return workflowstore.ManualMoveResult{}, errors.New("Manual Move test requires a real Current Node controller")
+	}
+	moved, err := s.controller.ManualMove(ctx, prepared, prepareTarget)
 	if err == nil && moved.Outcome == workflowstore.ManualMoveResultOutcomeApplied {
 		s.recordStarted(moved.Mutation.Created)
 	}

@@ -128,6 +128,7 @@ func TestServiceManualMoveCarriesBranchAssertionAndDoesNotApplyOnMismatch(t *tes
 	}
 	execution := newManualMoveExecutionStub(service)
 	service.currentNodeExecution = execution
+	useRealManualMoveController(t, service, execution)
 	requestedRef := "HEAD"
 	commitOID := strings.Repeat("d", 40)
 	branchName := "feature/assertion-b"
@@ -180,6 +181,7 @@ func TestServiceManualMoveAcceptedBranchReturnsConflictWhenFinalRevalidationBeco
 	execution := newManualMoveExecutionStub(service)
 	execution.manualMoveAssignments = workflowServiceTestManualMoveAssignments(t, metadataStore)
 	service.currentNodeExecution = execution
+	useRealManualMoveController(t, service, execution)
 	requestedRef := "HEAD"
 	commitOID := strings.Repeat("e", 40)
 	branchName := "feature/stale-manual-move"
@@ -250,7 +252,7 @@ func TestServiceManualMoveAcceptedBranchReturnsConflictWhenFinalRevalidationBeco
 				},
 			},
 		}
-		moved, err := execution.currentNodeCompletionExecutionStub.ManualMove(ctx, prepared, func(context.Context) (*workflowstore.ExecutionTargetCandidate, error) {
+		moved, err := execution.controller.ManualMove(ctx, prepared, func(context.Context) (*workflowstore.ExecutionTargetCandidate, error) {
 			return candidate, nil
 		})
 		if err != nil {

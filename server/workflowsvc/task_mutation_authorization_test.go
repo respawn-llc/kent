@@ -204,6 +204,7 @@ func TestWorkflowSessionCanMoveAnotherTask(t *testing.T) {
 	}
 	targetNodeID := workflowServiceNodeIDByKind(t, definition.Definition, "agent")
 
+	service.currentNodeExecution = newRealManualMoveController(t, service)
 	response, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
 		TaskId:            targetTask.Task.Id,
 		InvokingSessionId: proto.String(sessionID.String()),
@@ -392,6 +393,7 @@ func TestUnboundSessionCanMutateAnyTask(t *testing.T) {
 		t.Fatalf("GetWorkflow: %v", err)
 	}
 	moveTargetNodeID := workflowServiceNodeIDByKind(t, definition.Definition, "agent")
+	service.currentNodeExecution = newRealManualMoveController(t, service)
 	moveResponse, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
 		TaskId:            moveTask.Task.Id,
 		InvokingSessionId: proto.String(sessionID.String()),
