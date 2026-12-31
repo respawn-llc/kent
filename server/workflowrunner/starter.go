@@ -369,7 +369,8 @@ func (s *Starter) currentNodeAgentRunner(
 					"error", completion.Diagnostic,
 				)
 			}
-			if postCompletionErr := errors.Join(turnErr, compactionErr, continuationErr); postCompletionErr != nil {
+			postCompletionErr := errors.Join(turnErr, compactionErr, continuationErr)
+			if postCompletionErr != nil {
 				slog.Error(
 					"finish accepted Workflow completion",
 					"task_id", input.Task.ID,
@@ -377,6 +378,9 @@ func (s *Starter) currentNodeAgentRunner(
 					"session_id", turnEngine.SessionID(),
 					"error", postCompletionErr,
 				)
+			}
+			if sessionruntime.IsRuntimeAbort(postCompletionErr) {
+				return postCompletionErr
 			}
 			return nil
 		}

@@ -335,6 +335,8 @@
 - Abrupt process death may occur before startup finishes.
 - Server startup must leave saved Current Nodes untouched. Explicit Resume owns reconciliation of saved executable work that has no live execution or queued start.
 - A direct Transition that uses the same Session without an Approval, pause, Session change, or intervening Node uses that Active Session Runtime and Steers exactly one next assignment. Kent must not close and reopen the Runtime for that continuation.
+- After the source Agent Turn ends in a direct same-Session Transition, Kent must start the next Agent Turn with the successor's assignment. A background shell completion must not start an intervening Agent Turn or restart an Agent Turn that the Workflow has advanced from. If the same Session is still working on the successor Node, Kent must deliver the completion to that Session as usual.
+- When a background shell completion arrives during compaction for a same-Session Workflow handoff, the successor's first Agent request must include the completion notice with the prepared Workflow summary. The transcript must show one completion row at the completion's chronological position.
 - Context-Preservation Mode selects the target Session and assignment template. It must not change the Transition's ownership of assignment delivery.
 - When a Node Transition reuses a Session during an active model or tool turn, the target assignment must follow the source turn's durable tool result.
 - Authorized Workflow activation, including ordinary Task Resume, must establish the authoritative Current Node assignment before accepting selected model-visible input or starting a provider request.
