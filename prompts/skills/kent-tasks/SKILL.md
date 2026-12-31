@@ -74,7 +74,7 @@ Task start and executable Task move check task dependencies before starting. Rer
 
 ```bash
 kent task start <short-id-or-task-id> --ignore-dependencies
-kent task move <short-id-or-task-id> done --ignore-dependencies
+kent task move <short-id-or-task-id> check --ignore-dependencies
 ```
 
 When a Manual Move requires a Git execution target, rerun it with the same concrete selector:

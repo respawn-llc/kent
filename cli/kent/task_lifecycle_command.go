@@ -439,13 +439,14 @@ func taskStartSubcommand(args []string, stdout io.Writer, stderr io.Writer) int 
 }
 
 func writeWorkflowExecutionTargetSelectionRequired(stderr io.Writer, requirement *taskpb.SelectionRequired) {
-	writeWorkflowExecutionTargetSelectionRequiredForCommand(stderr, requirement, "")
+	writeWorkflowExecutionTargetSelectionRequiredForCommand(stderr, requirement, "", nil)
 }
 
 func writeWorkflowExecutionTargetSelectionRequiredForCommand(
 	stderr io.Writer,
 	requirement *taskpb.SelectionRequired,
 	command string,
+	recoveryErr error,
 ) {
 	switch {
 	case requirement.GetPolicyRequiresSelection() != nil:
@@ -458,6 +459,10 @@ func writeWorkflowExecutionTargetSelectionRequiredForCommand(
 	case requirement.GetOriginalTargetUnavailable() != nil:
 		cause := serverapi.WorkflowLockedTargetCause(requirement.GetOriginalTargetUnavailable().Cause)
 		fmt.Fprintf(stderr, "The original execution target cannot be reused (%s). Choose a replacement to continue.\n", cause)
+	}
+	if recoveryErr != nil {
+		fmt.Fprintf(stderr, "Could not build the move retry command: %v\n", recoveryErr)
+		return
 	}
 	fmt.Fprintln(stderr, "Rerun with one of:")
 	prefix := strings.TrimSpace(command)
@@ -836,9 +841,8 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 		}
 		targetNodeID := positionals[1]
 		var targetNodeKey *string
-		var definition *workflowpb.WorkflowDefinition
 		if _, err := runtimeids.ParseCanonicalUUIDv4(targetNodeID, "target node ID"); err != nil {
-			definition, err = resolveWorkflowDefinition(context.Background(), remote, workflowID)
+			definition, err := resolveWorkflowDefinition(context.Background(), remote, workflowID)
 			if err != nil {
 				fmt.Fprintln(stderr, err)
 				return 1
@@ -869,19 +873,12 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 			if targetNodeKey != nil {
 				return *targetNodeKey, nil
 			}
-			key, resolvedDefinition, err := taskMoveDestinationKey(
+			return taskMoveDestinationKey(
 				context.Background(),
 				remote,
 				task,
 				targetNodeID,
-				definition,
 			)
-			if err != nil {
-				return "", err
-			}
-			targetNodeKey = proto.String(key)
-			definition = resolvedDefinition
-			return key, nil
 		}
 		preview, err := remote.PreviewWorkflowTaskMove(context.Background(), &taskpb.MovePreviewRequest{
 			TaskId: taskID, TargetNodeId: targetNodeID,
@@ -955,6 +952,8 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 				values,
 				*ignoreDependencies,
 				false,
+				executionTarget,
+				branchName,
 			)
 		}
 		var requestedValues []*taskpb.NodeOutputValues
@@ -985,11 +984,7 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 					return 1
 				}
 				recoveryArgs, err := humanRecoveryArgs()
-				if err != nil {
-					fmt.Fprintln(stderr, err)
-					return 1
-				}
-				guidance, projectionErr := projectRetainedSetupGuidance(recoveryArgs, executionTarget, setupErr)
+				guidance, projectionErr := projectRetainedSetupGuidance(recoveryArgs, executionTarget, setupErr, err)
 				if projectionErr != nil {
 					fmt.Fprintln(stderr, projectionErr)
 				} else {
@@ -1003,14 +998,12 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 			}
 			return 1
 		}
-		var recoveryCommand string
-		if !*jsonOut && (resp.GetSelectionRequired() != nil || resp.GetDependencyConfirmationRequired() != nil) {
+		recoveryCommand := func() (string, error) {
 			recoveryArgs, err := humanRecoveryArgs()
 			if err != nil {
-				fmt.Fprintln(stderr, err)
-				return 1
+				return "", err
 			}
-			recoveryCommand = commandString(recoveryArgs)
+			return commandString(recoveryArgs), nil
 		}
 		return writeTaskMoveOutcome(stdout, stderr, remote, taskID, positionals[0], resp, *jsonOut, recoveryCommand)
 	})
@@ -1021,24 +1014,21 @@ func taskMoveDestinationKey(
 	remote apicontract.WorkflowService,
 	task *taskpb.TaskDetail,
 	targetNodeID string,
-	definition *workflowpb.WorkflowDefinition,
-) (string, *workflowpb.WorkflowDefinition, error) {
+) (string, error) {
 	workflowID, err := runtimeids.ParseWorkflowID(task.Workflow.WorkflowId)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
-	if definition == nil {
-		definition, err = resolveWorkflowDefinition(ctx, remote, workflowID)
-		if err != nil {
-			return "", nil, err
-		}
+	definition, err := resolveWorkflowDefinition(ctx, remote, workflowID)
+	if err != nil {
+		return "", err
 	}
 	for _, node := range definition.Nodes {
 		if node.Id == targetNodeID {
-			return node.Key, definition, nil
+			return node.Key, nil
 		}
 	}
-	return "", nil, fmt.Errorf(
+	return "", fmt.Errorf(
 		"destination Node was not present in Task Workflow %q (%s)",
 		task.Workflow.DisplayName,
 		workflowID,
@@ -1053,7 +1043,7 @@ func writeTaskMoveOutcome(
 	taskRef string,
 	resp *taskpb.MoveSuccess,
 	jsonOut bool,
-	recoveryCommand string,
+	recoveryCommandForHuman func() (string, error),
 ) int {
 	output, err := taskMoveOutput(resp)
 	if err != nil {
@@ -1064,7 +1054,8 @@ func writeTaskMoveOutcome(
 		if jsonOut {
 			_ = writeCommandJSON(stdout, stderr, output)
 		} else {
-			writeWorkflowExecutionTargetSelectionRequiredForCommand(stderr, selection, recoveryCommand)
+			recoveryCommand, recoveryErr := recoveryCommandForHuman()
+			writeWorkflowExecutionTargetSelectionRequiredForCommand(stderr, selection, recoveryCommand, recoveryErr)
 		}
 		return 1
 	}
@@ -1073,7 +1064,8 @@ func writeTaskMoveOutcome(
 			_ = writeCommandJSON(stdout, stderr, output)
 		} else {
 			count := int(confirmation.UnsatisfiedDependencyCount)
-			writeTaskDependencyConfirmationRequiredForCommand(stderr, taskRef, &count, recoveryCommand)
+			recoveryCommand, recoveryErr := recoveryCommandForHuman()
+			writeTaskDependencyConfirmationRequiredForCommand(stderr, taskRef, &count, recoveryCommand, recoveryErr)
 		}
 		return 1
 	}
@@ -1185,15 +1177,25 @@ func readManualMoveValues(inline, file string, inlineProvided, fileProvided bool
 }
 
 func writeTaskDependencyConfirmationRequired(stderr io.Writer, taskRef string, count *int) {
-	writeTaskDependencyConfirmationRequiredForCommand(stderr, taskRef, count, "")
+	writeTaskDependencyConfirmationRequiredForCommand(stderr, taskRef, count, "", nil)
 }
 
-func writeTaskDependencyConfirmationRequiredForCommand(stderr io.Writer, taskRef string, count *int, command string) {
+func writeTaskDependencyConfirmationRequiredForCommand(
+	stderr io.Writer,
+	taskRef string,
+	count *int,
+	command string,
+	recoveryErr error,
+) {
 	if count == nil {
 		panic("dependency confirmation outcome requires an unsatisfied dependency count")
 	}
 	fmt.Fprintf(stderr, "Task %s has %d unsatisfied dependencies.\n", taskRef, *count)
 	fmt.Fprintf(stderr, "Review them with `%s task show %s`.\n", config.Command, taskRef)
+	if recoveryErr != nil {
+		fmt.Fprintf(stderr, "Could not build the move retry command: %v\n", recoveryErr)
+		return
+	}
 	if command = strings.TrimSpace(command); command != "" {
 		fmt.Fprintf(stderr, "Rerun with `%s --ignore-dependencies` to proceed.\n", command)
 		return
@@ -1258,6 +1260,7 @@ type taskSetupGuidance struct {
 	ScriptPath           *string
 	RetainedRoot         *string
 	RetainedPreviousRoot *string
+	RecoveryUnavailable  *string
 	Actions              []taskSetupAction
 }
 
@@ -1367,7 +1370,18 @@ func taskAlreadyStartedGuidance(taskRef string, project *string) taskSetupGuidan
 	return taskSetupGuidance{Outcome: taskSetupOutcomeAlreadyStartedConflict, Actions: []taskSetupAction{{Kind: taskSetupActionRetry, Args: resume}, {Kind: taskSetupActionMove, Args: move}}}
 }
 
-func taskMoveRecoveryArgs(taskRef, targetNode string, project, commentary, transition *string, values map[string]map[string]string, ignore, jsonOutput bool) ([]string, error) {
+func taskMoveRecoveryArgs(
+	taskRef string,
+	targetNode string,
+	project *string,
+	commentary *string,
+	transition *string,
+	values map[string]map[string]string,
+	ignore bool,
+	jsonOutput bool,
+	executionTarget *taskpb.ExecutionTargetSelection,
+	branchName *string,
+) ([]string, error) {
 	args := []string{config.Command, "task", "move", taskRef, targetNode}
 	for _, option := range []struct {
 		flag  string
@@ -1387,13 +1401,42 @@ func taskMoveRecoveryArgs(taskRef, targetNode string, project, commentary, trans
 	if ignore {
 		args = append(args, "--ignore-dependencies")
 	}
+	if executionTarget != nil {
+		selector, err := taskExecutionTargetSelector(executionTarget.Mode, executionTarget.CustomRef)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, "--execution-target", selector)
+	}
+	if branchName != nil {
+		args = append(args, "--branch-name", *branchName)
+	}
 	if jsonOutput {
 		args = append(args, "--json")
 	}
 	return args, nil
 }
 
-func projectRetainedSetupGuidance(base []string, target *taskpb.ExecutionTargetSelection, setupErr *worktreecontract.SetupRetainedError) (taskSetupGuidance, error) {
+func projectRetainedSetupGuidance(
+	base []string,
+	target *taskpb.ExecutionTargetSelection,
+	setupErr *worktreecontract.SetupRetainedError,
+	recoveryErr error,
+) (taskSetupGuidance, error) {
+	details := setupErr.Details
+	result := taskSetupGuidance{
+		Diagnostic: &details.Diagnostic, ScriptPath: &details.ScriptPath,
+		RetainedRoot: setupRoot(details.Worktree), RetainedPreviousRoot: setupRoot(details.RetainedPreviousWorktree.GetWorktree()),
+	}
+	if recoveryErr != nil {
+		result.RecoveryUnavailable = proto.String(recoveryErr.Error())
+		if details.RecoveryDisposition == worktreepb.SetupRecoveryDisposition_SETUP_RECOVERY_DISPOSITION_FRESH_REPLACEMENT {
+			result.Outcome = taskSetupOutcomeMoveReplacementSetupFailure
+		} else {
+			result.Outcome = taskSetupOutcomeMoveSetupFailure
+		}
+		return result, nil
+	}
 	var selector *string
 	if target != nil {
 		value, err := taskExecutionTargetSelector(target.Mode, target.CustomRef)
@@ -1401,11 +1444,6 @@ func projectRetainedSetupGuidance(base []string, target *taskpb.ExecutionTargetS
 			return taskSetupGuidance{}, err
 		}
 		selector = &value
-	}
-	details := setupErr.Details
-	result := taskSetupGuidance{
-		Diagnostic: &details.Diagnostic, ScriptPath: &details.ScriptPath,
-		RetainedRoot: setupRoot(details.Worktree), RetainedPreviousRoot: setupRoot(details.RetainedPreviousWorktree.GetWorktree()),
 	}
 	if details.RecoveryDisposition == worktreepb.SetupRecoveryDisposition_SETUP_RECOVERY_DISPOSITION_FRESH_REPLACEMENT {
 		result.Outcome = taskSetupOutcomeMoveReplacementSetupFailure
@@ -1426,7 +1464,7 @@ func writeTaskSetupFailure(stderr io.Writer, action taskSetupObservedActionKind,
 	if project != nil {
 		base = append(base, "--project", *project)
 	}
-	guidance, projectionErr := projectRetainedSetupGuidance(base, target, setupErr)
+	guidance, projectionErr := projectRetainedSetupGuidance(base, target, setupErr, nil)
 	if projectionErr != nil {
 		fmt.Fprintln(stderr, errors.Join(err, projectionErr))
 		return true
@@ -1597,6 +1635,9 @@ func renderTaskSetupGuidance(stderr io.Writer, guidance taskSetupGuidance) {
 	}
 	if guidance.RetainedPreviousRoot != nil {
 		renderRetainedWorktreeRootGuidance(stderr, *guidance.RetainedPreviousRoot)
+	}
+	if guidance.RecoveryUnavailable != nil {
+		fmt.Fprintf(stderr, "Could not build the move retry command: %s\n", *guidance.RecoveryUnavailable)
 	}
 	for _, action := range guidance.Actions {
 		fmt.Fprintf(stderr, "  %s\n", commandString(action.Args))

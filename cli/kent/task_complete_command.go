@@ -84,28 +84,24 @@ func taskCompleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 			if strings.TrimSpace(taskRef) == "" {
 				taskRef = moved.TaskId
 			}
-			var recoveryCommand string
 			jsonOut := parsed.JSONPayloadSet || parsed.JSONFileSet
-			if !jsonOut && (moved.Outcome.GetSelectionRequired() != nil || moved.Outcome.GetDependencyConfirmationRequired() != nil) {
+			recoveryCommand := func() (string, error) {
 				task, err := getWorkflowTaskByID(context.Background(), remote, moved.TaskId)
 				if err != nil {
-					fmt.Fprintln(stderr, err)
-					return 1
+					return "", err
 				}
-				targetNodeKey, _, err := taskMoveDestinationKey(
+				targetNodeKey, err := taskMoveDestinationKey(
 					context.Background(),
 					remote,
 					task,
 					moved.TargetNodeId,
-					nil,
 				)
 				if err != nil {
-					fmt.Fprintln(stderr, err)
-					return 1
+					return "", err
 				}
-				recoveryCommand = commandString([]string{
-					config.Command, "task", "move", taskRef, targetNodeKey,
-				})
+				return commandString([]string{
+					config.Command, "task", "move", moved.TaskId, targetNodeKey,
+				}), nil
 			}
 			return writeTaskMoveOutcome(
 				stdout,

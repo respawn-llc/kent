@@ -463,7 +463,7 @@ func TestTaskMoveStructuredValuesSelectionAndDependencyGuidance(t *testing.T) {
 	}
 	const recoveryCommand = "kent task move 11111111-1111-4111-8111-111111111111 22222222-2222-4222-8222-222222222222"
 	stderr.Reset()
-	writeTaskDependencyConfirmationRequiredForCommand(&stderr, "KENT-2", &count, recoveryCommand)
+	writeTaskDependencyConfirmationRequiredForCommand(&stderr, "KENT-2", &count, recoveryCommand, nil)
 	if !strings.Contains(stderr.String(), recoveryCommand+" --ignore-dependencies") {
 		t.Fatalf("forced-completion dependency guidance=%q", stderr.String())
 	}
@@ -472,6 +472,7 @@ func TestTaskMoveStructuredValuesSelectionAndDependencyGuidance(t *testing.T) {
 		&stderr,
 		serverapi.NewWorkflowPolicyTargetSelectionRequirement(),
 		recoveryCommand,
+		nil,
 	)
 	if !strings.Contains(stderr.String(), recoveryCommand+" --execution-target head") {
 		t.Fatalf("forced-completion selection guidance=%q", stderr.String())
@@ -575,6 +576,8 @@ func TestTaskMoveSetupRecoveryPreservesStructuredInput(t *testing.T) {
 		map[string]map[string]string{"plan": {"summary": "done"}},
 		true,
 		true,
+		nil,
+		nil,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -590,7 +593,7 @@ func TestTaskMoveSetupRecoveryPreservesStructuredInput(t *testing.T) {
 		},
 	}
 	decoded := &worktreecontract.SetupRetainedError{Details: proto.Clone(setupErr.Details).(*worktreepb.SetupRetainedDetails)}
-	guidance, err := projectRetainedSetupGuidance(base, target, decoded)
+	guidance, err := projectRetainedSetupGuidance(base, target, decoded, nil)
 	if err != nil ||
 		guidance.Outcome != taskSetupOutcomeMoveSetupFailure ||
 		guidance.RetainedRoot == nil ||
@@ -626,7 +629,7 @@ func TestTaskMoveReplacementSetupFailureRequiresFreshBranch(t *testing.T) {
 			Diagnostic:          "setup process failed", ScriptPath: "/repo/setup.sh",
 		},
 	}
-	guidance, err := projectRetainedSetupGuidance(base, nil, setupErr)
+	guidance, err := projectRetainedSetupGuidance(base, nil, setupErr, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
