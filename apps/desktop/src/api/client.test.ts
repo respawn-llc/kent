@@ -180,8 +180,8 @@ describe("ApiClient", () => {
       ]),
       unexpectedProjectOverflow,
     );
-    await expect(client.getTask("task-1")).resolves.toMatchObject({
-      id: "task-1",
+    await expect(client.getTask("00000000-0000-4000-8000-000000000001")).resolves.toMatchObject({
+      id: "00000000-0000-4000-8000-000000000001",
       labelIDs: ["f74ce532-9e6e-4cf6-b3c1-d67d5a3eedcf"],
       currentNodes: [],
       liveSessions: [],
@@ -217,7 +217,9 @@ describe("ApiClient", () => {
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
     await expect(client.listAttention("cursor-1")).resolves.toMatchObject({ items: [], nextPageToken: null });
-    await expect(client.listTaskAttention("task-1")).resolves.toMatchObject({ items: [] });
+    await expect(client.listTaskAttention("00000000-0000-4000-8000-000000000001")).resolves.toMatchObject({
+      items: [],
+    });
     expect(transport.descriptorCalls).toEqual([
       {
         descriptor: attention.AttentionReadService.method.list,
@@ -225,7 +227,9 @@ describe("ApiClient", () => {
       },
       {
         descriptor: attention.AttentionReadService.method.listTask,
-        request: create(attention.TaskAttentionListRequestSchema, { taskId: "task-1" }),
+        request: create(attention.TaskAttentionListRequestSchema, {
+          taskId: "00000000-0000-4000-8000-000000000001",
+        }),
       },
     ]);
   });
@@ -249,7 +253,7 @@ describe("ApiClient", () => {
       ]),
       unexpectedProjectOverflow,
     );
-    await expect(client.getTask("task-1")).resolves.toMatchObject({
+    await expect(client.getTask("00000000-0000-4000-8000-000000000001")).resolves.toMatchObject({
       sourceURL: "https://github.com/respawn-llc/kent/issues/1",
     });
   });
@@ -961,7 +965,7 @@ const emptyBoardNodeCardsResponse = create(taskRead.BoardNodeCardsListResultSche
 });
 const emptyTaskDetail = create(taskRead.TaskDetailSchema, {
   summary: {
-    id: "task-1",
+    id: "00000000-0000-4000-8000-000000000001",
     projectId: "project-1",
     workflowId: "11111111-1111-4111-8111-111111111111",
     shortId: "PROJ-1",

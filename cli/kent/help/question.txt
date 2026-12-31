@@ -4,8 +4,8 @@ Usage of kent question:
   kent question answer [--persistence-root <root>] (--session <id> [--question-id <id>]|--task <task>) [--project <project>] [--option <number>] [--commentary <text>]
 
 Show or answer the first pending prompt, or use --session with --question-id
-to answer a specific prompt. Task short IDs use the
-project selected by --project, which defaults to the current workspace's project.
+to answer a specific prompt. Whole Task Short IDs are case-insensitive and match
+across Projects. If several Tasks share a Short ID, use --project or the Task UUID.
 Use --persistence-root to select a Kent config and data directory for the answer.
 
 List answered Questions from one Session with `kent questions list`. An explicit

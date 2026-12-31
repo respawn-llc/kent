@@ -18,7 +18,7 @@ describe("ApiClient Task Activity pagination", () => {
               items: [
                 {
                   activityId: "activity-1",
-                  taskId: "task-1",
+                  taskId: "00000000-0000-4000-8000-000000000001",
                   occurredAt: { seconds: 0n, nanos: 2_000_000 },
                   activity: {
                     case: "sessionStarted",
@@ -34,13 +34,17 @@ describe("ApiClient Task Activity pagination", () => {
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
 
-    await expect(client.listTaskActivity("task-1", 0)).resolves.toMatchObject({
+    await expect(client.listTaskActivity("00000000-0000-4000-8000-000000000001", 0)).resolves.toMatchObject({
       items: [{ id: "activity-1", sessionID: "11111111-1111-4111-8111-111111111111" }],
       nextOffset: 50,
     });
     expect(transport.descriptorCalls).toContainEqual({
       descriptor: lifecycle.TaskActivityService.method.list,
-      request: create(lifecycle.TaskOffsetPageRequestSchema, { taskId: "task-1", offset: 0, limit: 50 }),
+      request: create(lifecycle.TaskOffsetPageRequestSchema, {
+        taskId: "00000000-0000-4000-8000-000000000001",
+        offset: 0,
+        limit: 50,
+      }),
     });
 
     const mismatchedClient = new ApiClient(
@@ -54,7 +58,7 @@ describe("ApiClient Task Activity pagination", () => {
                 items: [
                   {
                     activityId: "activity-1",
-                    taskId: "task-other",
+                    taskId: "00000000-0000-4000-8000-000000002007",
                     occurredAt: { seconds: 0n, nanos: 2_000_000 },
                     activity: {
                       case: "sessionStarted",
@@ -69,7 +73,9 @@ describe("ApiClient Task Activity pagination", () => {
       ]),
       unexpectedProjectOverflow,
     );
-    await expect(mismatchedClient.listTaskActivity("task-1", 0)).rejects.toBeInstanceOf(ContractError);
+    await expect(
+      mismatchedClient.listTaskActivity("00000000-0000-4000-8000-000000000001", 0),
+    ).rejects.toBeInstanceOf(ContractError);
   });
 });
 
@@ -101,14 +107,18 @@ describe("ApiClient Task Comment pagination", () => {
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
 
-    await expect(client.listTaskComments("task-1", 0)).resolves.toMatchObject({
+    await expect(client.listTaskComments("00000000-0000-4000-8000-000000000001", 0)).resolves.toMatchObject({
       items: [{ id: "comment-1", body: "Existing comment", authorKind: "user", authorID: "sample-author" }],
       nextOffset: 40,
       totalCount: 41,
     });
     expect(transport.descriptorCalls).toContainEqual({
       descriptor: lifecycle.TaskCommentService.method.list,
-      request: create(lifecycle.TaskOffsetPageRequestSchema, { taskId: "task-1", offset: 0, limit: 50 }),
+      request: create(lifecycle.TaskOffsetPageRequestSchema, {
+        taskId: "00000000-0000-4000-8000-000000000001",
+        offset: 0,
+        limit: 50,
+      }),
     });
   });
 
@@ -125,6 +135,6 @@ describe("ApiClient Task Comment pagination", () => {
       unexpectedProjectOverflow,
     );
 
-    await expect(client.listTaskComments("task-1", 0)).rejects.toThrow();
+    await expect(client.listTaskComments("00000000-0000-4000-8000-000000000001", 0)).rejects.toThrow();
   });
 });

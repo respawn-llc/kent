@@ -49,7 +49,7 @@ export function useComposerPendingWork(
     observation,
     refresh,
     discard: (item: PendingWorkIdentity) => {
-      discardAction({ item, restore, refresh });
+      discardAction({ item, restore });
     },
     discardPending: model.discardPending,
     interactionRestricted,

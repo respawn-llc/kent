@@ -10,7 +10,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 
-import { errorMessage } from "@/api";
+import { requestFailureMessage } from "@/app-facade";
 import type { TaskSearchResult as SearchResult, useTaskSearch } from "@/app-facade";
 import {
   Button,
@@ -243,7 +243,9 @@ function TaskSearchResults({
   if (search.request.isError && search.results.length === 0) {
     return (
       <ErrorState
-        body={errorMessage(search.request.error)}
+        body={requestFailureMessage(search.request.error, t, t("app.requestFailure.generic"), {
+          surface: "full",
+        })}
         onRetry={() => {
           search.request.refetch();
         }}
@@ -292,14 +294,14 @@ function TaskSearchResultList({
   const { t } = useTranslation();
   const listHeader = search.request.isError ? (
     <SearchRefreshError
-      message={errorMessage(search.request.error)}
+      message={requestFailureMessage(search.request.error, t, t("taskSearch.refreshFailed"))}
       onRetry={() => {
         search.request.refetch();
       }}
     />
   ) : undefined;
   const boundaryCopy = {
-    errorMessage: t("taskSearch.loadMoreFailed"),
+    errorMessage: requestFailureMessage(search.request.error, t, t("taskSearch.loadMoreFailed")),
     retryLabel: t("app.retry"),
   };
   const lastPointerPositionRef = useRef<Readonly<{ x: number; y: number }> | null>(null);
@@ -455,7 +457,7 @@ function taskSearchBoundaryState({
   if (error !== null) {
     return {
       state: "error",
-      message: `${boundaryErrorMessage} ${errorMessage(error)}`,
+      message: boundaryErrorMessage,
       retryLabel,
       onRetry,
     };

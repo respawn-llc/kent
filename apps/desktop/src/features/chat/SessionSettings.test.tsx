@@ -405,7 +405,7 @@ it("omits Thinking when the Agent offers only one level", async () => {
   expect(mutate).not.toHaveBeenCalled();
 });
 
-it("surfaces typed Chat operation diagnostics for an ordinary mutation failure", async () => {
+it("reports an ordinary settings mutation failure without exposing internal diagnostics", async () => {
   const services = createTestServices([]);
   vi.spyOn(services.api.chat, "getSettings").mockResolvedValue(initialRead);
   const failure = typedSettingsFailure();
@@ -421,10 +421,12 @@ it("surfaces typed Chat operation diagnostics for an ordinary mutation failure",
     if (result.current.kind !== "ready-session") throw new Error("Expected available Session.");
     await result.current.activate({ kind: "questions", enabled: false }).catch(() => undefined);
   });
-  const body = notice.mock.lastCall?.[0].body;
-  expect(body).toContain(settingsFailureOperation);
-  expect(body).toContain(settingsFailureCause);
-  expect(notice.mock.lastCall?.[0].onAction).toBeUndefined();
+  expect(notice).toHaveBeenCalledWith(expect.objectContaining({ tone: "danger" }));
+  const failureNotice = notice.mock.lastCall?.[0];
+  expect(failureNotice?.body).toBeTruthy();
+  expect(failureNotice?.body).not.toContain(settingsFailureOperation);
+  expect(failureNotice?.body).not.toContain(settingsFailureCause);
+  expect(failureNotice?.onAction).toBeUndefined();
   notice.mockRestore();
 });
 

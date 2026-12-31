@@ -161,33 +161,93 @@ type ProjectWorkflowLinkRecord struct {
 }
 
 type Session struct {
-	ID                        string
-	ProjectID                 string
-	WorkspaceID               sql.NullString
-	WorktreeID                sql.NullString
-	ArtifactRelpath           string
-	Name                      sql.NullString
-	FirstPromptPreview        string
-	InputDraft                string
-	Category                  sql.NullString
-	CreatedAtUnixMs           int64
-	UpdatedAtUnixMs           int64
-	LastSequence              int64
-	ModelRequestCount         int64
-	LaunchVisible             int64
-	CwdRelpath                string
-	ContinuationJson          string
-	LockedJson                string
-	UsageStateJson            string
-	MetadataJson              string
-	PreviousSessionID         sql.NullString
-	ParentAgentSessionID      sql.NullString
-	TaskID                    sql.NullString
-	CompletedCompactionCount  sql.NullInt64
-	ManualCompactEligible     sql.NullInt64
-	ProtectedInputDraft       sql.NullString
-	ShortID                   sql.NullInt64
-	LastAgentActivityAtUnixMs sql.NullInt64
+	ID                              string
+	ProjectID                       string
+	WorkspaceID                     sql.NullString
+	WorktreeID                      sql.NullString
+	ArtifactRelpath                 string
+	Name                            sql.NullString
+	FirstPromptPreview              string
+	Category                        sql.NullString
+	CreatedAtUnixMs                 int64
+	UpdatedAtUnixMs                 int64
+	LastSequence                    int64
+	ModelRequestCount               int64
+	LaunchVisible                   int64
+	CwdRelpath                      string
+	PreviousSessionID               sql.NullString
+	ParentAgentSessionID            sql.NullString
+	TaskID                          *runtimeids.TaskID
+	CompletedCompactionCount        sql.NullInt64
+	ManualCompactEligible           sql.NullInt64
+	ShortID                         sql.NullInt64
+	LastAgentActivityAtUnixMs       sql.NullInt64
+	ContinuationAgentRole           sql.NullString
+	ConnectionID                    sql.NullString
+	ChatSupervisor                  sql.NullString
+	ChatThinking                    sql.NullString
+	ChatFast                        sql.NullInt64
+	ChatQuestions                   sql.NullInt64
+	ChatAutoCompaction              sql.NullInt64
+	OriginalThinkingEffort          sql.NullString
+	ConversationEstablished         int64
+	HeadlessActive                  int64
+	GeneratedRecoveredWarningIssued int64
+	WorkflowCompletionMode          sql.NullString
+	RetainedToolsPresent            int64
+	AssignmentInitialized           int64
+	AssignmentIdentity              sql.NullString
+	DetachedWorkspaceRoot           sql.NullString
+	DetachedWorkspaceContainer      sql.NullString
+	WorktreeReminderMode            sql.NullString
+	WorktreeReminderContextID       sql.NullString
+	WorktreeReminderBranch          sql.NullString
+	WorktreeReminderWorktreePath    sql.NullString
+	WorktreeReminderWorkspaceRoot   sql.NullString
+	WorktreeReminderEffectiveCwd    sql.NullString
+	UsageStateJson                  sql.NullString
+}
+
+type SessionContract struct {
+	SessionID                     string
+	Model                         sql.NullString
+	Temperature                   float64
+	MaxOutputToken                int64
+	SystemPrompt                  string
+	HasSystemPrompt               int64
+	ReviewerPrompt                string
+	HasReviewerPrompt             int64
+	HasEnabledTools               int64
+	WebSearchMode                 sql.NullString
+	ToolPreambles                 sql.NullInt64
+	SupportsReasoningEffort       int64
+	SupportsVisionInputs          int64
+	ProviderID                    sql.NullString
+	SupportsResponsesApi          int64
+	SupportsResponsesCompact      int64
+	SupportsPromptCacheKey        int64
+	HasSupportsPromptCacheKey     int64
+	SupportsNativeWebSearch       int64
+	SupportsReasoningEncrypted    int64
+	SupportsServerSideContextEdit int64
+	SupportsProviderVerbosity     sql.NullInt64
+	IsOpenaiFirstParty            int64
+	LockedAt                      sql.NullString
+}
+
+type SessionDraft struct {
+	SessionID           string
+	InputDraft          string
+	ProtectedInputDraft sql.NullString
+}
+
+type SessionGoal struct {
+	SessionID string
+	GoalID    string
+	Objective string
+	Status    string
+	CreatedAt string
+	UpdatedAt string
 }
 
 type SessionPromptHistoryEntry struct {
@@ -197,9 +257,27 @@ type SessionPromptHistoryEntry struct {
 	CreatedAtUnixMs int64
 }
 
+type SessionRebindReminder struct {
+	SessionID         string
+	Kind              string
+	SourceProjectID   string
+	SourceProjectName string
+	TargetProjectID   string
+	TargetProjectName string
+	WorkingDirectory  sql.NullString
+	FailureDiagnostic sql.NullString
+}
+
 type SessionShortIDSequence struct {
 	Singleton int64
 	NextValue int64
+}
+
+type SessionTool struct {
+	SessionID string
+	Kind      string
+	Ordinal   int64
+	ToolID    string
 }
 
 type SessionWorkflowNodeAssociation struct {
@@ -216,7 +294,7 @@ type SqliteSchema struct {
 }
 
 type Task struct {
-	ID                              string
+	ID                              runtimeids.TaskID
 	ProjectWorkflowLinkID           string
 	WorkflowRevisionSeen            int64
 	TaskSeq                         int64
@@ -239,11 +317,11 @@ type Task struct {
 }
 
 type TaskActiveFanout struct {
-	TaskID string
+	TaskID runtimeids.TaskID
 }
 
 type TaskActiveFanoutBranch struct {
-	TaskID              string
+	TaskID              runtimeids.TaskID
 	TransitionBranchKey string
 	ArrivalState        string
 	ArrivalValuesJson   sql.NullString
@@ -251,7 +329,7 @@ type TaskActiveFanoutBranch struct {
 
 type TaskComment struct {
 	ID              string
-	TaskID          string
+	TaskID          runtimeids.TaskID
 	Body            string
 	AuthorKind      string
 	AuthorID        string
@@ -260,7 +338,7 @@ type TaskComment struct {
 }
 
 type TaskCurrentNode struct {
-	TaskID                 string
+	TaskID                 runtimeids.TaskID
 	NodeID                 []byte
 	TransitionBranchKey    sql.NullString
 	CurrentInputValuesJson string
@@ -277,18 +355,18 @@ type TaskCurrentNode struct {
 }
 
 type TaskDependency struct {
-	BlockerTaskID string
-	BlockedTaskID string
+	BlockerTaskID runtimeids.TaskID
+	BlockedTaskID runtimeids.TaskID
 }
 
 type TaskLabelAssignment struct {
-	TaskID  string
+	TaskID  runtimeids.TaskID
 	LabelID string
 }
 
 type TaskPendingApproval struct {
 	ID                        string
-	SourceTaskID              string
+	SourceTaskID              runtimeids.TaskID
 	SourceNodeID              []byte
 	SourceTransitionBranchKey sql.NullString
 	SourceSessionID           sql.NullString
@@ -299,7 +377,7 @@ type TaskPendingApproval struct {
 }
 
 type TaskRecord struct {
-	ID                              string
+	ID                              runtimeids.TaskID
 	ProjectID                       string
 	ProjectWorkflowLinkID           string
 	WorkflowID                      runtimeids.WorkflowID
@@ -334,7 +412,7 @@ type TaskSearchContent struct {
 type TaskSearchDocument struct {
 	DocumentID int64
 	SourceKind string
-	TaskID     sql.NullString
+	TaskID     *runtimeids.TaskID
 	CommentID  sql.NullString
 }
 
@@ -440,7 +518,7 @@ type WorkflowSource struct {
 }
 
 type WorkflowTaskStatusRecord struct {
-	TaskID             string
+	TaskID             runtimeids.TaskID
 	IsDone             int64
 	Kind               string
 	NodeIdsJson        any

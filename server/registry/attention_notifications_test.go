@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"errors"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"core/server/workflowruntime"
 	"core/shared/apicontract"
 	"core/shared/clientui"
+	"core/shared/protoapi"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 	"core/shared/textutil"
@@ -26,7 +28,7 @@ import (
 )
 
 func TestCompletedAssistantTurnPublishesAttentionWithoutTranscriptSubscriber(t *testing.T) {
-	node, err := workflow.NewCurrentNodeReference("notification-task", "notification-node", nil)
+	node, err := workflow.NewCurrentNodeReference(idfixture.TaskID("notification-task"), "notification-node", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,6 +101,81 @@ func TestCompletedAssistantTurnPublishesAttentionWithoutTranscriptSubscriber(t *
 				t.Fatalf("completion attention = %+v, %v", event, err)
 			}
 		})
+	}
+}
+
+func TestSessionQuestionBatchAttentionSurvivesGapBetweenAdmissions(t *testing.T) {
+	registry := NewRuntimeRegistry(testharness.OpenStore(t, t.TempDir())).
+		WithAttentionNotifications(attentionnotify.NewBroker(), testharness.SessionNavigationBinding)
+	engine := newRegistryTestRuntime(t, nil)
+	sessionID := engine.SessionID()
+	registerReady(t, registry, sessionID, engine)
+	t.Cleanup(func() { closeRuntime(registry, sessionID, engine) })
+	desktop, err := registry.SubscribeAttentionNotifications(t.Context(), &emptypb.Empty{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer desktop.Close()
+	ref := registryTestResourceRef(sessionID)
+	stepID := registryTestStepID
+	ids := []string{"ask-a", "ask-b"}
+	batch, err := askquestion.NewQuestionBatch(ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.PublishAuthorityRuntimeEvent(ref, runtime.Event{
+		Kind: runtime.EventToolCallStarted, StepID: &stepID, PreparedQuestionBatch: batch,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	scope := runtimeids.NewExecutionScopeID()
+	admit := func(index int) {
+		projectPendingPromptResourceForTest(registry, ref, scope, askquestion.AskQuestionRequest{
+			ToolCallID: runtimeids.ToolCallID(ids[index]), StepID: stepID, Question: "Choose an option", QuestionBatch: batch,
+		}, time.Now().UTC())
+	}
+	admit(0)
+	member := nextRegistryAttentionEvent(t, desktop).GetPending().GetId()
+	first, err := desktop.Next(shortRegistryContext(t))
+	pending := first.GetPending()
+	if err != nil || pending.GetQuestion().GetDisplayCount() != 2 ||
+		pending.GetId().GetKind() != taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_SESSION_QUESTION_BATCH ||
+		pending.GetTarget().GetSessionPrompt().GetSessionId() != sessionID {
+		t.Fatalf("first Desktop alert = %v, %v; want two Questions targeting the Session", first, err)
+	}
+	if err := protoapi.Validate(first); err != nil {
+		t.Fatal(err)
+	}
+	batchID := pending.GetId().GetBatchUuid()
+	if member.GetUuid() != ids[0] || member.GetQuestionBatchNotificationId() != batchID {
+		t.Fatalf("first Question = %v, want member of %v", member, batchID)
+	}
+	resolvePendingPromptResourceForTest(registry, ref, scope, ids[0])
+	if resolved := nextRegistryAttentionEvent(t, desktop).GetResolved().GetId(); resolved.GetQuestionBatchNotificationId() != batchID || resolved.GetUuid() != ids[0] {
+		t.Fatalf("first Question resolution = %v", resolved)
+	}
+	admit(1)
+	wake, err := desktop.Next(shortRegistryContext(t))
+	if err != nil || wake.GetPending().GetId().GetKind() != taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION ||
+		wake.GetPending().GetId().GetQuestionBatchNotificationId() != batchID ||
+		wake.GetPending().GetId().GetUuid() != ids[1] {
+		t.Fatalf("Session wake = %v, %v; want pending Question B", wake, err)
+	}
+	if event, err := desktop.Next(shortRegistryContext(t)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Desktop event during batch = %v, %v; want silence", event, err)
+	}
+	resolvePendingPromptResourceForTest(registry, ref, scope, ids[1])
+	if resolved := nextRegistryAttentionEvent(t, desktop).GetResolved().GetId(); resolved.GetQuestionBatchNotificationId() != batchID || resolved.GetUuid() != ids[1] {
+		t.Fatalf("second Question resolution = %v", resolved)
+	}
+	last, err := desktop.Next(shortRegistryContext(t))
+	resolvedID := last.GetResolved().GetId()
+	if err != nil || resolvedID == nil || resolvedID.GetKind() != pending.GetId().GetKind() ||
+		resolvedID.GetBatchUuid() != pending.GetId().GetBatchUuid() {
+		t.Fatalf("Desktop dismissal = %v, %v; want %v", last, err, pending.GetId())
+	}
+	if err := protoapi.Validate(last); err != nil {
+		t.Fatal(err)
 	}
 }
 

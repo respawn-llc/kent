@@ -14,9 +14,10 @@ import (
 	"core/internal/testharness/chatfixture"
 	modelstub "core/internal/testharness/pty/blackbox"
 	"core/internal/testharness/testsetup"
-	"core/server/authmanager"
+	auth "core/server/authmanager"
 	serverbootstrap "core/server/bootstrap"
 	"core/server/metadata"
+	session "core/server/sessionstore"
 	"core/shared/config"
 	"core/shared/protoapi"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
@@ -29,18 +30,22 @@ import (
 )
 
 func TestNamingContinuesAfterTurnAndCallerEnd(t *testing.T) {
-	testNamingAfterExecutionTargetChange(t, false, false)
+	testNamingAfterExecutionTargetChange(t, false, false, false)
 }
 
 func TestNamingOptOutAfterExecutionTargetChange(t *testing.T) {
-	testNamingAfterExecutionTargetChange(t, true, false)
+	testNamingAfterExecutionTargetChange(t, true, false, false)
 }
 
 func TestNamingFailurePublishesAttention(t *testing.T) {
-	testNamingAfterExecutionTargetChange(t, false, true)
+	testNamingAfterExecutionTargetChange(t, false, true, false)
 }
 
-func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool) {
+func TestNamingFailurePreservesManualName(t *testing.T) {
+	testNamingAfterExecutionTargetChange(t, false, true, true)
+}
+
+func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails, manualName bool) {
 	t.Helper()
 	nanoStarted := make(chan struct{})
 	releaseNano := make(chan struct{})
@@ -159,6 +164,25 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+	manualTitle := "Operator title"
+	if manualName {
+		err := app.RuntimeControlClient().SetSessionName(ctx, &runtimepb.SetSessionNameRequest{
+			SessionId: id,
+			Mutation: &runtimepb.SessionNameMutation{
+				Action: &runtimepb.SessionNameMutation_Set{Set: manualTitle},
+			},
+		})
+		if err != nil {
+			t.Fatalf("set manual Session name during Nano naming: %v", err)
+		}
+		record, err := meta.ResolvePersistedSession(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if record.Meta.Name == nil || *record.Meta.Name != manualTitle {
+			t.Fatalf("manual name while Nano runs = %v, want %q", record.Meta.Name, manualTitle)
+		}
+	}
 	endCaller()
 	close(releaseNano)
 	record, err := meta.ResolvePersistedSession(ctx, id)
@@ -178,12 +202,27 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 			failure.GetError().GetCause() == "" {
 			t.Fatalf("Session naming failure attention = %+v", event)
 		}
+		change, err := catalogChanges.Next(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if change.Resource != workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG {
+			t.Fatalf("failed Nano fallback did not invalidate Session catalog: %v", change.Resource)
+		}
 		record, err := meta.ResolvePersistedSession(ctx, id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if record.Meta.Name != nil {
-			t.Fatalf("failed naming saved title %q", *record.Meta.Name)
+		formattedName := session.FormatAutomaticSessionName(config.DefaultSubagentRole, store.Identity())
+		if formattedName == nil {
+			t.Fatal("default Agent role did not produce a formatted name")
+		}
+		wantName := *formattedName
+		if manualName {
+			wantName = manualTitle
+		}
+		if record.Meta.Name == nil || *record.Meta.Name != wantName {
+			t.Fatalf("failed naming saved title = %v, want %q", record.Meta.Name, wantName)
 		}
 		return
 	}

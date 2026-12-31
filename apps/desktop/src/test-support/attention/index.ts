@@ -67,7 +67,7 @@ export function approvalAttentionFixture(taskID: string) {
 const workflowID = "11111111-1111-4111-8111-111111111111";
 
 const pendingQuestion = create(pb.AttentionNotificationSchema, {
-  id: { kind: pb.AttentionNotificationKind.QUESTION, uuid: "step-1" },
+  id: { kind: pb.AttentionNotificationKind.QUESTION, value: { case: "uuid", value: "step-1" } },
   occurredAt: { seconds: 1n, nanos: 0 },
   revision: 1n,
   state: {
@@ -83,7 +83,7 @@ const pendingQuestion = create(pb.AttentionNotificationSchema, {
       value: {
         projectId: "project-1",
         workflowId: workflowID,
-        taskId: "task-1",
+        taskId: "00000000-0000-4000-8000-000000000001",
         taskShortId: "KT-1",
         taskTitle: "Needs answer",
         sessionId: "11111111-1111-4111-8111-111111111111",
@@ -105,7 +105,7 @@ export const questionAttentionItem = create(pb.AttentionItemSchema, {
   id: "question:node-1:ask-1",
   projectId: "project-1",
   workflowId: workflowID,
-  taskId: "task-1",
+  taskId: "00000000-0000-4000-8000-000000000001",
   taskShortId: "KT-1",
   taskTitle: "Needs answer",
   detail: {

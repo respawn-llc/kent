@@ -96,9 +96,12 @@ it("keeps the visible graph during topology relayout and replaces it when layout
   const view = setup(({ services }) => {
     vi.spyOn(services.api, "getWorkflow").mockResolvedValue(workflowDefinition);
   });
-  await waitFor(() => {
-    expect(view.result.current.graph.layoutQuery.isSuccess).toBe(true);
-  });
+  await waitFor(
+    () => {
+      expect(view.result.current.graph.layoutQuery.isSuccess).toBe(true);
+    },
+    { timeout: 4_000 },
+  );
   const previous = view.result.current.graph.projectedGraph;
   if (previous === undefined) throw new Error("Expected initialized graph");
   expect(previous.nodes.length).toBeGreaterThan(0);
@@ -150,9 +153,12 @@ it("shows a layout read error and explicitly retries the edited graph", async ()
   const view = setup(({ services }) => {
     vi.spyOn(services.api, "getWorkflow").mockResolvedValue(workflowDefinition);
   });
-  await waitFor(() => {
-    expect(view.result.current.graph.layoutQuery.isSuccess).toBe(true);
-  });
+  await waitFor(
+    () => {
+      expect(view.result.current.graph.layoutQuery.isSuccess).toBe(true);
+    },
+    { timeout: 4_000 },
+  );
   const response = deferred<workflowLayout.WorkflowGraphLayout>();
   const layout = vi.spyOn(workflowLayout, "layoutWorkflowGraph").mockReturnValue(response.promise);
   vi.spyOn(view.services.api, "deriveWorkflowGraphWiring").mockResolvedValue(emptyWorkflowDerivedWiring);

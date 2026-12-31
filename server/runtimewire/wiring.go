@@ -67,7 +67,7 @@ type RuntimeDependencies struct {
 	StepLifecycle                 runtime.StepLifecycle
 	LifecycleTaskFinished         func()
 	RuntimeWriteAccepted          func()
-	LifecycleRuntimeAbort         func() error
+	LifecycleRuntimeAbort         func(error) error
 	SubmitAgentSteer              func(context.Context, runtime.AgentSteer) error
 	// Inspection supplies an already materialized Workflow Execution prompt.
 	WorkflowPrompt *workflowruntime.PromptContract

@@ -10,16 +10,20 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/launch"
 	"core/server/llm"
+	"core/server/runprompt"
 	"core/server/runtimewire"
 	"core/server/sessionstore"
 	"core/server/workflow"
 	"core/server/workflowruntime"
 	"core/server/workflowstore"
 	"core/shared/config"
+	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"core/shared/runtimeids"
+	"core/shared/serverapi"
 	"core/shared/toolspec"
 	"core/shared/workflowcontract"
 )
@@ -203,6 +207,22 @@ func TestApprovalCloneStartupWaitsForSourcePostTurnCompaction(t *testing.T) {
 		t.Fatal("source did not enter post-turn compaction")
 	}
 	approval := f.waitForPendingApproval(t, task.ID)
+	association, err := f.store.LatestTaskSessionForNode(t.Context(), approval.Source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steerCtx, cancelSteer := context.WithTimeout(t.Context(), currentNodeRunnerWait)
+	defer cancelSteer()
+	receipt, steerErr := runprompt.LiveSteer(steerCtx, runprompt.HeadlessBootstrap{
+		Metadata: f.metadata, RuntimeAuthority: f.authority, PromptHistory: f.metadata,
+	}, &runtimepb.LiveSteerRequest{
+		SessionId:   requestfixture.Selector(t, association.SessionID.String()),
+		QueueItemId: runtimeids.NewQueueItemID().String(),
+		Text:        "follow up after the completed Node",
+	})
+	if receipt != nil || !errors.Is(steerErr, serverapi.ErrWorkflowSteerScopeClosed) {
+		t.Fatalf("steer during outgoing Workflow compaction = %v, %v", receipt, steerErr)
+	}
 	applied := make(chan error, 1)
 	go func() {
 		_, err := f.controller.ApplyPendingApproval(t.Context(), approval.ID)

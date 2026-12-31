@@ -21,7 +21,7 @@ it("shares a pending deletion across Task Detail destinations in the same window
     const model = createTaskDetailViewModel({
       services,
       client,
-      taskID: "task-1",
+      taskID: "00000000-0000-4000-8000-000000000001",
       enabled: true,
       t: appI18n.t,
       push: vi.fn(),
@@ -63,7 +63,7 @@ it("admits only one comment submission when invoked twice in the same turn", asy
   const model = createTaskDetailViewModel({
     services,
     client,
-    taskID: "task-1",
+    taskID: "00000000-0000-4000-8000-000000000001",
     enabled: true,
     t: appI18n.t,
     push: vi.fn(),
@@ -107,7 +107,7 @@ it("does not submit blank comment input", async () => {
   const model = createTaskDetailViewModel({
     services,
     client,
-    taskID: "task-1",
+    taskID: "00000000-0000-4000-8000-000000000001",
     enabled: true,
     t: appI18n.t,
     push: vi.fn(),
@@ -131,7 +131,7 @@ it("does not submit blank comment input", async () => {
 
 it("completes an accepted comment for its originating Task without clearing the replacement Task draft", async () => {
   const services = createTaskDetailTestServices(taskDetailResponse);
-  const task = await services.api.getTask("task-1");
+  const task = await services.api.getTask("00000000-0000-4000-8000-000000000001");
   vi.spyOn(services.api, "getTask").mockImplementation(async (id) => ({ ...task, id }));
   const response = deferred<Awaited<ReturnType<typeof services.api.addComment>>>();
   const addComment = vi.spyOn(services.api, "addComment").mockReturnValue(response.promise);
@@ -152,7 +152,7 @@ it("completes an accepted comment for its originating Task without clearing the 
       body: useAtomValue(model.editing.state).newCommentBody,
     }),
     {
-      initialProps: { model: createModel("task-1") },
+      initialProps: { model: createModel("00000000-0000-4000-8000-000000000001") },
       wrapper: ({ children }: { children: ReactNode }) => <RegistryProvider>{children}</RegistryProvider>,
     },
   );
@@ -165,11 +165,11 @@ it("completes an accepted comment for its originating Task without clearing the 
     view.result.current.actions.submitComment({ onChanged });
   });
   await waitFor(() => {
-    expect(addComment).toHaveBeenCalledWith("task-1", "Task A comment");
+    expect(addComment).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000001", "Task A comment");
   });
-  view.rerender({ model: createModel("task-2") });
+  view.rerender({ model: createModel("00000000-0000-4000-8000-000000000002") });
   await waitFor(() => {
-    expect(view.result.current.reads.detail.data?.id).toBe("task-2");
+    expect(view.result.current.reads.detail.data?.id).toBe("00000000-0000-4000-8000-000000000002");
   });
   act(() => {
     view.result.current.actions.editNewComment("Task B draft");

@@ -33,6 +33,7 @@ type uiInteractionState struct {
 }
 
 type uiAskState struct {
+	lastShownQuestionBatch  *string
 	dedicated               *askDedicatedPresentation
 	current                 *askEvent
 	queue                   []askEvent

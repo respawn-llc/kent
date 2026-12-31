@@ -20,7 +20,7 @@ const sessionTarget = create(pb.AttentionNotificationTargetSchema, {
   },
 });
 const question = create(pb.AttentionNotificationSchema, {
-  id: { kind: pb.AttentionNotificationKind.QUESTION, uuid: "batch-1" },
+  id: { kind: pb.AttentionNotificationKind.QUESTION, value: { case: "uuid", value: "batch-1" } },
   occurredAt,
   revision: 1n,
   target: sessionTarget,
@@ -67,12 +67,12 @@ async function observe() {
   return { transport, events, errors, view };
 }
 
-function pending(transport: FakeRpcTransport, value: pb.AttentionNotification) {
+function pending(transport: FakeRpcTransport, value: pb.AttentionNotification, sequence = 1n) {
   transport.emitDescriptor(
     service.subscribe,
     service.event,
     create(pb.AttentionNotificationEventSchema, {
-      sequence: 1n,
+      sequence,
       payload: { case: "pending", value },
     }),
   );
@@ -85,7 +85,7 @@ function taskTarget(focus: pb.AttentionNotificationTaskFocus) {
       value: {
         projectId: "project-1",
         workflowId: "11111111-1111-4111-8111-111111111111",
-        taskId: "task-1",
+        taskId: "00000000-0000-4000-8000-000000000001",
         taskShortId: "T-1",
         currentNodeId: "node-1",
         focus,
@@ -154,6 +154,57 @@ describe("attention notification API", () => {
     }).toThrow();
   });
 
+  it("delivers only the batch when Session Questions also have individual events", async () => {
+    const { transport, events, errors } = await observe();
+    const batchID = "22222222-2222-4222-8222-222222222222";
+    const member = create(pb.AttentionNotificationIDSchema, {
+      kind: pb.AttentionNotificationKind.QUESTION,
+      value: { case: "uuid", value: "33333333-3333-4333-8333-333333333333" },
+      questionBatchNotificationId: batchID,
+    });
+    const batch = create(pb.AttentionNotificationIDSchema, {
+      kind: pb.AttentionNotificationKind.SESSION_QUESTION_BATCH,
+      value: { case: "batchUuid", value: batchID },
+    });
+    for (const [id, displayCount, sequence] of [
+      [member, 1, 1n],
+      [batch, 2, 2n],
+    ] as const) {
+      pending(
+        transport,
+        create(pb.AttentionNotificationSchema, {
+          id,
+          occurredAt,
+          revision: 1n,
+          target: sessionTarget,
+          state: { case: "question", value: { displayCount } },
+        }),
+        sequence,
+      );
+    }
+    for (const [sequence, resolution] of [
+      [3n, { id: member, sessionId: "11111111-1111-4111-8111-111111111111", occurredAt }],
+      [4n, { id: batch, occurredAt }],
+    ] as const) {
+      transport.emitDescriptor(
+        service.subscribe,
+        service.event,
+        create(pb.AttentionNotificationEventSchema, {
+          sequence,
+          payload: { case: "resolved", value: resolution },
+        }),
+      );
+    }
+    const expected = { kind: "session_question_batch", uuid: batchID };
+    await waitFor(() => {
+      expect(events).toMatchObject([
+        { type: "pending", pending: { id: expected, question: { displayCount: 2 } } },
+        { type: "resolved", id: expected },
+      ]);
+    });
+    expect(errors).toEqual([]);
+  });
+
   it("delivers Task Question batches and reports malformed binary events", async () => {
     const { transport, events, errors } = await observe();
     pending(
@@ -194,7 +245,7 @@ describe("attention notification API", () => {
     pending(
       transport,
       create(pb.AttentionNotificationSchema, {
-        id: { kind: pb.AttentionNotificationKind.APPROVAL, uuid: "approval-1" },
+        id: { kind: pb.AttentionNotificationKind.APPROVAL, value: { case: "uuid", value: "approval-1" } },
         occurredAt,
         revision: 1n,
         target: sessionTarget,
@@ -238,7 +289,10 @@ describe("attention notification API", () => {
     pending(
       transport,
       create(pb.AttentionNotificationSchema, {
-        id: { kind: pb.AttentionNotificationKind.WORKFLOW_APPROVAL, uuid: "notification-1" },
+        id: {
+          kind: pb.AttentionNotificationKind.WORKFLOW_APPROVAL,
+          value: { case: "uuid", value: "notification-1" },
+        },
         occurredAt,
         revision: 1n,
         state: {
@@ -255,7 +309,10 @@ describe("attention notification API", () => {
     pending(
       transport,
       create(pb.AttentionNotificationSchema, {
-        id: { kind: pb.AttentionNotificationKind.INTERRUPTED_CURRENT_NODE, uuid: "node-1" },
+        id: {
+          kind: pb.AttentionNotificationKind.INTERRUPTED_CURRENT_NODE,
+          value: { case: "uuid", value: "node-1" },
+        },
         occurredAt,
         revision: 1n,
         state: { case: "interruptedCurrentNode", value: { reason: "workflow_runtime_failed" } },

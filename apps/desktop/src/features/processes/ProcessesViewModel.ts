@@ -7,16 +7,26 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
 import type { ApiService, ProcessScope, DesktopProcess } from "@/api";
-import { keyedQueryAction, queryAtom, queryKeys } from "@/app-facade";
+import {
+  keyedQueryAction,
+  queryAtom,
+  queryKeys,
+  recoverOrThrowDebugFailure,
+  type AppLogger,
+} from "@/app-facade";
 
 type ObservationState =
-  Readonly<{ kind: "loading" }> | Readonly<{ kind: "ready" }> | Readonly<{ kind: "error"; error: unknown }>;
+  | Readonly<{ kind: "loading" }>
+  | Readonly<{ kind: "ready" }>
+  | Readonly<{ kind: "unexpectedCompletion" }>
+  | Readonly<{ kind: "error"; error: unknown }>;
 
 export function createProcessesViewModel({
   api,
   client,
+  logger,
   target,
-}: Readonly<{ api: ApiService; client: QueryClient; target: ProcessScope }>) {
+}: Readonly<{ api: ApiService; client: QueryClient; logger: AppLogger; target: ProcessScope }>) {
   const queryKey = queryKeys.processes(target);
   const content = queryAtom(
     new QueryObserver<readonly DesktopProcess[]>(client, {
@@ -32,6 +42,23 @@ export function createProcessesViewModel({
           return { kind: "ready" };
         }),
       ),
+      Stream.concat(
+        Stream.fromEffect(
+          Effect.promise(async (): Promise<ObservationState> => {
+            await recoverOrThrowDebugFailure({
+              context: {
+                projectID: target.projectID,
+                ...(target.kind === "session" ? { sessionID: target.sessionID } : {}),
+              },
+              error: new Error("The server ended live process updates without reporting a failure."),
+              logger,
+              message: "Process observation completed while the panel was mounted.",
+              recover: () => undefined,
+            });
+            return { kind: "unexpectedCompletion" };
+          }),
+        ),
+      ),
       Stream.catch((error) => Stream.succeed<ObservationState>({ kind: "error", error })),
       Stream.prepend<ObservationState>([{ kind: "loading" }]),
     ),
@@ -40,7 +67,7 @@ export function createProcessesViewModel({
   const state = Atom.make((get) => {
     const query = get(content);
     const result = get(observation);
-    if (AsyncResult.isFailure(result)) return { kind: "error", error: Cause.squash(result.cause) } as const;
+    if (AsyncResult.isFailure(result)) return { kind: "fatal", error: Cause.squash(result.cause) } as const;
     const status = AsyncResult.isSuccess(result) ? result.value : { kind: "loading" as const };
     if (status.kind !== "ready") return status;
     if (query.data === undefined) throw new Error("Process observation requires cached contents.");

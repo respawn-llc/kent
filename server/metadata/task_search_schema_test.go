@@ -1,6 +1,8 @@
 package metadata
 
 import (
+	"core/internal/testharness/idfixture"
+	"core/shared/runtimeids"
 	"database/sql"
 	"slices"
 	"testing"
@@ -151,7 +153,7 @@ func insertTaskSearchTestTaskForLink(t *testing.T, db *sql.DB, id string, linkID
 	if _, err := db.Exec(`INSERT INTO tasks (
     id, project_workflow_link_id, workflow_revision_seen, task_seq, short_id, title, body,
     created_at_unix_ms, updated_at_unix_ms, metadata_json
-) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, '{}')`, id, linkID, sequence, shortID, title, body, now, now); err != nil {
+) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, '{}')`, idfixture.TaskID(id), linkID, sequence, shortID, title, body, now, now); err != nil {
 		t.Fatalf("insert Task %s: %v", id, err)
 	}
 }
@@ -159,7 +161,7 @@ func insertTaskSearchTestTaskForLink(t *testing.T, db *sql.DB, id string, linkID
 func assertTaskSearchTaskAbsent(t *testing.T, db *sql.DB, taskID string) {
 	t.Helper()
 	var count int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM tasks WHERE id = ?`, taskID).Scan(&count); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM tasks WHERE id = ?`, idfixture.TaskID(taskID)).Scan(&count); err != nil {
 		t.Fatalf("count Task %s: %v", taskID, err)
 	}
 	if count != 0 {
@@ -313,11 +315,11 @@ func assertTaskSearchInvariants(t *testing.T, db *sql.DB) {
 
 func queryTaskSearchCanonicalSources(t *testing.T, db *sql.DB) map[string]taskSearchCanonicalSource {
 	t.Helper()
-	rows, err := db.Query(`SELECT 'short_id:' || id, short_id FROM tasks
+	rows, err := db.Query(`SELECT 'short_id:' || kent_graph_entity_id_text_v1(id), short_id FROM tasks
 UNION ALL
-SELECT 'title:' || id, title FROM tasks
+SELECT 'title:' || kent_graph_entity_id_text_v1(id), title FROM tasks
 UNION ALL
-SELECT 'body:' || id, body FROM tasks
+SELECT 'body:' || kent_graph_entity_id_text_v1(id), body FROM tasks
 UNION ALL
 SELECT 'comment:' || id, body FROM task_comments`)
 	if err != nil {
@@ -353,7 +355,8 @@ FROM task_search_documents`)
 	for rows.Next() {
 		var documentID int64
 		var sourceKind string
-		var taskID, commentID sql.NullString
+		var taskID *runtimeids.TaskID
+		var commentID sql.NullString
 		if err := rows.Scan(&documentID, &sourceKind, &taskID, &commentID); err != nil {
 			t.Fatalf("scan task-search mapping: %v", err)
 		}
@@ -452,16 +455,16 @@ ORDER BY index_row.document_id, index_row.index_owner`)
 	return out
 }
 
-func taskSearchSourceIdentity(t *testing.T, sourceKind string, taskID sql.NullString, commentID sql.NullString) string {
+func taskSearchSourceIdentity(t *testing.T, sourceKind string, taskID *runtimeids.TaskID, commentID sql.NullString) string {
 	t.Helper()
 	switch sourceKind {
 	case "short_id", "title", "body":
-		if !taskID.Valid || commentID.Valid {
+		if taskID == nil || commentID.Valid {
 			t.Fatalf("task-search %s mapping has task_id=%+v comment_id=%+v, want only task id", sourceKind, taskID, commentID)
 		}
-		return sourceKind + ":" + taskID.String
+		return sourceKind + ":" + taskID.String()
 	case "comment":
-		if taskID.Valid || !commentID.Valid {
+		if taskID != nil || !commentID.Valid {
 			t.Fatalf("task-search comment mapping has task_id=%+v comment_id=%+v, want only comment id", taskID, commentID)
 		}
 		return sourceKind + ":" + commentID.String
@@ -500,13 +503,13 @@ WHERE task_search_fts MATCH ?`, taskSearchCandidateExpression(t, query))
 	defer func() { _ = rows.Close() }()
 	var sources []struct {
 		kind      string
-		taskID    sql.NullString
+		taskID    *runtimeids.TaskID
 		commentID sql.NullString
 	}
 	for rows.Next() {
 		var source struct {
 			kind      string
-			taskID    sql.NullString
+			taskID    *runtimeids.TaskID
 			commentID sql.NullString
 		}
 		if err := rows.Scan(&source.kind, &source.taskID, &source.commentID); err != nil {
@@ -528,7 +531,7 @@ WHERE task_search_fts MATCH ?`, taskSearchCandidateExpression(t, query))
 		t.Fatalf("task-search FTS source kind for %q = %q, want %q", query, source.kind, wantSourceKind)
 	}
 	if (source.kind == "comment" && (!source.commentID.Valid || source.commentID.String != wantSourceID)) ||
-		(source.kind != "comment" && (!source.taskID.Valid || source.taskID.String != wantSourceID)) {
+		(source.kind != "comment" && (source.taskID == nil || *source.taskID != idfixture.TaskID(wantSourceID))) {
 		t.Fatalf("task-search FTS source for %q = task:%+v comment:%+v, want %s:%s", query, source.taskID, source.commentID, wantSourceKind, wantSourceID)
 	}
 }
@@ -548,7 +551,7 @@ WHERE task_search_fts MATCH ?`, taskSearchCandidateExpression(t, query)).Scan(&c
 
 func assertTaskSearchShortIDSearchable(t *testing.T, db *sql.DB, query string, wantTaskID string) {
 	t.Helper()
-	var taskID string
+	var taskID runtimeids.TaskID
 	if err := db.QueryRow(`
 SELECT document.task_id
 FROM task_search_short_id_fts
@@ -557,7 +560,7 @@ JOIN task_search_documents document
 WHERE task_search_short_id_fts MATCH ?`, taskSearchCandidateExpression(t, query)).Scan(&taskID); err != nil {
 		t.Fatalf("search task-search Short ID FTS for %q: %v", query, err)
 	}
-	if taskID != wantTaskID {
+	if taskID != idfixture.TaskID(wantTaskID) {
 		t.Fatalf("task-search Short ID FTS Task for %q = %q, want %q", query, taskID, wantTaskID)
 	}
 }

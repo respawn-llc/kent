@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 
+	"core/shared/runtimeids"
 	"core/shared/workflowcontract"
 )
 
@@ -18,7 +19,7 @@ type ExecutionTargetSelection struct {
 }
 
 type ExecutionTargetRestoreRequest struct {
-	TaskID                 TaskID
+	TaskID                 runtimeids.TaskID
 	InitialBranchAssertion *string
 }
 

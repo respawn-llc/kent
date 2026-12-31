@@ -659,7 +659,10 @@ describe("Project Task-list data ownership", () => {
     });
 
     act(() => {
-      projectEventsFixture(harness.transport).emit({ action: "moved", entityID: "task-2" });
+      projectEventsFixture(harness.transport).emit({
+        action: "moved",
+        entityID: "00000000-0000-4000-8000-000000000002",
+      });
     });
     await waitFor(() => {
       expect(invalidations).toContainEqual(queryKeys.projectTaskListsRoot("project-1"));
@@ -668,7 +671,10 @@ describe("Project Task-list data ownership", () => {
 
     invalidations.length = 0;
     act(() => {
-      projectEventsFixture(harness.transport).emit({ action: "dependencies_changed", entityID: "task-2" });
+      projectEventsFixture(harness.transport).emit({
+        action: "dependencies_changed",
+        entityID: "00000000-0000-4000-8000-000000000002",
+      });
     });
     await waitFor(() => {
       expect(invalidations).toContainEqual(queryKeys.projectTaskListsRoot("project-1"));
@@ -702,7 +708,7 @@ describe("Project Task-list data ownership", () => {
     await waitFor(() => {
       expect(invalidations).toContainEqual(queryKeys.projectTaskListsRoot("project-1"));
     });
-    expect(invalidations).not.toContainEqual(queryKeys.taskLabels("task-1"));
+    expect(invalidations).not.toContainEqual(queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"));
 
     invalidations.length = 0;
     act(() => {

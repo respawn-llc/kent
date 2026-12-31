@@ -56,7 +56,7 @@ func TestBrokerDeliversSessionPromptToAllSubscribers(t *testing.T) {
 func TestBrokerDeliversScopedResolvedWithoutActiveID(t *testing.T) {
 	fixture := newBrokerFixture(t)
 	sub := fixture.subscribe()
-	approvalID := &taskpb.AttentionNotificationID{Kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_APPROVAL, Uuid: "transition-1"}
+	approvalID := &taskpb.AttentionNotificationID{Kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_APPROVAL, Value: &taskpb.AttentionNotificationID_Uuid{Uuid: "transition-1"}}
 	sessionID := "session-1"
 	fixture.publishResolved(&sessionID, approvalID, testTime())
 	resolved := fixture.next(sub).GetResolved()
@@ -215,7 +215,7 @@ func (f brokerFixture) noError(operation string, err error) {
 
 func testQuestionNotification(id string, revision uint64) *taskpb.AttentionNotification {
 	return &taskpb.AttentionNotification{
-		Id:         &taskpb.AttentionNotificationID{Kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION, Uuid: id},
+		Id:         &taskpb.AttentionNotificationID{Kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION, Value: &taskpb.AttentionNotificationID_Uuid{Uuid: id}},
 		OccurredAt: timestamppb.New(testTime()),
 		Revision:   revision,
 		State: &taskpb.AttentionNotification_Question{Question: &attentionpb.QuestionState{

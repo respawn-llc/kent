@@ -17,7 +17,7 @@ async function getTask(task: pb.TaskDetail) {
       },
     ]),
     unexpectedProjectOverflow,
-  ).getTask("task-1");
+  ).getTask("00000000-0000-4000-8000-000000000001");
 }
 
 describe("task detail execution target contract", () => {

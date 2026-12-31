@@ -27,7 +27,6 @@ export const chatSettingsEnglish = {
     internalFailure: "Kent could not change Chat settings.",
     operation: "Operation: {{operation}}",
     cause: "Cause: {{cause}}",
-    unknown: "Kent could not change Chat settings ({{code}}).",
   },
   open: "Chat settings",
   supervisor: "Supervisor",

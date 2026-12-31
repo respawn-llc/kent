@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -73,7 +74,7 @@ func TestGatewayRemoteAttentionBroadcastsAcrossProjectsAndSessionsLiveOnly(t *te
 	sessionTwo := createGatewayAuthoritativeSession(t, appCore)
 	activateGatewayController(t, appCore, sessionTwo.Meta().SessionID)
 
-	beginGatewayPendingPrompt(t, broker, sessionOne.Identity(), gatewayTaskBatchAskRequest("old-ask", "project-old", "task-old", sessionOne.Meta().SessionID))
+	beginGatewayPendingPrompt(t, broker, sessionOne.Identity(), gatewayTaskBatchAskRequest("old-ask", "project-old", idfixture.UUID("task-old"), sessionOne.Meta().SessionID))
 	remote, err := remoteclient.DialRemote(context.Background(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatalf("DialRemote: %v", err)
@@ -88,8 +89,8 @@ func TestGatewayRemoteAttentionBroadcastsAcrossProjectsAndSessionsLiveOnly(t *te
 		t.Fatalf("subscription replayed old pending attention: %+v", event)
 	}
 
-	beginGatewayPendingPrompt(t, broker, sessionOne.Identity(), gatewayTaskBatchAskRequest("ask-a", "project-a", "task-a", sessionOne.Meta().SessionID))
-	beginGatewayPendingPrompt(t, broker, sessionTwo.Identity(), gatewayTaskBatchAskRequest("ask-b", "project-b", "task-b", sessionTwo.Meta().SessionID))
+	beginGatewayPendingPrompt(t, broker, sessionOne.Identity(), gatewayTaskBatchAskRequest("ask-a", "project-a", idfixture.UUID("task-a"), sessionOne.Meta().SessionID))
+	beginGatewayPendingPrompt(t, broker, sessionTwo.Identity(), gatewayTaskBatchAskRequest("ask-b", "project-b", idfixture.UUID("task-b"), sessionTwo.Meta().SessionID))
 	first := nextGatewayAttentionEvent(t, sub)
 	second := nextGatewayAttentionEvent(t, sub)
 	if first.GetPending().GetTarget().GetWorkflowTask().GetSessionShortId() != sessionOne.Identity().ShortID.Int64() ||
@@ -148,7 +149,7 @@ func beginGatewayPendingPrompt(t *testing.T, broker *attentionnotify.Broker, ide
 		target = attentionnotify.WorkflowTaskTarget(*request.AttentionTarget, identity.ShortID)
 	}
 	notification := &taskpb.AttentionNotification{
-		Id:         &taskpb.AttentionNotificationID{Kind: kind, Uuid: string(request.ToolCallID)},
+		Id:         &taskpb.AttentionNotificationID{Kind: kind, Value: &taskpb.AttentionNotificationID_Uuid{Uuid: string(request.ToolCallID)}},
 		OccurredAt: timestamppb.Now(), Revision: 1, Target: target,
 	}
 	if request.IsInternalApproval() {

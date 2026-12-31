@@ -85,6 +85,7 @@
 - Compact tool and notice rows are one-line width-bound summaries and may ellipsize at emission. This compacting contract is separate from full user/assistant Markdown flow and the warning and error exceptions below.
 - Error-severity notices are a renderer-owned exception to compact notice layout regardless of the selected Ongoing render mode. The renderer emits the complete typed reason payload, including complete runtime-diagnostic detail and complete untyped-notice text, wrapped without ellipsis. Cache-warning, compaction, and tool-output-repair errors use their complete typed reason text.
 - Warning-severity notices use full-content wrapping without ellipsis in every render mode. Kent must use each notice's specified text selection and typed content.
+- The dedicated Reviewer generation failure row is a compact warning and follows the one-line presentation in [TUI Transcript](tui-transcript.md#transcript-visibility), not the full-content warning notice rule.
 - Every other non-error tool and notice row follows its specified compact or full policy. Agent Steer notices and verbose Reviewer Suggestions use the full Ongoing presentation.
 - Assistant output groups promote progressively through stream promotion. The blank separator for the group is emitted before its first promoted row.
 

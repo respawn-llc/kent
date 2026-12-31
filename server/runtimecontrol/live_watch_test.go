@@ -376,7 +376,7 @@ func TestLiveWatchIgnoresPromptNotificationsForOtherSessions(t *testing.T) {
 		"ask-1", mustRuntimeControlStepID(t).String(), "Continue?", now,
 	))
 	otherSession := runtimeids.NewSessionID().String()
-	notification := &taskpb.AttentionNotificationID{Kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION, Uuid: "other-ask"}
+	notification := &taskpb.AttentionNotificationID{Kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION, Value: &taskpb.AttentionNotificationID_Uuid{Uuid: "other-ask"}}
 	if err := fixture.broker.PublishResolved(&otherSession, notification, now); err != nil {
 		t.Fatalf("PublishResolved: %v", err)
 	}
@@ -396,7 +396,7 @@ func TestLiveWatchFindsPendingPromptAfterResolutionInTheSelectedSession(t *testi
 		"remaining-ask", mustRuntimeControlStepID(t).String(), "Continue?", now,
 	))
 	sessionID := fixture.sessionID.String()
-	notification := &taskpb.AttentionNotificationID{Kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION, Uuid: "resolved-ask"}
+	notification := &taskpb.AttentionNotificationID{Kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION, Value: &taskpb.AttentionNotificationID_Uuid{Uuid: "resolved-ask"}}
 	if err := fixture.broker.PublishResolved(&sessionID, notification, now); err != nil {
 		t.Fatalf("PublishResolved: %v", err)
 	}
@@ -440,7 +440,7 @@ func publishLiveWatchPromptNotification(
 ) {
 	t.Helper()
 	notification := &taskpb.AttentionNotification{
-		Id:         &taskpb.AttentionNotificationID{Kind: kind, Uuid: promptID},
+		Id:         &taskpb.AttentionNotificationID{Kind: kind, Value: &taskpb.AttentionNotificationID_Uuid{Uuid: promptID}},
 		OccurredAt: timestamppb.New(occurredAt),
 		Revision:   1,
 		Target:     target,

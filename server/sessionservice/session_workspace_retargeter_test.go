@@ -49,7 +49,7 @@ func TestSessionWorkspaceRetargeterRejectsInvalidDestinationBeforeScheduling(t *
 			client := &selfRetargetRuntimeClient{}
 			engine := f.openRuntimeWithClient(t, client)
 			workflowID := uuid.New()
-			linkID, taskID := uuid.NewString(), uuid.NewString()
+			linkID, taskID := uuid.NewString(), runtimeids.NewTaskID()
 			for _, seed := range []struct {
 				query string
 				args  []any
@@ -131,7 +131,11 @@ func (o *blockingSessionMetadataObserver) Arm() {
 	o.block = true
 }
 
-func (o *blockingSessionMetadataObserver) ObservePersistedStore(ctx context.Context, snapshot session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
+func (o *blockingSessionMetadataObserver) ObservePersistedStore(
+	ctx context.Context,
+	publication session.PersistedStorePublication,
+) (session.CommitReceipt, error) {
+	snapshot := publication.Snapshot
 	o.mu.Lock()
 	block := o.block
 	o.block = false
@@ -757,13 +761,13 @@ func TestSessionWorkspaceRetargeterPublishesFailureBeforeQueuedModelWorkResumes(
 			case <-time.After(3 * time.Second):
 				t.Fatal("self-rebind was not scheduled")
 			}
-			_, _, accepted, err := engine.QueueUserMessageForActiveRun(
-				context.Background(), runtimeids.NewQueueItemID().String(), "continue after the failed move",
+			_, err := engine.QueueSteerForActiveRun(
+				context.Background(), runtimeids.NewQueueItemID().String(), "continue after the failed move", nil, runtime.QueueInputOwner{},
 				nil,
 			)
 			close(client.releaseFirst)
-			if err != nil || !accepted {
-				t.Fatalf("queue successor accepted=%t error=%v", accepted, err)
+			if err != nil {
+				t.Fatalf("queue successor: %v", err)
 			}
 			if err := <-firstDone; err != nil {
 				t.Fatalf("originating Agent Step: %v", err)

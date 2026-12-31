@@ -207,14 +207,13 @@ type Meta struct {
 	Continuation                    *ContinuationContext             `json:"continuation,omitempty"`
 	ChatSettings                    *ChatSettingsOverrides           `json:"chat_settings,omitempty"`
 	OriginalThinkingEffort          *string                          `json:"original_thinking_effort,omitempty"`
-	RetainedToolSelection           *config.ToolSelection            `json:"retained_tool_selection,omitempty"`
+	RetainedToolSelection           *RetainedToolSelection           `json:"retained_tool_selection,omitempty"`
 	CreatedAt                       time.Time                        `json:"created_at"`
 	UpdatedAt                       time.Time                        `json:"updated_at"`
 	LastSequence                    int64                            `json:"last_sequence"`
 	ConversationEstablished         bool                             `json:"conversation_established,omitempty"`
 	ModelRequestCount               int64                            `json:"model_request_count"`
 	HeadlessActive                  bool                             `json:"headless_active,omitempty"`
-	CompactionSoonReminderIssued    bool                             `json:"compaction_soon_reminder_issued,omitempty"`
 	GeneratedRecoveredWarningIssued bool                             `json:"generated_recovered_warning_issued,omitempty"`
 	WorktreeReminder                *WorktreeReminderState           `json:"worktree_reminder,omitempty"`
 	RebindReminder                  *SessionRebindReminder           `json:"rebind_reminder,omitempty"`
@@ -222,7 +221,6 @@ type Meta struct {
 	Goal                            *GoalState                       `json:"goal,omitempty"`
 	Locked                          *LockedContract                  `json:"locked,omitempty"`
 	WorkflowSnapshot                *WorkflowSnapshot                `json:"workflow_snapshot,omitempty"`
-	ActiveWorkflowAssignment        *MessageRecord                   `json:"active_workflow_assignment,omitempty"`
 	ActiveWorkflowAssignmentState   *ActiveWorkflowAssignmentState   `json:"active_workflow_assignment_state,omitempty"`
 }
 
@@ -233,6 +231,12 @@ func (m Meta) EffectiveCategory() sessioncontract.SessionCategory {
 	return *m.Category
 }
 
-// ActiveWorkflowAssignmentState marks an authoritative projection, including
-// the valid state where no executable Workflow assignment is active.
-type ActiveWorkflowAssignmentState struct{}
+func (m Meta) IsModelSpawnedSubagent() bool {
+	return m.EffectiveCategory() == sessioncontract.SessionCategorySubagent &&
+		m.ParentAgentSessionID != nil
+}
+
+// A nil state is unknown. An initialized state with no identity records known absence.
+type ActiveWorkflowAssignmentState struct {
+	Identity *string `json:"identity,omitempty"`
+}

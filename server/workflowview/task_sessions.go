@@ -2,12 +2,12 @@ package workflowview
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
@@ -47,7 +47,10 @@ func (s *TaskSessions) List(ctx context.Context, req *taskpb.TaskOffsetPageReque
 	if s == nil || s.queries == nil {
 		return nil, errors.New("Task Sessions read model is required")
 	}
-	taskID := strings.TrimSpace(req.TaskId)
+	taskID, err := runtimeids.TaskIDFromProto(req.TaskId)
+	if err != nil {
+		return nil, err
+	}
 	if _, err := s.queries.GetTask(ctx, taskID); err != nil {
 		return nil, err
 	}
@@ -72,7 +75,7 @@ func (s *TaskSessions) List(ctx context.Context, req *taskpb.TaskOffsetPageReque
 		}
 		idleOffset := max(window.Offset-len(active), 0)
 		rows, err := s.queries.ListIdleWorkflowTaskSessions(ctx, sqlitegen.ListIdleWorkflowTaskSessionsParams{
-			TaskID:                 sql.NullString{String: taskID, Valid: true},
+			TaskID:                 &taskID,
 			ExcludedSessionIdsJson: string(excludedSessionIDsJSON),
 			PageOffset:             int64(idleOffset),
 			PageLimit:              int64(remaining),
@@ -86,7 +89,7 @@ func (s *TaskSessions) List(ctx context.Context, req *taskpb.TaskOffsetPageReque
 				row.ShortID,
 				row.SessionName,
 				row.NodeName,
-				row.ContinuationJson,
+				row.ContinuationAgentRole,
 				row.CreatedAtUnixMs,
 				taskpb.SessionStatus_SESSION_STATUS_IDLE,
 			)
@@ -101,10 +104,10 @@ func (s *TaskSessions) List(ctx context.Context, req *taskpb.TaskOffsetPageReque
 	if err != nil {
 		return nil, err
 	}
-	return &taskpb.SessionListSuccess{TaskId: taskID, Items: page, NextOffset: next}, nil
+	return &taskpb.SessionListSuccess{TaskId: taskID.String(), Items: page, NextOffset: next}, nil
 }
 
-func (s *TaskSessions) activeTaskSessions(ctx context.Context, taskID string) ([]taskSessionProjection, []string, error) {
+func (s *TaskSessions) activeTaskSessions(ctx context.Context, taskID runtimeids.TaskID) ([]taskSessionProjection, []string, error) {
 	snapshots, err := s.activities.ActiveRuntimeActivitySnapshots(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -130,7 +133,7 @@ func (s *TaskSessions) activeTaskSessions(ctx context.Context, taskID string) ([
 		return nil, nil, err
 	}
 	rows, err := s.queries.ListActiveWorkflowTaskSessions(ctx, sqlitegen.ListActiveWorkflowTaskSessionsParams{
-		TaskID:         sql.NullString{String: taskID, Valid: true},
+		TaskID:         &taskID,
 		SessionIdsJson: string(sessionIDsJSON),
 	})
 	if err != nil {
@@ -148,7 +151,7 @@ func (s *TaskSessions) activeTaskSessions(ctx context.Context, taskID string) ([
 			row.ShortID,
 			row.SessionName,
 			row.NodeName,
-			row.ContinuationJson,
+			row.ContinuationAgentRole,
 			row.CreatedAtUnixMs,
 			status,
 		)
@@ -206,11 +209,11 @@ func taskSessionProjectionFromFields(
 	shortID sql.NullInt64,
 	sessionName sql.NullString,
 	nodeName sql.NullString,
-	continuationJSON string,
+	continuationRole sql.NullString,
 	createdAtUnixMs int64,
 	status taskpb.SessionStatus,
 ) (taskSessionProjection, error) {
-	agentRole, err := taskSessionAgentRole(continuationJSON)
+	agentRole, err := taskSessionAgentRole(continuationRole)
 	if err != nil {
 		return taskSessionProjection{}, fmt.Errorf("Session %q Agent role: %w", sessionID, err)
 	}
@@ -227,16 +230,14 @@ func taskSessionProjectionFromFields(
 	}, nil
 }
 
-func taskSessionAgentRole(continuationJSON string) (string, error) {
-	var continuation session.ContinuationContext
-	if err := json.Unmarshal([]byte(continuationJSON), &continuation); err != nil {
-		return "", fmt.Errorf("decode continuation: %w", err)
-	}
-	normalized, err := session.NormalizeContinuationContext(continuation)
+func taskSessionAgentRole(continuationRole sql.NullString) (string, error) {
+	normalized, err := session.NormalizeContinuationContext(session.ContinuationContext{
+		AgentRole: metadata.OptionalString(continuationRole),
+	})
 	if err != nil {
 		return "", err
 	}
-	if normalized == nil || normalized.AgentRole == nil {
+	if normalized == nil {
 		return workflow.DefaultAgentRole, nil
 	}
 	return *normalized.AgentRole, nil

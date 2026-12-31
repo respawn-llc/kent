@@ -166,7 +166,7 @@ func (s *Service) importItem(ctx context.Context, request *taskimportpb.Request,
 			return
 		}
 		if existing != nil {
-			item.Task = &taskimportpb.TaskIdentity{TaskId: existing.TaskID, ShortId: existing.ShortID, ProjectId: existing.ProjectID}
+			item.Task = &taskimportpb.TaskIdentity{TaskId: existing.TaskID.String(), ShortId: existing.ShortID, ProjectId: existing.ProjectID}
 			item.Outcome = &taskimportpb.Item_Skipped{Skipped: &emptypb.Empty{}}
 			return
 		}

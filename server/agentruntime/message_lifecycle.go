@@ -32,8 +32,7 @@ func newDefaultMessageLifecycle(engine *Engine) *defaultMessageLifecycle {
 
 func (m *defaultMessageLifecycle) RestoreMessages() error {
 	e := m.engine
-	meta := e.store.Meta()
-	reminderIssued := meta.CompactionSoonReminderIssued
+	var reminderIssued bool
 	var matchErr error
 	activeWindow, err := e.eventLog.ReadNewestSegmentBackward(compactionBoundaryMatcher(&matchErr))
 	if err != nil {
@@ -169,9 +168,6 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 	}
 	e.compaction.SetSoonReminderIssued(reminderIssued)
 	e.compaction.SetManualCompactionEligible(manualEligible)
-	if err := e.store.SetCompactionSoonReminderIssued(reminderIssued); err != nil {
-		return err
-	}
 	return nil
 }
 
@@ -259,7 +255,10 @@ func (m *defaultMessageLifecycle) settleCompletedShells(stepID string, claim *qu
 		id := mustQueueItemID(pending.message.ID)
 		ids[pending.message.ID] = struct{}{}
 		if output := pending.shellOutcome.output; output != nil {
-			receipt, err := m.engine.steerWithCommitReceipt(stepID, steering.UserShellResult[*outputReducer](pending.message.Shell.Command, *output, id))
+			receipt, err := m.engine.steerRuntimeCloseWithCommitReceipt(
+				stepID,
+				steering.UserShellResult[*outputReducer](pending.message.Shell.Command, *output, id),
+			)
 			result = errors.Join(result, err)
 			if receipt.Committed {
 				m.engine.emitQueuedUserMessageStatus(pending.message, QueuedUserMessageSubmitted, "", false)

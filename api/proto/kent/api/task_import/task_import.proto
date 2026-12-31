@@ -61,7 +61,10 @@ message Account {
 }
 
 message TaskIdentity {
-  string task_id = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   string short_id = 2 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
   string project_id = 3 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
 }

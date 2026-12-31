@@ -63,7 +63,7 @@ func TestListCurrentNodesUsesStorePriorValueContract(t *testing.T) {
 	if _, err := store.db.ExecContext(ctx, `
 UPDATE task_current_nodes
 SET prior_node_values_json = '{"transition_parameters":{"review":null}}'
-WHERE task_id = ?`, string(task.ID)); err != nil {
+WHERE task_id = ?`, task.ID); err != nil {
 		t.Fatalf("persist invalid prior values: %v", err)
 	}
 

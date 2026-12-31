@@ -15,16 +15,16 @@ it.each(["add", "remove"] as const)(
     const view = renderHook(
       () => ({
         first: useTaskDependencyActions("project-1", {
-          blockerTaskID: "task-2",
-          blockedTaskID: "task-1",
+          blockerTaskID: "00000000-0000-4000-8000-000000000002",
+          blockedTaskID: "00000000-0000-4000-8000-000000000001",
         }),
         same: useTaskDependencyActions("project-1", {
-          blockerTaskID: "task-2",
-          blockedTaskID: "task-1",
+          blockerTaskID: "00000000-0000-4000-8000-000000000002",
+          blockedTaskID: "00000000-0000-4000-8000-000000000001",
         }),
         second: useTaskDependencyActions("project-1", {
-          blockerTaskID: "task-3",
-          blockedTaskID: "task-1",
+          blockerTaskID: "00000000-0000-4000-8000-000000000003",
+          blockedTaskID: "00000000-0000-4000-8000-000000000001",
         }),
       }),
       {

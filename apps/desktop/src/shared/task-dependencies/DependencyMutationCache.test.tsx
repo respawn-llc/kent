@@ -15,27 +15,31 @@ import {
 } from "@/test-support/task-detail";
 import { useTaskDependencyActions } from "./dependencyActions";
 
+const blockedTaskID = "00000000-0000-4000-8000-000000000001";
+const blockerTaskID = "00000000-0000-4000-8000-000000000002";
+const newBlockerTaskID = "00000000-0000-4000-8000-000000000003";
+
 describe("Task dependency removal", () => {
   it("adds an existing Task and invalidates both Tasks plus project views", async () => {
     const services = createTaskDetailTestServices(taskWithBlocker(), {
       routes: [
         taskDependencyAddedRoute({
-          blockerTaskID: "task-3",
+          blockerTaskID: newBlockerTaskID,
           blockerShortID: "T-3",
-          blockedTaskID: "task-1",
+          blockedTaskID,
           blockedShortID: "T-1",
         }),
       ],
     });
     const queryClient = new QueryClient();
-    const blockerTaskKey = queryKeys.task("task-3");
-    const blockedTaskKey = queryKeys.task("task-1");
+    const blockerTaskKey = queryKeys.task(newBlockerTaskID);
+    const blockedTaskKey = queryKeys.task(blockedTaskID);
     const taskListKey = queryKeys.projectTaskListsRoot("project-1");
     queryClient.setQueryData(blockerTaskKey, {});
     queryClient.setQueryData(blockedTaskKey, {});
     queryClient.setQueryData(taskListKey, {});
     const { result } = renderHook(
-      () => useTaskDependencyActions("project-1", { blockerTaskID: "task-3", blockedTaskID: "task-1" }),
+      () => useTaskDependencyActions("project-1", { blockerTaskID: newBlockerTaskID, blockedTaskID }),
       {
         wrapper: testWrapper(services, queryClient),
       },
@@ -54,16 +58,16 @@ describe("Task dependency removal", () => {
     const services = createTaskDetailTestServices(taskWithBlocker(), {
       routes: [
         taskDependencyRemovedRoute({
-          blockerTaskID: "task-2",
+          blockerTaskID,
           blockerShortID: "T-2",
-          blockedTaskID: "task-1",
+          blockedTaskID,
           blockedShortID: "T-1",
         }),
       ],
     });
     const queryClient = new QueryClient();
-    const openTaskKey = queryKeys.task("task-1");
-    const relatedTaskKey = queryKeys.task("task-2");
+    const openTaskKey = queryKeys.task(blockedTaskID);
+    const relatedTaskKey = queryKeys.task(blockerTaskID);
     const boardKey = queryKeys.board("project-1", "workflow-1", { kind: "none" });
     const cardsKey = queryKeys.boardNodeCards({
       filter: { kind: "none" },
@@ -78,7 +82,7 @@ describe("Task dependency removal", () => {
     queryClient.setQueryData(cardsKey, {});
     queryClient.setQueryData(taskListKey, {});
     const { result } = renderHook(
-      () => useTaskDependencyActions("project-1", { blockerTaskID: "task-2", blockedTaskID: "task-1" }),
+      () => useTaskDependencyActions("project-1", { blockerTaskID, blockedTaskID }),
       {
         wrapper: testWrapper(services, queryClient),
       },
@@ -99,12 +103,12 @@ describe("Task dependency removal", () => {
     const services = createTaskDetailTestServices(taskWithBlocker());
     const response = deferred<undefined>();
     vi.spyOn(services.api, "removeTaskDependency").mockReturnValue(response.promise);
-    const detail = await services.api.getTask("task-1");
+    const detail = await services.api.getTask(blockedTaskID);
     const queryClient = new QueryClient();
-    const openTaskKey = queryKeys.task("task-1");
+    const openTaskKey = queryKeys.task(blockedTaskID);
     queryClient.setQueryData(openTaskKey, detail);
     const { result } = renderHook(
-      () => useTaskDependencyActions("project-1", { blockerTaskID: "task-2", blockedTaskID: "task-1" }),
+      () => useTaskDependencyActions("project-1", { blockerTaskID, blockedTaskID }),
       {
         wrapper: testWrapper(services, queryClient),
       },

@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -46,8 +47,8 @@ var (
 	ErrPendingInitialManagedBranchUnavailable = errors.New("pending initial managed branch is unavailable")
 )
 
-func (s *Store) ReplacePendingInitialManagedBranchName(ctx context.Context, taskID workflow.TaskID, branchName string) error {
-	if strings.TrimSpace(string(taskID)) == "" {
+func (s *Store) ReplacePendingInitialManagedBranchName(ctx context.Context, taskID runtimeids.TaskID, branchName string) error {
+	if taskID.IsZero() {
 		return errors.New("task id is required")
 	}
 	branchName = strings.TrimSpace(branchName)
@@ -57,7 +58,7 @@ func (s *Store) ReplacePendingInitialManagedBranchName(ctx context.Context, task
 	updated, err := s.queries.ReplacePendingInitialManagedBranchName(ctx, sqlitegen.ReplacePendingInitialManagedBranchNameParams{
 		PendingInitialManagedBranchName: nullableString(branchName),
 		UpdatedAtUnixMs:                 s.now().UnixMilli(),
-		TaskID:                          string(taskID),
+		TaskID:                          taskID,
 	})
 	if err != nil {
 		return err
@@ -68,8 +69,8 @@ func (s *Store) ReplacePendingInitialManagedBranchName(ctx context.Context, task
 	return nil
 }
 
-func (s *Store) GetTaskExecutionTargetContext(ctx context.Context, taskID workflow.TaskID) (TaskExecutionTargetContext, error) {
-	task, err := s.queries.GetTask(ctx, strings.TrimSpace(string(taskID)))
+func (s *Store) GetTaskExecutionTargetContext(ctx context.Context, taskID runtimeids.TaskID) (TaskExecutionTargetContext, error) {
+	task, err := s.queries.GetTask(ctx, taskID)
 	if err != nil {
 		return TaskExecutionTargetContext{}, err
 	}

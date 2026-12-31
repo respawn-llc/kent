@@ -573,7 +573,7 @@ func (e *Engine) currentWorkflowTaskAwareness(ctx context.Context) (workflowrunt
 		return workflowruntime.TaskAwareness{}, nil
 	}
 	taskID := execution.Instructions.CurrentNode.TaskID
-	if taskID == "" {
+	if taskID.IsZero() {
 		return workflowruntime.TaskAwareness{}, nil
 	}
 	return execution.TaskAwarenessSource.TaskAwareness(ctx, taskID)

@@ -32,7 +32,7 @@ func (r *RuntimeRegistry) publishTaskQuestionWaitingForScope(scope sessionruntim
 		return nil
 	}
 	projectID := strings.TrimSpace(ref.ProjectID)
-	taskID := strings.TrimSpace(string(ref.CurrentNode.TaskID))
+	taskID := strings.TrimSpace(ref.CurrentNode.TaskID.String())
 	sessionID := resource.SessionID().String()
 	askID := strings.TrimSpace(string(snapshot.Request.ToolCallID))
 	switch {

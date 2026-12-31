@@ -4,6 +4,7 @@ import (
 	"buf.build/go/protovalidate"
 	"context"
 	"core/internal/testharness/httpclient"
+	"core/internal/testharness/idfixture"
 	"core/internal/testharness/requestfixture"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
@@ -406,7 +407,7 @@ func TestRemoteObserveWorkflowTaskRejectsMalformedResponse(t *testing.T) {
 		acceptRemoteHandshake(t, ws)
 		call := receiveRemoteGeneratedCall(t, ws, "TaskObservationService", "Observe", &taskpb.ObserveRequest{})
 		sendRemoteGeneratedResult(t, ws, call, &taskpb.ObserveResult{
-			Outcome: &taskpb.ObserveResult_Success{Success: &taskpb.ObserveSuccess{TaskId: "task-1"}},
+			Outcome: &taskpb.ObserveResult_Success{Success: &taskpb.ObserveSuccess{TaskId: idfixture.UUID("task-1")}},
 		})
 	})
 	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
@@ -416,7 +417,7 @@ func TestRemoteObserveWorkflowTaskRejectsMalformedResponse(t *testing.T) {
 	defer func() { _ = remote.Close() }()
 
 	_, err = remote.ObserveWorkflowTask(context.Background(), &taskpb.ObserveRequest{
-		TaskId: "task-1", ProjectId: "project-1", Mode: taskpb.ObservationMode_OBSERVATION_MODE_WAIT,
+		TaskId: idfixture.UUID("task-1"), ProjectId: "project-1", Mode: taskpb.ObservationMode_OBSERVATION_MODE_WAIT,
 	})
 	var invalidResponse *InvalidResponseError
 	if err == nil || !errors.As(err, &invalidResponse) {
@@ -817,7 +818,7 @@ func TestRemoteWorkflowProjectSubscriptionDecodesTypedEvent(t *testing.T) {
 		ProjectId: proto.String("project-1"), WorkflowId: proto.String("11111111-1111-4111-8111-111111111111"),
 		Resource:        workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_TASK,
 		Action:          workflowpb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_QUESTION_WAITING,
-		PrimaryEntityId: "task-1", RelatedIds: []string{"run-1", "ask-1"}, OccurredAt: timestamppb.New(time.UnixMilli(1)),
+		PrimaryEntityId: idfixture.UUID("task-1"), RelatedIds: []string{"run-1", "ask-1"}, OccurredAt: timestamppb.New(time.UnixMilli(1)),
 	})
 
 	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
@@ -837,7 +838,7 @@ func TestRemoteWorkflowProjectSubscriptionDecodesTypedEvent(t *testing.T) {
 	}
 	if event.Resource != workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_TASK ||
 		event.Action != workflowpb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_QUESTION_WAITING ||
-		event.PrimaryEntityId != "task-1" ||
+		event.PrimaryEntityId != idfixture.UUID("task-1") ||
 		!reflect.DeepEqual(event.RelatedIds, []string{"run-1", "ask-1"}) {
 		t.Fatalf("event = %+v, want typed task question event", event)
 	}
@@ -848,7 +849,7 @@ func TestRemoteWorkflowProjectSubscriptionRejectsInvalidResourceActionCombinatio
 		ProjectId: proto.String("project-1"), WorkflowId: proto.String("11111111-1111-4111-8111-111111111111"),
 		Resource:        workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_TASK,
 		Action:          workflowpb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_LINKED,
-		PrimaryEntityId: "task-1", OccurredAt: timestamppb.New(time.UnixMilli(1)),
+		PrimaryEntityId: idfixture.UUID("task-1"), OccurredAt: timestamppb.New(time.UnixMilli(1)),
 	})
 
 	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))

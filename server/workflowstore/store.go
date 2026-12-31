@@ -97,20 +97,8 @@ func New(metadataStore *metadata.Store, opts ...Option) (*Store, error) {
 	return store, nil
 }
 
-func (s *Store) ListWorkflowTaskIDs(ctx context.Context, workflowID runtimeids.WorkflowID) ([]workflow.TaskID, error) {
-	rows, err := s.queries.ListWorkflowTaskIDs(ctx, workflowID)
-	if err != nil {
-		return nil, err
-	}
-	taskIDs := make([]workflow.TaskID, 0, len(rows))
-	for _, row := range rows {
-		taskID := workflow.TaskID(strings.TrimSpace(row))
-		if taskID == "" {
-			return nil, errors.New("workflow task id is blank")
-		}
-		taskIDs = append(taskIDs, taskID)
-	}
-	return taskIDs, nil
+func (s *Store) ListWorkflowTaskIDs(ctx context.Context, workflowID runtimeids.WorkflowID) ([]runtimeids.TaskID, error) {
+	return s.queries.ListWorkflowTaskIDs(ctx, workflowID)
 }
 
 type WorkflowRecord struct {
@@ -210,13 +198,13 @@ type ProjectWorkflowUnlinkBlocker struct {
 }
 
 type ProjectWorkflowUnlinkTaskReference struct {
-	TaskID  workflow.TaskID
+	TaskID  runtimeids.TaskID
 	ShortID string
 	Title   string
 }
 
 type TaskRecord struct {
-	ID                              workflow.TaskID
+	ID                              runtimeids.TaskID
 	ProjectID                       string
 	WorkflowID                      runtimeids.WorkflowID
 	LinkID                          string
@@ -262,7 +250,7 @@ type AcceptedTransitionPath struct {
 
 type CommentRecord struct {
 	ID        string
-	TaskID    workflow.TaskID
+	TaskID    runtimeids.TaskID
 	Body      string
 	Author    string
 	AuthorID  string

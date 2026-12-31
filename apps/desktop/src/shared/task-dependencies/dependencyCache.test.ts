@@ -77,28 +77,30 @@ describe("task dependency presentation authority", () => {
     expect(
       workflowProjectEventAffectsDependencyDetail(
         taskEvent("updated", "workflow-foreign", "blocker-1"),
-        "task-1",
+        "00000000-0000-4000-8000-000000000001",
         relatedIDs,
       ),
     ).toBe(true);
     expect(
       workflowProjectEventAffectsDependencyDetail(
         taskEvent("comment_added", "workflow-foreign", "blocker-1"),
-        "task-1",
+        "00000000-0000-4000-8000-000000000001",
         relatedIDs,
       ),
     ).toBe(false);
     expect(
       workflowProjectEventAffectsDependencyDetail(
         taskEvent("dependencies_changed", "workflow-foreign", "blocker-1", ["third-task"]),
-        "task-1",
+        "00000000-0000-4000-8000-000000000001",
         relatedIDs,
       ),
     ).toBe(false);
     expect(
       workflowProjectEventAffectsDependencyDetail(
-        taskEvent("dependencies_changed", "workflow-foreign", "blocker-1", ["task-1"]),
-        "task-1",
+        taskEvent("dependencies_changed", "workflow-foreign", "blocker-1", [
+          "00000000-0000-4000-8000-000000000001",
+        ]),
+        "00000000-0000-4000-8000-000000000001",
         relatedIDs,
       ),
     ).toBe(true);

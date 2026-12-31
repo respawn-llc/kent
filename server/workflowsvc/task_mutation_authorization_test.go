@@ -2,6 +2,8 @@ package workflowsvc
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
 	"core/internal/testharness/workflowfixture"
 	"errors"
 	"path/filepath"
@@ -32,7 +34,7 @@ func TestWorkflowSessionCannotStartItsOwnTask(t *testing.T) {
 		service,
 		metadataStore,
 		binding,
-		workflow.TaskID(task.Summary.Id),
+		idfixture.ParseTaskID(task.Summary.Id),
 		started.CurrentNodes[0],
 	)
 
@@ -57,7 +59,7 @@ func TestWorkflowSessionCannotMoveItsOwnTask(t *testing.T) {
 		service,
 		metadataStore,
 		binding,
-		workflow.TaskID(task.Summary.Id),
+		idfixture.ParseTaskID(task.Summary.Id),
 		started.CurrentNodes[0],
 	)
 
@@ -84,10 +86,10 @@ func TestWorkflowSessionCannotApproveItsOwnTask(t *testing.T) {
 		service,
 		metadataStore,
 		binding,
-		workflow.TaskID(task.Summary.Id),
+		idfixture.ParseTaskID(task.Summary.Id),
 		started.CurrentNodes[0],
 	)
-	source := workflowServiceCurrentNodeReference(t, workflow.TaskID(task.Summary.Id), started.CurrentNodes[0])
+	source := workflowServiceCurrentNodeReference(t, idfixture.ParseTaskID(task.Summary.Id), started.CurrentNodes[0])
 	completed, err := workflowfixture.CompleteCurrentNode(t, ctx, metadataStore, service.store, workflowstore.CurrentNodeCompletionRequest{
 		Source:       source,
 		TransitionID: "done",
@@ -120,7 +122,7 @@ func TestWorkflowSessionCannotInterruptOrResumeItsOwnTask(t *testing.T) {
 		service,
 		metadataStore,
 		binding,
-		workflow.TaskID(task.Summary.Id),
+		idfixture.ParseTaskID(task.Summary.Id),
 		started.CurrentNodes[0],
 	)
 	execution := newTaskMutationAuthorizationExecutionStub(service)
@@ -159,7 +161,7 @@ func TestWorkflowSessionCanStartAnotherTask(t *testing.T) {
 		service,
 		metadataStore,
 		binding,
-		workflow.TaskID(ownedTask.Summary.Id),
+		idfixture.ParseTaskID(ownedTask.Summary.Id),
 		started.CurrentNodes[0],
 	)
 	targetTask := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
@@ -190,7 +192,7 @@ func TestWorkflowSessionCanMoveAnotherTask(t *testing.T) {
 		service,
 		metadataStore,
 		binding,
-		workflow.TaskID(ownedTask.Summary.Id),
+		idfixture.ParseTaskID(ownedTask.Summary.Id),
 		ownedStarted.CurrentNodes[0],
 	)
 	targetTask := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
@@ -228,18 +230,18 @@ func TestWorkflowSessionCanApproveAnotherTask(t *testing.T) {
 		service,
 		metadataStore,
 		binding,
-		workflow.TaskID(ownedTask.Summary.Id),
+		idfixture.ParseTaskID(ownedTask.Summary.Id),
 		ownedStarted.CurrentNodes[0],
 	)
 	targetTask := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	targetStarted := startWorkflowServiceTask(t, ctx, service, targetTask.Summary.Id)
 	targetSessionID := bindWorkflowServiceSessionToTask(t, service, metadataStore, binding,
-		workflow.TaskID(targetTask.Summary.Id), targetStarted.CurrentNodes[0])
+		idfixture.ParseTaskID(targetTask.Summary.Id), targetStarted.CurrentNodes[0])
 	priorActivity := time.Now().Add(-2 * time.Hour).Truncate(time.Millisecond)
 	if _, err := metadataStore.WriteAgentActivity(ctx, targetSessionID.String(), priorActivity); err != nil {
 		t.Fatal(err)
 	}
-	source := workflowServiceCurrentNodeReference(t, workflow.TaskID(targetTask.Summary.Id), targetStarted.CurrentNodes[0])
+	source := workflowServiceCurrentNodeReference(t, idfixture.ParseTaskID(targetTask.Summary.Id), targetStarted.CurrentNodes[0])
 	completed, err := workflowfixture.CompleteCurrentNode(t, ctx, metadataStore, service.store, workflowstore.CurrentNodeCompletionRequest{
 		Source:       source,
 		TransitionID: "done",
@@ -278,7 +280,7 @@ func TestWorkflowSessionCanInterruptAndResumeAnotherTask(t *testing.T) {
 		service,
 		metadataStore,
 		binding,
-		workflow.TaskID(ownedTask.Summary.Id),
+		idfixture.ParseTaskID(ownedTask.Summary.Id),
 		ownedStarted.CurrentNodes[0],
 	)
 	targetTask := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
@@ -298,10 +300,10 @@ func TestWorkflowSessionCanInterruptAndResumeAnotherTask(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ResumeWorkflowTask: %v", err)
 	}
-	if len(execution.interrupts) != 1 || execution.interrupts[0].TaskID != workflow.TaskID(targetTask.Summary.Id) {
+	if len(execution.interrupts) != 1 || execution.interrupts[0].TaskID != idfixture.ParseTaskID(targetTask.Summary.Id) {
 		t.Fatalf("interrupts = %+v, want target Task", execution.interrupts)
 	}
-	if len(execution.resumedTaskIDs) != 1 || execution.resumedTaskIDs[0] != workflow.TaskID(targetTask.Summary.Id) {
+	if len(execution.resumedTaskIDs) != 1 || execution.resumedTaskIDs[0] != idfixture.ParseTaskID(targetTask.Summary.Id) {
 		t.Fatalf("resumed Task IDs = %+v, want target Task", execution.resumedTaskIDs)
 	}
 }
@@ -399,7 +401,7 @@ func TestUnboundSessionCanMutateAnyTask(t *testing.T) {
 	approvalStarted := startWorkflowServiceTask(t, ctx, service, approvalTask.Summary.Id)
 	approvalSource := workflowServiceCurrentNodeReference(
 		t,
-		workflow.TaskID(approvalTask.Summary.Id),
+		idfixture.ParseTaskID(approvalTask.Summary.Id),
 		approvalStarted.CurrentNodes[0],
 	)
 	completed, err := workflowfixture.CompleteCurrentNode(t, ctx, metadataStore, service.store, workflowstore.CurrentNodeCompletionRequest{
@@ -432,7 +434,7 @@ func TestUnboundSessionCanMutateAnyTask(t *testing.T) {
 type taskMutationAuthorizationExecutionStub struct {
 	currentNodeCompletionExecutionStub
 	interrupts     []workflowexecution.InterruptSelector
-	resumedTaskIDs []workflow.TaskID
+	resumedTaskIDs []runtimeids.TaskID
 }
 
 func newTaskMutationAuthorizationExecutionStub(service *Service) *taskMutationAuthorizationExecutionStub {
@@ -444,7 +446,7 @@ func newTaskMutationAuthorizationExecutionStub(service *Service) *taskMutationAu
 				Outcome: workflowexecution.TaskResumePreflightResumable,
 				CurrentNodes: []workflow.CurrentNode{{
 					Reference: workflow.CurrentNodeReference{
-						TaskID: workflow.TaskID("authorization-preflight"),
+						TaskID: idfixture.TaskID("authorization-preflight"),
 						NodeID: workflow.NodeID("authorization-preflight"),
 					},
 				}},
@@ -458,7 +460,7 @@ func (s *taskMutationAuthorizationExecutionStub) Interrupt(_ context.Context, se
 	return nil
 }
 
-func (s *taskMutationAuthorizationExecutionStub) ResumeTask(_ context.Context, taskID workflow.TaskID, _ *workflowstore.ExecutionTargetCandidate) (workflowexecution.TaskResumeResult, error) {
+func (s *taskMutationAuthorizationExecutionStub) ResumeTask(_ context.Context, taskID runtimeids.TaskID, _ *workflowstore.ExecutionTargetCandidate) (workflowexecution.TaskResumeResult, error) {
 	s.resumedTaskIDs = append(s.resumedTaskIDs, taskID)
 	return workflowexecution.TaskResumeResult{
 		Outcome: workflowexecution.TaskResumeApplied,
@@ -476,7 +478,7 @@ func bindWorkflowServiceSessionToTask(
 	service *Service,
 	metadataStore *metadata.Store,
 	binding metadata.Binding,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	currentNode *taskpb.AttentionCurrentNode,
 ) runtimeids.SessionID {
 	t.Helper()
@@ -494,7 +496,7 @@ func bindWorkflowServiceSessionToTask(
 
 func workflowServiceCurrentNodeReference(
 	t *testing.T,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	currentNode *taskpb.AttentionCurrentNode,
 ) workflow.CurrentNodeReference {
 	t.Helper()

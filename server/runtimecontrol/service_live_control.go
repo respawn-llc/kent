@@ -23,8 +23,6 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
-var _ servicecontract.RuntimeLiveControlService = (*Service)(nil)
-
 func retainLiveTargetFailure(identity runtimeids.SessionIdentity, err *error) {
 	if *err != nil {
 		*err = serverapi.WithSessionTarget(serverapi.ProjectedSessionTarget{Identity: identity}, *err)
@@ -68,43 +66,26 @@ func (s *Service) withLiveExecutionRuntime(ctx context.Context, id runtimeids.Se
 	return s.authority.WithLiveExecutionRuntime(ctx, id, fn)
 }
 
-func (s *Service) LiveSteer(ctx context.Context, req *runtimepb.LiveSteerRequest) (resp *runtimepb.LiveSteerSuccess, err error) {
-	prepared, err := s.PrepareLiveSteer(ctx, req.SessionId, req.CallerSessionId, req.Text)
-	if err != nil {
-		return nil, err
-	}
-	defer retainLiveTargetFailure(prepared.Identity, &err)
-	err = s.withLiveExecutionRuntime(ctx, prepared.Identity.ID, func(callbackCtx context.Context, engine *runtime.Engine) error {
-		item, _, accepted, submitErr := s.SubmitLiveSteer(callbackCtx, req.QueueItemId, prepared, engine, nil)
-		err = submitErr
-		if errors.Is(err, runtime.ErrNoActiveLiveRun) {
-			return serverapi.ErrRuntimeNoActiveRun
-		}
-		if err != nil {
-			return err
-		}
-		if !accepted {
-			return serverapi.ErrRuntimeNoActiveRun
-		}
-		resp = &runtimepb.LiveSteerSuccess{
-			QueueItemId: item.ID,
-		}
-		return nil
-	})
-	return resp, err
-}
-
 type PreparedLiveSteer struct {
 	Identity   runtimeids.SessionIdentity
 	Text       string
 	AgentSteer *runtime.AgentSteer
+	history    func(context.Context) error
 }
 
-func (p PreparedLiveSteer) HistoryText() string {
+func (p PreparedLiveSteer) historyText() string {
 	if p.AgentSteer != nil {
 		return *p.AgentSteer.Message().Content
 	}
 	return p.Text
+}
+
+func (p PreparedLiveSteer) RecordHistory(ctx context.Context) error { return p.history(ctx) }
+
+func (p PreparedLiveSteer) RecordAcceptedHistory(ctx context.Context, report func(string)) {
+	if err := p.RecordHistory(context.WithoutCancel(ctx)); err != nil {
+		report(err.Error())
+	}
 }
 
 func (s *Service) AgentSteerForCaller(ctx context.Context, caller *string, text string) (*runtime.AgentSteer, error) {
@@ -137,27 +118,15 @@ func (s *Service) PrepareSessionSteer(ctx context.Context, identity runtimeids.S
 	if err != nil {
 		return PreparedLiveSteer{}, err
 	}
-	return PreparedLiveSteer{Identity: identity, Text: text, AgentSteer: steer}, nil
-}
-
-// SubmitLiveSteer records the accepted representation once for both live control
-// and Run continuation. The returned handle belongs to the accepting execution.
-func (s *Service) SubmitLiveSteer(ctx context.Context, queueItemID string, prepared PreparedLiveSteer, engine *runtime.Engine, accept runtime.CommandAcceptance) (runtime.QueuedUserMessage, *runtime.LiveRunWaitHandle, bool, error) {
-	var item runtime.QueuedUserMessage
-	var handle *runtime.LiveRunWaitHandle
-	var accepted bool
-	var err error
-	if prepared.AgentSteer != nil {
-		item, handle, accepted, err = engine.QueueAgentSteerForActiveRun(ctx, queueItemID, *prepared.AgentSteer, accept)
-	} else {
-		item, handle, accepted, err = engine.QueueUserMessageForActiveRun(ctx, queueItemID, prepared.Text, accept)
+	prepared := PreparedLiveSteer{Identity: identity, Text: text, AgentSteer: steer}
+	historyText := prepared.historyText()
+	var once sync.Once
+	var historyErr error
+	prepared.history = func(ctx context.Context) error {
+		once.Do(func() { historyErr = s.recordPromptHistory(ctx, identity.ID.String(), historyText) })
+		return historyErr
 	}
-	if accepted {
-		if historyErr := s.recordPromptHistory(context.WithoutCancel(ctx), prepared.Identity.ID.String(), prepared.HistoryText()); historyErr != nil {
-			engine.ReportPromptHistoryPersistError(historyErr.Error())
-		}
-	}
-	return item, handle, accepted, err
+	return prepared, nil
 }
 
 func (s *Service) LiveStop(ctx context.Context, req *runtimepb.LiveStopRequest) (response *runtimepb.LiveStopSuccess, err error) {

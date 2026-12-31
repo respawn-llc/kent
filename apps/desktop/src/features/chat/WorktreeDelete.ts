@@ -123,7 +123,7 @@ export function createWorktreeDeletion({
     onSuccess: async (result) => {
       const warnings = branchCleanupWarnings(result.cleanup, t);
       if (result.leftoverRoot !== undefined)
-        warnings.push(t("chat.worktree.rootRetained", { root: result.leftoverRoot }));
+        warnings.push(t("chat.worktree.directoryKept", { root: result.leftoverRoot }));
       if (warnings.length > 0)
         push({
           id: crypto.randomUUID(),

@@ -2,12 +2,12 @@ import { useMemo } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { useTranslation } from "react-i18next";
-import type { TaskDependencyDirection, TaskDependencyItem } from "@/api";
-import { errorMessage } from "@/api";
+import { WorkflowTaskDependencyError, type TaskDependencyDirection, type TaskDependencyItem } from "@/api";
 import {
   invalidateProjectBoardQueries,
   keyedQueryAction,
   queryKeys,
+  requestFailureMessage,
   useAppServices,
   useStatusController,
   type TaskSearchResult,
@@ -77,9 +77,21 @@ export function useTaskDependencyActions(projectID: string, pair: TaskDependency
         projectID,
         pair: { blockerTaskID, blockedTaskID },
         report(kind, error) {
+          let body: string;
+          if (error instanceof WorkflowTaskDependencyError) {
+            body = t(
+              kind === "add"
+                ? "task.dependenciesRejected"
+                : error.reason === "missing_task"
+                  ? "app.requestFailure.taskMissing"
+                  : "task.dependenciesRemoveRejected",
+            );
+          } else {
+            body = requestFailureMessage(error, t, t("app.requestFailure.generic"));
+          }
           push({
             id: `task-dependency-${kind}-error`,
-            body: errorMessage(error),
+            body,
             tone: "danger",
             title: t(kind === "add" ? "task.dependenciesAddFailed" : "task.dependenciesRemoveFailed"),
             durationMs: kind === "remove" ? 5000 : Infinity,

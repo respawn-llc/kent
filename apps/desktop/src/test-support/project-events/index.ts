@@ -99,7 +99,7 @@ export function projectEventsFixture(transport: FakeRpcTransport) {
         create(pb.ProjectEventSchema, {
           resource: resources[resource],
           action: actions[input.action],
-          primaryEntityId: input.entityID ?? "task-1",
+          primaryEntityId: input.entityID ?? "00000000-0000-4000-8000-000000000001",
           projectId: input.projectID === null ? undefined : (input.projectID ?? "project-1"),
           workflowId:
             resource === "label" ? undefined : (input.workflowID ?? "11111111-1111-4111-8111-111111111111"),

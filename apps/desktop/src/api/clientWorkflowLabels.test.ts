@@ -140,7 +140,7 @@ describe("ApiClient workflow labels", () => {
     const transport = new FakeRpcTransport([
       {
         descriptor: taskLifecycle.TaskLifecycleService.method.create,
-        result: createdTaskResult("task-new", "KENT-42", "New blocker"),
+        result: createdTaskResult("00000000-0000-4000-8000-000000002005", "KENT-42", "New blocker"),
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
@@ -154,12 +154,12 @@ describe("ApiClient workflow labels", () => {
         sourceWorkspaceID: "workspace-origin",
         labelIDs: [],
         dependencyIntents: [
-          { relatedTaskID: "task-blocked", newTaskRole: "blocker" },
-          { relatedTaskID: "task-blocker", newTaskRole: "blocked" },
+          { relatedTaskID: "00000000-0000-4000-8000-000000002008", newTaskRole: "blocker" },
+          { relatedTaskID: "00000000-0000-4000-8000-000000002009", newTaskRole: "blocked" },
         ],
       }),
     ).resolves.toEqual({
-      id: "task-new",
+      id: "00000000-0000-4000-8000-000000002005",
       shortID: "KENT-42",
       title: "New blocker",
       workflowID: smallID,
@@ -176,8 +176,14 @@ describe("ApiClient workflow labels", () => {
           sourceWorkspaceId: "workspace-origin",
           labelIds: [],
           dependencyIntents: [
-            { relatedTaskId: "task-blocked", newTaskRole: taskLifecycle.DependencyRole.BLOCKER },
-            { relatedTaskId: "task-blocker", newTaskRole: taskLifecycle.DependencyRole.BLOCKED },
+            {
+              relatedTaskId: "00000000-0000-4000-8000-000000002008",
+              newTaskRole: taskLifecycle.DependencyRole.BLOCKER,
+            },
+            {
+              relatedTaskId: "00000000-0000-4000-8000-000000002009",
+              newTaskRole: taskLifecycle.DependencyRole.BLOCKED,
+            },
           ],
         }),
       },
@@ -321,7 +327,7 @@ describe("ApiClient workflow labels", () => {
             case: "success",
             value: {
               assignment: {
-                taskId: "task-1",
+                taskId: "00000000-0000-4000-8000-000000000001",
                 labelIds: [priorityID],
               },
             },
@@ -335,7 +341,7 @@ describe("ApiClient workflow labels", () => {
             case: "success",
             value: {
               assignment: {
-                taskId: "task-1",
+                taskId: "00000000-0000-4000-8000-000000000001",
                 labelIds: [urgentID],
               },
             },
@@ -344,25 +350,27 @@ describe("ApiClient workflow labels", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    await expect(client.getTaskLabels("task-1")).resolves.toEqual({
-      taskID: "task-1",
+    await expect(client.getTaskLabels("00000000-0000-4000-8000-000000000001")).resolves.toEqual({
+      taskID: "00000000-0000-4000-8000-000000000001",
       labelIDs: [priorityID],
     });
-    await expect(client.updateTaskLabels("task-1", [urgentID], [priorityID])).resolves.toEqual({
-      taskID: "task-1",
+    await expect(
+      client.updateTaskLabels("00000000-0000-4000-8000-000000000001", [urgentID], [priorityID]),
+    ).resolves.toEqual({
+      taskID: "00000000-0000-4000-8000-000000000001",
       labelIDs: [urgentID],
     });
     expect(transport.descriptorCalls).toEqual([
       {
         descriptor: taskRead.TaskLabelReadService.method.get,
         request: create(taskRead.TaskLabelReadService.method.get.input, {
-          taskId: "task-1",
+          taskId: "00000000-0000-4000-8000-000000000001",
         }),
       },
       {
         descriptor: taskLifecycle.TaskLabelService.method.update,
         request: create(taskLifecycle.TaskLabelService.method.update.input, {
-          taskId: "task-1",
+          taskId: "00000000-0000-4000-8000-000000000001",
           addLabelIds: [urgentID],
           removeLabelIds: [priorityID],
         }),
@@ -373,7 +381,7 @@ describe("ApiClient workflow labels", () => {
     const transport = new FakeRpcTransport([
       {
         descriptor: taskLifecycle.TaskLifecycleService.method.create,
-        result: createdTaskResult("task-1", "KENT-1", "Ship labels"),
+        result: createdTaskResult("00000000-0000-4000-8000-000000000001", "KENT-1", "Ship labels"),
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
@@ -388,7 +396,7 @@ describe("ApiClient workflow labels", () => {
         dependencyIntents: [],
       }),
     ).resolves.toEqual({
-      id: "task-1",
+      id: "00000000-0000-4000-8000-000000000001",
       shortID: "KENT-1",
       title: "Ship labels",
       workflowID: "11111111-1111-4111-8111-111111111111",
@@ -446,7 +454,7 @@ describe("ApiClient workflow labels", () => {
               generatedAt: { seconds: 0n, nanos: 7_000_000 },
               tasks: [
                 {
-                  taskId: "task-1",
+                  taskId: "00000000-0000-4000-8000-000000000001",
                   shortId: "PROJ-1",
                   workflowId: smallID,
                   title: "Ship labels",
@@ -485,7 +493,7 @@ describe("ApiClient workflow labels", () => {
       matchingWorkflowCardinality: "one",
       tasks: [
         {
-          id: "task-1",
+          id: "00000000-0000-4000-8000-000000000001",
           labels: [{ id: priorityID, name: "Priority" }],
           dependencyProgress: { satisfiedCount: 1, totalCount: 2 },
         },

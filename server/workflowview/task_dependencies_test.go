@@ -2,6 +2,7 @@ package workflowview
 
 import (
 	"core/internal/testharness/workflowfixture"
+	"core/shared/runtimeids"
 	"testing"
 
 	"core/server/workflow"
@@ -28,7 +29,7 @@ func TestTaskDependenciesFocusedCountFollowsSatisfactionWithoutTouchingBlockedTa
 		t.Fatalf("add dependency: %v", err)
 	}
 	beforeUpdatedAt := viewTaskUpdatedAt(t, fixture, emptyTask.ID)
-	focused, err := dependencies.CountUnsatisfiedBlockers(fixture.ctx, string(emptyTask.ID))
+	focused, err := dependencies.CountUnsatisfiedBlockers(fixture.ctx, emptyTask.ID)
 	if err != nil {
 		t.Fatalf("CountUnsatisfiedBlockers: %v", err)
 	}
@@ -45,7 +46,7 @@ func TestTaskDependenciesFocusedCountFollowsSatisfactionWithoutTouchingBlockedTa
 	}); err != nil {
 		t.Fatalf("complete blocker: %v", err)
 	}
-	focused, err = dependencies.CountUnsatisfiedBlockers(fixture.ctx, string(emptyTask.ID))
+	focused, err = dependencies.CountUnsatisfiedBlockers(fixture.ctx, emptyTask.ID)
 	if err != nil {
 		t.Fatalf("CountUnsatisfiedBlockers after done: %v", err)
 	}
@@ -61,7 +62,7 @@ func TestTaskDependenciesFocusedCountFollowsSatisfactionWithoutTouchingBlockedTa
 	}); err != nil {
 		t.Fatalf("reopen blocker: %v", err)
 	}
-	focused, err = dependencies.CountUnsatisfiedBlockers(fixture.ctx, string(emptyTask.ID))
+	focused, err = dependencies.CountUnsatisfiedBlockers(fixture.ctx, emptyTask.ID)
 	if err != nil {
 		t.Fatalf("CountUnsatisfiedBlockers after reopen: %v", err)
 	}
@@ -78,7 +79,7 @@ func TestListTaskDependenciesOmitsEmptyDirections(t *testing.T) {
 	}
 	task := createViewTask(t, fixture, "Empty")
 
-	listed, err := dependencies.ListTaskDependencies(fixture.ctx, string(task.ID), nil)
+	listed, err := dependencies.ListTaskDependencies(fixture.ctx, task.ID, nil)
 	if err != nil {
 		t.Fatalf("ListTaskDependencies: %v", err)
 	}
@@ -88,7 +89,7 @@ func TestListTaskDependenciesOmitsEmptyDirections(t *testing.T) {
 	direction := taskpb.DependencyDirection_DEPENDENCY_DIRECTION_BLOCKS
 	filtered, err := dependencies.ListTaskDependencies(
 		fixture.ctx,
-		string(task.ID),
+		task.ID,
 		&direction,
 	)
 	if err != nil {
@@ -135,7 +136,7 @@ func TestListTaskDependenciesSortsBothDirectionsUnfinishedFirstThenShortID(t *te
 		}
 	}
 
-	listed, err := dependencies.ListTaskDependencies(fixture.ctx, string(subject.ID), nil)
+	listed, err := dependencies.ListTaskDependencies(fixture.ctx, subject.ID, nil)
 	if err != nil {
 		t.Fatalf("ListTaskDependencies: %v", err)
 	}
@@ -202,13 +203,13 @@ func assertDependencyItemOrder(t *testing.T, items []*taskpb.DependencyItem, exp
 		t.Fatalf("items = %+v, want %d items", items, len(expected))
 	}
 	for index, task := range expected {
-		if items[index].TaskId != string(task.ID) {
+		if items[index].TaskId != task.ID.String() {
 			t.Fatalf("items = %+v, want task %q at index %d", items, task.ShortID, index)
 		}
 	}
 }
 
-func viewTaskUpdatedAt(t *testing.T, fixture currentNodeViewFixture, taskID workflow.TaskID) int64 {
+func viewTaskUpdatedAt(t *testing.T, fixture currentNodeViewFixture, taskID runtimeids.TaskID) int64 {
 	t.Helper()
 	var updatedAt int64
 	if err := fixture.metadata.DB().QueryRow(`SELECT updated_at_unix_ms FROM tasks WHERE id = ?`, taskID).Scan(&updatedAt); err != nil {

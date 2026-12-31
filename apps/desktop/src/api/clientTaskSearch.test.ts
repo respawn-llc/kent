@@ -33,7 +33,7 @@ const secondHit = create(pb.SearchHitSchema, {
 const group = create(pb.SearchGroupSchema, {
   projectId: "project-1",
   projectKey: "KNT",
-  taskId: "task-1",
+  taskId: "00000000-0000-4000-8000-000000000001",
   shortId: "KNT-1",
   workflowId: workflowID,
   title: "Search tasks",
@@ -75,7 +75,7 @@ describe("ApiClient task search", () => {
       nextOffset: 25,
       groups: [
         {
-          taskID: "task-1",
+          taskID: "00000000-0000-4000-8000-000000000001",
           shortID: "KNT-1",
           workflowID,
           title: "Search tasks",

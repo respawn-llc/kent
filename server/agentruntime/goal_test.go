@@ -337,7 +337,7 @@ func TestGoalMutationDuringClosingActiveStepReturnsBusy(t *testing.T) {
 	})
 	stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer finish()
-	engine.stepLifecycle.closeActiveStepQueue(stepID)
+	engine.stepLifecycle.closeActiveStepQueueAndTakeRuntimeAbort(stepID)
 
 	if _, err := engine.ApplyGoalForStep(goalStepIdentity(stepID), CurrentGoalSet{Objective: "late goal", Actor: session.GoalActorUser}); !errors.Is(err, ErrAgentBusy) {
 		t.Fatalf("ApplyGoalForStep = %v, want busy", err)

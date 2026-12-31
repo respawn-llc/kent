@@ -1,6 +1,7 @@
 package protoapi_test
 
 import (
+	"core/internal/testharness/idfixture"
 	"fmt"
 	"testing"
 
@@ -17,7 +18,7 @@ func TestTaskCreateDependencyLimitAppliesPerRole(t *testing.T) {
 		} {
 			for index := range count {
 				request.DependencyIntents = append(request.DependencyIntents, &taskpb.DependencyCreateIntent{
-					RelatedTaskId: fmt.Sprintf("task-%d-%d", role, index), NewTaskRole: role,
+					RelatedTaskId: idfixture.UUID(fmt.Sprintf("task-%d-%d", role, index)), NewTaskRole: role,
 				})
 			}
 		}

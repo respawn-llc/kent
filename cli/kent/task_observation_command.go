@@ -60,7 +60,8 @@ func taskObservationSubcommand(args []string, stdout io.Writer, stderr io.Writer
 	var diagnostics bytes.Buffer
 	modeName := protoapi.TaskObservationMode.FromProto(mode)
 	fs := newCommandFlagSet(config.Command+" task "+modeName, &diagnostics, taskObservationUsage(mode))
-	project := fs.String("project", ".", "Project key, UUID, or path")
+	var project *string
+	registerOptionalStringFlag(fs, "project", taskProjectFlagHelp, &project)
 	jsonOut := fs.Bool("json", false, "print the outcome as JSON")
 	filters := &observationPromptFilters{}
 	if mode == taskpb.ObservationMode_OBSERVATION_MODE_WATCH {
@@ -89,10 +90,10 @@ func taskObservationSubcommand(args []string, stdout io.Writer, stderr io.Writer
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *jsonOut {
-		return taskObservationJSON(ctx, stdout, mode, *project, positionals[0], excludedPromptKinds)
+		return taskObservationJSON(ctx, stdout, mode, project, positionals[0], excludedPromptKinds)
 	}
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
-		detail, response, err := observeWorkflowTask(ctx, cfg, remote, *project, positionals[0], mode, excludedPromptKinds)
+		detail, response, err := observeWorkflowTask(ctx, cfg, remote, project, positionals[0], mode, excludedPromptKinds)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			if detail != nil && errors.Is(err, context.Canceled) {
@@ -100,7 +101,7 @@ func taskObservationSubcommand(args []string, stdout io.Writer, stderr io.Writer
 			}
 			return 1
 		}
-		return writeTaskObservation(stdout, stderr, response, *project, len(excludedPromptKinds) > 0)
+		return writeTaskObservation(stdout, stderr, response, len(excludedPromptKinds) > 0)
 	})
 }
 
@@ -108,7 +109,7 @@ func taskObservationJSON(
 	ctx context.Context,
 	stdout io.Writer,
 	mode taskpb.ObservationMode,
-	projectRef string,
+	projectRef *string,
 	ref string,
 	excludedPromptKinds []promptpb.ObservationPromptKind,
 ) int {
@@ -152,7 +153,7 @@ func observeWorkflowTask(
 	ctx context.Context,
 	cfg config.Connection,
 	remote *client.Remote,
-	projectRef string,
+	projectRef *string,
 	ref string,
 	mode taskpb.ObservationMode,
 	excludedPromptKinds []promptpb.ObservationPromptKind,
@@ -175,7 +176,6 @@ func writeTaskObservation(
 	stdout io.Writer,
 	stderr io.Writer,
 	response *taskpb.ObserveSuccess,
-	projectRef string,
 	filtersEnabled bool,
 ) int {
 	if stderr == nil {
@@ -213,12 +213,9 @@ func writeTaskObservation(
 				return 1
 			}
 			displayID := identity.String()
-			hintArgs := []string{"--task", response.TaskShortId}
-			if questionCount > 1 {
+			hintArgs := []string{"--task", response.TaskId}
+			if filtersEnabled || questionCount > 1 {
 				hintArgs = []string{"--session", displayID}
-			}
-			if strings.TrimSpace(projectRef) != "" && projectRef != "." && questionCount == 1 {
-				hintArgs = append(hintArgs, "--project", projectRef)
 			}
 			writeTaskOutcomeDiscriminator(stdout, &displayID, detail.ScriptPath, detail.NodeKey)
 			writeObservedQuestionForWatch(stdout, question, hintArgs, filtersEnabled, "")

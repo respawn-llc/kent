@@ -2,11 +2,12 @@ package app
 
 import (
 	"bytes"
-	"core/cli/tui/transcriptrender"
-	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"core/cli/tui/transcriptrender"
+	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 )
 
 type countRinger struct {
@@ -81,14 +82,14 @@ func TestOSC9NotifierEncodesFormattedMessageVerbatim(t *testing.T) {
 func TestBellHooksAttentionNotificationPolicy(t *testing.T) {
 	unfocused := &countRinger{}
 	hooks := newUnfocusedBellHooks(unfocused)
-	hooks.onPrompt(false, "question")
-	hooks.onPrompt(true, "approval")
+	hooks.onPrompt(false, "question", nil)
+	hooks.onPrompt(true, "approval", nil)
 	if unfocused.notifications != 2 || unfocused.bells != 0 {
 		t.Fatalf("unfocused events = notifications %d, bells %d", unfocused.notifications, unfocused.bells)
 	}
 
 	focused := &countRinger{}
-	newBellHooks(focused, nil, func() bool { return true }).onPrompt(false, "question")
+	newBellHooks(focused, nil, func() bool { return true }).onPrompt(false, "question", nil)
 	if focused.notifications != 0 || focused.bells != 1 {
 		t.Fatalf("focused events = notifications %d, bells %d", focused.notifications, focused.bells)
 	}
@@ -99,8 +100,8 @@ func TestBellHooksPropagateProjectedPreview(t *testing.T) {
 	hooks := newUnfocusedBellHooks(ringer)
 	questionPreview := "dynamic-question-preview"
 	approvalPreview := "dynamic-approval-preview"
-	hooks.onPrompt(false, questionPreview)
-	hooks.onPrompt(true, approvalPreview)
+	hooks.onPrompt(false, questionPreview, nil)
+	hooks.onPrompt(true, approvalPreview, nil)
 
 	if ringer.notifications != 2 || len(ringer.messages) != 2 {
 		t.Fatalf("dynamic attention events = notifications %d, messages %d", ringer.notifications, len(ringer.messages))
@@ -120,8 +121,8 @@ func TestBellHooksTextNotificationsHaveNonEmptyStructuralFallbacks(t *testing.T)
 	title := "dynamic-session"
 	hooks := newBellHooks(ringer, func() string { return title }, func() bool { return false })
 
-	hooks.onPrompt(false, "")
-	hooks.onPrompt(true, "")
+	hooks.onPrompt(false, "", nil)
+	hooks.onPrompt(true, "", nil)
 	hooks.OnSessionTurnEnd(" \n\t ")
 
 	if len(ringer.messages) != 3 {

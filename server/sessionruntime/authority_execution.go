@@ -150,7 +150,7 @@ func (e *execution) finish(runErr error, stopErr error) {
 		}
 		e.resource.releasePin()
 		if abort {
-			closeErr = authority.retireExactResource(context.Background(), e.resource, runtime.QueuedUserMessageFailureClosing)
+			closeErr = authority.retireExactResource(context.Background(), e.resource, runtime.QueuedUserMessageFailureClosing, executionErr)
 		}
 	}
 	finalErr := executionErr
@@ -165,12 +165,28 @@ func (e *execution) finish(runErr error, stopErr error) {
 	close(e.done)
 }
 
-func runtimeAbortFromError(err error) (bool, error) {
-	type runtimeAbort interface {
-		RuntimeAbortDisposition() (committed bool, cause error)
-	}
-	var abort runtimeAbort
+type runtimeAbortDisposition interface {
+	RuntimeAbortDisposition() (committed bool, cause error)
+}
+
+func runtimeAbortDispositionFromError(err error) (runtimeAbortDisposition, bool) {
+	var abort runtimeAbortDisposition
 	if !errors.As(err, &abort) {
+		return nil, false
+	}
+	return abort, true
+}
+
+// IsRuntimeAbort reports whether err carries the Runtime-abort disposition used
+// by the Session Runtime owner to retire a failed Engine.
+func IsRuntimeAbort(err error) bool {
+	_, ok := runtimeAbortDispositionFromError(err)
+	return ok
+}
+
+func runtimeAbortFromError(err error) (bool, error) {
+	abort, ok := runtimeAbortDispositionFromError(err)
+	if !ok {
 		return false, nil
 	}
 	_, cause := abort.RuntimeAbortDisposition()
@@ -231,7 +247,7 @@ func (e *execution) awaitModelWorkAndLockAdmission() (release func(), workErr er
 	}
 	// Admission and removal share the resource's turn lock. A callback that joins
 	// this execution may start more model work as the prior worker ends.
-	e.resource.turnMu.Lock()
+	e.resource.lockTurn()
 	engine := e.resource.engine
 	for e.hasScheduledModelWork() {
 		waitCtx := e.ctx
@@ -239,22 +255,22 @@ func (e *execution) awaitModelWorkAndLockAdmission() (release func(), workErr er
 			// Scheduled model work uses the runtime lifecycle, so stop its
 			// continuations before joining the canceled execution.
 			engine.CancelScheduledModelWork()
-			_, interruptErr := engine.TryInterruptActiveRun()
+			_, interruptErr := engine.TryInterruptActiveRunForExecution(e.scope.ID())
 			workErr = errors.Join(workErr, interruptErr)
 			waitCtx = context.WithoutCancel(e.ctx)
 		}
-		e.resource.turnMu.Unlock()
+		e.resource.unlockTurn()
 		waitErr := engine.WaitForScheduledQueuedUserWork(waitCtx)
 		if waitErr == nil {
 			waitErr = engine.WaitForGoalLoop(waitCtx)
 		}
 		workErr = errors.Join(workErr, waitErr)
-		e.resource.turnMu.Lock()
+		e.resource.lockTurn()
 		if waitErr != nil && context.Cause(e.ctx) == nil {
 			break
 		}
 	}
-	return e.resource.turnMu.Unlock, workErr
+	return e.resource.unlockTurn, workErr
 }
 
 func (e *execution) cleanup() error {

@@ -226,7 +226,7 @@ func (f *controllerQueueFixture) prepareSession(ctx context.Context, input workf
 	return nil, errors.New("queue fixture has no matching Task")
 }
 
-func (f *controllerQueueFixture) seed(ctx context.Context, controller *CurrentNodeController, taskID workflow.TaskID, approval bool) (workflow.CurrentNodeReference, error) {
+func (f *controllerQueueFixture) seed(ctx context.Context, controller *CurrentNodeController, taskID runtimeids.TaskID, approval bool) (workflow.CurrentNodeReference, error) {
 	var task controllerTaskFixture
 	for _, candidate := range f.tasks {
 		if candidate.task.ID == taskID {
@@ -302,29 +302,37 @@ func (f *controllerQueueFixture) automaticIntents(controller *CurrentNodeControl
 	f.automatic(controller, references...)
 }
 
-func (f *controllerQueueFixture) approve(ctx context.Context, controller *CurrentNodeController, taskID workflow.TaskID) error {
-	source, err := f.seed(ctx, controller, taskID, true)
+func (f *controllerQueueFixture) approve(ctx context.Context, controller *CurrentNodeController, taskID runtimeids.TaskID) error {
+	approval, err := f.pendingApproval(ctx, controller, taskID)
 	if err != nil {
 		return err
+	}
+	_, err = controller.ApplyPendingApproval(ctx, approval.ID)
+	return err
+}
+
+func (f *controllerQueueFixture) pendingApproval(ctx context.Context, controller *CurrentNodeController, taskID runtimeids.TaskID) (*workflow.PendingApproval, error) {
+	source, err := f.seed(ctx, controller, taskID, true)
+	if err != nil {
+		return nil, err
 	}
 	plan, err := f.tasks[0].store.PlanCurrentNodeCompletion(ctx, workflowstore.CurrentNodeCompletionRequest{Source: source, TransitionID: "split"})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	result, err := f.tasks[0].store.CommitCurrentNodeCompletion(ctx, plan, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if result.PendingApproval == nil {
-		return errors.New("queue fixture did not create an Approval")
+		return nil, errors.New("queue fixture did not create an Approval")
 	}
-	_, err = controller.ApplyPendingApproval(ctx, result.PendingApproval.ID)
-	return err
+	return result.PendingApproval, nil
 }
 
 func (f *controllerQueueFixture) automatic(controller *CurrentNodeController, references ...workflow.CurrentNodeReference) {
 	f.t.Helper()
-	seen := make(map[workflow.TaskID]bool)
+	seen := make(map[runtimeids.TaskID]bool)
 	for _, reference := range references {
 		if seen[reference.TaskID] {
 			continue
@@ -336,7 +344,7 @@ func (f *controllerQueueFixture) automatic(controller *CurrentNodeController, re
 	}
 }
 
-func (f *controllerQueueFixture) completeAutomatic(controller *CurrentNodeController, taskID workflow.TaskID) error {
+func (f *controllerQueueFixture) completeAutomatic(controller *CurrentNodeController, taskID runtimeids.TaskID) error {
 	handle, err := f.startAutomaticCompletion(controller, taskID)
 	if err != nil {
 		return err
@@ -344,7 +352,7 @@ func (f *controllerQueueFixture) completeAutomatic(controller *CurrentNodeContro
 	return handle.Wait(context.Background())
 }
 
-func (f *controllerQueueFixture) startAutomaticCompletion(controller *CurrentNodeController, taskID workflow.TaskID) (sessionruntime.ExecutionHandle, error) {
+func (f *controllerQueueFixture) startAutomaticCompletion(controller *CurrentNodeController, taskID runtimeids.TaskID) (sessionruntime.ExecutionHandle, error) {
 	source, err := f.seed(context.Background(), controller, taskID, false)
 	if err != nil {
 		return nil, err

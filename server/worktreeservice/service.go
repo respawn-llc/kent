@@ -181,7 +181,7 @@ const (
 
 type TaskExecutionRootPreparationRequest struct {
 	Purpose    TaskExecutionRootPreparationPurpose
-	TaskID     workflow.TaskID
+	TaskID     runtimeids.TaskID
 	Snapshot   workflowstore.ExecutionTargetSnapshot
 	BranchName *string
 }
@@ -231,7 +231,7 @@ const (
 
 type TaskInitialBranchInvariantError struct {
 	Kind   TaskInitialBranchInvariantErrorKind
-	TaskID string
+	TaskID runtimeids.TaskID
 	Cause  error
 }
 
@@ -347,23 +347,22 @@ func (s *Service) InspectProspectiveInitialTaskBranch(ctx context.Context, sourc
 	if s == nil || s.git == nil {
 		return errors.New("worktree service is required")
 	}
-	return workflowTaskInitialBranchError(s.git.InspectProspectiveInitialTaskBranch(ctx, sourceWorkspaceRoot, branchName))
+	return workflowTaskInitialBranchError(s.git.InspectProspectiveInitialTaskBranch(ctx, sourceWorkspaceRoot, branchName), nil)
 }
 
-func (s *Service) AssertInitialTaskBranch(ctx context.Context, taskID workflow.TaskID, branchName string) error {
+func (s *Service) AssertInitialTaskBranch(ctx context.Context, taskID runtimeids.TaskID, branchName string) error {
 	if s == nil || s.metadata == nil {
 		return errors.New("worktree service is required")
 	}
-	rawTaskID := strings.TrimSpace(string(taskID))
-	if rawTaskID == "" {
+	if taskID.IsZero() {
 		return errors.New("task_id is required")
 	}
-	task, err := s.metadata.Queries().GetTask(ctx, rawTaskID)
+	task, err := s.metadata.Queries().GetTask(ctx, taskID)
 	if err != nil {
 		return err
 	}
 	if !task.ManagedWorktreeID.Valid || strings.TrimSpace(task.ManagedWorktreeID.String) == "" {
-		return fmt.Errorf("task %q has no managed Worktree for branch assertion", rawTaskID)
+		return fmt.Errorf("task %q has no managed Worktree for branch assertion", taskID)
 	}
 	record, err := s.metadata.GetWorktreeRecordByID(ctx, strings.TrimSpace(task.ManagedWorktreeID.String))
 	if err != nil {
@@ -380,8 +379,8 @@ func (s *Service) PrepareTaskExecutionRoot(ctx context.Context, req TaskExecutio
 	if s == nil || s.metadata == nil || s.git == nil {
 		return TaskWorktreeMaterialization{}, errors.New("worktree service dependencies are required")
 	}
-	taskID := strings.TrimSpace(string(req.TaskID))
-	if taskID == "" {
+	taskID := req.TaskID
+	if taskID.IsZero() {
 		return TaskWorktreeMaterialization{}, errors.New("task_id is required")
 	}
 	if err := req.Snapshot.Validate(); err != nil {
@@ -523,8 +522,8 @@ func taskCreationBranch(task sqlitegen.TaskRecord, requested *string, purpose Ta
 	return newLocalBranchName(name)
 }
 
-func (s *Service) InspectTaskReplacementBranch(ctx context.Context, taskID workflow.TaskID, requested *string) error {
-	task, err := s.metadata.Queries().GetTask(ctx, string(taskID))
+func (s *Service) InspectTaskReplacementBranch(ctx context.Context, taskID runtimeids.TaskID, requested *string) error {
+	task, err := s.metadata.Queries().GetTask(ctx, taskID)
 	if err != nil {
 		return err
 	}
@@ -542,7 +541,7 @@ func (s *Service) inspectTaskCreationBranch(ctx context.Context, task sqlitegen.
 		return localBranch{}, err
 	}
 	if err := s.git.InspectProspectiveInitialTaskBranch(ctx, workspace.RootPath, branch.Name()); err != nil {
-		return localBranch{}, workflowTaskInitialBranchError(err)
+		return localBranch{}, workflowTaskInitialBranchError(err, nil)
 	}
 	return branch, nil
 }
@@ -632,8 +631,8 @@ func (s *Service) RestoreLockedTaskWorktree(ctx context.Context, req workflow.Ex
 	if s == nil || s.metadata == nil || s.git == nil {
 		return TaskWorktreeMaterialization{}, errors.New("worktree service dependencies are required")
 	}
-	taskID := strings.TrimSpace(string(req.TaskID))
-	if taskID == "" {
+	taskID := req.TaskID
+	if taskID.IsZero() {
 		return TaskWorktreeMaterialization{}, errors.New("task_id is required")
 	}
 	task, err := s.metadata.Queries().GetTask(ctx, taskID)
@@ -653,7 +652,7 @@ func (s *Service) RestoreLockedTaskWorktree(ctx context.Context, req workflow.Ex
 }
 
 func (s *Service) InspectExecutionTarget(ctx context.Context, req workflow.ExecutionTargetRestoreRequest) error {
-	task, err := s.metadata.Queries().GetTask(ctx, string(req.TaskID))
+	task, err := s.metadata.Queries().GetTask(ctx, req.TaskID)
 	if err != nil {
 		return err
 	}
@@ -925,7 +924,7 @@ func validateInitialTaskBranchAssertion(requestedBranchName *string, persistedBr
 	}
 }
 
-func workflowTaskInitialBranchError(err error) error {
+func workflowTaskInitialBranchError(err error, cause error) error {
 	var branchErr *InitialTaskBranchError
 	if !errors.As(err, &branchErr) {
 		return err
@@ -934,6 +933,7 @@ func workflowTaskInitialBranchError(err error) error {
 		BranchName: branchErr.BranchName,
 		Ref:        branchErr.Ref,
 		Remote:     branchErr.Remote,
+		Cause:      cause,
 	}
 	switch branchErr.Kind {
 	case InitialTaskBranchErrorInvalidName:
@@ -1170,7 +1170,7 @@ func (s *Service) classifyInitialTaskBranchAddFailure(
 	}
 	if found {
 		if createdWorktree.Branch != nil && createdWorktree.Branch.Name() == branchName {
-			return true, errors.Join(addErr, initialTaskLocalBranchCollision(branchName))
+			return true, initialTaskLocalBranchCollision(branchName, addErr)
 		}
 		return true, errors.Join(
 			addErr,
@@ -1187,10 +1187,10 @@ func (s *Service) classifyInitialTaskBranchAddFailure(
 	if !exists {
 		return false, addErr
 	}
-	return false, initialTaskLocalBranchCollision(branchName)
+	return false, initialTaskLocalBranchCollision(branchName, addErr)
 }
 
-func initialTaskLocalBranchCollision(branchName string) error {
+func initialTaskLocalBranchCollision(branchName string, cause error) error {
 	branch, err := newLocalBranchName(branchName)
 	if err != nil {
 		return err
@@ -1200,7 +1200,7 @@ func initialTaskLocalBranchCollision(branchName string) error {
 		Kind:       InitialTaskBranchErrorLocalCollision,
 		BranchName: branch.Name(),
 		Ref:        &ref,
-	})
+	}, cause)
 }
 
 func lockedTaskWorktreeIdentityError(err error) error {
@@ -1224,11 +1224,10 @@ func sameCreationBaseCommit(creationBaseCommitOID *string, requestedCommitOID st
 	return creationBaseCommitOID != nil && strings.TrimSpace(*creationBaseCommitOID) == strings.TrimSpace(requestedCommitOID)
 }
 
-func (s *Service) DeleteTaskWorktree(ctx context.Context, taskID string) (*worktreepb.BranchCleanupOutcome, error) {
+func (s *Service) DeleteTaskWorktree(ctx context.Context, taskID runtimeids.TaskID) (*worktreepb.BranchCleanupOutcome, error) {
 	if s == nil || s.metadata == nil || s.git == nil {
 		return nil, errors.New("worktree service dependencies are required")
 	}
-	taskID = strings.TrimSpace(taskID)
 	task, err := s.metadata.Queries().GetTask(ctx, taskID)
 	if err != nil {
 		return nil, err
@@ -1325,11 +1324,10 @@ func (s *Service) DeleteTaskWorktree(ctx context.Context, taskID string) (*workt
 // callers can refuse a delete before interrupting automation. It is read-only and
 // acquires no locks; DeleteTaskWorktree remains the authoritative, locked check.
 // A task with no managed worktree (or a missing record) is reported as deletable.
-func (s *Service) EnsureTaskWorktreeDeletable(ctx context.Context, taskID string) error {
+func (s *Service) EnsureTaskWorktreeDeletable(ctx context.Context, taskID runtimeids.TaskID) error {
 	if s == nil || s.metadata == nil {
 		return errors.New("worktree service dependencies are required")
 	}
-	taskID = strings.TrimSpace(taskID)
 	task, err := s.metadata.Queries().GetTask(ctx, taskID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1351,10 +1349,10 @@ func (s *Service) EnsureTaskWorktreeDeletable(ctx context.Context, taskID string
 	return s.ensureNoOtherNonTerminalTasksManageWorktree(ctx, taskID, record)
 }
 
-func (s *Service) ensureNoOtherNonTerminalTasksManageWorktree(ctx context.Context, taskID string, record metadata.WorktreeRecord) error {
+func (s *Service) ensureNoOtherNonTerminalTasksManageWorktree(ctx context.Context, taskID runtimeids.TaskID, record metadata.WorktreeRecord) error {
 	otherNonTerminalTasks, err := s.metadata.Queries().CountOtherNonTerminalTasksByManagedWorktree(ctx, sqlitegen.CountOtherNonTerminalTasksByManagedWorktreeParams{
 		ManagedWorktreeID: sql.NullString{String: strings.TrimSpace(record.ID), Valid: strings.TrimSpace(record.ID) != ""},
-		TaskID:            strings.TrimSpace(taskID),
+		TaskID:            taskID,
 	})
 	if err != nil {
 		return err

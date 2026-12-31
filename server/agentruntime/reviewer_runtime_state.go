@@ -165,7 +165,7 @@ func (e *Engine) releaseReviewerActivity(stepID runtimeids.StepID) {
 }
 
 func (e *Engine) completeReviewerActivity(stepID runtimeids.StepID) error {
-	if err := e.steerOrdered(sessionSteeringProvenance(), steering.ReviewerComplete[*outputReducer](stepID)); err != nil {
+	if err := e.steerLifecycleClose(steering.ReviewerComplete[*outputReducer](stepID)); err != nil {
 		return fmt.Errorf("complete Reviewer activity: %w", err)
 	}
 	return nil

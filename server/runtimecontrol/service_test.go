@@ -2,6 +2,7 @@ package runtimecontrol
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/scriptedllm"
 	"core/internal/testharness/sessionfixture"
@@ -258,7 +259,7 @@ func runtimeControlRegisterEventSignal(t *testing.T, engine *runtime.Engine, sig
 func runtimeControlCurrentNodeInstructions() workflowruntime.TaskInstructions {
 	return workflowruntime.TaskInstructions{
 		CurrentNode: workflow.CurrentNodeReference{
-			TaskID: "task-1",
+			TaskID: idfixture.TaskID("task-1"),
 			NodeID: "node-1",
 		},
 	}
@@ -434,8 +435,8 @@ func waitForRuntimeControlQueuedStatus(
 }
 
 type runtimeControlLiveSteerResult struct {
-	response *runtimepb.LiveSteerSuccess
-	err      error
+	item runtime.QueuedUserMessage
+	err  error
 }
 
 type runtimeControlSubmitUserTurnResult struct {
@@ -461,8 +462,22 @@ func liveSteerRuntimeControlAsync(
 ) <-chan runtimeControlLiveSteerResult {
 	done := make(chan runtimeControlLiveSteerResult, 1)
 	go func() {
-		response, err := service.LiveSteer(context.Background(), request)
-		done <- runtimeControlLiveSteerResult{response: response, err: err}
+		ctx := context.Background()
+		prepared, err := service.PrepareLiveSteer(ctx, request.SessionId, request.CallerSessionId, request.Text)
+		if err != nil {
+			done <- runtimeControlLiveSteerResult{err: err}
+			return
+		}
+		var item runtime.QueuedUserMessage
+		err = service.withLiveExecutionRuntime(ctx, prepared.Identity.ID, func(ctx context.Context, engine *runtime.Engine) error {
+			var err error
+			item, err = engine.QueueSteerForActiveRun(ctx, request.QueueItemId, prepared.Text, prepared.AgentSteer, runtime.QueueInputOwner{}, nil)
+			if err == nil {
+				prepared.RecordAcceptedHistory(ctx, engine.ReportPromptHistoryPersistError)
+			}
+			return err
+		})
+		done <- runtimeControlLiveSteerResult{item: item, err: err}
 	}()
 	return done
 }
@@ -754,7 +769,7 @@ func newRuntimeControlTestEngine(t *testing.T, client llm.Client, registry *tool
 
 func runtimeControlExactExecution(t *testing.T) *workflowruntime.CurrentNodeExecutionConfig {
 	t.Helper()
-	reference, err := workflow.NewCurrentNodeReference("runtime-control-test-task", "runtime-control-test-node", nil)
+	reference, err := workflow.NewCurrentNodeReference(idfixture.TaskID("runtime-control-test-task"), "runtime-control-test-node", nil)
 	if err != nil {
 		t.Fatalf("create runtime-control Current Node reference: %v", err)
 	}
@@ -1122,36 +1137,6 @@ func TestServiceLiveStopReturnsBeforeActiveTurnFinishes(t *testing.T) {
 	waitForRuntimeControlIdle(t, engine)
 }
 
-func TestServiceLiveSteerRequiresActiveRun(t *testing.T) {
-	store, _, service := newRuntimeControlTestService(t, finalResponseRuntimeControlClient(), nil, runtime.Config{})
-	_, err := service.LiveSteer(context.Background(), &runtimepb.LiveSteerRequest{
-		QueueItemId: runtimeids.NewQueueItemID().String(),
-		SessionId:   requestfixture.Selector(t, store.Meta().SessionID),
-		Text:        "steer while idle",
-	})
-	if !errors.Is(err, serverapi.ErrRuntimeNoActiveRun) {
-		t.Fatalf("LiveSteer idle error = %v, want ErrRuntimeNoActiveRun", err)
-	}
-	if countPromptHistoryEvents(t, store, "steer while idle") != 0 {
-		t.Fatal("idle LiveSteer recorded prompt history")
-	}
-}
-
-func TestServiceLiveSteerUnavailableRuntimeStaysUnavailable(t *testing.T) {
-	service := NewService(sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{}), testsetup.OpenStore(t, t.TempDir()))
-	_, err := service.LiveSteer(context.Background(), &runtimepb.LiveSteerRequest{
-		QueueItemId: runtimeids.NewQueueItemID().String(),
-		SessionId:   requestfixture.Selector(t, "018fdd67-89ab-4cde-8123-456789abcdef"),
-		Text:        "steer closed runtime",
-	})
-	if !errors.Is(err, serverapi.ErrRuntimeUnavailable) {
-		t.Fatalf("LiveSteer unavailable runtime error = %v, want ErrRuntimeUnavailable", err)
-	}
-	if errors.Is(err, serverapi.ErrRuntimeNoActiveRun) {
-		t.Fatalf("LiveSteer unavailable runtime also returned ErrRuntimeNoActiveRun: %v", err)
-	}
-}
-
 func TestServiceLiveWaitUnavailableRuntimeStaysUnavailable(t *testing.T) {
 	service := NewService(sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{}), testsetup.OpenStore(t, t.TempDir()))
 	_, err := service.LiveWait(context.Background(), &runtimepb.LiveWaitRequest{
@@ -1216,9 +1201,8 @@ func TestServiceLiveSteerRecordsHistoryAfterActiveAdmission(t *testing.T) {
 	if result.err != nil {
 		t.Fatalf("LiveSteer: %v", result.err)
 	}
-	resp := result.response
-	if resp.QueueItemId != queueItemID {
-		t.Fatalf("LiveSteer response = %+v", resp)
+	if result.item.ID != queueItemID {
+		t.Fatalf("LiveSteer item = %+v", result.item)
 	}
 	waitForRuntimeControlPromptHistoryCount(t, runtimeControlPromptHistoryStoresLoad(t, store.Meta().SessionID), "steer live", 1)
 	waitForRuntimeControlAssistantFinal(t, engine, "done")
@@ -1248,20 +1232,26 @@ func TestPreparedLiveSteerObservationAndHistory(t *testing.T) {
 			history.SetRecordContextError(context.Canceled)
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
-			_, handle, accepted, err := service.SubmitLiveSteer(ctx, runtimeids.NewQueueItemID().String(), prepared, engine, func(commit func() (bool, error)) (bool, error) {
+			capture := runtime.NewQueuedInputCapture()
+			_, err = engine.QueueSteerForActiveRun(ctx, runtimeids.NewQueueItemID().String(), prepared.Text, prepared.AgentSteer, runtime.QueueInputOwner{Capture: capture}, func(commit func() (bool, error)) (bool, error) {
 				committed, err := commit()
 				stop()
 				return committed, err
 			})
-			if err != nil || !accepted || handle == nil {
-				t.Fatalf("acceptance = %t, handle=%v, err=%v", accepted, handle, err)
+			if err != nil {
+				t.Fatal(err)
 			}
+			prepared.RecordAcceptedHistory(ctx, func(reason string) { t.Fatal(reason) })
 			close(client.release)
+			handle, err := capture.Wait(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
 			outcome, err := handle.Wait(t.Context())
 			if err != nil || outcome.Status != runtime.RunStatusCompleted {
 				t.Fatalf("outcome = %+v, err=%v", outcome, err)
 			}
-			if count := history.CountText(prepared.HistoryText()); count != 1 {
+			if count := history.CountText(prepared.historyText()); count != 1 {
 				t.Fatalf("accepted history count = %d", count)
 			}
 		})
@@ -1302,9 +1292,8 @@ func TestServiceLiveSteerAgentCallerUsesOneWrappedDeveloperMessage(t *testing.T)
 	if result.err != nil {
 		t.Fatalf("LiveSteer: %v", result.err)
 	}
-	resp := result.response
-	if resp.QueueItemId != queueItemID {
-		t.Fatalf("LiveSteer response = %+v", resp)
+	if result.item.ID != queueItemID {
+		t.Fatalf("LiveSteer item = %+v", result.item)
 	}
 	waitForRuntimeControlPromptHistoryCount(t, runtimeControlPromptHistoryStoresLoad(t, store.Meta().SessionID), *steer.Message().Content, 1)
 	waitForRuntimeControlAssistantFinal(t, engine, "done")
@@ -1356,9 +1345,8 @@ func testServiceLiveSteerReportsAdmittedPromptHistoryErrorDiagnostically(t *test
 	if result.err != nil {
 		t.Fatalf("LiveSteer after accepted prompt-history failure: %v", result.err)
 	}
-	resp := result.response
-	if resp.QueueItemId == "" {
-		t.Fatalf("LiveSteer response = %+v, want accepted Queue item", resp)
+	if result.item.ID == "" {
+		t.Fatalf("LiveSteer item = %+v, want accepted Queue item", result.item)
 	}
 	diagnostic := <-diagnostics
 	if diagnostic.Error != historyErr.Error() {
