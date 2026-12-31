@@ -3,6 +3,7 @@ package workflowview
 import (
 	"context"
 	"core/internal/testharness/workflowfixture"
+	"core/shared/runtimeids"
 	"os/exec"
 	"slices"
 	"strings"
@@ -62,7 +63,7 @@ func TestTaskSearchFindsAndFiltersCanonicalTaskSources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Search: %v", err)
 	}
-	if len(response.Groups) != 1 || response.Groups[0].TaskId != string(first.ID) {
+	if len(response.Groups) != 1 || response.Groups[0].TaskId != first.ID.String() {
 		t.Fatalf("filtered search response = %+v", response)
 	}
 	group := response.Groups[0]
@@ -134,8 +135,8 @@ func TestTaskSearchProjectScopedNumericShortIDRanksExactTaskFirst(t *testing.T) 
 		t.Fatalf("Search numeric Short ID: %v", err)
 	}
 	if len(response.Groups) != 2 ||
-		response.Groups[0].TaskId != string(exact.ID) ||
-		response.Groups[1].TaskId != string(text.ID) {
+		response.Groups[0].TaskId != exact.ID.String() ||
+		response.Groups[1].TaskId != text.ID.String() {
 		t.Fatalf("Project-scoped numeric Short ID response = %+v", response)
 	}
 	hits := response.Groups[0].Hits
@@ -159,7 +160,7 @@ func TestTaskSearchFullShortIDIgnoresTextCaseSensitivity(t *testing.T) {
 		t.Fatalf("Search lowercase full Short ID: %v", err)
 	}
 	if len(response.Groups) != 1 ||
-		response.Groups[0].TaskId != string(task.ID) ||
+		response.Groups[0].TaskId != task.ID.String() ||
 		len(response.Groups[0].Hits) != 1 ||
 		response.Groups[0].Hits[0].Source.Kind != taskpb.SearchSourceKind_SEARCH_SOURCE_KIND_SHORT_ID ||
 		response.Groups[0].Hits[0].GetLiteral() == nil ||
@@ -196,7 +197,7 @@ func TestTaskSearchGlobalNumericShortIDReturnsEveryProjectWithDeterministicTies(
 	if err != nil {
 		t.Fatalf("Search global numeric Short ID: %v", err)
 	}
-	wantTaskIDs := []string{string(first.ID), string(second.ID)}
+	wantTaskIDs := []string{first.ID.String(), second.ID.String()}
 	slices.Sort(wantTaskIDs)
 	if len(response.Groups) != 2 {
 		t.Fatalf("global numeric Short ID groups = %+v, want two exact Tasks", response.Groups)
@@ -239,7 +240,7 @@ func TestTaskSearchShortIDMaterializesFirstRepeatedOccurrence(t *testing.T) {
 		t.Fatalf("Search repeated Short ID substring: %v", err)
 	}
 	if len(response.Groups) != 1 ||
-		response.Groups[0].TaskId != string(task.ID) ||
+		response.Groups[0].TaskId != task.ID.String() ||
 		len(response.Groups[0].Hits) != 1 ||
 		response.Groups[0].Hits[0].GetLiteral() == nil {
 		t.Fatalf("repeated Short ID response = %+v", response)
@@ -380,7 +381,7 @@ func TestTaskSearchFiltersQueuedAndRunningCurrentNodeExecutions(t *testing.T) {
 	snapshots, err := fixture.authority.CurrentScopedTaskExecutionSnapshots(
 		fixture.binding.ProjectID,
 		fixture.workflowID,
-		[]workflow.TaskID{running.task.ID, queued.task.ID},
+		[]runtimeids.TaskID{running.task.ID, queued.task.ID},
 	)
 	if err != nil {
 		t.Fatalf("CurrentScopedTaskExecutionSnapshots: %v", err)
@@ -390,7 +391,7 @@ func TestTaskSearchFiltersQueuedAndRunningCurrentNodeExecutions(t *testing.T) {
 		staticTaskStatusLiveObservationSource{
 			observation: workflowexecution.WorkflowTaskExecutionObservation{
 				Executions: snapshots,
-				ConcurrencyQueued: map[workflow.TaskID][]workflow.CurrentNodeReference{
+				ConcurrencyQueued: map[runtimeids.TaskID][]workflow.CurrentNodeReference{
 					queued.task.ID: {queued.currentNode},
 				},
 			},
@@ -446,7 +447,7 @@ func TestTaskSearchProjectsLiveSessionApprovalStatus(t *testing.T) {
 		fixture.store,
 		staticTaskStatusLiveObservationSource{
 			observation: workflowexecution.WorkflowTaskExecutionObservation{
-				Executions: map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot{
+				Executions: map[runtimeids.TaskID]sessionruntime.TaskExecutionSnapshot{
 					task.ID: {
 						Executions: []sessionruntime.TaskExecution{{
 							Agent: &sessionruntime.TaskAgentExecutionTarget{SessionID: sessionID},
@@ -473,7 +474,7 @@ func TestTaskSearchProjectsLiveSessionApprovalStatus(t *testing.T) {
 		t.Fatalf("TaskSearch.Search: %v", err)
 	}
 	if len(response.Groups) != 1 ||
-		response.Groups[0].TaskId != string(task.ID) ||
+		response.Groups[0].TaskId != task.ID.String() ||
 		response.Groups[0].Status.Kind != taskpb.TaskStatusKind_TASK_STATUS_KIND_WAITING_APPROVAL ||
 		len(response.Groups[0].Status.AttentionTypes) != 1 ||
 		response.Groups[0].Status.AttentionTypes[0] != taskpb.TaskAttentionKind_TASK_ATTENTION_KIND_APPROVAL {
@@ -576,14 +577,14 @@ func taskSearchRequest(query string) *taskpb.SearchRequest {
 	}
 }
 
-func assertTaskSearchTask(t *testing.T, ctx context.Context, search *TaskSearch, request *taskpb.SearchRequest, taskID workflow.TaskID, kind taskpb.TaskStatusKind) {
+func assertTaskSearchTask(t *testing.T, ctx context.Context, search *TaskSearch, request *taskpb.SearchRequest, taskID runtimeids.TaskID, kind taskpb.TaskStatusKind) {
 	t.Helper()
 	response, err := search.Search(ctx, request)
 	if err != nil {
 		t.Fatalf("Search: %v", err)
 	}
 	if len(response.Groups) != 1 ||
-		response.Groups[0].TaskId != string(taskID) ||
+		response.Groups[0].TaskId != taskID.String() ||
 		response.Groups[0].Status.Kind != kind {
 		t.Fatalf("search response = %+v", response)
 	}

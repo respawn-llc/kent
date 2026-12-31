@@ -19,7 +19,7 @@ import (
 	"core/server/operation"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
-	"core/server/workflow"
+
 	"core/server/workflowexecution"
 	"core/server/workflowstore"
 	"core/shared/config"
@@ -1115,7 +1115,7 @@ type projectViewQuiescentExecution struct {
 	err error
 }
 
-func (e projectViewQuiescentExecution) EnsureTaskQuiescent(workflow.TaskID) error {
+func (e projectViewQuiescentExecution) EnsureTaskQuiescent(runtimeids.TaskID) error {
 	return e.err
 }
 

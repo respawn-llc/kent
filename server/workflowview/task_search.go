@@ -2,6 +2,7 @@ package workflowview
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -188,7 +189,7 @@ func (s *TaskSearch) materializeGroups(ctx context.Context, queries *sqlitegen.Q
 		}
 	}
 	groups := make([]*taskpb.SearchGroup, 0, len(rows))
-	groupIndexes := make(map[string]int, len(rows))
+	groupIndexes := make(map[runtimeids.TaskID]int, len(rows))
 	for _, row := range rows {
 		index, exists := groupIndexes[row.TaskID]
 		if !exists {
@@ -222,7 +223,7 @@ func (s *TaskSearch) materializeGroups(ctx context.Context, queries *sqlitegen.Q
 			groups = append(groups, &taskpb.SearchGroup{
 				ProjectId:     row.ProjectID,
 				ProjectKey:    row.ProjectKey,
-				TaskId:        row.TaskID,
+				TaskId:        row.TaskID.String(),
 				ShortId:       row.ShortID,
 				WorkflowId:    row.WorkflowID.String(),
 				Title:         row.TaskTitle,

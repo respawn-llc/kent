@@ -38,7 +38,7 @@ const (
 type RuntimeStore interface {
 	ResolveCurrentNodeStartContext(context.Context, workflow.CurrentNodeReference) (workflowstore.CurrentNodeStartContext, error)
 	ValidateCurrentNodeSessionBinding(context.Context, runtimeids.SessionID, workflow.CurrentNodeReference) error
-	CountTaskComments(context.Context, workflow.TaskID) (int64, error)
+	CountTaskComments(context.Context, runtimeids.TaskID) (int64, error)
 }
 
 type Starter struct {
@@ -369,7 +369,8 @@ func (s *Starter) currentNodeAgentRunner(
 					"error", completion.Diagnostic,
 				)
 			}
-			if postCompletionErr := errors.Join(turnErr, compactionErr, continuationErr); postCompletionErr != nil {
+			postCompletionErr := errors.Join(turnErr, compactionErr, continuationErr)
+			if postCompletionErr != nil {
 				slog.Error(
 					"finish accepted Workflow completion",
 					"task_id", input.Task.ID,
@@ -377,6 +378,9 @@ func (s *Starter) currentNodeAgentRunner(
 					"session_id", turnEngine.SessionID(),
 					"error", postCompletionErr,
 				)
+			}
+			if sessionruntime.IsRuntimeAbort(postCompletionErr) {
+				return postCompletionErr
 			}
 			return nil
 		}
@@ -443,7 +447,7 @@ func (s *Starter) compactCompletedWorkflowSession(
 		return nil
 	}
 	_, err := engine.CompactContextForWorkflowPostCompletion(ctx)
-	if err != nil && completed.SessionReuseClassification == workflow.SessionReuseThresholdPossibleReuse {
+	if err != nil && completed.SessionReuseClassification == workflow.SessionReuseThresholdPossibleReuse && !sessionruntime.IsRuntimeAbort(err) {
 		slog.Warn("Workflow Pre-Compaction failed; continuing without it", "session_id", engine.SessionID(), "error", err)
 		return nil
 	}
@@ -583,7 +587,7 @@ func (s *Starter) applyCurrentNodeSessionExecutionTarget(ctx context.Context, in
 func workflowSessionNameFromCurrentNode(input workflowstore.CurrentNodeStartContext) (string, error) {
 	taskID := input.Task.ShortID
 	if taskID == "" {
-		taskID = string(input.Task.ID)
+		taskID = input.Task.ID.String()
 	}
 	if taskID == "" || input.AcceptedTransitionPath.SourceNodeDisplayName == "" || input.AcceptedTransitionPath.TargetNodeDisplayName == "" {
 		return "", errors.New("current workflow session metadata is incomplete")
@@ -760,7 +764,7 @@ func buildWorkflowTaskInstructions(input workflowPromptInput) (workflowruntime.T
 	}
 	shortID := input.Task.ShortID
 	if shortID == "" {
-		shortID = string(input.Task.ID)
+		shortID = input.Task.ID.String()
 	}
 	return workflowruntime.TaskInstructions{CurrentNode: input.CurrentNode, TaskShortID: shortID, TaskTitle: input.Task.Title, TaskBody: input.Task.Body, WorkflowID: input.Task.WorkflowID, WorkflowName: strings.TrimSpace(input.Workflow.Name), NodeKey: string(input.Node.Key), NodeDisplayName: input.Node.DisplayName, ContextMode: string(input.ContextMode), SourceSessionID: input.SourceSessionID, TransitionPrompt: prompt}, nil
 }
@@ -786,7 +790,7 @@ func renderWorkflowPrompt(text string, input workflowPromptInput) (string, error
 	}
 	var out strings.Builder
 	err = tmpl.Execute(&out, nodePromptTemplateData{
-		TaskId:          string(input.Task.ID),
+		TaskId:          input.Task.ID.String(),
 		TaskShortId:     input.Task.ShortID,
 		TaskTitle:       input.Task.Title,
 		TaskBody:        input.Task.Body,

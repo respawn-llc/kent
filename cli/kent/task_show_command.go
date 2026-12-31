@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"errors"
+
 	"fmt"
 	"io"
 	"strings"
@@ -13,7 +13,6 @@ import (
 	"core/shared/config"
 	"core/shared/protoapi"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
-	"core/shared/serverapi"
 )
 
 type taskShowOutput struct {
@@ -45,7 +44,8 @@ type taskShowDependencySummary struct {
 
 func taskShowSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" task show", stderr, taskShowUsage)
-	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
+	var projectRef *string
+	registerOptionalStringFlag(fs, "project", taskProjectFlagHelp, &projectRef)
 	jsonOut := fs.Bool("json", false, "write the complete task detail as JSON")
 	positionals, flagArgs := takeLeadingPositionals(args, 1)
 	if ok, exitCode := parseCommandFlags(fs, flagArgs); !ok {
@@ -57,13 +57,10 @@ func taskShowSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 		return 2
 	}
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
-		requestedProjectID, task, err := getWorkflowTaskForShow(context.Background(), cfg, remote, remote, *projectRef, flagExplicit(fs, "project"), positionals[0])
+		task, err := resolveWorkflowTask(context.Background(), cfg, remote, remote, projectRef, positionals[0])
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
-		}
-		if requestedProjectID != nil && task.Summary.ProjectId != *requestedProjectID {
-			fmt.Fprintf(stderr, "Note: This task belongs to another project %s\n", task.Project.ProjectKey)
 		}
 		if *jsonOut {
 			output := taskShowOutputFromDetail(task)
@@ -122,50 +119,6 @@ func normalizedLabelIDs(ids []string) []string {
 	return append(normalized, ids...)
 }
 
-func getWorkflowTaskForShow(
-	ctx context.Context,
-	cfg config.Connection,
-	projects apicontract.ProjectViewService,
-	workflows apicontract.WorkflowService,
-	projectRef string,
-	explicitProject bool,
-	ref string,
-) (*string, *taskpb.TaskDetail, error) {
-	selector, err := classifyWorkflowTaskSelector(ref)
-	if err != nil {
-		return nil, nil, err
-	}
-	var requestedProjectID *string
-	if resolved, err := resolveProjectRef(ctx, cfg, projects, projectRef); err == nil {
-		requestedProjectID = &resolved
-	} else if explicitProject || (!errors.Is(err, serverapi.ErrWorkspaceBindingAmbiguous) && !errors.Is(err, errWorkspaceNotRegistered)) {
-		return nil, nil, presentWorkspaceAmbiguity(err, rerunWithProject)
-	}
-	if selector.kind == workflowTaskSelectorTaskID {
-		detail, err := getWorkflowTaskByID(ctx, workflows, selector.value)
-		return requestedProjectID, detail, err
-	}
-	if requestedProjectID != nil {
-		detail, err := getWorkflowTaskByProjectShortID(ctx, workflows, *requestedProjectID, selector.value)
-		if err == nil {
-			return requestedProjectID, detail, nil
-		}
-		if !isWorkflowTaskNotFound(err) {
-			return requestedProjectID, nil, err
-		}
-	}
-	detail, err := getWorkflowTaskByShortID(ctx, workflows, selector.value)
-	if err == nil {
-		return requestedProjectID, detail, nil
-	}
-	if !isWorkflowTaskNotFound(err) {
-		return requestedProjectID, nil, err
-	}
-	if requestedProjectID != nil {
-		return requestedProjectID, nil, fmt.Errorf("task %q not found in the selected Project", selector.value)
-	}
-	return requestedProjectID, nil, fmt.Errorf("task %q not found", selector.value)
-}
 func writeTaskDetail(stdout io.Writer, task *taskpb.TaskDetail) error {
 	return writeTaskDetailWithLabelNames(stdout, task, nil)
 }

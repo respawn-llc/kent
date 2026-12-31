@@ -369,7 +369,7 @@ type lifecycleBarrierFailureObserver struct {
 
 func (o *lifecycleBarrierFailureObserver) ObservePersistedStore(
 	context.Context,
-	session.PersistedStoreSnapshot,
+	session.PersistedStorePublication,
 ) (session.CommitReceipt, error) {
 	if o.armed.CompareAndSwap(true, false) {
 		return session.CommitReceipt{}, session.DefinitelyUncommittedMutation(o.failure)
@@ -933,7 +933,10 @@ type lifecyclePersistenceObserver struct {
 	failuresRemaining atomic.Int32
 }
 
-func (o *lifecyclePersistenceObserver) ObservePersistedStore(context.Context, session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
+func (o *lifecyclePersistenceObserver) ObservePersistedStore(
+	context.Context,
+	session.PersistedStorePublication,
+) (session.CommitReceipt, error) {
 	if o.failuresRemaining.Load() > 0 {
 		o.failuresRemaining.Add(-1)
 		return session.CommitReceipt{}, session.DefinitelyUncommittedMutation(errors.New("worktree reminder persistence failed"))

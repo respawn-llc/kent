@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "bun:test";
 import { installVirtualizedScrollGeometry } from "@/test-support/resize-observer";
+import { finishElapsedAnimations } from "@/test-support/scheduling";
 import { SharedTextMotion } from "./SharedTextMotion";
 
 let restoreMatchMedia: (() => void) | undefined;
@@ -51,6 +52,7 @@ function flightClock() {
   return {
     async advance(ms: number) {
       vi.advanceTimersByTime(ms);
+      finishElapsedAnimations();
       await Promise.resolve();
     },
     restore: () => {

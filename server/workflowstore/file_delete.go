@@ -74,11 +74,11 @@ func linkedWorkflowDeleteImpact(ctx context.Context, q *sqlitegen.Queries, linkI
 	return impact, nil
 }
 
-func (s *Store) ListLinkedWorkflowTaskIDs(ctx context.Context, linkID string) ([]string, error) {
+func (s *Store) ListLinkedWorkflowTaskIDs(ctx context.Context, linkID string) ([]runtimeids.TaskID, error) {
 	return s.queries.ListLinkedWorkflowTaskIDs(ctx, linkID)
 }
 
-func (s *Store) DeleteLinkedWorkflowTasks(ctx context.Context, current LinkedWorkflowDeleteImpact, admittedTaskIDs []string, replacementDefault *string) (LinkedWorkflowDeleteResult, error) {
+func (s *Store) DeleteLinkedWorkflowTasks(ctx context.Context, current LinkedWorkflowDeleteImpact, admittedTaskIDs []runtimeids.TaskID, replacementDefault *string) (LinkedWorkflowDeleteResult, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return LinkedWorkflowDeleteResult{}, err

@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"errors"
 	"sync"
 	"testing"
@@ -87,7 +88,7 @@ func TestTaskDependencyMutationsAdvanceCollidingTimestamps(t *testing.T) {
 	if _, err := store.AddTaskDependency(ctx, TaskDependencyAddRequest{BlockerTaskID: blocker.ID, BlockedTaskID: blocked.ID}); err != nil {
 		t.Fatalf("AddTaskDependency: %v", err)
 	}
-	for _, taskID := range []workflow.TaskID{blocker.ID, blocked.ID} {
+	for _, taskID := range []runtimeids.TaskID{blocker.ID, blocked.ID} {
 		if got := taskUpdatedAt(t, store, taskID); got != pinned+1 {
 			t.Fatalf("task %q timestamp after add = %d, want %d", taskID, got, pinned+1)
 		}
@@ -97,7 +98,7 @@ func TestTaskDependencyMutationsAdvanceCollidingTimestamps(t *testing.T) {
 	if _, err := store.RemoveTaskDependency(ctx, TaskDependencyRemoveRequest{BlockerTaskID: blocker.ID, BlockedTaskID: blocked.ID}); err != nil {
 		t.Fatalf("RemoveTaskDependency: %v", err)
 	}
-	for _, taskID := range []workflow.TaskID{blocker.ID, blocked.ID} {
+	for _, taskID := range []runtimeids.TaskID{blocker.ID, blocked.ID} {
 		if got := taskUpdatedAt(t, store, taskID); got != pinned+2 {
 			t.Fatalf("task %q timestamp after remove = %d, want %d", taskID, got, pinned+2)
 		}
@@ -253,7 +254,7 @@ func TestAddTaskDependencyEnforcesBothDirectionLimits(t *testing.T) {
 		t.Fatalf("incoming blockers = %d, want %d", len(incomingBlockers), workflow.MaxTaskDependencies)
 	}
 }
-func taskUpdatedAt(t *testing.T, store *Store, taskID workflow.TaskID) int64 {
+func taskUpdatedAt(t *testing.T, store *Store, taskID runtimeids.TaskID) int64 {
 	t.Helper()
 	var updatedAt int64
 	if err := store.db.QueryRow(`SELECT updated_at_unix_ms FROM tasks WHERE id = ?`, taskID).Scan(&updatedAt); err != nil {
@@ -371,7 +372,7 @@ func assertOneAddedAndOneLimitRejected(t *testing.T, results [2]concurrentTaskDe
 	}
 }
 
-func dependencyPresence(results [2]concurrentTaskDependencyResult, taskID workflow.TaskID) int {
+func dependencyPresence(results [2]concurrentTaskDependencyResult, taskID runtimeids.TaskID) int {
 	for _, result := range results {
 		if result.request.BlockedTaskID == taskID || result.request.BlockerTaskID == taskID {
 			if result.err == nil {
@@ -383,7 +384,7 @@ func dependencyPresence(results [2]concurrentTaskDependencyResult, taskID workfl
 	return 0
 }
 
-func assertTouchedByResult(t *testing.T, store *Store, taskID workflow.TaskID, before int64, results [2]concurrentTaskDependencyResult, relatedID workflow.TaskID) {
+func assertTouchedByResult(t *testing.T, store *Store, taskID runtimeids.TaskID, before int64, results [2]concurrentTaskDependencyResult, relatedID runtimeids.TaskID) {
 	t.Helper()
 	for _, result := range results {
 		if result.request.BlockedTaskID != relatedID && result.request.BlockerTaskID != relatedID {
@@ -417,12 +418,12 @@ func TestAddTaskDependencyRejectsInvalidPairsWithoutMutation(t *testing.T) {
 	}{
 		{
 			name:   "missing blocker",
-			req:    TaskDependencyAddRequest{BlockerTaskID: "task-missing", BlockedTaskID: blocked.ID},
+			req:    TaskDependencyAddRequest{BlockerTaskID: runtimeids.NewTaskID(), BlockedTaskID: blocked.ID},
 			reason: workflow.TaskDependencyMissingTask,
 		},
 		{
 			name:   "missing blocked",
-			req:    TaskDependencyAddRequest{BlockerTaskID: blocker.ID, BlockedTaskID: "task-missing"},
+			req:    TaskDependencyAddRequest{BlockerTaskID: blocker.ID, BlockedTaskID: runtimeids.NewTaskID()},
 			reason: workflow.TaskDependencyMissingTask,
 		},
 		{
@@ -530,7 +531,7 @@ func assertTaskDependencyLimitError(t *testing.T, err error, reason workflow.Tas
 	}
 }
 
-func assertTaskDependencyCount(t *testing.T, store *Store, blockerID workflow.TaskID, blockedID workflow.TaskID, want int) {
+func assertTaskDependencyCount(t *testing.T, store *Store, blockerID runtimeids.TaskID, blockedID runtimeids.TaskID, want int) {
 	t.Helper()
 	var got int
 	if err := store.db.QueryRow(`

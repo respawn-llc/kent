@@ -69,6 +69,33 @@
 - Generated-folder recovery notices follow the [full-warning wrapping policy](ongoing-scrollback-buffer.md#grouping-and-separators).
 - Generated skills are always seeded. `[skills]` settings only control their model visibility. Empty files, invalid frontmatter, duplicate names, symlinks, and non-regular generated entries are rejected.
 
+### File mentions in `AGENTS.md`
+
+Kent must expand mentions independently in each global and Workspace or Worktree root `AGENTS.md` it loads. Kent must append the full contents of included files after the original instructions in the same developer message. Mentions must not cause Kent to discover additional instruction files automatically.
+
+Kent must resolve ordinary relative mentions from the directory of the file that contains them, after following symlinks. Kent must use Go's `filepath.Abs` behavior for Windows drive-relative and current-drive-rooted mentions. Kent must expand `~/` relative to the server user's home directory. Mentions may reference readable regular text files outside the project through absolute paths, parent paths or symlinks. Kent must not request approval for these reads.
+
+Kent must follow mentions in source order under the same limits as the original `AGENTS.md`. After appending a file, Kent must follow its mentions before continuing with the next sibling. Kent must stop cycles. Each appended file must use the same H1 template and blank line as `AGENTS.md`. Its heading must identify the resolved target using the model-facing path rules.
+
+Kent must recognize `@` at the start of a line, after whitespace or after opening punctuation such as `(`, `[` or a quote. The path must start immediately after `@`. Kent must ignore `name@file` and `\@file`.
+
+In `AGENTS.md` and files with the extensions `.md`, `.mdx` or `.markdown`, Kent must ignore mentions in Markdown code spans and code blocks but recognize mentions in comments. Kent must scan other text files literally, including indented lines.
+
+Kent must accept Unicode names, including emoji, and names without extensions. Kent must accept both `@<./path with spaces.md>` and `@./path\ with\ spaces.md`. The closing `>` must occur on the same line.
+
+Unescaped whitespace, control characters and Windows-reserved filename characters must end a bare path. Kent must accept `/` as a path separator on every platform. On Windows, Kent must also recognize drive prefixes and `\` separators. Kent must treat punctuation such as commas, periods and `#` as literal filename characters.
+
+Kent must accept UTF-8 text without NUL bytes regardless of extension. Kent must not unpack or convert files. Kent must skip mentioned files larger than 272 KiB before reading their contents. For missing, inaccessible, non-regular, binary or individually oversized files, Kent must keep other eligible files and give no user or model warning.
+
+Kent must count distinct requested paths across all levels of one reminder, including failed lookups. Kent must skip repeated requests and include each resolved file at most once. Kent must allow up to 100 distinct paths and must not look up the 101st.
+
+If Kent encounters a 101st distinct path or including a file would take the complete reminder above 40,000 estimated tokens including headings, Kent must stop expansion and discard all appended files. Kent must keep the original instructions in full and append only this note:
+
+```text
+---END FILE---
+This file contains mentions of other files (with `@`-syntax). Read the provided documents in full when relevant to your work.
+```
+
 ## Core Tools And Runtime Integration
 
 - The core model tools are `exec_command`, `write_stdin`, `view_image`, `patch`, `ask_question`, and `trigger_handoff`.
@@ -184,7 +211,7 @@ You can use `kent run steer <source-session-id> "message"` to respond.
 - The post-processing architecture must support adding processors without replacing the processing pipeline.
 - `/ps` shows background processes whose owning Session belongs to the selected Project and operates on processes selected from that list.
 - Process recent-output previews are UTF-8 text. A preview leaves valid UTF-8 unchanged and converts each contiguous run of invalid bytes to one Unicode replacement character. This preview projection must not change raw shell output, saved logs, or Inline Output.
-- Background process IDs are unique for one server lifetime. Their Session association controls Project list membership, notices, and history. Process Get, Inline Output, and termination use the process ID without requiring an attached Project or revalidating Project membership.
+- Background process IDs are unique for one server lifetime. A Workflow Transition must not change the Session ID that owns a running shell process. The process's Session association controls Project list membership, notices, and history. Process Get, Inline Output, and termination use the process ID without requiring an attached Project or revalidating Project membership.
 - Kent must keep at most 1,000 completed background processes per server lifetime, except processes whose terminal notices await delivery. When completed processes exceed this limit, Kent must remove the already-delivered completed process with the oldest direct-access time and its saved log and completion output from `/ps` and process controls.
 - If no already-delivered completed process is eligible for removal, Kent must temporarily exceed the limit without discarding pending terminal notices. Kent must panic in debug mode and report an operator diagnostic in production mode for this overflow.
 - Kent performs terminal event creation, delivery/finalization, and only then retention eviction and artifact cleanup.
@@ -345,17 +372,20 @@ Idle-resume reminder behavior is defined in [Idle Resume Reminder](idle-resume-r
 
 - When nano is configured and `nano.features.session_naming` is true, Kent must automatically name unnamed interactive main Sessions, headless Sessions, and subagent Sessions, including subagents launched by Workflow agents.
 - Kent must not automatically rename the Workflow agent Session whose execution was started by the Workflow.
+- When Nano is not configured or Nano Session naming is disabled, Kent must save a formatted name at creation for a new, unnamed interactive main Session or standalone headless Session. This creation-time naming rule excludes Workflow agent Sessions and model-spawned subagents.
+- If a Nano naming attempt fails to produce a usable title for an interactive main Session or standalone headless Session, Kent must save the formatted name when the Session has no name. This failure rule excludes Workflow agent Sessions and model-spawned subagents.
+- The formatted name must contain the capitalized Agent role, a colon and space, and the Session Short ID. Configured Agent role names must contain at least one letter or digit; Kent must reject configured role names composed only of underscores and hyphens. Kent must treat runs of underscores and hyphens in the role as single word breaks and capitalize each word, as in `Coder Low: 138` for `coder_low`. For a Session without a Short ID, Kent must use its full UUID.
 - Unnamed subagents must display as `Subagent <short_id>`, using the existing Session Short ID. When a generated title is saved while the Session is a subagent, Kent must save the complete name as `Subagent <short_id>: <summary>`. If it has already been promoted to an interactive Session, Kent must save the summary without the prefix.
 - Clients must display saved names exactly as saved, including manually entered names. They must not add generated-title prefixes at display time. The server may use the fixed prefix when creating persisted generated names.
 - Promotion must not change a saved name. Open Session lists must reflect asynchronous saved-name changes without manual refresh.
 - New subagents must not save synthetic placeholder names. Kent must treat every existing saved name as named, including synthetic names, without migration or text-based classification.
-- For a new Session, naming must start in parallel after the first completed Agent Step following its first contentful input, including that Step's caused tools and committed results. Kent must not wait for the Turn to finish.
+- For a new Session, Nano naming must start in parallel after the first completed Agent Step following its first contentful input, including that Step's caused tools and committed results. Kent must not wait for the Turn to finish.
 - Contentful input must mean the first nonblank user input or initial subagent assignment or Goal. Tool output, reminders, and other server-generated context must not qualify.
 - Naming must include commentary from that Step when present. A tool-calling Step without commentary must qualify.
 - Kent must name an existing unnamed Session only when the user submits further input, after the continuation's first completed Agent Step. Opening a Session or restarting the server must not trigger historical naming.
 - Continued Sessions must use the existing first-prompt preview, limited to its first nonblank line and 120 characters, plus commentary from the continuation's first Step when present. Naming must not add a historical transcript read.
 - Initial delegated assignments must populate the existing first-prompt preview. Continued Sessions without a saved preview must skip automatic naming.
-- Naming must use text input and text output through one nano Step. Its work must have a server-wide lifetime with the nano inference timeout.
+- Nano naming must use text input and text output through one Nano Step. Its work must have a server-wide lifetime with the Nano inference timeout.
 - Naming must use at most 85% of the configured nano context window for its input, including prompt overhead, leaving room for output. Kent must middle-truncate the initial input and optional commentary as necessary, retaining their beginning and ending without changing Session history.
 - If the minimal naming prompt cannot fit, Kent must report a naming failure.
 - The naming prompt must include initial user-turn or Goal text and include model commentary only when available.

@@ -40,7 +40,7 @@ func TestTaskPRURLWaitsForConcurrentTitleEdit(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	row, err := store.queries.GetTask(ctx, string(task.ID))
+	row, err := store.queries.GetTask(ctx, task.ID)
 	if err != nil || row.Title != title || !row.PrUrl.Valid || row.PrUrl.String != url {
 		t.Fatalf("concurrent edits: title=%q pr=%v err=%v", row.Title, row.PrUrl, err)
 	}

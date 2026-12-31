@@ -24,6 +24,7 @@ const migrationPriorNodeValuesFunction = "kent_migration_prior_node_values_v1"
 const migrationWorkflowIDBlobFunction = "kent_migration_workflow_id_blob_v1"
 const migrationWorkflowIDTextFunction = "kent_migration_workflow_id_text_v1"
 const migrationGraphEntityIDBlobFunction = "kent_migration_graph_entity_id_blob_v1"
+const migrationTaskIDBlobFunction = "kent_migration_task_id_blob_v1"
 const migrationWorkflowRunHistoryCutoverIrreversibleFunction = "kent_workflow_run_history_cutover_is_irreversible"
 const migrationCurrentNodePriorValuesIrreversibleFunction = "kent_current_node_prior_transition_parameters_are_irreversible"
 const migrationWorkflowSessionAgentRoleIrreversibleFunction = "kent_workflow_session_agent_role_backfill_is_irreversible"
@@ -108,6 +109,14 @@ func registerMetadataSQLiteFunctions() error {
 			migrationGraphEntityIDBlobFunction,
 			2,
 			migrationGraphEntityIDBlob,
+		)
+		if registerMetadataSQLiteFunctionsErr != nil {
+			return
+		}
+		registerMetadataSQLiteFunctionsErr = sqlitedriver.RegisterDeterministicScalarFunction(
+			migrationTaskIDBlobFunction,
+			1,
+			migrationTaskIDBlob,
 		)
 		if registerMetadataSQLiteFunctionsErr != nil {
 			return
@@ -298,6 +307,22 @@ func migrationIrreversibleMarker(
 		}
 		return nil, fmt.Errorf("metadata migration guarded by %s is irreversible", functionName)
 	}
+}
+
+func migrationTaskIDBlob(_ *sqlitedriver.FunctionContext, args []driver.Value) (driver.Value, error) {
+	raw, err := migrationStringArgument(args[0], "task_id")
+	if err != nil {
+		return nil, err
+	}
+	unprefixed, hasPrefix := strings.CutPrefix(raw, "task-")
+	if !hasPrefix {
+		return nil, fmt.Errorf("task_id must be a UUIDv4")
+	}
+	id, err := runtimeids.ParseTaskID(unprefixed)
+	if err != nil {
+		return nil, err
+	}
+	return id.Value()
 }
 
 func migrationWorkflowIDBlob(_ *sqlitedriver.FunctionContext, args []driver.Value) (driver.Value, error) {

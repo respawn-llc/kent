@@ -2,12 +2,12 @@ package workflowview
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
@@ -47,7 +47,10 @@ func (s *TaskSessions) List(ctx context.Context, req *taskpb.TaskOffsetPageReque
 	if s == nil || s.queries == nil {
 		return nil, errors.New("Task Sessions read model is required")
 	}
-	taskID := strings.TrimSpace(req.TaskId)
+	taskID, err := runtimeids.TaskIDFromProto(req.TaskId)
+	if err != nil {
+		return nil, err
+	}
 	if _, err := s.queries.GetTask(ctx, taskID); err != nil {
 		return nil, err
 	}
@@ -72,7 +75,7 @@ func (s *TaskSessions) List(ctx context.Context, req *taskpb.TaskOffsetPageReque
 		}
 		idleOffset := max(window.Offset-len(active), 0)
 		rows, err := s.queries.ListIdleWorkflowTaskSessions(ctx, sqlitegen.ListIdleWorkflowTaskSessionsParams{
-			TaskID:                 sql.NullString{String: taskID, Valid: true},
+			TaskID:                 &taskID,
 			ExcludedSessionIdsJson: string(excludedSessionIDsJSON),
 			PageOffset:             int64(idleOffset),
 			PageLimit:              int64(remaining),
@@ -101,10 +104,10 @@ func (s *TaskSessions) List(ctx context.Context, req *taskpb.TaskOffsetPageReque
 	if err != nil {
 		return nil, err
 	}
-	return &taskpb.SessionListSuccess{TaskId: taskID, Items: page, NextOffset: next}, nil
+	return &taskpb.SessionListSuccess{TaskId: taskID.String(), Items: page, NextOffset: next}, nil
 }
 
-func (s *TaskSessions) activeTaskSessions(ctx context.Context, taskID string) ([]taskSessionProjection, []string, error) {
+func (s *TaskSessions) activeTaskSessions(ctx context.Context, taskID runtimeids.TaskID) ([]taskSessionProjection, []string, error) {
 	snapshots, err := s.activities.ActiveRuntimeActivitySnapshots(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -130,7 +133,7 @@ func (s *TaskSessions) activeTaskSessions(ctx context.Context, taskID string) ([
 		return nil, nil, err
 	}
 	rows, err := s.queries.ListActiveWorkflowTaskSessions(ctx, sqlitegen.ListActiveWorkflowTaskSessionsParams{
-		TaskID:         sql.NullString{String: taskID, Valid: true},
+		TaskID:         &taskID,
 		SessionIdsJson: string(sessionIDsJSON),
 	})
 	if err != nil {

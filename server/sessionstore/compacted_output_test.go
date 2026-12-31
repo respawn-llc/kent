@@ -1,6 +1,7 @@
 package session_test
 
 import (
+	"core/internal/testharness/idfixture"
 	"encoding/json"
 	"path/filepath"
 	"reflect"
@@ -73,7 +74,7 @@ func TestCompactedOutputSurvivesReopenAndClone(t *testing.T) {
 				CompactedOutput: &session.CompactedOutput{
 					Summary: []session.ProviderHistoryItem{item},
 					ContinuingCurrentNode: &session.CompactionCurrentNode{
-						TaskID: "task", NodeID: "node", TransitionBranchKey: textutil.Value(workflow.TransitionBranchKey("branch")),
+						TaskID: idfixture.TaskID("task"), NodeID: "node", TransitionBranchKey: textutil.Value(workflow.TransitionBranchKey("branch")),
 					},
 					PreservedUserMessage: &session.MessageRecord{Role: session.MessageRoleDeveloper, MessageType: &carryoverType, Content: &prompt},
 				},
@@ -89,7 +90,7 @@ func TestCompactedOutputSurvivesReopenAndClone(t *testing.T) {
 			}
 			invalid = record
 			invalidOutput := *record.CompactedOutput
-			invalidOutput.ContinuingCurrentNode = &session.CompactionCurrentNode{TaskID: "task"}
+			invalidOutput.ContinuingCurrentNode = &session.CompactionCurrentNode{TaskID: idfixture.TaskID("task")}
 			invalid.CompactedOutput = &invalidOutput
 			if _, receipt, err := log.BorrowTranscriptWriter().AppendHistoryReplacement(nil, invalid); err == nil || receipt.Committed {
 				t.Fatalf("invalid Current Node origin committed: receipt=%+v err=%v", receipt, err)

@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"errors"
 	"fmt"
 	"testing"
@@ -449,7 +450,7 @@ func TestProjectLabelCatalogMutationsDoNotTouchTaskOrderingTimestamp(t *testing.
 	}
 }
 
-func taskUpdatedAtUnixMs(t *testing.T, ctx context.Context, store *Store, taskID workflow.TaskID) int64 {
+func taskUpdatedAtUnixMs(t *testing.T, ctx context.Context, store *Store, taskID runtimeids.TaskID) int64 {
 	t.Helper()
 	var updatedAt int64
 	if err := store.db.QueryRowContext(
@@ -578,7 +579,7 @@ func TestTaskLabelUpdateRejectsMissingAndWrongProjectReferencesAtomically(t *tes
 		t.Fatalf("UpdateTaskLabels missing label = %v, want ErrTaskLabelNotFound", err)
 	}
 	if _, err := store.UpdateTaskLabels(ctx, TaskLabelUpdateRequest{
-		TaskID:      workflow.TaskID("missing-task"),
+		TaskID:      runtimeids.NewTaskID(),
 		AddLabelIDs: []string{own.ID.String()},
 	}); !errors.Is(err, ErrTaskLabelTaskNotFound) {
 		t.Fatalf("UpdateTaskLabels missing task = %v, want ErrTaskLabelTaskNotFound", err)
@@ -590,7 +591,7 @@ func TestTaskLabelUpdateRejectsMissingAndWrongProjectReferencesAtomically(t *tes
 	if len(assigned) != 0 {
 		t.Fatalf("assignments after atomic failures = %+v", assigned)
 	}
-	if _, err := store.GetTaskLabelIDs(ctx, workflow.TaskID("missing-task")); !errors.Is(err, ErrTaskLabelTaskNotFound) {
+	if _, err := store.GetTaskLabelIDs(ctx, runtimeids.NewTaskID()); !errors.Is(err, ErrTaskLabelTaskNotFound) {
 		t.Fatalf("GetTaskLabelIDs missing task = %v, want ErrTaskLabelTaskNotFound", err)
 	}
 }

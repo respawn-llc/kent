@@ -9,7 +9,7 @@ import (
 
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
-	"core/server/workflow"
+
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 )
@@ -216,7 +216,7 @@ func (s *Store) UnlinkProjectWorkflow(ctx context.Context, linkID string, replac
 		}
 		refs := make([]ProjectWorkflowUnlinkTaskReference, 0, len(tasks))
 		for _, task := range tasks {
-			refs = append(refs, ProjectWorkflowUnlinkTaskReference{TaskID: workflow.TaskID(task.ID), ShortID: task.ShortID, Title: task.Title})
+			refs = append(refs, ProjectWorkflowUnlinkTaskReference{TaskID: task.ID, ShortID: task.ShortID, Title: task.Title})
 		}
 		result.Blockers = append(result.Blockers, ProjectWorkflowUnlinkBlocker{
 			Code:    "task_references",

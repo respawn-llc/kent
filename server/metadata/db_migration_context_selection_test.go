@@ -26,13 +26,13 @@ func TestContextSelectionMigrationRestrictsAmbiguousBranches(t *testing.T) {
 			now := time.Now().UnixMilli()
 			execSeed(t, db, "project", `INSERT INTO projects (id,display_name,created_at_unix_ms,updated_at_unix_ms,metadata_json) VALUES ('project-context','Project',?,?,'{}')`, now, now)
 			seedWorkflowGraph(t, db, "project-context", now)
-			execSeed(t, db, "task", workflowSeedTaskSQL, "task-context", "link-1", 1, "Context", now, now)
+			execSeed(t, db, "task", workflowSeedTaskSQL, "task-e9da65cf-9299-49ab-a7fb-58536af00693", "link-1", 1, "Context", now, now)
 			var branch, session, reason, detail, interrupted any
 			if tc.branch {
-				insertTaskActiveFanout(t, db, "task-context")
-				insertTaskActiveFanoutBranch(t, db, "task-context", "branch")
-				insertTaskActiveFanoutBranch(t, db, "task-context", "sibling")
-				execSeed(t, db, "unambiguous sibling", `INSERT INTO task_current_nodes (task_id,node_id,transition_branch_key,scheduling_state) VALUES ('task-context',?,'sibling','ready')`, workflowGraphSeedID(t, db, "node-agent"))
+				insertTaskActiveFanout(t, db, "task-e9da65cf-9299-49ab-a7fb-58536af00693")
+				insertTaskActiveFanoutBranch(t, db, "task-e9da65cf-9299-49ab-a7fb-58536af00693", "branch")
+				insertTaskActiveFanoutBranch(t, db, "task-e9da65cf-9299-49ab-a7fb-58536af00693", "sibling")
+				execSeed(t, db, "unambiguous sibling", `INSERT INTO task_current_nodes (task_id,node_id,transition_branch_key,scheduling_state) VALUES ('task-e9da65cf-9299-49ab-a7fb-58536af00693',?,'sibling','ready')`, workflowGraphSeedID(t, db, "node-agent"))
 				branch = "branch"
 			}
 			if tc.session {
@@ -42,14 +42,14 @@ func TestContextSelectionMigrationRestrictsAmbiguousBranches(t *testing.T) {
 			if tc.state == "interrupted" {
 				reason, detail, interrupted = "setup_failed", `{"Code":"setup_failed","Fields":{"error":"preserve diagnostics"}}`, int64(1000)
 			}
-			execSeed(t, db, "current", `INSERT INTO task_current_nodes (task_id,node_id,transition_branch_key,session_id,scheduling_state,interruption_reason,interruption_detail_json,interrupted_at_unix_ms) VALUES ('task-context',?,?,?,?,?,?,?)`,
+			execSeed(t, db, "current", `INSERT INTO task_current_nodes (task_id,node_id,transition_branch_key,session_id,scheduling_state,interruption_reason,interruption_detail_json,interrupted_at_unix_ms) VALUES ('task-e9da65cf-9299-49ab-a7fb-58536af00693',?,?,?,?,?,?,?)`,
 				workflowGraphSeedID(t, db, "node-agent"), branch, session, tc.state, reason, detail, interrupted)
-			execSeed(t, db, "completed task", workflowSeedTaskSQL, "task-completed", "link-1", 2, "Completed", now, now)
-			execSeed(t, db, "terminal", `INSERT INTO task_current_nodes (task_id,node_id) VALUES ('task-completed',?)`, workflowGraphSeedID(t, db, "node-done"))
+			execSeed(t, db, "completed task", workflowSeedTaskSQL, "task-98a3c180-ded3-4fde-83ab-dcdd66a05fd4", "link-1", 2, "Completed", now, now)
+			execSeed(t, db, "terminal", `INSERT INTO task_current_nodes (task_id,node_id) VALUES ('task-98a3c180-ded3-4fde-83ab-dcdd66a05fd4',?)`, workflowGraphSeedID(t, db, "node-done"))
 			store := migrateMetadataTestStore(t, root, db)
 			var state string
 			var gotReason, gotDetail, gotSession *string
-			if err := store.DB().QueryRowContext(t.Context(), `SELECT scheduling_state,interruption_reason,interruption_detail_json,session_id FROM task_current_nodes WHERE task_id='task-context' AND transition_branch_key IS ?`, branch).Scan(&state, &gotReason, &gotDetail, &gotSession); err != nil {
+			if err := store.DB().QueryRowContext(t.Context(), `SELECT scheduling_state,interruption_reason,interruption_detail_json,session_id FROM task_current_nodes WHERE task_id=X'e9da65cf929949aba7fb58536af00693' AND transition_branch_key IS ?`, branch).Scan(&state, &gotReason, &gotDetail, &gotSession); err != nil {
 				t.Fatal(err)
 			}
 			if (gotSession != nil) != tc.session {
@@ -88,7 +88,7 @@ func TestContextSelectionMigrationRestrictsAmbiguousBranches(t *testing.T) {
 			}
 			if tc.branch {
 				var siblingState string
-				if err := store.DB().QueryRowContext(t.Context(), `SELECT scheduling_state FROM task_current_nodes WHERE task_id='task-context' AND transition_branch_key='sibling'`).Scan(&siblingState); err != nil {
+				if err := store.DB().QueryRowContext(t.Context(), `SELECT scheduling_state FROM task_current_nodes WHERE task_id=X'e9da65cf929949aba7fb58536af00693' AND transition_branch_key='sibling'`).Scan(&siblingState); err != nil {
 					t.Fatal(err)
 				}
 				want := "ready"
@@ -100,7 +100,7 @@ func TestContextSelectionMigrationRestrictsAmbiguousBranches(t *testing.T) {
 				}
 			}
 			var terminalState *string
-			if err := store.DB().QueryRowContext(t.Context(), `SELECT scheduling_state FROM task_current_nodes WHERE task_id='task-completed'`).Scan(&terminalState); err != nil {
+			if err := store.DB().QueryRowContext(t.Context(), `SELECT scheduling_state FROM task_current_nodes WHERE task_id=X'98a3c180ded34fde83abdcdd66a05fd4'`).Scan(&terminalState); err != nil {
 				t.Fatal(err)
 			}
 			if terminalState != nil {

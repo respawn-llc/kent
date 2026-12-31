@@ -57,7 +57,7 @@ func (edit *fileReferences) activeFanouts(ctx context.Context, q *sqlitegen.Quer
 	if err != nil {
 		return nil, err
 	}
-	byTask := map[string][]workflow.TransitionBranchKey{}
+	byTask := map[runtimeids.TaskID][]workflow.TransitionBranchKey{}
 	arrivals := map[sqlitegen.WorkflowBranchArrivalParams]bool{}
 	for _, row := range active {
 		key := workflow.TransitionBranchKey(row.TransitionBranchKey)
@@ -73,7 +73,7 @@ func (edit *fileReferences) activeFanouts(ctx context.Context, q *sqlitegen.Quer
 	for task, keys := range byTask {
 		old, ok := workflow.ResolveFanoutJoin(edit.before, keys)
 		after, valid := workflow.ResolveFanoutJoin(next, keys)
-		ref := FileReferenceConflict{Reason: FileFanoutIdentity, TaskID: workflow.TaskID(task)}
+		ref := FileReferenceConflict{Reason: FileFanoutIdentity, TaskID: task}
 		if !ok || !valid || old.Fanout.ID != after.Fanout.ID || workflow.NodeIDOf(old.Join) != workflow.NodeIDOf(after.Join) {
 			if ok {
 				ref.Transition = new(workflow.ModelKey(old.Fanout.TransitionID))
@@ -136,7 +136,7 @@ func (edit *fileReferences) liveScopes(ctx context.Context, q *sqlitegen.Queries
 		if err != nil {
 			return nil, err
 		}
-		return blockReference(FileReferenceConflict{Reason: FileUnknownFanout, TaskID: workflow.TaskID(task), Branch: &a})
+		return blockReference(FileReferenceConflict{Reason: FileUnknownFanout, TaskID: task, Branch: &a})
 	}
 	return nil, nil
 }
@@ -161,7 +161,7 @@ func (edit *fileReferences) savedSessions(ctx context.Context, q *sqlitegen.Quer
 				if err != nil {
 					return nil, err
 				}
-				return blockReference(FileReferenceConflict{Reason: FileSavedSession, TaskID: workflow.TaskID(session.TaskID), SessionID: &session.SessionID, NodeID: &node, Branch: &branch})
+				return blockReference(FileReferenceConflict{Reason: FileSavedSession, TaskID: session.TaskID, SessionID: &session.SessionID, NodeID: &node, Branch: &branch})
 			}
 		}
 	}
@@ -188,7 +188,7 @@ func (s *Store) priorMoves(ctx context.Context, q *sqlitegen.Queries, id runtime
 			_, occupied := before[b]
 			_, vacated := moves[b]
 			if moving && occupied && !vacated {
-				return blockReference(FileReferenceConflict{Reason: FileParameterCollision, TaskID: workflow.TaskID(row.TaskID), Transition: &a, Destination: &b})
+				return blockReference(FileReferenceConflict{Reason: FileParameterCollision, TaskID: row.TaskID, Transition: &a, Destination: &b})
 			}
 		}
 		if updates != nil {

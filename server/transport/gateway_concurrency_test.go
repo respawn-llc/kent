@@ -2,6 +2,8 @@ package transport
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+	"core/shared/runtimeids"
 	"errors"
 	"net/http/httptest"
 	"strconv"
@@ -166,7 +168,7 @@ func requireGatewayResponse(t *testing.T, conn *websocket.Conn, requestID string
 func requireControllerPersistenceFailure(
 	t *testing.T,
 	controller *workflowexecution.CurrentNodeController,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	operationFailure error,
 ) {
 	t.Helper()
@@ -259,7 +261,7 @@ func TestGatewayConcurrentUnaryResponsesAreCorrelated(t *testing.T) {
 	workflow := &gatewayConcurrencyWorkflowService{
 		WorkflowService: appCore.WorkflowClient(),
 		getWorkflowTask: func(ctx context.Context, req *taskpb.GetRequest) (*taskpb.GetSuccess, error) {
-			if req.GetTaskId() == "task-1" {
+			if req.GetTaskId() == idfixture.UUID("task-1") {
 				close(blockedEntered)
 				select {
 				case <-releaseBlocked:
@@ -287,13 +289,13 @@ func TestGatewayConcurrentUnaryResponsesAreCorrelated(t *testing.T) {
 	t.Cleanup(release)
 
 	method := taskpb.File_kent_api_workflow_task_read_proto.Services().ByName("TaskReadService").Methods().ByName("Get")
-	sendGatewayDescriptor(t, conn, "blocked", method, &taskpb.GetRequest{TaskId: proto.String("task-1")})
+	sendGatewayDescriptor(t, conn, "blocked", method, &taskpb.GetRequest{TaskId: proto.String(idfixture.UUID("task-1"))})
 	select {
 	case <-blockedEntered:
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for blocked workflow task lookup")
 	}
-	sendGatewayDescriptor(t, conn, "fast", method, &taskpb.GetRequest{TaskId: proto.String("task-2")})
+	sendGatewayDescriptor(t, conn, "fast", method, &taskpb.GetRequest{TaskId: proto.String(idfixture.UUID("task-2"))})
 
 	// The held first request proves independence; the deadline only bounds a
 	// deadlock, rather than imposing a scheduler-latency assertion.
@@ -343,7 +345,7 @@ func TestGatewayOrdinaryHandlerPanicPropagates(t *testing.T) {
 		t.Fatalf("NewGateway: %v", err)
 	}
 	method := taskpb.File_kent_api_workflow_task_read_proto.Services().ByName("TaskReadService").Methods().ByName("Get")
-	payload, err := protoapi.Encode(&taskpb.GetRequest{TaskId: proto.String("panic")})
+	payload, err := protoapi.Encode(&taskpb.GetRequest{TaskId: proto.String(idfixture.UUID("panic"))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +382,7 @@ func TestGatewayExplicitAdmissionInterruptionPersistenceFailureRemainsNonFatal(t
 			appCore, _ := newGatewayTestCore(t, true, true)
 			defer func() { _ = appCore.Close() }()
 			task := createGatewaySearchableTask(t, appCore)
-			taskID := workflow.TaskID(task.Id)
+			taskID := idfixture.ParseTaskID(task.Id)
 			workflowStore := gatewayWorkflowStore(t, appCore)
 			operationFailure := errors.New("explicit admission failed")
 			var starts atomic.Int32
@@ -552,7 +554,7 @@ func TestGatewayCloseCancelsAndDrainsHandlers(t *testing.T) {
 
 	sendGatewayDescriptor(t, conn, "workflow",
 		taskpb.File_kent_api_workflow_task_read_proto.Services().ByName("TaskReadService").Methods().ByName("Get"),
-		&taskpb.GetRequest{TaskId: proto.String("task-1")})
+		&taskpb.GetRequest{TaskId: proto.String(idfixture.UUID("task-1"))})
 	sendGatewayDescriptor(t, conn, "read",
 		sessionpb.File_kent_api_session_session_proto.Services().ByName("ReadService").Methods().ByName("GetMainView"),
 		&sessionpb.MainViewRequest{SessionId: &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: store.Meta().SessionID}}})
@@ -616,7 +618,7 @@ func TestGatewayAdmissionCapsOrdinaryUnaryRequests(t *testing.T) {
 	entered17BeforeRelease := make(chan struct{}, 1)
 	release := make(map[string]chan struct{}, 17)
 	for i := int32(1); i <= 17; i++ {
-		release["task-"+stringID(i)] = make(chan struct{}, 1)
+		release[idfixture.UUID("task-"+stringID(i))] = make(chan struct{}, 1)
 	}
 	var capacityReleased atomic.Bool
 	var calls atomic.Int32
@@ -624,7 +626,7 @@ func TestGatewayAdmissionCapsOrdinaryUnaryRequests(t *testing.T) {
 		WorkflowService: appCore.WorkflowClient(),
 		getWorkflowTask: func(ctx context.Context, req *taskpb.GetRequest) (*taskpb.GetSuccess, error) {
 			calls.Add(1)
-			if req.GetTaskId() == "task-"+stringID(17) && !capacityReleased.Load() {
+			if req.GetTaskId() == idfixture.UUID("task-"+stringID(17)) && !capacityReleased.Load() {
 				entered17BeforeRelease <- struct{}{}
 			}
 			entered <- req.GetTaskId()
@@ -653,7 +655,7 @@ func TestGatewayAdmissionCapsOrdinaryUnaryRequests(t *testing.T) {
 	releaseAll := func() {
 		for id := int32(1); id <= 17; id++ {
 			select {
-			case release["task-"+stringID(id)] <- struct{}{}:
+			case release[idfixture.UUID("task-"+stringID(id))] <- struct{}{}:
 			default:
 			}
 		}
@@ -663,14 +665,14 @@ func TestGatewayAdmissionCapsOrdinaryUnaryRequests(t *testing.T) {
 	for i := int32(1); i <= 17; i++ {
 		sendGatewayDescriptor(t, conn, stringID(i),
 			taskpb.File_kent_api_workflow_task_read_proto.Services().ByName("TaskReadService").Methods().ByName("Get"),
-			&taskpb.GetRequest{TaskId: proto.String("task-" + stringID(i))})
+			&taskpb.GetRequest{TaskId: proto.String(idfixture.UUID("task-" + stringID(i)))})
 	}
 
 	enteredIDs := make(map[string]struct{}, 16)
 	for len(enteredIDs) < 16 {
 		select {
 		case got := <-entered:
-			if got == "task-request-17" {
+			if got == idfixture.UUID("task-request-17") {
 				t.Fatal("17th request entered before an admission slot was released")
 			}
 			enteredIDs[got] = struct{}{}
@@ -682,7 +684,7 @@ func TestGatewayAdmissionCapsOrdinaryUnaryRequests(t *testing.T) {
 		t.Fatalf("service call count = %d, want 16", got)
 	}
 	for i := int32(1); i <= 16; i++ {
-		if _, ok := enteredIDs["task-"+stringID(i)]; !ok {
+		if _, ok := enteredIDs[idfixture.UUID("task-"+stringID(i))]; !ok {
 			t.Fatalf("missing admitted request %q", stringID(i))
 		}
 	}
@@ -693,10 +695,10 @@ func TestGatewayAdmissionCapsOrdinaryUnaryRequests(t *testing.T) {
 	}
 
 	capacityReleased.Store(true)
-	release["task-"+stringID(1)] <- struct{}{}
+	release[idfixture.UUID("task-"+stringID(1))] <- struct{}{}
 	select {
 	case got := <-entered:
-		if got != "task-request-17" {
+		if got != idfixture.UUID("task-request-17") {
 			t.Fatalf("service call after release = %q, want request-17", got)
 		}
 	case <-time.After(time.Second):
@@ -711,7 +713,7 @@ func TestGatewayAdmissionCapsOrdinaryUnaryRequests(t *testing.T) {
 	for id := range enteredIDs {
 		release[id] <- struct{}{}
 	}
-	release["task-"+stringID(17)] <- struct{}{}
+	release[idfixture.UUID("task-"+stringID(17))] <- struct{}{}
 	responses := make(map[string]struct{}, 17)
 	for i := 0; i < 17; i++ {
 		response := receiveGatewayDescriptorResult(t, conn)

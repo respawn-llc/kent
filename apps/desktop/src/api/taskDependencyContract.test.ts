@@ -17,11 +17,11 @@ describe("Task dependency intent limits", () => {
         title: "Task",
         dependencyIntents: [
           ...Array.from({ length: blockers }, (_, index) => ({
-            relatedTaskId: `blocker-${String(index)}`,
+            relatedTaskId: `00000000-0000-4000-8001-${String(index).padStart(12, "0")}`,
             newTaskRole: DependencyRole.BLOCKER,
           })),
           ...Array.from({ length: blocked }, (_, index) => ({
-            relatedTaskId: `blocked-${String(index)}`,
+            relatedTaskId: `00000000-0000-4000-8002-${String(index).padStart(12, "0")}`,
             newTaskRole: DependencyRole.BLOCKED,
           })),
         ],
