@@ -79,22 +79,26 @@ func TestRunContinuationRetainsShortIDAfterWorkflowReactivation(t *testing.T) {
 	if err != nil || record.ShortID == nil {
 		t.Fatalf("resolve numbered Session: %+v, %v", record, err)
 	}
-	run, err := f.app.RunPromptClientForProjectWorkspace(t.Context(), f.binding.ProjectID, f.binding.CanonicalRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	result, err := run.RunPrompt(ctx, requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
+	result, err := f.continueInterruptedRun(t, ctx, id)
+	if err != nil || result.GetFinalAnswer() == "" || result.GetSessionId() != id.String() || result.GetShortId() != record.ShortID.Int64() {
+		t.Fatalf("continued Session = %v, %v; want %s with Short ID %s", result, err, id, record.ShortID)
+	}
+}
+
+func (f *taskRecoveryFixture) continueInterruptedRun(t *testing.T, ctx context.Context, id runtimeids.SessionID) (*runpromptpb.Success, error) {
+	run, err := f.app.RunPromptClientForProjectWorkspace(ctx, f.binding.ProjectID, f.binding.CanonicalRoot)
+	if err != nil {
+		return nil, err
+	}
+	return run.RunPrompt(ctx, requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
 		Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "resume the interrupted Workflow Session",
 	}), serverapi.RunPromptProgressFunc(func(event *runpromptpb.ProgressEvent) {
 		if event.GetActiveSteerAccepted() != nil {
 			f.second.Unblock()
 		}
 	}))
-	if err != nil || result.GetFinalAnswer() == "" || result.GetSessionId() != id.String() || result.GetShortId() != record.ShortID.Int64() {
-		t.Fatalf("continued Session = %v, %v; want %s with Short ID %s", result, err, id, record.ShortID)
-	}
 }
 
 func TestAgentLiveSteerInterruptedAfterSelection(t *testing.T) {

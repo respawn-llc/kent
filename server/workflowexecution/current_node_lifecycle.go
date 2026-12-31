@@ -212,12 +212,13 @@ func (c *CurrentNodeController) EnsureSessionExecution(
 }
 
 func (c *CurrentNodeController) EnsureSelectedSessionExecution(ctx context.Context, sessionID runtimeids.SessionID, selected workflow.CurrentNodeReference) (sessionruntime.WorkflowSessionExecution, error) {
-	result, completion, err := c.resumeTask(
-		ctx,
-		selected.TaskID,
-		nil,
-		&selected, &sessionID,
-	)
+	var result TaskResumeResult
+	var completion *currentNodeAdmissionCompletion
+	err := c.runTaskResume(ctx, selected.TaskID, &selected, func(ctx context.Context) error {
+		var err error
+		result, completion, err = c.resumeTask(ctx, selected.TaskID, nil, &selected, &sessionID)
+		return err
+	})
 	if err != nil {
 		return sessionruntime.WorkflowSessionExecution{}, err
 	}
@@ -384,6 +385,10 @@ type taskResumeClassification struct {
 // RunTaskResume admits the whole operation, including target preparation, once
 // Interrupt has finished. Cleanup needs the same mutation lane to make progress.
 func (c *CurrentNodeController) RunTaskResume(ctx context.Context, taskID runtimeids.TaskID, operation func(context.Context) error) error {
+	return c.runTaskResume(ctx, taskID, nil, operation)
+}
+
+func (c *CurrentNodeController) runTaskResume(ctx context.Context, taskID runtimeids.TaskID, selected *workflow.CurrentNodeReference, operation func(context.Context) error) error {
 	if c == nil {
 		return errors.New("current node workflow controller is required")
 	}
@@ -400,7 +405,7 @@ func (c *CurrentNodeController) RunTaskResume(ctx context.Context, taskID runtim
 			}
 			c.mu.Unlock()
 			if done == nil {
-				done = c.authority.WorkflowRetirement(taskID, nil)
+				done = c.authority.WorkflowRetirement(taskID, selected)
 			}
 			if done != nil {
 				return nil

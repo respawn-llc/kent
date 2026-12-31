@@ -7,6 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"core/internal/testharness/requestfixture"
 	"core/server/agentruntime"
 	"core/server/launch"
 	"core/server/llm"
@@ -44,7 +45,7 @@ func (c *queuedDeadlineClient) Generate(ctx context.Context, _ llm.Request, _ ll
 	}
 }
 
-func TestRunPromptTimerStopsPostFinalQueuedExecution(t *testing.T) {
+func TestRunPromptContinuationDeadlines(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fixture := newSelectedRunPromptFixture(t, "http://127.0.0.1:1", nil)
 		launcher := fixture.client.(*inProcessRunPromptService).launcher
@@ -75,6 +76,17 @@ func TestRunPromptTimerStopsPostFinalQueuedExecution(t *testing.T) {
 			t.Fatal(err)
 		}
 		prepared.plan.handle = handle
+		// Hold the published execution before its first live run. Joining it
+		// must time out independently and leave it available for submission.
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		start := time.Now()
+		_, err = fixture.client.RunPrompt(ctx, requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
+			Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "join", Timeout: 2 * time.Second,
+		}), nil)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 2*time.Second {
+			t.Fatalf("admission ended after %v: %v", time.Since(start), err)
+		}
 		run := &headlessPromptRuntime{
 			identity: planned.Identity, plan: prepared.plan, ctx: t.Context(), prompt: "start",
 			liveRunObserver: launcher.boot.LiveRunObserver,

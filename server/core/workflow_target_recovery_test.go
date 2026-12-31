@@ -170,10 +170,18 @@ func newTaskRecoveryFixtureWithRetirementGate(t *testing.T, retirement *testsetu
 }
 
 func TestWorkflowResumeWaitsForInterruptedExecutionToRetire(t *testing.T) {
-	for _, sessionOnly := range []bool{false, true} {
-		t.Run(fmt.Sprintf("session_only=%t", sessionOnly), func(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		sessionOnly bool
+		continueRun bool
+	}{
+		{name: "task"},
+		{name: "session", sessionOnly: true},
+		{name: "run continuation", sessionOnly: true, continueRun: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			retirement := testsetup.NewStartBarrier()
-			f := newTaskRecoveryFixtureWithRetirementGate(t, retirement, scriptedllm.FinalAnswer(`{"commentary":"completed"}`))
+			f := newTaskRecoveryFixtureWithRetirementGate(t, retirement, scriptedllm.FinalAnswer(`{"transition":"done","commentary":"completed"}`))
 			defer retirement.Unblock()
 			gateway, err := transport.NewGateway(f.app, protocol.ServerIdentity{ProtocolVersion: protocol.Version, ServerID: "workflow-resume-test", PID: os.Getpid()})
 			if err != nil {
@@ -197,7 +205,7 @@ func TestWorkflowResumeWaitsForInterruptedExecutionToRetire(t *testing.T) {
 				t.Fatal("initial execution is absent")
 			}
 			req := &taskpb.InterruptRequest{TaskId: f.task.ID.String()}
-			if sessionOnly {
+			if tc.sessionOnly {
 				req.SessionId = requestfixture.Selector(t, id.String())
 			}
 			finished := make(chan error, 1)
@@ -213,6 +221,14 @@ func TestWorkflowResumeWaitsForInterruptedExecutionToRetire(t *testing.T) {
 			}
 			resumed := make(chan error, 1)
 			go func() {
+				if tc.continueRun {
+					response, err := f.continueInterruptedRun(t, t.Context(), id)
+					if err == nil && response.GetFinalAnswer() == "" {
+						err = fmt.Errorf("expected continued Run outcome, got %+v", response)
+					}
+					resumed <- err
+					return
+				}
 				response, err := remote.ResumeWorkflowTask(t.Context(), &taskpb.ResumeRequest{
 					TaskId: f.task.ID.String(), SetupOperationId: worktreecontract.NewSetupOperationID().String(),
 				})
