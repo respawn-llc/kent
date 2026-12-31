@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "bun:test";
-import { Component, type ReactNode } from "react";
+import { Component, type ReactElement } from "react";
 
 import { appI18n } from "@/i18n";
 import { TestAppProviders, createTestServices } from "@/test-support/app-services";
@@ -18,7 +18,7 @@ it.each(["false", "true"] as const)(
     const services = createTestServices([processObservationFixtureRoute]);
     const target = { kind: "session", projectID: "project-1", sessionID: "session-1" } as const;
     const caught = vi.fn<(error: Error) => void>();
-    class Boundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+    class Boundary extends Component<{ content: ReactElement }, { failed: boolean }> {
       override state = { failed: false };
       static getDerivedStateFromError() {
         return { failed: true };
@@ -27,15 +27,13 @@ it.each(["false", "true"] as const)(
         caught(error);
       }
       override render() {
-        return this.state.failed ? null : this.props.children;
+        return this.state.failed ? null : this.props.content;
       }
     }
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const view = render(
       <TestAppProviders services={services}>
-        <Boundary>
-          <ProcessesSidebar target={target} />
-        </Boundary>
+        <Boundary content={<ProcessesSidebar target={target} />} />
       </TestAppProviders>,
     );
     try {

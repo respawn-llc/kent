@@ -26,10 +26,10 @@ type DiscardInput = Readonly<{
 type DiscardRequest = DiscardInput &
   Readonly<{
     target: ChatSessionTarget;
-    pending: QueryObserver<PendingWork, Error>;
+    pending: QueryObserver<PendingWork>;
   }>;
 
-function refreshPending(observer: QueryObserver<PendingWork, Error>) {
+async function refreshPending(observer: QueryObserver<PendingWork>) {
   return observer.refetch({ cancelRefetch: false });
 }
 
@@ -77,7 +77,7 @@ export function createComposerPendingViewModel({
     (_, get) =>
       Effect.gen(function* () {
         if (get(target)?.kind !== "session") return;
-        yield* Effect.promise(() => refreshPending(get(current).observer));
+        yield* Effect.promise(async () => refreshPending(get(current).observer));
       }),
     { concurrent: true },
   );
