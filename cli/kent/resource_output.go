@@ -25,7 +25,7 @@ func writeResourceCompletionBlockers(stderr io.Writer, err error) bool {
 	if !errors.As(err, &blockers) {
 		return false
 	}
-	fmt.Fprintln(stderr, "Completion blocked. In the Session that owns these claims:")
+	fmt.Fprintln(stderr, "Completion blocked. Check which work still needs these resources. Once finished, run in the owning Session:")
 	for _, name := range blockers.Held {
 		fmt.Fprintf(stderr, "  Release: %s\n", serverapi.ShellCommand(config.Command, "resource", "release", "--", name))
 	}
@@ -74,6 +74,9 @@ func (out resourceCommandOutput) claim(response *resourcepb.ClaimSuccess) int {
 	}
 	fmt.Fprintf(out.stdout, "%s %q: session %s, slot %d, grant %d, capacity %d\n", action, response.Name,
 		resourceSessionSelector(response.Grant.Owner), response.Grant.Slot, response.Grant.GrantId, response.Capacity)
+	if response.Acquired {
+		fmt.Fprintln(out.stdout, "This Session owns the grant across shell exits. It has no expiry. Release it when all work using the slot finishes.")
+	}
 	return 0
 }
 

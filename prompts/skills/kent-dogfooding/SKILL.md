@@ -1,6 +1,6 @@
 ---
 name: kent-dogfooding
-description: How to use the `kent` CLI to change your behavior, environment, or config, or to debug issues. Read when the user asks you to or you want to use/manage a worktree, archive or delete a Session, set a goal, change Kent config.toml/settings/behavior/hooks/subagents, or debug project/workspace/worktree/workflow errors.
+description: Use `kent resource` to coordinate shared emulators, devices and build slots across agents and worktrees. Read when you need to manage a worktree, archive or delete a Session, set a goal, change Kent config.toml/settings/behavior/hooks/subagents, or debug project/workspace/worktree/workflow errors.
 ---
 
 Kent is the harness you are running inside, but it's also a server that runs agentic loops, a TUI, and a CLI. Users interact with the GUI/TUI, possibly remotely, and you and all other agents are managed by the server.
@@ -10,6 +10,12 @@ Source-of-truth for commands and public docs:
 - Full docs index: `https://kent.sh/llms.txt`.
 
 You can use `curl -S` directly on each of the docs pages, adding an `.md` suffix to its URL, to get its content. Avoid using web fetch tools on those.
+
+## Shared devices and build slots
+
+Check `AGENTS.md` and the Project's QA instructions for a shared command and use it when available. Otherwise follow the same pool name, capacity and slot mapping across worktrees. Check `kent resource list` and `kent resource inspect <id>` before claiming. A private lock or a different pool name lets agents pick the same device. Coordinate with a holder using its numeric Session ID and `kent run steer <session> "<message>"`.
+
+Use `kent resource claim <id> --max <capacity> --wait 10m` and use the assigned slot. Your Session holds it across shell exits. Check that background work has finished before `kent resource release <id>`. Cancel an unwanted wait with `kent resource cancel <id>`.
 
 ## Projects And Workspace Bindings
 Kent tracks projects and workspace roots so sessions can move across checkouts and remote/local server boundaries. If your subagent commands fail with errors about workspace binding or projects, simply attach a workspace folder where you want to run the subagent to the project where you are running (`kent attach /path/to/subagent/cwd`), or rebind yourself (`kent rebind /new/workspace`). More info in `--help`.

@@ -10,7 +10,7 @@ import (
 )
 
 func resourceCompletionGuidance(blockers *serverapi.ResourceBlockers) string {
-	lines := []string{"Completion refused. Clear this Session's resource claims before retrying:"}
+	lines := []string{"Completion refused. Check which work still needs these resources. Once finished, clear this Session's claims and retry:"}
 	for _, name := range blockers.Held {
 		lines = append(lines, serverapi.ShellCommand("kent", "resource", "release", "--", name))
 	}
