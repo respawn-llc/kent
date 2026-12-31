@@ -1090,7 +1090,6 @@ func writeTaskMoveOutcome(
 					recoveryArgs,
 					executionTarget,
 					branchName,
-					taskMoveRecoverySameRequest,
 				)
 			}
 			recoveryCommand := ""
@@ -1377,7 +1376,6 @@ func taskTargetActions(
 		base,
 		current,
 		branchName,
-		taskMoveRecoverySameRequest,
 	)
 	if err != nil {
 		return nil, err
@@ -1393,29 +1391,29 @@ func taskTargetActions(
 func taskTargetChoiceActions(base []string, branchName *string) ([]taskSetupAction, error) {
 	choices := []struct {
 		kind   taskSetupActionKind
-		target taskpb.ExecutionTargetSelection
+		target *taskpb.ExecutionTargetSelection
 	}{
 		{
 			kind: taskSetupActionChooseNone,
-			target: taskpb.ExecutionTargetSelection{
+			target: &taskpb.ExecutionTargetSelection{
 				Mode: workflowpb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE,
 			},
 		},
 		{
 			kind: taskSetupActionChooseHead,
-			target: taskpb.ExecutionTargetSelection{
+			target: &taskpb.ExecutionTargetSelection{
 				Mode: workflowpb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD,
 			},
 		},
 		{
 			kind: taskSetupActionChooseDefault,
-			target: taskpb.ExecutionTargetSelection{
+			target: &taskpb.ExecutionTargetSelection{
 				Mode: workflowpb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_DEFAULT_BRANCH,
 			},
 		},
 		{
 			kind: taskSetupActionChooseRef,
-			target: taskpb.ExecutionTargetSelection{
+			target: &taskpb.ExecutionTargetSelection{
 				Mode:      workflowpb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_CUSTOM_REF,
 				CustomRef: proto.String("<revision>"),
 			},
@@ -1423,12 +1421,11 @@ func taskTargetChoiceActions(base []string, branchName *string) ([]taskSetupActi
 	}
 	actions := make([]taskSetupAction, 0, len(choices))
 	for _, choice := range choices {
-		args, err := taskMoveRecoveryArgsWithExecutionOptions(
-			base,
-			&choice.target,
-			branchName,
-			taskMoveRecoveryTargetChoice,
-		)
+		choiceBranch := branchName
+		if choice.target.Mode == workflowpb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE {
+			choiceBranch = nil
+		}
+		args, err := taskMoveRecoveryArgsWithExecutionOptions(base, choice.target, choiceBranch)
 		if err != nil {
 			return nil, err
 		}
@@ -1441,18 +1438,10 @@ func taskFreshTargetChoiceActions(base []string) ([]taskSetupAction, error) {
 	return taskTargetChoiceActions(base, proto.String("<new-branch-name>"))
 }
 
-type taskMoveRecoveryOptionMode uint8
-
-const (
-	taskMoveRecoverySameRequest taskMoveRecoveryOptionMode = iota
-	taskMoveRecoveryTargetChoice
-)
-
 func taskMoveRecoveryArgsWithExecutionOptions(
 	base []string,
 	executionTarget *taskpb.ExecutionTargetSelection,
 	branchName *string,
-	mode taskMoveRecoveryOptionMode,
 ) ([]string, error) {
 	args := append([]string(nil), base...)
 	if executionTarget != nil {
@@ -1462,16 +1451,7 @@ func taskMoveRecoveryArgsWithExecutionOptions(
 		}
 		args = append(args, "--execution-target", selector)
 	}
-	// Same-request retries preserve the exact user intent for server validation.
-	// Alternatives carry a branch only when their typed target manages a Worktree.
-	keepBranch := mode == taskMoveRecoverySameRequest ||
-		(mode == taskMoveRecoveryTargetChoice &&
-			executionTarget != nil &&
-			executionTarget.Mode != workflowpb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE)
-	if mode != taskMoveRecoverySameRequest && mode != taskMoveRecoveryTargetChoice {
-		return nil, fmt.Errorf("invalid Task move recovery option mode %d", mode)
-	}
-	if branchName != nil && keepBranch {
+	if branchName != nil {
 		args = append(args, "--branch-name", *branchName)
 	}
 	return args, nil
