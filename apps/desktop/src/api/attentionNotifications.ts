@@ -2,7 +2,7 @@ import type { StreamFailureCode } from "@app/server-api-contract/gen/kent/api/sh
 import type { FileAccessTarget } from "./promptModels";
 
 export type AttentionNotificationKind =
-  "question" | "approval" | "workflow_approval" | "interrupted_current_node";
+  "question" | "session_question_batch" | "approval" | "workflow_approval" | "interrupted_current_node";
 
 export type AttentionNotificationID = Readonly<{
   kind: AttentionNotificationKind;

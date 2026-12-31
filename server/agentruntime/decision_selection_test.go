@@ -31,12 +31,48 @@ func TestPreservedReminderGroupsOriginalTimes(t *testing.T) {
 		{messages[2:], "09:05 c"},
 		{messages[:2], "2026-12-28\n23:05 a\n23:05 b"},
 		{messages, "2026-12-28\n23:05 a\n23:05 b\n2026-12-29\n09:05 c"},
+		{[]session.PreservedInstruction{{Text: "  untimed\n"}, messages[2]}, "  untimed\n\n09:05 c"},
 	} {
-		reminder := selectedUserReminder(session.CompactionPreservedInstructions{Introduction: "intro", Messages: tc.messages}, today)
+		instructions := session.CompactionPreservedInstructions{Introduction: "intro", Messages: tc.messages}
+		reminder := selectedUserReminder(instructions, today)
 		if *reminder.Content != "intro\n\n"+tc.want {
 			t.Errorf("formatted times: %q", *reminder.Content)
 		}
+		replacement := streamScanTestEvent(t, "history_replaced", historyReplacementPayload{
+			CompactionNumber: textutil.Value(1), CommittedEntryStart: textutil.Value(0),
+			Output: &compactionOutput{
+				summary: llm.ItemsFromMessages([]llm.Message{{
+					Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeCompactionSummary), Content: textutil.Value("summary"),
+				}}),
+				preservedInstructions: &instructions,
+			},
+		})
+		generation, err := session.NewEventRecord(2, nil, session.GenerationContextRecord{
+			ReminderDate: &today,
+			BeforeSummary: []session.MessageRecord{{
+				Role: session.MessageRoleDeveloper, MessageType: textutil.Value(session.MessageTypeAgentsMD), Content: textutil.Value("context"),
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := segmentPageFromWindow(session.EventRecordWindow{Records: []session.EventRecord{replacement, generation}}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertReminderPage(t, page, *reminder.Content, len(tc.messages))
 	}
+}
+
+func (output compactionOutput) preservedMessages() []string {
+	if output.preservedInstructions == nil {
+		return nil
+	}
+	texts := make([]string, len(output.preservedInstructions.Messages))
+	for i, message := range output.preservedInstructions.Messages {
+		texts[i] = message.Text
+	}
+	return texts
 }
 
 func TestCompactionSelectionUsesInclusiveCutoff(t *testing.T) {
@@ -108,7 +144,7 @@ func TestSelectedMessagesFitReplacement(t *testing.T) {
 	}
 	engine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeCompactionClient{compactionResponses: []llm.CompactionResponse{remoteCompactionReplacement(100, 1, 16000), remoteCompactionReplacement(100, 1, 16000)}}, Config{Decision: d, Model: "gpt-6-sol", CompactionMode: "native", ContextWindowTokens: 16000, MaxTokens: 128})
 	large := strings.Repeat("large ", 15000)
-	run := func(messages []string) TranscriptSegmentPage {
+	run := func(messages []string) llm.Request {
 		t.Helper()
 		for _, text := range messages {
 			if err := seedMessages(engine, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value(text)}); err != nil {
@@ -117,34 +153,23 @@ func TestSelectedMessagesFitReplacement(t *testing.T) {
 		}
 		completeManualEligibilityAgentStep(t, engine)
 		scheduleManualCompactionAndWait(t, engine)
-		return mustEngineNewestSegmentPage(t, engine)
-	}
-	reminders := func(page TranscriptSegmentPage) [][]string {
-		var result [][]string
-		for _, fact := range TranscriptCommittedRowFactsFromSnapshot(page.Snapshot) {
-			if fact.Notice != nil && fact.Notice.Reason == transcript.NoticeReasonPreservedInstructions {
-				result = append(result, fact.Notice.PreservedInstructions)
-			}
-		}
-		return result
+		return buildActiveTurnRequestForTest(t, engine, nil, true)
 	}
 	input := []string{"first", large, "third"}
-	want := []string{"first", "third"}
-	if got := reminders(run(input)); len(got) != 1 || !slices.Equal(got[0], want) {
-		t.Fatalf("expected one reminder with the two fitting instructions, got %d reminders", len(got))
-	}
-	buildActiveTurnRequestForTest(t, engine, nil, true)
-	newest := run([]string{"fourth"})
-	if got := reminders(newest); len(got) != 0 {
-		t.Fatalf("empty selection projected %d reminders", len(got))
+	body := providerReminderBody(t, run(input))
+	assertReminderPage(t, mustEngineNewestSegmentPage(t, engine), body, 2)
+	run([]string{"fourth"})
+	newest := mustEngineNewestSegmentPage(t, engine)
+	for _, fact := range TranscriptCommittedRowFactsFromSnapshot(newest.Snapshot) {
+		if fact.Notice != nil && fact.Notice.Reason == transcript.NoticeReasonPreservedInstructions {
+			t.Fatal("empty selection projected a reminder")
+		}
 	}
 	older, err := engine.TranscriptSegmentPage(newest.OlderCursor)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := reminders(older); len(got) != 1 || !slices.Equal(got[0], want) {
-		t.Fatalf("previous page: expected one reminder with the two fitting instructions, got %d reminders", len(got))
-	}
+	assertReminderPage(t, older, body, 2)
 	if len(batches) != 2 || !slices.Equal(batches[0], input) || !slices.Equal(batches[1], []string{"first", "third", "fourth"}) {
 		t.Fatal("next compaction did not use only saved survivors and new input")
 	}
@@ -184,7 +209,7 @@ func TestCompactionOmitsReminderWhenEstimateCannotBuildContinuationRequest(t *te
 		t.Fatal("ordinary compaction did not commit")
 	}
 	for _, row := range TranscriptCommittedRowFactsFromSnapshot(mustEngineNewestSegmentPage(t, engine).Snapshot) {
-		if row.Notice != nil && len(row.Notice.PreservedInstructions) != 0 {
+		if row.Notice != nil && row.Notice.PreservedInstructions != nil {
 			t.Fatalf("paged transcript contains an unestimated reminder: %+v", row.Notice)
 		}
 	}
