@@ -68,7 +68,10 @@ it("confirms clipboard delivery in recovery after Retry when the field is gone",
     ...base,
     nativeBridge: {
       ...base.nativeBridge,
-      capabilities: { ...base.nativeBridge.capabilities, clipboard: { writeText: true } },
+      capabilities: {
+        ...base.nativeBridge.capabilities,
+        clipboard: { ...base.nativeBridge.capabilities.clipboard, writeText: true },
+      },
       clipboard: { ...base.nativeBridge.clipboard, writeText },
     },
   };
