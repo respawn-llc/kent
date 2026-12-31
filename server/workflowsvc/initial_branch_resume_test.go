@@ -2,6 +2,8 @@ package workflowsvc
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
 	"errors"
 	"path/filepath"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/serverapi"
+	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
 )
 
@@ -23,7 +26,7 @@ func TestServiceTaskResumeEligibilityRejectsExplicitBranchBeforePendingMutation(
 	setWorkflowServiceExecutionTargetPolicy(t, ctx, service, workflowID, &pb.ExecutionTargetConfiguration{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD})
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	taskID := workflow.TaskID(task.Task.Id)
+	taskID := idfixture.ParseTaskID(task.Task.Id)
 	installInitialBranchResumeController(t, service)
 	targets := &recordingExecutionTargetInfrastructure{}
 	service.executionTargets = targets
@@ -42,7 +45,7 @@ func TestServiceTaskResumeEligibilityRejectsExplicitBranchBeforePendingMutation(
 	if target.Task.PendingInitialManagedBranchName == nil || *target.Task.PendingInitialManagedBranchName != task.Task.ShortId {
 		t.Fatalf("ineligible Resume changed pending branch: %+v", target.Task)
 	}
-	if targets.initialBranchInspections != 0 || targets.materializeRequest.TaskID != "" {
+	if targets.initialBranchInspections != 0 || !targets.materializeRequest.TaskID.IsZero() {
 		t.Fatalf("Resume reached target preparation before eligibility: %+v", targets)
 	}
 }
@@ -52,7 +55,7 @@ func TestServiceTaskResumeRequiresSelectionForMissingLockedWorktree(t *testing.T
 	workflowID := createWorkflowServiceValidWorkflow(t, ctx, service)
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	taskID := workflow.TaskID(task.Task.Id)
+	taskID := idfixture.ParseTaskID(task.Task.Id)
 	worktreeID := "worktree-" + task.Task.Id
 	root := filepath.Join(t.TempDir(), "task-worktree")
 	bindWorkflowServiceManagedWorktree(t, ctx, metadataStore, binding.WorkspaceID, taskID, worktreeID, root, false)
@@ -62,7 +65,7 @@ func TestServiceTaskResumeRequiresSelectionForMissingLockedWorktree(t *testing.T
 	}
 	ref, oid := "HEAD", strings.Repeat("8", 40)
 	started, err := service.currentNodeExecution.StartTask(ctx, taskID, &workflowstore.ExecutionTargetCandidate{
-		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeHead, RequestedRef: &ref, CommitOID: &oid, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeHead, RequestedRef: &ref, CommitOID: &oid, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: target.SourceWorkspaceID, SourceWorkspaceRoot: target.SourceWorkspaceRoot, Managed: &workflowstore.ManagedExecutionRoot{WorktreeID: worktreeID, Root: root}},
 	})
 	if err != nil {
@@ -85,7 +88,7 @@ func TestServiceTaskResumeRequiresSelectionForMissingLockedWorktree(t *testing.T
 	if !errors.Is(err, expected) || response.GetApplied() != nil {
 		t.Fatalf("Resume branch mismatch = %+v, %v", response, err)
 	}
-	if targets.restoreTaskID != "" {
+	if !targets.restoreTaskID.IsZero() {
 		t.Fatalf("Resume restored target before validating branch: %+v", targets)
 	}
 	targets.initialBranchAssertionErr = nil

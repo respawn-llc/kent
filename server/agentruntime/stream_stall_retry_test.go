@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"core/server/llm"
 	"core/shared/textutil"
@@ -37,13 +38,13 @@ func TestGenerateWithRetryRetryPolicyByToolChoice(t *testing.T) {
 			name:         "automatic stall uses reduced budget",
 			request:      llm.Request{ToolChoiceMode: llm.ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"},
 			err:          fmt.Errorf("model stream stalled: %w", llm.ErrModelStreamStalled),
-			wantAttempts: int32(len(idleStallRetryDelays) + 1),
+			wantAttempts: int32(len(generationRetrySchedule.StreamStalls) + 1),
 		},
 		{
 			name:         "automatic retriable uses full budget",
 			request:      llm.Request{ToolChoiceMode: llm.ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"},
 			err:          &llm.ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(503), Code: llm.UnifiedErrorCodeUnknown, Message: "overloaded"},
-			wantAttempts: int32(len(generateRetryDelays) + 1),
+			wantAttempts: int32(len(generationRetrySchedule.Failures) + 1),
 		},
 		{
 			name: "required provider uses full budget",
@@ -56,7 +57,7 @@ func TestGenerateWithRetryRetryPolicyByToolChoice(t *testing.T) {
 				}}, ReasoningEffort: "high",
 			},
 			err:          &llm.ProviderAPIError{StatusCode: textutil.Value(503), Code: llm.UnifiedErrorCodeUnknown},
-			wantAttempts: int32(len(generateRetryDelays) + 1),
+			wantAttempts: int32(len(generationRetrySchedule.Failures) + 1),
 		},
 		{
 			name: "required stall uses reduced budget",
@@ -69,7 +70,7 @@ func TestGenerateWithRetryRetryPolicyByToolChoice(t *testing.T) {
 				}}, ReasoningEffort: "high",
 			},
 			err:          fmt.Errorf("model stream stalled: %w", llm.ErrModelStreamStalled),
-			wantAttempts: int32(len(idleStallRetryDelays) + 1),
+			wantAttempts: int32(len(generationRetrySchedule.StreamStalls) + 1),
 		},
 	}
 	for _, tt := range tests {
@@ -79,7 +80,7 @@ func TestGenerateWithRetryRetryPolicyByToolChoice(t *testing.T) {
 				eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 				retriable := &countingFailingStreamClient{err: tt.err}
 
-				if _, err := eng.generateWithRetryClient(context.Background(), "step-1", newObservedModelClient(retriable), tt.request, llm.StreamCallbacks{}, nil); err == nil {
+				if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("step-1"), retriable, tt.request, llm.StreamCallbacks{}, nil); err == nil {
 					t.Fatal("expected retry-policy failure to surface")
 				}
 				if got := retriable.calls.Load(); got != tt.wantAttempts {
@@ -111,7 +112,7 @@ func TestRequiredRetryClearsIncompleteAssistantReasoningAndTools(t *testing.T) {
 func testRequiredRetryClearsIncompleteAssistantReasoningAndTools(t *testing.T) {
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 	var sequence []EventKind
-	resp, err := engine.generateWithRetryClient(context.Background(), runtimeTestStepID("step"), newObservedModelClient(&retryingEventsClient{}),
+	resp, err := engine.generateWithRetryClient(context.Background(), runtimeTestStepID("step"), &retryingEventsClient{},
 		llm.Request{Model: "gpt-6-sol", ToolChoiceMode: llm.ToolChoiceModeRequired, ReasoningEffort: "high"},
 		llm.StreamCallbacks{
 			OnAssistantDelta:        func(_ llm.AssistantDelta) { sequence = append(sequence, EventAssistantDelta) },
@@ -129,14 +130,18 @@ func TestRetryBudgetResetsAfterSuccessAndRetainsOverloadCause(t *testing.T) {
 
 func testRetryBudgetResetsAfterSuccessAndRetainsOverloadCause(t *testing.T) {
 	cause := &llm.ProviderAPIError{StatusCode: textutil.Value(200), Code: llm.UnifiedErrorCodeProviderOverload}
-	client := &fakeClient{errors: []error{&llm.ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(503), Code: llm.UnifiedErrorCodeUnknown}, nil, cause, cause, cause, cause, cause, cause}}
+	client := &fakeClient{errors: []error{&llm.ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(503), Code: llm.UnifiedErrorCodeUnknown}, nil, fmt.Errorf("stream: %w", cause), cause}}
+	for range 5 {
+		client.errors = append(client.errors, cause)
+	}
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
-	if _, err := engine.generateWithRetryClient(context.Background(), runtimeTestStepID("first"), newObservedModelClient(client), llm.Request{Model: "gpt-6-sol", ToolChoiceMode: llm.ToolChoiceModeAutomatic, ReasoningEffort: "high"}, llm.StreamCallbacks{}, nil); err != nil {
+	if _, err := engine.generateWithRetryClient(context.Background(), runtimeTestStepID("first"), client, llm.Request{Model: "gpt-6-sol", ToolChoiceMode: llm.ToolChoiceModeAutomatic, ReasoningEffort: "high"}, llm.StreamCallbacks{}, nil); err != nil {
 		t.Fatalf("first generation: %v", err)
 	}
-	_, err := engine.generateWithRetryClient(context.Background(), runtimeTestStepID("second"), newObservedModelClient(client), llm.Request{Model: "gpt-6-sol", ToolChoiceMode: llm.ToolChoiceModeAutomatic, ReasoningEffort: "high"}, llm.StreamCallbacks{}, nil)
-	if !errors.Is(err, cause) || fakeClientCallCount(client) != 2+len(generateRetryDelays)+1 {
-		t.Fatalf("exhausted overload = %v, calls = %d", err, fakeClientCallCount(client))
+	start := time.Now()
+	_, err := engine.generateWithRetryClient(context.Background(), runtimeTestStepID("second"), client, llm.Request{Model: "gpt-6-sol", ToolChoiceMode: llm.ToolChoiceModeAutomatic, ReasoningEffort: "high"}, llm.StreamCallbacks{}, nil)
+	if !errors.Is(err, cause) || fakeClientCallCount(client) != 9 || time.Since(start) != 15*time.Minute {
+		t.Fatalf("exhausted overload = %v, calls = %d, elapsed = %s", err, fakeClientCallCount(client), time.Since(start))
 	}
 }
 func TestStatusFromRunErrorClassifiesStallAsFailed(t *testing.T) {

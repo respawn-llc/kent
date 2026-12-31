@@ -55,7 +55,7 @@ func TestGenerateReturnsForwardProxyRejection(t *testing.T) {
 	transport.ContextWindowTokens = 168000
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	_, err = transport.Generate(ctx, ResponsesRequest{
+	_, err = transport.Generate(ctx, Request{
 		Model: "fixture-model", SessionID: textutil.Value("proxy-fixture"), ToolChoiceMode: ToolChoiceModeAutomatic,
 	}, StreamCallbacks{})
 	var failure *ProviderAPIError

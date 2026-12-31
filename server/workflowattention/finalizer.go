@@ -221,7 +221,7 @@ func workflowTaskTarget(projectID string, workflowID runtimeids.WorkflowID, refe
 		Kind:          clientui.AttentionNotificationTargetWorkflowTask,
 		ProjectID:     strings.TrimSpace(projectID),
 		WorkflowID:    &workflowID,
-		TaskID:        string(reference.TaskID),
+		TaskID:        reference.TaskID.String(),
 		TaskShortID:   strings.TrimSpace(shortID),
 		TaskTitle:     strings.TrimSpace(title),
 		CurrentNodeID: &nodeID,
@@ -243,7 +243,7 @@ func approvalNotificationID(approvalID workflow.ApprovalID) clientui.AttentionNo
 
 func interruptedCurrentNodeNotificationID(reference workflow.CurrentNodeReference) clientui.AttentionNotificationID {
 	branchKey, branchScoped := reference.TransitionBranchKey()
-	id := string(reference.TaskID) + ":" + string(reference.NodeID)
+	id := reference.TaskID.String() + ":" + string(reference.NodeID)
 	if branchScoped {
 		id += ":" + string(branchKey)
 	}

@@ -40,7 +40,7 @@ func TestCreateTaskWithDependencyIntentsCommitsMixedRelationshipsTogether(t *tes
 	}
 	assertTaskDependencyCount(t, store, created.ID, existingBlocked.ID, 1)
 	assertTaskDependencyCount(t, store, existingBlocker.ID, created.ID, 1)
-	if _, err := store.queries.GetTask(ctx, string(created.ID)); err != nil {
+	if _, err := store.queries.GetTask(ctx, created.ID); err != nil {
 		t.Fatalf("created task missing: %v", err)
 	}
 }

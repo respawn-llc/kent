@@ -457,13 +457,14 @@ func TestTaskMoveStructuredValuesSelectionAndDependencyGuidance(t *testing.T) {
 
 	count := 2
 	var stderr bytes.Buffer
-	writeTaskDependencyConfirmationRequired(&stderr, "KENT-2", &count)
+	const taskID = "11111111-1111-4111-8111-111111111111"
+	writeTaskDependencyConfirmationRequired(&stderr, "KENT-2", taskID, &count, "")
 	if stderr.Len() == 0 {
 		t.Fatalf("guidance=%q", stderr.String())
 	}
 	const recoveryCommand = "kent task move 11111111-1111-4111-8111-111111111111 22222222-2222-4222-8222-222222222222"
 	stderr.Reset()
-	writeTaskDependencyConfirmationRequiredForCommand(&stderr, "KENT-2", &count, recoveryCommand)
+	writeTaskDependencyConfirmationRequired(&stderr, "KENT-2", taskID, &count, recoveryCommand)
 	if !strings.Contains(stderr.String(), recoveryCommand+" --ignore-dependencies") {
 		t.Fatalf("forced-completion dependency guidance=%q", stderr.String())
 	}
@@ -512,13 +513,13 @@ func TestTaskSetupGuidanceContracts(t *testing.T) {
 				},
 				Diagnostic:               "failed twice",
 				ScriptPath:               &script,
-				ExecutionTarget:          &worktreepb.SetupExecutionTargetSelection{Mode: worktreepb.SetupExecutionTargetMode_WORKTREE_SETUP_EXECUTION_TARGET_MODE_HEAD},
+				ExecutionTarget:          &worktreepb.SetupExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD},
 				RetainedWorktree:         taskContractSetupWorktree("/tmp/retained").GetRegistered(),
 				RetainedPreviousWorktree: &worktreepb.RetainedPreviousWorktree{Worktree: taskContractSetupWorktree("/tmp/previous").GetRegistered()},
 			},
 		},
 	}
-	start, err := projectTaskSetupGuidance(taskSetupObservedActionStart, "task-1", nil, failed, nil)
+	start, err := projectTaskSetupGuidance(taskSetupObservedActionStart, "00000000-0000-4000-8000-000000000001", failed, nil)
 	if err != nil ||
 		start.Outcome != taskSetupOutcomeObservedSetupFailure ||
 		start.RetainedRoot == nil ||
@@ -530,12 +531,12 @@ func TestTaskSetupGuidanceContracts(t *testing.T) {
 		start.Actions[0].Args[len(start.Actions[0].Args)-1] != "head" {
 		t.Fatalf("start setup guidance=%+v err=%v", start, err)
 	}
-	resume, err := projectTaskSetupGuidance(taskSetupObservedActionResume, "task-1", nil, failed, nil)
+	resume, err := projectTaskSetupGuidance(taskSetupObservedActionResume, "00000000-0000-4000-8000-000000000001", failed, nil)
 	if err != nil || resume.Outcome != taskSetupOutcomeObservedSetupFailure ||
 		resume.Actions[0].Args[2] != "resume" {
 		t.Fatalf("resume setup guidance=%+v err=%v", resume, err)
 	}
-	completed, err := projectTaskSetupGuidance(taskSetupObservedActionStart, "task-1", nil, &worktreepb.SetupEvent{
+	completed, err := projectTaskSetupGuidance(taskSetupObservedActionStart, "00000000-0000-4000-8000-000000000001", &worktreepb.SetupEvent{
 		Phase: &worktreepb.SetupEvent_NotRequired{
 			NotRequired: &worktreepb.SetupNotRequired{
 				Reason:                   worktreepb.SetupNotRequiredReason_WORKTREE_SETUP_NOT_REQUIRED_REASON_NO_CONFIGURED_SCRIPT,
@@ -552,8 +553,7 @@ func TestTaskSetupGuidanceContracts(t *testing.T) {
 	}
 	observation, err := projectTaskSetupGuidance(
 		taskSetupObservedActionStart,
-		"task-1",
-		nil,
+		"00000000-0000-4000-8000-000000000001",
 		nil,
 		context.DeadlineExceeded,
 	)
@@ -565,11 +565,10 @@ func TestTaskSetupGuidanceContracts(t *testing.T) {
 }
 
 func TestTaskMoveSetupRecoveryPreservesStructuredInput(t *testing.T) {
-	project, commentary, transition := "project-1", "note", "next"
+	commentary, transition := "note", "next"
 	base, err := taskMoveRecoveryArgs(
-		"task-1",
+		"00000000-0000-4000-8000-000000000001",
 		"done",
-		&project,
 		&commentary,
 		&transition,
 		map[string]map[string]string{"plan": {"summary": "done"}},

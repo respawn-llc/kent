@@ -227,6 +227,12 @@ func newSettingsRegistry() settingsRegistry {
 	settings := []registrySetting{
 		proxySetting{},
 		newNanoSectionSetting(),
+		decisionModelSetting{newOptionalStringSetting("decision.model", func(s *settingsState, v *string) { s.Settings.Decision.Model = v }, func(s settingsState) *string { return s.Settings.Decision.Model }, "", settingDocOptions{omitInTOML: true})},
+		rootOnlySetting[*ConnectionSelection]{newConnectionReference("decision.connection", false, func(s *settingsState, v *ConnectionSelection) { s.Settings.Decision.Connection = v }, func(s settingsState) *ConnectionSelection { return s.Settings.Decision.Connection })},
+		rootOnlySetting[*int]{nanoOptionalScalar(newIntSetting("decision.model_context_window", 0, nil, nil, "", nil, settingDocOptions{}), func(s *settingsState, v *int) { s.Settings.Decision.Window = v }, func(s settingsState) *int { return s.Settings.Decision.Window })},
+		rootOnlySetting[bool]{newBoolSetting("decision.nano_fallback", false, func(s *settingsState, v bool) { s.Settings.Decision.NanoFallback = v }, func(s settingsState) bool { return s.Settings.Decision.NanoFallback }, "", settingDocOptions{omitInTOML: true})},
+		rootOnlySetting[bool]{newBoolSetting("decision.features.compaction.enabled", true, func(s *settingsState, v bool) { s.Settings.Decision.Enabled = v }, func(s settingsState) bool { return s.Settings.Decision.Enabled }, "", settingDocOptions{omitInTOML: true})},
+		rootOnlySetting[float64]{decisionThresholdSetting()},
 		globalOnlySetting[int]{rootOnlySetting[int]{newIntSetting("nano.concurrency", 5,
 			func(state *settingsState, value int) { state.Settings.NanoConcurrency = value },
 			func(state settingsState) int { return state.Settings.NanoConcurrency },
@@ -606,6 +612,7 @@ func newSettingsRegistry() settingsRegistry {
 			{validateCompactionMode, []string{"compaction_mode"}},
 			{validateReviewer, nil},
 			{validateNano, nil},
+			{validateDecision, nil},
 			{validateWorkflowSettings, []string{"workflow.completion_mode", "workflow.concurrency", "workflow.max_invalid_completion_attempts", "workflow.pre_compaction_tokens", "context_compaction_threshold_tokens"}},
 			{validateMaxSubagentDepth, []string{"max_subagent_depth"}},
 			{validateSleepPreventionMode, []string{"prevent_sleep"}},
@@ -1359,7 +1366,7 @@ func (subagentsSetting) applyFile(raw settingsFile, file SourceFile, state *sett
 	seen := make(map[string]string, len(keys))
 	for _, key := range keys {
 		rawValue := table[key]
-		normalized := NormalizeSubagentRole(key)
+		normalized := normalizeConfiguredSubagentRole(key)
 		if normalized == "" {
 			return fmt.Errorf("%w in %s: %q", errInvalidSubagentKey, file.Path, key)
 		}
@@ -1374,7 +1381,7 @@ func (subagentsSetting) applyFile(raw settingsFile, file SourceFile, state *sett
 		if role, exists := state.Settings.Subagents[normalized]; exists {
 			previous = &role
 		}
-		role, err := parseSubagentRole(roleTable, file, key, previous)
+		role, err := parseSubagentRole(roleTable, file, key, normalized, previous)
 		if err != nil {
 			return err
 		}
@@ -1394,7 +1401,7 @@ func registerSubagentFileKeys(tree *fileKeyTree, settings []registrySetting) {
 	}, template)
 }
 
-func parseSubagentRole(raw settingsFile, file SourceFile, roleKey string, previous *SubagentRole) (SubagentRole, error) {
+func parseSubagentRole(raw settingsFile, file SourceFile, roleKey, normalizedRoleKey string, previous *SubagentRole) (SubagentRole, error) {
 	if _, exists := raw["subagents"]; exists {
 		return SubagentRole{}, fmt.Errorf("subagents.%s cannot define nested subagents", roleKey)
 	}
@@ -1451,8 +1458,7 @@ func parseSubagentRole(raw settingsFile, file SourceFile, roleKey string, previo
 		if source.Kind != SourceFileKind {
 			continue
 		}
-		roleName := NormalizeSubagentRole(roleKey)
-		source.Property.Role = &roleName
+		source.Property.Role = &normalizedRoleKey
 		explicitSources[key] = source
 	}
 	if len(explicitSources) == 0 {

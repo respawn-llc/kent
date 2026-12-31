@@ -18,7 +18,7 @@ func TestCompletedResponseContextMeasurementAnchorsAcceptedOutput(t *testing.T) 
 		if err := seedMessages(engine, textutil.Value(runtimeTestStepID("context-anchor")), steeringMessageEventNone, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("request")}, {Role: llm.RoleAssistant, Content: textutil.Value(strings.Repeat("response ", 100))}}...); err != nil {
 			t.Fatal(err)
 		}
-		candidate := newSuccessfulRequestCandidate(engine.connectionSnapshot().estimator, llm.Request{Model: "grok-4.7", Items: requestItems, ReasoningEffort: "high"}, llm.Response{
+		candidate := newSuccessfulRequestCandidate(engine.connectionSnapshot().TokenEstimator, llm.Request{Model: "grok-4.7", Items: requestItems, ReasoningEffort: "high"}, llm.Response{
 			OutputItems: output,
 			Usage: llm.Usage{InputTokens: textutil.Value(12), OutputTokens: textutil.Value(8), ContextUsage: &llm.ContextUsage{
 				Tokens: count, MeasurementPoint: llm.ContextMeasurementCompletedResponse,
@@ -34,7 +34,7 @@ func TestCompletedResponseContextMeasurementAnchorsAcceptedOutput(t *testing.T) 
 		if err := seedMessages(engine, textutil.Value(runtimeTestStepID("context-growth")), steeringMessageEventNone, later); err != nil {
 			t.Fatal(err)
 		}
-		want := count + llm.EstimateItemsTokens(engine.connectionSnapshot().estimator, llm.ItemsFromMessages([]llm.Message{later}))
+		want := count + llm.EstimateItemsTokens(engine.connectionSnapshot().TokenEstimator, llm.ItemsFromMessages([]llm.Message{later}))
 		if got := engine.ContextUsage().UsedTokens; got != want {
 			t.Fatalf("grown context = %d, want %d without repeating accepted output", got, want)
 		}
@@ -55,13 +55,13 @@ func TestMissingContextMeasurementUsesEstimateInsteadOfBilling(t *testing.T) {
 		t.Fatal(err)
 	}
 	items := engine.transcriptRuntimeState().SnapshotItems()
-	candidate := newSuccessfulRequestCandidate(engine.connectionSnapshot().estimator, llm.Request{Model: "grok-4.7", Items: items, ReasoningEffort: "high"}, llm.Response{
+	candidate := newSuccessfulRequestCandidate(engine.connectionSnapshot().TokenEstimator, llm.Request{Model: "grok-4.7", Items: items, ReasoningEffort: "high"}, llm.Response{
 		Usage: llm.Usage{InputTokens: textutil.Value(1900), OutputTokens: textutil.Value(100)},
 	})
 	if _, err := engine.commitAcceptedResponseCandidate("accepted", candidate, false); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := engine.ContextUsage().UsedTokens, llm.EstimateItemsTokens(engine.connectionSnapshot().estimator, items); got != want {
+	if got, want := engine.ContextUsage().UsedTokens, llm.EstimateItemsTokens(engine.connectionSnapshot().TokenEstimator, items); got != want {
 		t.Fatalf("context = %d, want estimate %d", got, want)
 	}
 }

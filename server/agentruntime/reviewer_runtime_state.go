@@ -3,7 +3,6 @@ package runtime
 import (
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 
 	"core/server/agentruntime/internal/steering"
@@ -14,14 +13,14 @@ import (
 
 type reviewerRuntimeState struct {
 	mu         sync.Mutex
-	client     *observedModelClient
-	factory    func() (*observedModelClient, error)
+	client     llm.Client
+	factory    func() (llm.Client, error)
 	active     *runtimeids.StepID
 	phase      runtimepb.ReviewerActivity
-	connection *connectionBundle
+	connection *PreparedConnection
 }
 
-func (s *reviewerRuntimeState) clientForConnection(bundle *connectionBundle, factory func() (llm.Client, error)) (*observedModelClient, error) {
+func (s *reviewerRuntimeState) clientForConnection(bundle *PreparedConnection, factory func() (llm.Client, error)) (llm.Client, error) {
 	s.mu.Lock()
 	if s.connection == bundle {
 		client := s.client
@@ -33,65 +32,46 @@ func (s *reviewerRuntimeState) clientForConnection(bundle *connectionBundle, fac
 	if err != nil {
 		return nil, err
 	}
-	observed := newObservedModelClient(client)
 	s.mu.Lock()
 	previous := s.client
-	s.client, s.connection = observed, bundle
+	s.client, s.connection = client, bundle
 	s.mu.Unlock()
-	if err := previous.Close(); err != nil {
+	if err := closeModelClient(previous); err != nil {
 		return nil, err
 	}
-	return observed, nil
+	return client, nil
 }
 
 func newReviewerRuntimeState(client llm.Client, factory func() (llm.Client, error)) *reviewerRuntimeState {
-	var observedFactory func() (*observedModelClient, error)
-	if factory != nil {
-		observedFactory = func() (*observedModelClient, error) {
-			client, err := factory()
-			if err != nil {
-				return nil, err
-			}
-			return newObservedModelClient(client), nil
-		}
-	}
 	return &reviewerRuntimeState{
-		client:  newObservedModelClient(client),
-		factory: observedFactory,
+		client:  client,
+		factory: factory,
 		phase:   runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE,
 	}
 }
 
-func (s *reviewerRuntimeState) Reserve(stepID string) bool {
+func (s *reviewerRuntimeState) Reserve(stepID runtimeids.StepID) bool {
 	if s == nil {
 		return false
-	}
-	normalized := strings.TrimSpace(stepID)
-	if normalized == "" {
-		panic("reviewer active step id is required")
-	}
-	active, err := runtimeids.ParseStepID(normalized)
-	if err != nil {
-		panic(err)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.active != nil {
 		return false
 	}
-	s.active = &active
+	s.active = &stepID
 	s.phase = runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE
 	return true
 }
 
-func (s *reviewerRuntimeState) Start(stepID string) bool {
+func (s *reviewerRuntimeState) Start(stepID runtimeids.StepID) bool {
 	if s == nil {
 		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.active == nil ||
-		s.active.String() != strings.TrimSpace(stepID) ||
+		*s.active != stepID ||
 		s.phase != runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE {
 		return false
 	}
@@ -99,13 +79,13 @@ func (s *reviewerRuntimeState) Start(stepID string) bool {
 	return true
 }
 
-func (s *reviewerRuntimeState) Clear(stepID string) bool {
+func (s *reviewerRuntimeState) Clear(stepID runtimeids.StepID) bool {
 	if s == nil {
 		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.active != nil && s.active.String() == strings.TrimSpace(stepID) {
+	if s.active != nil && *s.active == stepID {
 		s.active = nil
 		s.phase = runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE
 		return true
@@ -145,7 +125,7 @@ func (e *Engine) ReviewerActivity() runtimepb.ReviewerActivity {
 	return e.reviewerRuntimeState().Activity()
 }
 
-func (e *Engine) startReviewerActivity(stepID string) (bool, error) {
+func (e *Engine) startReviewerActivity(stepID runtimeids.StepID) (bool, error) {
 	if e == nil || e.closed.Load() {
 		return false, ErrEngineClosed
 	}
@@ -154,7 +134,7 @@ func (e *Engine) startReviewerActivity(stepID string) (bool, error) {
 	return started, err
 }
 
-func (e *outputReducer) ReviewerStart(stepID string, started *bool) error {
+func (e *outputReducer) ReviewerStart(stepID runtimeids.StepID, started *bool) error {
 	if !e.reviewerRuntimeState().Start(stepID) {
 		return nil
 	}
@@ -166,7 +146,7 @@ func (e *outputReducer) ReviewerStart(stepID string, started *bool) error {
 	return nil
 }
 
-func (e *Engine) reserveReviewerActivity(stepID string) bool {
+func (e *Engine) reserveReviewerActivity(stepID runtimeids.StepID) bool {
 	if e == nil || e.closed.Load() {
 		return false
 	}
@@ -175,7 +155,7 @@ func (e *Engine) reserveReviewerActivity(stepID string) bool {
 	return e.reviewerRuntimeState().Reserve(stepID)
 }
 
-func (e *Engine) releaseReviewerActivity(stepID string) {
+func (e *Engine) releaseReviewerActivity(stepID runtimeids.StepID) {
 	if e == nil {
 		return
 	}
@@ -184,21 +164,21 @@ func (e *Engine) releaseReviewerActivity(stepID string) {
 	e.reviewerRuntimeState().Clear(stepID)
 }
 
-func (e *Engine) completeReviewerActivity(stepID string) error {
-	if e == nil {
-		return nil
+func (e *Engine) completeReviewerActivity(stepID runtimeids.StepID) error {
+	if err := e.steerLifecycleClose(steering.ReviewerComplete[*outputReducer](stepID)); err != nil {
+		return fmt.Errorf("complete Reviewer activity: %w", err)
 	}
-	return e.steerOrdered(sessionSteeringProvenance(), steering.ReviewerComplete[*outputReducer](stepID))
+	return nil
 }
 
-func (e *outputReducer) ReviewerComplete(stepID string) error {
+func (e *outputReducer) ReviewerComplete(stepID runtimeids.StepID) error {
 	if !e.reviewerRuntimeState().Clear(stepID) {
 		return nil
 	}
 	return e.RuntimeActivityChanged()
 }
 
-func (s *reviewerRuntimeState) Client() *observedModelClient {
+func (s *reviewerRuntimeState) Client() llm.Client {
 	if s == nil {
 		return nil
 	}
@@ -230,5 +210,5 @@ func (s *reviewerRuntimeState) EnsureClient() error {
 		client = nil
 	}
 	s.mu.Unlock()
-	return client.Close()
+	return closeModelClient(client)
 }

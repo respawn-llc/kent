@@ -84,6 +84,10 @@ The browser is an unsupported developer fixture for checking shared UI when cont
 - Removing a Worktree must not reset the list's scroll position. Restoring focus after removal must not scroll the list to the focused control.
 - Deletion preparation, deletion, and refresh failures with a loaded list must use temporary error notifications without replacing the list. Failed deletion must restore the affected row's actions. Reopening the popup must permit a new attempt.
 
+## Transcript during compaction
+
+- Desktop must show committed rows at the live end of the transcript as they arrive, including during compaction. Refreshing the transcript after compaction must keep those rows in order across the page boundary.
+
 ## Transcript configuration notices
 
 - Desktop must show the committed Thinking-update entries defined in Model Requests And Cache Continuity in its ordinary transcript.
@@ -551,6 +555,7 @@ The browser is an unsupported developer fixture for checking shared UI when cont
 - If the native Desktop app's attention subscription drops transiently, it must resume observation in the background without opening a duplicate subscription. Desktop must log the failure for diagnosis without showing a listener-loss notification. This exception applies only to transient loss of the native attention subscription. Recovery must not affect other requests or replay missed alerts.
 - Inbox lists the global infinite-scrolling attention feed. Task Detail owns Question and Approval actions through its bounded Task attention view.
 - If the native Desktop attention subscription fails to start or ends with a terminal failure, Desktop must show a notice with Retry. While the notice offers Retry, it must stay open until Retry is selected, with no timeout, close button, or swipe dismissal. Retry must clear the notice and start a new attention subscription only when the previous attempt has failed.
+- If the window showing the Retry notice closes before Retry is selected, Desktop must show the same notice in one other suitable window. If none is available, Desktop must show the notice when a suitable window becomes visible and registered, including when a minimized window is restored.
 - Inbox-opened Task Detail can move through the live Inbox order with Previous and Next. After resolution removes the open Task, Next advances to the replacement item. These controls are unavailable outside Inbox.
 - The top Task Detail action opens or focuses the highest-priority unresolved attention. Every unresolved item not awaiting an answer result must offer its applicable inline controls. Preparation failures use the ordinary Task action failure presentation defined by [Workflow Orchestration](workflow-orchestration.md#execution-targets-and-worktrees).
 - Home Inbox shows only task-scoped attention. It has no Workflow-validity badge or section.

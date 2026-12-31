@@ -1,11 +1,3 @@
-CREATE TABLE workflow_sources (
-    workflow_id BLOB PRIMARY KEY REFERENCES workflows(id) ON DELETE CASCADE,
-    workspace_id TEXT REFERENCES workspaces(id),
-    path TEXT NOT NULL CHECK (length(path) > 0),
-    applied_hash BLOB NOT NULL CHECK (typeof(applied_hash) = 'blob' AND length(applied_hash) = 32)
-) WITHOUT ROWID;
-CREATE INDEX workflow_sources_location_idx ON workflow_sources(workspace_id, path);
-
 CREATE TABLE connection_consumption (
     connection_id TEXT NOT NULL CHECK (length(connection_id) > 0),
     hour_start_unix INTEGER NOT NULL,
@@ -55,7 +47,7 @@ CREATE TABLE "projects" (
 
 CREATE TABLE "session_prompt_history_entries" (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL REFERENCES "sessions"(id) ON DELETE CASCADE,
     text TEXT NOT NULL CHECK (trim(text) <> ''),
     created_at_unix_ms INTEGER NOT NULL
 );
@@ -66,7 +58,7 @@ CREATE TABLE session_short_id_sequence (
 );
 
 CREATE TABLE "session_workflow_node_associations" (
-    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL REFERENCES "sessions"(id) ON DELETE CASCADE,
     node_id BLOB NOT NULL
         CHECK (typeof(node_id) = 'blob' AND length(node_id) = 16 AND node_id != zeroblob(16)),
     transition_branch_key TEXT
@@ -98,17 +90,19 @@ CREATE TABLE "sessions" (
         CHECK (previous_session_id IS NULL OR length(trim(previous_session_id)) > 0),
     parent_agent_session_id TEXT
         CHECK (parent_agent_session_id IS NULL OR length(trim(parent_agent_session_id)) > 0),
-    task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+    task_id BLOB REFERENCES "tasks"(id) ON DELETE SET NULL
+        CHECK (task_id IS NULL OR (typeof(task_id) = 'blob' AND length(task_id) = 16 AND task_id != zeroblob(16))),
     completed_compaction_count INTEGER
         CHECK (completed_compaction_count IS NULL OR completed_compaction_count >= 0),
     manual_compact_eligible INTEGER
         CHECK (manual_compact_eligible IS NULL OR manual_compact_eligible IN (0, 1)),
-    protected_input_draft TEXT
-, short_id INTEGER
-    CHECK (short_id > 0 AND short_id <= 9007199254740991), last_agent_activity_at_unix_ms INTEGER);
+    protected_input_draft TEXT,
+    short_id INTEGER CHECK (short_id > 0 AND short_id <= 9007199254740991),
+    last_agent_activity_at_unix_ms INTEGER);
 
 CREATE TABLE "task_active_fanout_branches" (
-    task_id TEXT NOT NULL REFERENCES task_active_fanouts(task_id) ON DELETE CASCADE,
+    task_id BLOB NOT NULL REFERENCES "task_active_fanouts"(task_id) ON DELETE CASCADE
+        CHECK (typeof(task_id) = 'blob' AND length(task_id) = 16 AND task_id != zeroblob(16)),
     transition_branch_key TEXT NOT NULL CHECK (length(trim(transition_branch_key)) BETWEEN 1 AND 64),
     arrival_state TEXT NOT NULL CHECK (arrival_state IN ('pending', 'arrived')),
     arrival_values_json TEXT
@@ -123,13 +117,15 @@ CREATE TABLE "task_active_fanout_branches" (
     )
 );
 
-CREATE TABLE task_active_fanouts (
-    task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE
+CREATE TABLE "task_active_fanouts" (
+    task_id BLOB PRIMARY KEY REFERENCES "tasks"(id) ON DELETE CASCADE NOT NULL
+        CHECK (typeof(task_id) = 'blob' AND length(task_id) = 16 AND task_id != zeroblob(16))
 );
 
 CREATE TABLE "task_comments" (
     id TEXT PRIMARY KEY,
-    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    task_id BLOB NOT NULL REFERENCES "tasks"(id) ON DELETE CASCADE
+        CHECK (typeof(task_id) = 'blob' AND length(task_id) = 16 AND task_id != zeroblob(16)),
     body TEXT NOT NULL CHECK (length(body) <= 262144),
     author_kind TEXT NOT NULL CHECK (author_kind IN ('user', 'agent')),
     author_id TEXT NOT NULL DEFAULT '',
@@ -138,7 +134,8 @@ CREATE TABLE "task_comments" (
 );
 
 CREATE TABLE "task_current_nodes" (
-    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    task_id BLOB NOT NULL REFERENCES "tasks"(id) ON DELETE CASCADE
+        CHECK (typeof(task_id) = 'blob' AND length(task_id) = 16 AND task_id != zeroblob(16)),
     node_id BLOB NOT NULL REFERENCES "workflow_nodes"(id) ON DELETE RESTRICT
         CHECK (typeof(node_id) = 'blob' AND length(node_id) = 16 AND node_id != zeroblob(16)),
     transition_branch_key TEXT
@@ -147,7 +144,7 @@ CREATE TABLE "task_current_nodes" (
         CHECK (json_valid(current_input_values_json) AND json_type(current_input_values_json) = 'object'),
     prior_node_values_json TEXT NOT NULL DEFAULT '{"transition_parameters":{}}'
         CHECK (json_valid(prior_node_values_json) AND json_type(prior_node_values_json) = 'object'),
-    session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+    session_id TEXT REFERENCES "sessions"(id) ON DELETE SET NULL,
     scheduling_state TEXT
         CHECK (scheduling_state IS NULL OR scheduling_state IN ('ready', 'admitted', 'interrupted', 'failed')),
     interruption_reason TEXT
@@ -190,26 +187,30 @@ CREATE TABLE "task_current_nodes" (
     )
 );
 
-CREATE TABLE task_dependencies (
-    blocker_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    blocked_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+CREATE TABLE "task_dependencies" (
+    blocker_task_id BLOB NOT NULL REFERENCES "tasks"(id) ON DELETE CASCADE
+        CHECK (typeof(blocker_task_id) = 'blob' AND length(blocker_task_id) = 16 AND blocker_task_id != zeroblob(16)),
+    blocked_task_id BLOB NOT NULL REFERENCES "tasks"(id) ON DELETE CASCADE
+        CHECK (typeof(blocked_task_id) = 'blob' AND length(blocked_task_id) = 16 AND blocked_task_id != zeroblob(16)),
     PRIMARY KEY (blocker_task_id, blocked_task_id)
 );
 
-CREATE TABLE task_label_assignments (
-    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+CREATE TABLE "task_label_assignments" (
+    task_id BLOB NOT NULL REFERENCES "tasks"(id) ON DELETE CASCADE
+        CHECK (typeof(task_id) = 'blob' AND length(task_id) = 16 AND task_id != zeroblob(16)),
     label_id TEXT NOT NULL REFERENCES project_labels(id) ON DELETE CASCADE,
     PRIMARY KEY (task_id, label_id)
 );
 
 CREATE TABLE "task_pending_approvals" (
     id TEXT PRIMARY KEY,
-    source_task_id TEXT NOT NULL,
+    source_task_id BLOB NOT NULL
+        CHECK (typeof(source_task_id) = 'blob' AND length(source_task_id) = 16 AND source_task_id != zeroblob(16)),
     source_node_id BLOB NOT NULL
         CHECK (typeof(source_node_id) = 'blob' AND length(source_node_id) = 16 AND source_node_id != zeroblob(16)),
     source_transition_branch_key TEXT
         CHECK (source_transition_branch_key IS NULL OR length(trim(source_transition_branch_key)) BETWEEN 1 AND 64),
-    source_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+    source_session_id TEXT REFERENCES "sessions"(id) ON DELETE SET NULL,
     transition_group_id BLOB NOT NULL
         CHECK (typeof(transition_group_id) = 'blob' AND length(transition_group_id) = 16 AND transition_group_id != zeroblob(16)),
     commentary TEXT,
@@ -218,11 +219,12 @@ CREATE TABLE "task_pending_approvals" (
     created_at_unix_ms INTEGER NOT NULL CHECK (created_at_unix_ms > 0)
 );
 
-CREATE TABLE task_search_documents (
+CREATE TABLE "task_search_documents" (
     document_id INTEGER PRIMARY KEY,
     source_kind TEXT NOT NULL CHECK (source_kind IN ('short_id', 'title', 'body', 'comment')),
-    task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE,
-    comment_id TEXT REFERENCES task_comments(id) ON DELETE CASCADE,
+    task_id BLOB REFERENCES "tasks"(id) ON DELETE CASCADE
+        CHECK (task_id IS NULL OR (typeof(task_id) = 'blob' AND length(task_id) = 16 AND task_id != zeroblob(16))),
+    comment_id TEXT REFERENCES "task_comments"(id) ON DELETE CASCADE,
     CHECK (
         (source_kind IN ('short_id', 'title', 'body') AND task_id IS NOT NULL AND comment_id IS NULL)
         OR
@@ -249,7 +251,8 @@ USING fts5(
 );
 
 CREATE TABLE "tasks" (
-    id TEXT PRIMARY KEY,
+    id BLOB PRIMARY KEY NOT NULL
+        CHECK (typeof(id) = 'blob' AND length(id) = 16 AND id != zeroblob(16)),
     project_workflow_link_id TEXT NOT NULL REFERENCES project_workflow_links(id) ON DELETE RESTRICT,
     workflow_revision_seen INTEGER NOT NULL CHECK (workflow_revision_seen >= 1),
     task_seq INTEGER NOT NULL CHECK (task_seq >= 1),
@@ -271,7 +274,8 @@ CREATE TABLE "tasks" (
         CHECK (execution_target_provenance IS NULL OR execution_target_provenance IN ('resolved', 'legacy_observed')),
     created_at_unix_ms INTEGER NOT NULL CHECK (created_at_unix_ms >= 0),
     updated_at_unix_ms INTEGER NOT NULL CHECK (updated_at_unix_ms >= 0),
-    metadata_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(metadata_json)), pending_initial_managed_branch_name TEXT
+    metadata_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(metadata_json)),
+    pending_initial_managed_branch_name TEXT
     CHECK (
         pending_initial_managed_branch_name IS NULL
         OR (
@@ -280,7 +284,8 @@ CREATE TABLE "tasks" (
             AND execution_target_mode IS NULL
             AND managed_worktree_id IS NULL
         )
-    ), pr_url TEXT,
+    ),
+    pr_url TEXT,
     CHECK (
         (
             execution_target_mode IS NULL
@@ -402,6 +407,19 @@ CREATE TABLE workflow_parameters (
     description TEXT NOT NULL,
     purpose TEXT NOT NULL CHECK (purpose IN ('ordinary', 'target_assignee', 'target_thinking')),
     PRIMARY KEY (edge_id, sort_order)
+) WITHOUT ROWID;
+
+CREATE TABLE workflow_recents (
+    path TEXT PRIMARY KEY CHECK (length(path) > 0),
+    name TEXT CHECK (name IS NULL OR length(name) > 0),
+    opened_order INTEGER NOT NULL UNIQUE
+) WITHOUT ROWID;
+
+CREATE TABLE workflow_sources (
+    workflow_id BLOB PRIMARY KEY REFERENCES workflows(id) ON DELETE CASCADE,
+    workspace_id TEXT REFERENCES workspaces(id),
+    path TEXT NOT NULL CHECK (length(path) > 0),
+    applied_hash BLOB NOT NULL CHECK (typeof(applied_hash) = 'blob' AND length(applied_hash) = 32)
 ) WITHOUT ROWID;
 
 CREATE TABLE "workflow_transition_groups" (
@@ -558,13 +576,6 @@ SELECT
         WHEN input.has_backlog THEN 'backlog'
         ELSE 'active'
     END AS kind,
-    CASE
-        WHEN input.has_done THEN 1
-        WHEN input.has_waiting_approval THEN 3
-        WHEN input.has_interrupted THEN 4
-        WHEN input.has_backlog THEN 7
-        ELSE 8
-    END AS primary_status_rank,
     COALESCE((
         SELECT json_group_array(kent_graph_entity_id_text_v1(node_id))
         FROM (
@@ -741,8 +752,13 @@ CREATE UNIQUE INDEX workflow_nodes_one_start_idx
 CREATE INDEX workflow_nodes_workflow_sort_idx
     ON workflow_nodes(workflow_id, sort_order);
 
+CREATE INDEX workflow_sources_location_idx ON workflow_sources(workspace_id, path COLLATE kent_workflow_path_v1);
+
 CREATE UNIQUE INDEX workspaces_project_canonical_root_idx ON workspaces(project_id, canonical_root_path);
+
 CREATE INDEX workspaces_root_idx ON workspaces(canonical_root_path);
+
+CREATE INDEX workspaces_workflow_root_idx ON workspaces(canonical_root_path COLLATE kent_workflow_path_v1);
 
 CREATE INDEX worktrees_workspace_idx ON worktrees(workspace_id);
 

@@ -9,7 +9,7 @@ import (
 
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
-	"core/server/workflow"
+
 	"core/server/workflow/label"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
@@ -28,7 +28,7 @@ type ProjectLabelReorderResult struct {
 }
 
 type TaskLabelUpdateRequest struct {
-	TaskID         workflow.TaskID
+	TaskID         runtimeids.TaskID
 	AddLabelIDs    []string
 	RemoveLabelIDs []string
 }
@@ -46,7 +46,7 @@ func (s *Store) CreateProjectLabel(ctx context.Context, projectID string, rawNam
 	}
 	id := label.NewID()
 	now := s.now().UnixMilli()
-	return withProjectLabelTransaction(ctx, s, func(q *sqlitegen.Queries) (ProjectLabelRecord, error) {
+	return withProjectLabelTransaction(ctx, s, nil, func(q *sqlitegen.Queries) (ProjectLabelRecord, error) {
 		current, err := loadProjectLabelCatalog(ctx, q, trimmedProjectID)
 		if err != nil {
 			return ProjectLabelRecord{}, err
@@ -105,7 +105,7 @@ func (s *Store) CreateProjectLabel(ctx context.Context, projectID string, rawNam
 
 func (s *Store) ListProjectLabels(ctx context.Context, projectID string) ([]ProjectLabelRecord, error) {
 	trimmedProjectID := strings.TrimSpace(projectID)
-	return withProjectLabelTransaction(ctx, s, func(q *sqlitegen.Queries) ([]ProjectLabelRecord, error) {
+	return withProjectLabelTransaction(ctx, s, &sql.TxOptions{ReadOnly: true}, func(q *sqlitegen.Queries) ([]ProjectLabelRecord, error) {
 		return loadProjectLabelCatalog(ctx, q, trimmedProjectID)
 	})
 }
@@ -116,7 +116,7 @@ func (s *Store) RenameProjectLabel(ctx context.Context, projectID string, id lab
 	if err != nil {
 		return ProjectLabelRecord{}, err
 	}
-	return withProjectLabelTransaction(ctx, s, func(q *sqlitegen.Queries) (ProjectLabelRecord, error) {
+	return withProjectLabelTransaction(ctx, s, nil, func(q *sqlitegen.Queries) (ProjectLabelRecord, error) {
 		row, err := q.RenameProjectLabel(ctx, sqlitegen.RenameProjectLabelParams{
 			Name:            name.String(),
 			UpdatedAtUnixMs: s.now().UnixMilli(),
@@ -147,7 +147,7 @@ func (s *Store) RenameProjectLabel(ctx context.Context, projectID string, id lab
 
 func (s *Store) DeleteProjectLabel(ctx context.Context, projectID string, id label.ID) (ProjectLabelRecord, error) {
 	trimmedProjectID := strings.TrimSpace(projectID)
-	return withProjectLabelTransaction(ctx, s, func(q *sqlitegen.Queries) (ProjectLabelRecord, error) {
+	return withProjectLabelTransaction(ctx, s, nil, func(q *sqlitegen.Queries) (ProjectLabelRecord, error) {
 		current, err := loadProjectLabelCatalog(ctx, q, trimmedProjectID)
 		if err != nil {
 			return ProjectLabelRecord{}, err
@@ -194,7 +194,7 @@ func (s *Store) DeleteProjectLabel(ctx context.Context, projectID string, id lab
 
 func (s *Store) ReorderProjectLabels(ctx context.Context, projectID string, ids []label.ID) (ProjectLabelReorderResult, error) {
 	trimmedProjectID := strings.TrimSpace(projectID)
-	return withProjectLabelTransaction(ctx, s, func(q *sqlitegen.Queries) (ProjectLabelReorderResult, error) {
+	return withProjectLabelTransaction(ctx, s, nil, func(q *sqlitegen.Queries) (ProjectLabelReorderResult, error) {
 		current, err := loadProjectLabelCatalog(ctx, q, trimmedProjectID)
 		if err != nil {
 			return ProjectLabelReorderResult{}, err
@@ -307,8 +307,8 @@ func requireProjectForLabels(ctx context.Context, q *sqlitegen.Queries, projectI
 	return nil
 }
 
-func (s *Store) GetTaskLabelIDs(ctx context.Context, taskID workflow.TaskID) ([]label.ID, error) {
-	return withProjectLabelTransaction(ctx, s, func(q *sqlitegen.Queries) ([]label.ID, error) {
+func (s *Store) GetTaskLabelIDs(ctx context.Context, taskID runtimeids.TaskID) ([]label.ID, error) {
+	return withProjectLabelTransaction(ctx, s, &sql.TxOptions{ReadOnly: true}, func(q *sqlitegen.Queries) ([]label.ID, error) {
 		if _, err := taskProjectForLabels(ctx, q, taskID); err != nil {
 			return nil, err
 		}
@@ -316,7 +316,7 @@ func (s *Store) GetTaskLabelIDs(ctx context.Context, taskID workflow.TaskID) ([]
 	})
 }
 
-func (s *Store) GetTaskLabelScope(ctx context.Context, taskID workflow.TaskID) (TaskLabelScope, error) {
+func (s *Store) GetTaskLabelScope(ctx context.Context, taskID runtimeids.TaskID) (TaskLabelScope, error) {
 	return taskLabelScope(ctx, s.queries, taskID)
 }
 
@@ -325,11 +325,11 @@ func (s *Store) UpdateTaskLabels(ctx context.Context, req TaskLabelUpdateRequest
 	if err != nil {
 		return nil, err
 	}
-	return withProjectLabelTransaction(ctx, s, func(q *sqlitegen.Queries) ([]label.ID, error) {
-		taskProjectID, err := q.AcquireTaskLabelWriteLock(ctx, string(req.TaskID))
+	return withProjectLabelTransaction(ctx, s, nil, func(q *sqlitegen.Queries) ([]label.ID, error) {
+		taskProjectID, err := q.AcquireTaskLabelWriteLock(ctx, req.TaskID)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
-				return nil, TaskLabelTaskNotFoundError{TaskID: string(req.TaskID)}
+				return nil, TaskLabelTaskNotFoundError{TaskID: req.TaskID}
 			}
 			return nil, err
 		}
@@ -341,7 +341,7 @@ func (s *Store) UpdateTaskLabels(ctx context.Context, req TaskLabelUpdateRequest
 		}
 		for _, id := range addIDs {
 			if err := q.InsertTaskLabelAssignment(ctx, sqlitegen.InsertTaskLabelAssignmentParams{
-				TaskID:  string(req.TaskID),
+				TaskID:  req.TaskID,
 				LabelID: id.String(),
 			}); err != nil {
 				return nil, err
@@ -349,7 +349,7 @@ func (s *Store) UpdateTaskLabels(ctx context.Context, req TaskLabelUpdateRequest
 		}
 		for _, id := range removeIDs {
 			if _, err := q.DeleteTaskLabelAssignment(ctx, sqlitegen.DeleteTaskLabelAssignmentParams{
-				TaskID:  string(req.TaskID),
+				TaskID:  req.TaskID,
 				LabelID: id.String(),
 			}); err != nil {
 				return nil, err
@@ -391,7 +391,7 @@ func labelIDsFromProto(
 	return parsed, nil
 }
 
-func taskProjectForLabels(ctx context.Context, q *sqlitegen.Queries, taskID workflow.TaskID) (string, error) {
+func taskProjectForLabels(ctx context.Context, q *sqlitegen.Queries, taskID runtimeids.TaskID) (string, error) {
 	scope, err := taskLabelScope(ctx, q, taskID)
 	if err != nil {
 		return "", err
@@ -399,11 +399,11 @@ func taskProjectForLabels(ctx context.Context, q *sqlitegen.Queries, taskID work
 	return scope.ProjectID, nil
 }
 
-func taskLabelScope(ctx context.Context, q *sqlitegen.Queries, taskID workflow.TaskID) (TaskLabelScope, error) {
-	row, err := q.GetTaskProjectWorkflowIDs(ctx, string(taskID))
+func taskLabelScope(ctx context.Context, q *sqlitegen.Queries, taskID runtimeids.TaskID) (TaskLabelScope, error) {
+	row, err := q.GetTaskProjectWorkflowIDs(ctx, taskID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return TaskLabelScope{}, TaskLabelTaskNotFoundError{TaskID: string(taskID)}
+			return TaskLabelScope{}, TaskLabelTaskNotFoundError{TaskID: taskID}
 		}
 		return TaskLabelScope{}, err
 	}
@@ -416,18 +416,24 @@ func taskLabelScope(ctx context.Context, q *sqlitegen.Queries, taskID workflow.T
 func validateTaskLabelReferences(
 	ctx context.Context,
 	q *sqlitegen.Queries,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	taskProjectID string,
 	ids []label.ID,
 ) error {
-	if len(ids) == 0 {
-		return nil
-	}
 	rawIDs := make([]string, 0, len(ids))
 	for _, id := range ids {
 		rawIDs = append(rawIDs, id.String())
 	}
-	rows, err := q.ListProjectLabelsByIDs(ctx, rawIDs)
+	return ValidateLabelReferences(ctx, q, taskProjectID, &taskID, rawIDs)
+}
+
+// ValidateLabelReferences checks the selected Project in caller order. Filters
+// are Project-scoped; assignment failures also identify the target Task.
+func ValidateLabelReferences(ctx context.Context, q *sqlitegen.Queries, projectID string, taskID *runtimeids.TaskID, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := q.ListProjectLabelsByIDs(ctx, ids)
 	if err != nil {
 		return err
 	}
@@ -436,24 +442,21 @@ func validateTaskLabelReferences(
 		projectsByID[row.ID] = row.ProjectID
 	}
 	for _, id := range ids {
-		projectID, exists := projectsByID[id.String()]
+		owner, exists := projectsByID[id]
 		if !exists {
-			return TaskLabelNotFoundError{LabelID: id.String()}
+			return TaskLabelNotFoundError{ProjectID: projectID, LabelID: id}
 		}
-		if projectID != taskProjectID {
+		if owner != projectID {
 			return TaskLabelWrongProjectError{
-				TaskID:         string(taskID),
-				TaskProjectID:  taskProjectID,
-				LabelID:        id.String(),
-				LabelProjectID: projectID,
+				TaskID: taskID, ProjectID: projectID, LabelID: id, LabelProjectID: owner,
 			}
 		}
 	}
 	return nil
 }
 
-func listTaskLabelIDs(ctx context.Context, q *sqlitegen.Queries, taskID workflow.TaskID) ([]label.ID, error) {
-	rows, err := q.ListTaskAssignedLabelsByTasks(ctx, []string{string(taskID)})
+func listTaskLabelIDs(ctx context.Context, q *sqlitegen.Queries, taskID runtimeids.TaskID) ([]label.ID, error) {
+	rows, err := q.ListTaskAssignedLabelsByTasks(ctx, []runtimeids.TaskID{taskID})
 	if err != nil {
 		return nil, err
 	}
@@ -467,7 +470,7 @@ func listTaskLabelIDs(ctx context.Context, q *sqlitegen.Queries, taskID workflow
 	}
 	ids := make([]label.ID, 0, len(rows))
 	for _, row := range rows {
-		if row.TaskID != string(taskID) {
+		if row.TaskID != taskID {
 			return nil, fmt.Errorf(
 				"task %q label read returned unrequested task %q",
 				taskID,
@@ -486,10 +489,11 @@ func listTaskLabelIDs(ctx context.Context, q *sqlitegen.Queries, taskID workflow
 func withProjectLabelTransaction[T any](
 	ctx context.Context,
 	s *Store,
+	options *sql.TxOptions,
 	operation func(*sqlitegen.Queries) (T, error),
 ) (T, error) {
 	var zero T
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, options)
 	if err != nil {
 		return zero, err
 	}

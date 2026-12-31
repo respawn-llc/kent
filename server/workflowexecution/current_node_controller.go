@@ -50,13 +50,13 @@ func (p *CurrentNodePreparation) Assignment(ctx context.Context) (AgentStart, er
 type CurrentNodeAssignment func(context.Context) (AgentStart, error)
 
 // AgentStart runs after durable admission, using the delivery mode at dequeue.
-type AgentStart func(context.Context, workflowruntime.TaskPromptDelivery, func(), workflowruntime.Controller) (sessionruntime.ExecutionHandle, error)
+type AgentStart func(context.Context, workflowruntime.TaskPromptDelivery, func(), *CurrentNodeController) (sessionruntime.ExecutionHandle, error)
 
 type CurrentNodeScriptPublicationPreparation interface {
 	PrepareScriptPublication(
 		context.Context,
 		workflow.CurrentNodeReference,
-		workflowruntime.Controller,
+		*CurrentNodeController,
 	) (CurrentNodeScriptPublication, error)
 }
 
@@ -90,14 +90,14 @@ type CurrentNodeAttentionLifecycle interface {
 type CurrentNodeAutomaticIntent = workflowstore.CurrentNodeAutomaticIntent
 
 type currentNodeStore interface {
-	PlanTaskStart(context.Context, workflow.TaskID, *workflowstore.ExecutionTargetCandidate) (workflowstore.TaskStartPlan, error)
+	PlanTaskStart(context.Context, runtimeids.TaskID, *workflowstore.ExecutionTargetCandidate) (workflowstore.TaskStartPlan, error)
 	CommitTaskStart(context.Context, workflowstore.TaskStartPlan, []workflowstore.PlannedCurrentNodeSession) (workflowstore.StartTaskResult, error)
-	PlanTaskResume(context.Context, workflow.TaskID, []workflow.CurrentNodeReference, *workflowstore.ExecutionTargetCandidate) (workflowstore.TaskResumePlan, error)
+	PlanTaskResume(context.Context, runtimeids.TaskID, []workflow.CurrentNodeReference, *workflowstore.ExecutionTargetCandidate) (workflowstore.TaskResumePlan, error)
 	CommitTaskResume(context.Context, workflowstore.TaskResumePlan, []workflowstore.PlannedCurrentNodeSession) (workflowstore.TaskResumeCommitResult, error)
 	PlanManualMove(context.Context, workflowstore.ManualMovePreparation, *workflowstore.ExecutionTargetCandidate) (workflowstore.ManualMovePlan, error)
 	CommitManualMove(context.Context, workflowstore.ManualMovePlan, []workflowstore.PlannedCurrentNodeSession) (workflowstore.ManualMoveResult, error)
-	ListCurrentNodes(context.Context, workflow.TaskID) ([]workflow.CurrentNode, error)
-	PreflightTaskResume(context.Context, workflow.TaskID) ([]workflowstore.CurrentNodeResumeClassification, error)
+	ListCurrentNodes(context.Context, runtimeids.TaskID) ([]workflow.CurrentNode, error)
+	PreflightTaskResume(context.Context, runtimeids.TaskID) ([]workflowstore.CurrentNodeResumeClassification, error)
 	AdmitCurrentNode(context.Context, workflow.CurrentNodeReference) (session.CommitReceipt, error)
 	PendingApproval(context.Context, workflow.ApprovalID) (workflow.PendingApproval, error)
 	PlanPendingApproval(context.Context, workflow.ApprovalID) (workflowstore.PendingApprovalPlan, error)
@@ -105,16 +105,16 @@ type currentNodeStore interface {
 	InterruptAdmittedCurrentNode(context.Context, workflow.CurrentNodeReference, workflow.CurrentNodeInterruptionReason, workflow.CurrentNodeInterruptionDetail) error
 	InterruptCurrentNode(context.Context, workflow.CurrentNodeReference, workflow.CurrentNodeInterruptionReason, workflow.CurrentNodeInterruptionDetail) error
 	PublishCurrentNodeInterruption(context.Context, workflow.CurrentNodeReference) error
-	ReconcileTaskResume(context.Context, workflow.TaskID) error
+	ReconcileTaskResume(context.Context, runtimeids.TaskID) error
 	PlanCurrentNodeCompletion(context.Context, workflowstore.CurrentNodeCompletionRequest) (workflowstore.CurrentNodeCompletionPlan, error)
 	CommitCurrentNodeCompletion(context.Context, workflowstore.CurrentNodeCompletionPlan, []workflowstore.PlannedCurrentNodeSession) (workflowstore.CurrentNodeCompletionOutcome, error)
 	ValidateCurrentNodeSessionBinding(context.Context, runtimeids.SessionID, workflow.CurrentNodeReference) error
 	ResolveCurrentSessionNode(context.Context, runtimeids.SessionID) (*workflow.CurrentNode, error)
 	CurrentNodeAwaitingApproval(context.Context, workflow.CurrentNodeReference) (bool, error)
-	TaskExecutionScope(context.Context, workflow.TaskID) (workflowstore.TaskExecutionScope, error)
+	TaskExecutionScope(context.Context, runtimeids.TaskID) (workflowstore.TaskExecutionScope, error)
 }
 
-// CurrentNodeController is the sole workflowruntime.Controller. Its mutex,
+// CurrentNodeController owns Node execution. Its mutex,
 // per-Task mutation coordinator, and Authority operations define the ordering
 // for lifecycle, admission, interruption, and completion operations.
 type CurrentNodeController struct {
@@ -142,7 +142,7 @@ type CurrentNodeController struct {
 	agentCapacityActive int
 	interrupts          currentNodeInterruptState
 	workerErr           error
-	lastAutomaticTask   *workflow.TaskID
+	lastAutomaticTask   *runtimeids.TaskID
 	taskExecutionReads  atomic.Pointer[workflowTaskControllerReadSnapshot]
 	lifecycleBarrier    sync.RWMutex
 	closeMu             sync.Mutex
@@ -187,8 +187,8 @@ func NewCurrentNodeController(
 		interrupts:       newCurrentNodeInterruptState(),
 	}
 	controller.taskExecutionReads.Store(&workflowTaskControllerReadSnapshot{
-		concurrencyQueued: map[workflow.TaskID][]workflow.CurrentNodeReference{},
-		quiescence:        map[workflow.TaskID]bool{},
+		concurrencyQueued: map[runtimeids.TaskID][]workflow.CurrentNodeReference{},
+		quiescence:        map[runtimeids.TaskID]bool{},
 	})
 	controller.workerWG.Add(1)
 	go controller.runAdmissions()
@@ -199,7 +199,10 @@ func (c *CurrentNodeController) CompleteAgentCurrentNode(
 	ctx context.Context,
 	req workflowruntime.AgentCompletionRequest,
 ) (workflowruntime.CompletionResult, error) {
-	return c.completeAgentCurrentNode(ctx, req)
+	if req.Provenance.ScopeID.IsZero() {
+		return workflowruntime.CompletionResult{}, errors.New("Agent completion requires an Exact Execution Scope")
+	}
+	return c.completeSessionCurrentNode(ctx, req.SessionID, req.Provenance.StepID, &req.Provenance.ScopeID, req.TransitionID, req.OutputValues, req.Commentary)
 }
 
 func (c *CurrentNodeController) CompleteScriptCurrentNode(
@@ -209,16 +212,11 @@ func (c *CurrentNodeController) CompleteScriptCurrentNode(
 	if req.ScopeID.IsZero() {
 		return workflowruntime.CompletionResult{}, errors.New("Script completion requires an Exact Execution Scope")
 	}
-	return c.completeLiveCurrentNode(
-		ctx,
-		req.ScopeID,
-		req.TransitionID,
-		req.OutputValues,
-		req.Commentary,
-		func(commit func() (workflowruntime.CompletionResult, error)) (workflowruntime.CompletionResult, error) {
-			return c.authority.CompleteFinalizingScript(req.ScopeID, commit)
-		},
-	)
+	handle, live := c.authority.ExecutionByScope(req.ScopeID)
+	if !live || handle.Scope().Kind() != sessionruntime.ExecutionScopeScript {
+		return workflowruntime.CompletionResult{}, sessionruntime.ErrExecutionNoLongerLive
+	}
+	return c.completeLiveCurrentNode(ctx, handle, nil, req.TransitionID, req.OutputValues, req.Commentary)
 }
 
 func (c *CurrentNodeController) CompleteSessionCurrentNode(
@@ -229,72 +227,40 @@ func (c *CurrentNodeController) CompleteSessionCurrentNode(
 	outputValues map[string]string,
 	commentary string,
 ) (workflowruntime.CompletionResult, error) {
-	if c == nil {
-		return workflowruntime.CompletionResult{}, errors.New("current node workflow controller is required")
-	}
-	handle, live := c.authority.SessionExecution(sessionID)
-	if !live || handle.Scope().Kind() != sessionruntime.ExecutionScopeAgent {
-		return workflowruntime.CompletionResult{}, sessionruntime.ErrExecutionNoLongerLive
-	}
-	return c.CompleteAgentCurrentNode(ctx, workflowruntime.AgentCompletionRequest{
-		Provenance: workflowruntime.AgentCompletionProvenance{
-			ScopeID: handle.Scope().ID(),
-			StepID:  stepID,
-		},
-		SessionID:    sessionID,
-		TransitionID: transitionID,
-		OutputValues: outputValues,
-		Commentary:   commentary,
-	})
+	return c.completeSessionCurrentNode(ctx, sessionID, stepID, nil, transitionID, outputValues, commentary)
 }
 
-func (c *CurrentNodeController) completeAgentCurrentNode(
+func (c *CurrentNodeController) completeSessionCurrentNode(
 	ctx context.Context,
-	req workflowruntime.AgentCompletionRequest,
+	sessionID runtimeids.SessionID,
+	stepID runtimeids.StepID,
+	expectedScope *runtimeids.ExecutionScopeID,
+	transitionID string,
+	outputValues map[string]string,
+	commentary string,
 ) (workflowruntime.CompletionResult, error) {
 	if c == nil {
 		return workflowruntime.CompletionResult{}, errors.New("current node workflow controller is required")
 	}
-	if req.Provenance.ScopeID.IsZero() ||
-		req.Provenance.StepID.IsZero() || req.SessionID.IsZero() {
-		return workflowruntime.CompletionResult{}, errors.New("Agent completion requires Scope, Session, and Step provenance")
+	if stepID.IsZero() || sessionID.IsZero() {
+		return workflowruntime.CompletionResult{}, errors.New("Agent completion requires Session and Step provenance")
 	}
-	handle, live := c.authority.SessionExecution(req.SessionID)
+	handle, live := c.authority.SessionExecution(sessionID)
 	if !live || handle.Scope().Kind() != sessionruntime.ExecutionScopeAgent ||
-		handle.Scope().ID() != req.Provenance.ScopeID {
+		(expectedScope != nil && handle.Scope().ID() != *expectedScope) {
 		return workflowruntime.CompletionResult{}, sessionruntime.ErrExecutionNoLongerLive
 	}
-	return c.completeLiveCurrentNode(
-		ctx,
-		req.Provenance.ScopeID,
-		req.TransitionID,
-		req.OutputValues,
-		req.Commentary,
-		func(commit func() (workflowruntime.CompletionResult, error)) (workflowruntime.CompletionResult, error) {
-			return c.authority.CompleteAgentStep(
-				ctx,
-				req.Provenance.ScopeID,
-				req.Provenance.StepID,
-				commit,
-			)
-		},
-	)
+	return c.completeLiveCurrentNode(ctx, handle, &stepID, transitionID, outputValues, commentary)
 }
 
 func (c *CurrentNodeController) completeLiveCurrentNode(
 	ctx context.Context,
-	scopeID runtimeids.ExecutionScopeID,
+	handle sessionruntime.ExecutionHandle,
+	stepID *runtimeids.StepID,
 	transitionID string,
 	outputValues map[string]string,
 	commentary string,
-	validateAndCommit func(
-		func() (workflowruntime.CompletionResult, error),
-	) (workflowruntime.CompletionResult, error),
 ) (workflowruntime.CompletionResult, error) {
-	handle, live := c.authority.ExecutionByScope(scopeID)
-	if !live {
-		return workflowruntime.CompletionResult{}, sessionruntime.ErrExecutionNoLongerLive
-	}
 	workflowRef, workflowScoped := handle.Scope().Workflow()
 	if !workflowScoped {
 		return workflowruntime.CompletionResult{}, sessionruntime.ErrExecutionNoLongerLive
@@ -317,32 +283,23 @@ func (c *CurrentNodeController) completeLiveCurrentNode(
 			if err := c.restoreExecutionRoot(ctx, contexts); err != nil {
 				return err
 			}
-			starts, sessions, err := c.prepareStarts(ctx, contexts, workflowruntime.TaskPromptDeliveryAssignment)
+			starts, sessions, err := c.prepareStarts(ctx, contexts, workflowruntime.TaskPromptDeliveryAssignment, handle)
 			if err != nil {
 				return err
 			}
-			continuation := &currentNodeCompletionContinuation{controller: c}
-			for index := range starts {
-				key, err := starts[index].reference.Key()
-				if err != nil {
-					return err
-				}
-				starts[index].scheduling = workflow.CurrentNodeSchedulingReady
-				starts[index].policy = currentNodeAdmissionAutomaticAgent
-				if starts[index].nodeKind == workflow.NodeKindScript {
-					starts[index].policy = currentNodeAdmissionAutomaticScript
-				}
-				continuation.admissions = append(continuation.admissions, &currentNodeAdmission{
-					key: key, start: starts[index], stage: currentNodeAdmissionAssigning,
-				})
+			continuation := &currentNodeCompletionContinuation{controller: c, admissions: starts}
+			for _, start := range starts {
+				start.scheduling = workflow.CurrentNodeSchedulingReady
+				start.policy = currentNodeAdmissionAutomatic
+				start.stage = currentNodeAdmissionAssigning
 			}
-			committed, err := validateAndCommit(func() (workflowruntime.CompletionResult, error) {
+			committed, err := c.authority.CompleteWorkflowExecution(ctx, handle, stepID, func() (workflowruntime.CompletionResult, error) {
 				c.mu.Lock()
 				if err := c.ensureAvailableLocked(); err != nil {
 					c.mu.Unlock()
 					return workflowruntime.CompletionResult{}, err
 				}
-				if c.interrupts.scopeFenced(scopeID) {
+				if c.interrupts.scopeFenced(handle.Scope().ID()) {
 					c.mu.Unlock()
 					return workflowruntime.CompletionResult{}, ErrTaskExecutionNotQuiescent
 				}
@@ -356,7 +313,6 @@ func (c *CurrentNodeController) completeLiveCurrentNode(
 				}
 				return workflowruntime.CompletionResult{
 					TransitionID:    workflow.TransitionID(transitionID),
-					State:           workflowruntime.CompletionStateApplied,
 					CommittedResult: outcome.CurrentNodeCompletionResult,
 					Diagnostic:      outcome.PostCommitDiagnostic,
 					Continuation:    continuation,
@@ -364,9 +320,6 @@ func (c *CurrentNodeController) completeLiveCurrentNode(
 			})
 			if err != nil {
 				return err
-			}
-			if !committed.IsApplied() {
-				return errors.New("current node completion returned without an applied result")
 			}
 			c.mu.Lock()
 			// A fast scope can finish before its startup worker returns.
@@ -429,9 +382,8 @@ func (p *currentNodeCompletionContinuation) Continue(
 	for i, admission := range p.admissions {
 		go func() {
 			defer branches.Done()
-			start := admission.start
-			if start.nodeKind == workflow.NodeKindAgent {
-				launch, err := start.assignment(ctx)
+			if admission.nodeKind == workflow.NodeKindAgent {
+				launch, err := admission.assignment(ctx)
 				diagnostics[i] = err
 				if launch == nil {
 					diagnostics[i] = c.failAssignments(ctx, []*currentNodeAdmission{admission}, err)
@@ -443,19 +395,6 @@ func (p *currentNodeCompletionContinuation) Continue(
 	}
 	branches.Wait()
 	return errors.Join(diagnostics...)
-}
-
-func (c *CurrentNodeController) releaseAgentCapacity(lease *currentNodeAgentCapacityLease) {
-	if c == nil || lease == nil {
-		return
-	}
-	c.mu.Lock()
-	c.releaseAgentCapacityLocked(lease)
-	closed := c.closed || c.closing
-	c.mu.Unlock()
-	if !closed {
-		c.wakeAdmissionWorker()
-	}
 }
 
 func (c *CurrentNodeController) RecordProtocolViolation(ctx context.Context, req workflowruntime.ViolationRequest) (workflowruntime.ViolationResult, error) {
@@ -479,8 +418,8 @@ func workflowProtocolViolationCause(req workflowruntime.ViolationRequest) error 
 	return errors.New("workflow protocol violation budget exhausted")
 }
 
-func (c *CurrentNodeController) ResetProtocolViolationBudget(ctx context.Context, req workflowruntime.ViolationResetRequest) error {
-	return c.authority.ResetWorkflowProtocolViolationBudget(req.ScopeID)
+func (c *CurrentNodeController) ResetProtocolViolationBudget(scopeID runtimeids.ExecutionScopeID) error {
+	return c.authority.ResetWorkflowProtocolViolationBudget(scopeID)
 }
 
 func (c *CurrentNodeController) FailCurrentNodeScope(
@@ -544,7 +483,7 @@ func (c *CurrentNodeController) Close() error {
 	for key, admission := range c.admissions {
 		if admission.stage == currentNodeAdmissionQueued || admission.stage == currentNodeAdmissionAssigning {
 			delete(c.admissions, key)
-			admission.start.completion.resolve(nil, errors.New("current node workflow controller shut down before admission"))
+			admission.completion.resolve(nil, errors.New("current node workflow controller shut down before admission"))
 		}
 	}
 	c.explicitQueue = nil
@@ -563,7 +502,7 @@ func (c *CurrentNodeController) Close() error {
 
 func (c *CurrentNodeController) runTaskMutation(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	operation func(context.Context) error,
 ) error {
 	if c == nil {
@@ -586,46 +525,12 @@ func (c *CurrentNodeController) runTaskMutation(
 	})
 }
 
-func (c *CurrentNodeController) runTaskMutations(
-	ctx context.Context,
-	taskIDs []workflow.TaskID,
-	operation func(context.Context) error,
-) error {
-	if c == nil {
-		return errors.New("current node workflow controller is required")
-	}
-	unique := make([]workflow.TaskID, 0, len(taskIDs))
-	seen := make(map[workflow.TaskID]struct{}, len(taskIDs))
-	for _, taskID := range taskIDs {
-		if _, exists := seen[taskID]; exists {
-			continue
-		}
-		seen[taskID] = struct{}{}
-		unique = append(unique, taskID)
-	}
-	active, _ := ctx.Value(currentNodeLifecycleContextKey{}).(*CurrentNodeController)
-	if active == c {
-		return c.mutations.RunMany(ctx, unique, operation)
-	}
-	c.lifecycleBarrier.RLock()
-	defer c.lifecycleBarrier.RUnlock()
-	c.mu.Lock()
-	closed := c.closed || c.closing
-	c.mu.Unlock()
-	if closed {
-		return errors.New("current node workflow controller is closed")
-	}
-	return c.mutations.RunMany(ctx, unique, func(ctx context.Context) error {
-		return operation(context.WithValue(ctx, currentNodeLifecycleContextKey{}, c))
-	})
-}
-
 type currentNodeLifecycleContextKey struct{}
 
 func runCurrentNodeTaskMutation[T any](
 	ctx context.Context,
 	controller *CurrentNodeController,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	operation func(context.Context) (T, error),
 ) (T, error) {
 	var result T
@@ -636,5 +541,3 @@ func runCurrentNodeTaskMutation[T any](
 	})
 	return result, err
 }
-
-var _ workflowruntime.Controller = (*CurrentNodeController)(nil)

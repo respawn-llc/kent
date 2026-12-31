@@ -146,7 +146,7 @@ func TestAskRejectsInvalidRequestBeforeEffectBarrier(t *testing.T) {
 	}
 }
 
-func TestToolCallBarrierFailureRunsBatchCleanup(t *testing.T) {
+func TestToolCallBarrierFailureReturnsQuestionError(t *testing.T) {
 	b := NewAskQuestionBroker()
 	barrierErr := errors.New("flush failed")
 	executionCtx, cancelExecution := context.WithCancel(context.Background())
@@ -157,21 +157,16 @@ func TestToolCallBarrierFailureRunsBatchCleanup(t *testing.T) {
 		cancelExecution()
 		return barrierErr
 	})
-	skipped := 0
 	result, err := NewAskQuestionTool(b, func() bool { return true }).Call(ctx, Call{
 		ID:    "queued-question",
 		Name:  toolspec.ToolAskQuestion,
 		Input: json.RawMessage(`{"question":"Continue?"}`),
 		AskQuestionBatch: &AskQuestionBatchMetadata{
-			Origin:              AskQuestionOriginModelTool,
-			StepID:              "step-1",
-			ToolCallID:          "queued-question",
-			BatchToolCallIDs:    []string{"queued-question"},
-			CandidateOrdinal:    0,
-			PreparedPromptCount: 1,
-		},
-		OnAskQuestionBatchSkipped: func(AskQuestionBatchMetadata) {
-			skipped++
+			Origin:           AskQuestionOriginModelTool,
+			StepID:           "step-1",
+			ToolCallID:       "queued-question",
+			BatchToolCallIDs: []string{"queued-question"},
+			CandidateOrdinal: 0,
 		},
 	})
 	if err != nil {
@@ -180,12 +175,9 @@ func TestToolCallBarrierFailureRunsBatchCleanup(t *testing.T) {
 	if !result.IsError {
 		t.Fatalf("result = %+v, want provisional barrier error", result)
 	}
-	if skipped != 1 {
-		t.Fatalf("batch cleanup calls = %d, want one", skipped)
-	}
 }
 
-func TestAskQuestionToolSkipsPreparedBatchWhenBrokerReturnsBeforeHandler(t *testing.T) {
+func TestAskQuestionToolDoesNotInvokeHandlerAfterCancellation(t *testing.T) {
 	b := NewAskQuestionBroker()
 	handlerCalled := false
 	b.SetLifecycleAskHandler(func(context.Context, AskQuestionRequest) (AskQuestionResolution, error) {
@@ -195,22 +187,17 @@ func TestAskQuestionToolSkipsPreparedBatchWhenBrokerReturnsBeforeHandler(t *test
 	tool := NewAskQuestionTool(b, func() bool { return true })
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	skipped := make([]AskQuestionBatchMetadata, 0, 1)
 
 	result, err := tool.Call(ctx, Call{
 		ID:    "ask-2",
 		Name:  toolspec.ToolAskQuestion,
 		Input: mustAskQuestionInput(t, "two?"),
 		AskQuestionBatch: &AskQuestionBatchMetadata{
-			Origin:              AskQuestionOriginModelTool,
-			StepID:              "step-1",
-			ToolCallID:          "ask-2",
-			BatchToolCallIDs:    []string{"ask-1", "ask-2"},
-			CandidateOrdinal:    1,
-			PreparedPromptCount: 2,
-		},
-		OnAskQuestionBatchSkipped: func(batch AskQuestionBatchMetadata) {
-			skipped = append(skipped, batch)
+			Origin:           AskQuestionOriginModelTool,
+			StepID:           "step-1",
+			ToolCallID:       "ask-2",
+			BatchToolCallIDs: []string{"ask-1", "ask-2"},
+			CandidateOrdinal: 1,
 		},
 	})
 	if err != nil {
@@ -220,45 +207,31 @@ func TestAskQuestionToolSkipsPreparedBatchWhenBrokerReturnsBeforeHandler(t *test
 	if handlerCalled {
 		t.Fatal("ask handler was called after context cancellation")
 	}
-	if len(skipped) != 1 {
-		t.Fatalf("skipped batches = %+v, want one skip", skipped)
-	}
-	if skipped[0].ToolCallID != "ask-2" || len(skipped[0].BatchToolCallIDs) != 2 || skipped[0].BatchToolCallIDs[0] != "ask-1" || skipped[0].BatchToolCallIDs[1] != "ask-2" {
-		t.Fatalf("skipped batch = %+v", skipped[0])
-	}
 }
 
-func TestAskQuestionToolDeclineKeepsPreparedSuccessorsPending(t *testing.T) {
+func TestAskQuestionToolDeclineReturnsCanceledQuestionResult(t *testing.T) {
 	broker := NewAskQuestionBroker()
 	broker.SetLifecycleAskHandler(func(context.Context, AskQuestionRequest) (AskQuestionResolution, error) {
 		return nil, context.Canceled
 	})
 	tool := NewAskQuestionTool(broker, func() bool { return true })
-	var skipped []AskQuestionBatchMetadata
 
 	result, err := tool.Call(context.Background(), Call{
 		ID:    "ask-1",
 		Name:  toolspec.ToolAskQuestion,
 		Input: mustAskQuestionInput(t, "one?"),
 		AskQuestionBatch: &AskQuestionBatchMetadata{
-			Origin:              AskQuestionOriginModelTool,
-			StepID:              "step-1",
-			ToolCallID:          "ask-1",
-			BatchToolCallIDs:    []string{"ask-1", "ask-2"},
-			CandidateOrdinal:    0,
-			PreparedPromptCount: 2,
-		},
-		OnAskQuestionBatchSkipped: func(batch AskQuestionBatchMetadata) {
-			skipped = append(skipped, batch)
+			Origin:           AskQuestionOriginModelTool,
+			StepID:           "step-1",
+			ToolCallID:       "ask-1",
+			BatchToolCallIDs: []string{"ask-1", "ask-2"},
+			CandidateOrdinal: 0,
 		},
 	})
 	if err != nil {
 		t.Fatalf("Call returned unexpected error: %v", err)
 	}
 	assertCanceledQuestionResult(t, result)
-	if len(skipped) != 0 {
-		t.Fatalf("decline marked prepared successors skipped: %+v", skipped)
-	}
 }
 
 func TestLifecycleHandlerResolvesApprovalResponse(t *testing.T) {
@@ -526,12 +499,11 @@ func TestToolCallPassesPreparedBatchMetadataToAskBroker(t *testing.T) {
 	})
 	tool := NewAskQuestionTool(b, func() bool { return true })
 	meta := &AskQuestionBatchMetadata{
-		Origin:              AskQuestionOriginModelTool,
-		StepID:              "step-1",
-		ToolCallID:          "ask-1",
-		BatchToolCallIDs:    []string{"ask-1", "ask-2"},
-		CandidateOrdinal:    0,
-		PreparedPromptCount: 2,
+		Origin:           AskQuestionOriginModelTool,
+		StepID:           "step-1",
+		ToolCallID:       "ask-1",
+		BatchToolCallIDs: []string{"ask-1", "ask-2"},
+		CandidateOrdinal: 0,
 	}
 	_, err := tool.Call(context.Background(), Call{
 		ID:               "ask-1",
@@ -543,7 +515,7 @@ func TestToolCallPassesPreparedBatchMetadataToAskBroker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Call: %v", err)
 	}
-	if got.QuestionBatch == nil || got.QuestionBatch.StepID != "step-1" || got.QuestionBatch.PreparedPromptCount != 2 {
+	if got.QuestionBatch == nil || got.QuestionBatch.StepID != "step-1" || len(got.QuestionBatch.BatchToolCallIDs) != 2 {
 		t.Fatalf("broker metadata = %+v", got)
 	}
 	if got.Origin != AskQuestionOriginModelTool || got.StepID != "step-1" || got.ToolCallID != "ask-1" {
@@ -551,35 +523,27 @@ func TestToolCallPassesPreparedBatchMetadataToAskBroker(t *testing.T) {
 	}
 }
 
-func TestToolCallReportsPreparedBatchSkippedWhenQuestionsBecomeDisabled(t *testing.T) {
+func TestToolCallReturnsErrorWhenQuestionsBecomeDisabled(t *testing.T) {
 	tool := NewAskQuestionTool(NewAskQuestionBroker(), func() bool { return false })
 	meta := &AskQuestionBatchMetadata{
-		Origin:              AskQuestionOriginModelTool,
-		StepID:              "step-1",
-		ToolCallID:          "ask-1",
-		BatchToolCallIDs:    []string{"ask-1"},
-		CandidateOrdinal:    0,
-		PreparedPromptCount: 1,
+		Origin:           AskQuestionOriginModelTool,
+		StepID:           "step-1",
+		ToolCallID:       "ask-1",
+		BatchToolCallIDs: []string{"ask-1"},
+		CandidateOrdinal: 0,
 	}
-	var skipped *AskQuestionBatchMetadata
 	res, err := tool.Call(context.Background(), Call{
 		ID:               "ask-1",
 		Name:             toolspec.ToolAskQuestion,
 		Input:            json.RawMessage(`{"question":"one?"}`),
 		StepID:           "step-1",
 		AskQuestionBatch: meta,
-		OnAskQuestionBatchSkipped: func(metadata AskQuestionBatchMetadata) {
-			skipped = &metadata
-		},
 	})
 	if err != nil {
 		t.Fatalf("Call: %v", err)
 	}
 	if !res.IsError {
 		t.Fatalf("result = %+v, want error result", res)
-	}
-	if skipped == nil || skipped.StepID != "step-1" || skipped.ToolCallID != "ask-1" {
-		t.Fatalf("skipped metadata = %+v", skipped)
 	}
 }
 

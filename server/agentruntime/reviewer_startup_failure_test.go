@@ -74,7 +74,7 @@ func TestReviewerPreparationFailureLeavesActivityInactive(t *testing.T) {
 
 func TestPreparedReviewerReservationBlocksRetirementBeforeInvocation(t *testing.T) {
 	engine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Model: "gpt-6-sol"})
-	stepID := runtimeTestStepID("reviewer-reservation")
+	stepID := typedTestStepID(t, "reviewer-reservation")
 
 	if !engine.reserveReviewerActivity(stepID) {
 		t.Fatal("reserve Reviewer activity returned false")

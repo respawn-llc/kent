@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"errors"
 	"os"
 	"os/exec"
@@ -21,6 +22,7 @@ import (
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/serverapi"
+	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
 )
 
@@ -50,14 +52,14 @@ func TestTaskStartReportsExplicitDefaultBranchFailureForNonGitSource(t *testing.
 		t.Fatalf("workflowstore.New: %v", err)
 	}
 	taskID := createCoreInitialBranchTask(t, store, binding.ProjectID)
-	taskIDString := string(taskID)
+	taskIDString := taskID.String()
 	initialNodes, err := store.ListCurrentNodes(ctx, taskID)
 	if err != nil {
 		t.Fatalf("ListCurrentNodes before Start: %v", err)
 	}
 
 	response, startErr := appCore.WorkflowClient().StartWorkflowTask(ctx, &taskpb.StartRequest{
-		TaskId:           string(taskID),
+		TaskId:           taskID.String(),
 		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
 		ExecutionTarget:  &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_DEFAULT_BRANCH},
 	})
@@ -70,7 +72,7 @@ func TestTaskStartReportsExplicitDefaultBranchFailureForNonGitSource(t *testing.
 	} else {
 		_, isDefaultBranch := resolutionErr.Target.(serverapi.WorkflowExecutionTargetResolutionDefaultBranch)
 		if !isDefaultBranch ||
-			resolutionErr.Code != serverapi.WorkflowExecutionTargetResolutionErrorGitFailure ||
+			resolutionErr.Code != workflowcontract.ExecutionTargetUnavailableCauseGitFailure ||
 			resolutionErr.Diagnostic == nil ||
 			*resolutionErr.Diagnostic == "" {
 			t.Errorf("StartWorkflowTask error = %+v, want selected default branch, Git failure cause, and diagnostic", resolutionErr)
@@ -141,7 +143,7 @@ func TestTaskExecutionTargetInfrastructureCarriesPostCreationBranchAssertion(t *
 		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
 	}
 	branchA := *targetContext.Task.PendingInitialManagedBranchName
-	snapshot, err := worktreeService.ResolveExecutionTarget(ctx, workspace, workflow.ExecutionTargetSelection{Mode: workflow.ExecutionTargetModeHead})
+	snapshot, err := worktreeService.ResolveExecutionTarget(ctx, workspace, workflow.ExecutionTargetSelection{Mode: workflowcontract.ExecutionTargetModeHead})
 	if err != nil {
 		t.Fatalf("ResolveHEAD: %v", err)
 	}
@@ -223,7 +225,7 @@ func TestTaskExecutionTargetInfrastructureCarriesPostCreationBranchAssertion(t *
 	originalRoot := materialized.Worktree.GetRegistered().GetGit().GetCanonicalRoot()
 	testsetup.RunGit(t, workspace, "worktree", "remove", originalRoot)
 	testsetup.RunGit(t, workspace, "branch", "-D", branchA)
-	request := &taskpb.MoveRequest{TaskId: string(taskID), TargetNodeId: string(source.NodeID)}
+	request := &taskpb.MoveRequest{TaskId: taskID.String(), TargetNodeId: string(source.NodeID)}
 	selection, err := appCore.workflows.MoveWorkflowTask(ctx, request)
 	if err != nil || selection.GetSelectionRequired() == nil || selection.GetSelectionRequired().GetOriginalTargetUnavailable() == nil {
 		t.Fatalf("missing original selection = %+v: %v", selection, err)
@@ -248,7 +250,7 @@ func TestTaskExecutionTargetInfrastructureCarriesPostCreationBranchAssertion(t *
 	}
 }
 
-func createCoreInitialBranchTask(t *testing.T, store *workflowstore.Store, projectID string) workflow.TaskID {
+func createCoreInitialBranchTask(t *testing.T, store *workflowstore.Store, projectID string) runtimeids.TaskID {
 	t.Helper()
 	ctx := context.Background()
 	created, err := store.CreateWorkflow(ctx, workflowstore.CreateWorkflowRequest{Name: "Initial branch"})
@@ -273,18 +275,18 @@ func createCoreInitialBranchTask(t *testing.T, store *workflowstore.Store, proje
 			Kind: workflow.NodeKindAgent, DisplayName: "Agent", SubagentRole: "default",
 		})
 		request.TransitionGroups = append(request.TransitionGroups,
-			workflowstore.TransitionGroupRecord{ID: startGroupID, WorkflowID: created.ID, SourceNodeID: nodeID(workflow.NodeKindStart), TransitionID: "start", DisplayName: "Start"},
-			workflowstore.TransitionGroupRecord{ID: doneGroupID, WorkflowID: created.ID, SourceNodeID: agentID, TransitionID: "done", DisplayName: "Done"},
+			workflow.TransitionGroup{ID: startGroupID, WorkflowID: created.ID, SourceNodeID: nodeID(workflow.NodeKindStart), TransitionID: "start", DisplayName: "Start"},
+			workflow.TransitionGroup{ID: doneGroupID, WorkflowID: created.ID, SourceNodeID: agentID, TransitionID: "done", DisplayName: "Done"},
 		)
 		request.Edges = append(request.Edges,
-			workflowstore.EdgeRecord{
+			workflow.Edge{
 				ID: workflow.EdgeID(uuid.NewString()), WorkflowID: created.ID,
 				TransitionGroupID: startGroupID, Key: "start", TargetNodeID: agentID,
 				AssigneeSelection: workflow.AssigneeSelectionConfigured,
 				ThinkingSelection: workflow.ThinkingSelectionConfigured,
 				ContextMode:       workflow.ContextModeNewSession, PromptTemplate: "Do work.",
 			},
-			workflowstore.EdgeRecord{
+			workflow.Edge{
 				ID: workflow.EdgeID(uuid.NewString()), WorkflowID: created.ID,
 				TransitionGroupID: doneGroupID, Key: "done", TargetNodeID: nodeID(workflow.NodeKindTerminal),
 				AssigneeSelection: workflow.AssigneeSelectionConfigured,

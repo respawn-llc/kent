@@ -17,7 +17,7 @@ func TestActivityProjectsOnlyCommentsAndRetainedSessionCreation(t *testing.T) {
 	}
 
 	activity, err := fixture.activity.List(fixture.ctx, &taskpb.TaskOffsetPageRequest{
-		TaskId: string(started.task.ID),
+		TaskId: started.task.ID.String(),
 		Limit:  proto.Int32(20),
 	})
 	if err != nil {
@@ -64,7 +64,7 @@ func TestActivityOrdersAndPaginatesCanonicalSources(t *testing.T) {
 
 	limit := int32(2)
 	first, err := fixture.activity.List(fixture.ctx, &taskpb.TaskOffsetPageRequest{
-		TaskId: string(started.task.ID),
+		TaskId: started.task.ID.String(),
 		Limit:  &limit,
 	})
 	if err != nil {
@@ -79,7 +79,7 @@ func TestActivityOrdersAndPaginatesCanonicalSources(t *testing.T) {
 		t.Fatalf("first activity page = %+v, next offset %v", first.Items, first.NextOffset)
 	}
 	second, err := fixture.activity.List(fixture.ctx, &taskpb.TaskOffsetPageRequest{
-		TaskId: string(started.task.ID),
+		TaskId: started.task.ID.String(),
 		Offset: first.NextOffset,
 		Limit:  &limit,
 	})
@@ -94,7 +94,7 @@ func TestActivityOrdersAndPaginatesCanonicalSources(t *testing.T) {
 	}
 	beyondEnd := int32(100)
 	empty, err := fixture.activity.List(fixture.ctx, &taskpb.TaskOffsetPageRequest{
-		TaskId: string(started.task.ID),
+		TaskId: started.task.ID.String(),
 		Offset: &beyondEnd,
 		Limit:  &limit,
 	})
@@ -123,7 +123,7 @@ func TestActivityUsesActivityIDAsEqualTimeTieBreakerAndReflectsCommentEdits(t *t
 
 	limit := int32(2)
 	page, err := fixture.activity.List(fixture.ctx, &taskpb.TaskOffsetPageRequest{
-		TaskId: string(started.task.ID),
+		TaskId: started.task.ID.String(),
 		Limit:  &limit,
 	})
 	if err != nil {
@@ -139,7 +139,7 @@ func TestActivityUsesActivityIDAsEqualTimeTieBreakerAndReflectsCommentEdits(t *t
 	editedAt := int64(6_000)
 	fixture.setCommentUpdatedAt(t, first.ID, editedAt)
 	page, err = fixture.activity.List(fixture.ctx, &taskpb.TaskOffsetPageRequest{
-		TaskId: string(started.task.ID),
+		TaskId: started.task.ID.String(),
 		Limit:  &limit,
 	})
 	if err != nil {
@@ -169,7 +169,7 @@ func TestActivityPaginatesLargeTaskHistoryByOffset(t *testing.T) {
 	total := 0
 	for pageNumber := 0; pageNumber < 4; pageNumber++ {
 		page, err := fixture.activity.List(fixture.ctx, &taskpb.TaskOffsetPageRequest{
-			TaskId: string(started.task.ID),
+			TaskId: started.task.ID.String(),
 			Offset: offset,
 			Limit:  &limit,
 		})

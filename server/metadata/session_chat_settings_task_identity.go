@@ -28,11 +28,11 @@ func (s *Store) ChatSettingsTaskIdentityForSession(
 		}
 		return nil, fmt.Errorf("get Session Chat Settings Task identity: %w", err)
 	}
-	if strings.TrimSpace(row.TaskID) == "" || strings.TrimSpace(row.TaskShortID) == "" {
+	if strings.TrimSpace(row.TaskShortID) == "" {
 		return nil, errors.New("Session Chat Settings Task identity is invalid")
 	}
 	identity := serverapi.ChatSettingsTaskIdentity{
-		TaskID:      row.TaskID,
+		TaskID:      row.TaskID.String(),
 		TaskShortID: row.TaskShortID,
 	}
 	if err := identity.Validate(); err != nil {

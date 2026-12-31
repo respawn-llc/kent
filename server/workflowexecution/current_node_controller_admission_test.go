@@ -30,10 +30,10 @@ func TestCurrentNodeControllerStartsAutomaticSelfLoopBeforePriorWorkerReturns(t 
 	}
 	request := workflowstore.NewWorkflowGraphSaveRequest(definition, record.Version)
 	groupID := workflow.TransitionGroupID(runtimeids.NewGraphEntityID())
-	request.TransitionGroups = append(request.TransitionGroups, workflowstore.TransitionGroupRecord{
+	request.TransitionGroups = append(request.TransitionGroups, workflow.TransitionGroup{
 		ID: groupID, WorkflowID: record.ID, SourceNodeID: reference.NodeID, TransitionID: "repeat", DisplayName: "Repeat",
 	})
-	request.Edges = append(request.Edges, workflowstore.EdgeRecord{
+	request.Edges = append(request.Edges, workflow.Edge{
 		ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: record.ID, TransitionGroupID: groupID,
 		Key: "repeat", TargetNodeID: reference.NodeID, AssigneeSelection: workflow.AssigneeSelectionConfigured,
 		ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession,
@@ -47,7 +47,7 @@ func TestCurrentNodeControllerStartsAutomaticSelfLoopBeforePriorWorkerReturns(t 
 	runner := &selfLoopScriptRunner{
 		recordingScriptRunner: recordingScriptRunner{authority: authority},
 		firstCompleted:        make(chan error, 1),
-		secondLaunched:        make(chan struct{}),
+		secondCompleted:       make(chan error, 1),
 		releaseFirstLaunch:    make(chan struct{}),
 	}
 	controller := newCurrentNodeControllerForTest(t, queue.store(), runner, authority, 1)
@@ -71,9 +71,12 @@ func TestCurrentNodeControllerStartsAutomaticSelfLoopBeforePriorWorkerReturns(t 
 		t.Fatal("first Script did not complete")
 	}
 	select {
-	case <-runner.secondLaunched:
+	case err := <-runner.secondCompleted:
+		if err != nil {
+			t.Fatalf("run self-loop successor: %v", err)
+		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("committed self-loop did not launch a fresh Script")
+		t.Fatal("committed self-loop did not finish a fresh Script")
 	}
 }
 
@@ -81,14 +84,14 @@ type selfLoopScriptRunner struct {
 	recordingScriptRunner
 	starts             atomic.Int32
 	firstCompleted     chan error
-	secondLaunched     chan struct{}
+	secondCompleted    chan error
 	releaseFirstLaunch chan struct{}
 }
 
 func (*selfLoopScriptRunner) UsesScriptPublication(workflow.CurrentNodeReference) bool { return true }
 
 func (r *selfLoopScriptRunner) PrepareScriptPublication(
-	ctx context.Context, reference workflow.CurrentNodeReference, controller workflowruntime.Controller,
+	ctx context.Context, reference workflow.CurrentNodeReference, controller *CurrentNodeController,
 ) (CurrentNodeScriptPublication, error) {
 	request := sessionruntime.DetachedScriptExecutionRequest{
 		Workflow: sessionruntime.WorkflowExecutionRef{
@@ -111,11 +114,17 @@ func (r *selfLoopScriptRunner) PrepareScriptPublication(
 			return err
 		}
 	} else {
-		afterLaunch = func() { close(r.secondLaunched) }
+		request.Finalize = func(_ context.Context, _ sessionruntime.ExecutionScope, _ sessionruntime.ScriptResult, err error) error {
+			r.secondCompleted <- err
+			return err
+		}
 	}
 	detached, err := r.authority.PrepareDetachedScriptExecution(ctx, request)
 	if err != nil {
 		return nil, err
+	}
+	if afterLaunch == nil {
+		return detached, nil
 	}
 	return selfLoopScriptPublication{DetachedScriptExecution: detached, afterLaunch: afterLaunch}, nil
 }
@@ -292,9 +301,10 @@ func TestAutomaticCurrentNodeStartFailureIsProcessFatalWhenInterruptionCannotPer
 		processFatal.ProcessFatalPanic()
 	}()
 
-	controller.handleAdmissionFailure(currentNodeQueuedStart{
+	controller.handleAdmissionFailure(&currentNodeAdmission{
 		reference: reference,
-		policy:    currentNodeAdmissionAutomaticAgent,
+		policy:    currentNodeAdmissionAutomatic,
+		nodeKind:  workflow.NodeKindAgent,
 	}, false, startFailure)
 }
 
@@ -471,7 +481,7 @@ func TestCurrentNodeControllerSteersUnclassifiedAutomaticAgentBeforeStartingIt(t
 	store.assignment = assignments
 	controller, err := NewCurrentNodeController(
 		store,
-		currentNodeTestPublicationRunner{runner: runner, authority: authority, store: store},
+		currentNodeTestPublicationRunner{runner: runner, store: store},
 		authority,
 		NewTaskMutationCoordinator(),
 		CurrentNodeControllerConfig{
@@ -528,16 +538,10 @@ type admissionCompletion struct {
 	err    error
 }
 
-func (r *admissionCompletionRunner) PublishCurrentNode(
-	_ context.Context,
-	_ workflow.CurrentNodeReference,
-	_ workflowruntime.TaskPromptDelivery,
-	start workflowExecutionStart,
-	_ workflowruntime.Controller,
-) error {
-	handle, err := startTestWorkflowScript(r.authority, start, sessionruntime.DetachedScriptExecutionRequest{Command: r.command})
+func (r *admissionCompletionRunner) PublishCurrentNode(reference workflow.CurrentNodeReference, _ *CurrentNodeController) (sessionruntime.ExecutionHandle, error) {
+	handle, err := startTestWorkflowScript(r.authority, reference, sessionruntime.DetachedScriptExecutionRequest{Command: r.command})
 	r.completed <- admissionCompletion{handle: handle, err: err}
-	return err
+	return handle, err
 }
 
 func TestCurrentNodeControllerBoundsExplicitAdmissionSetupWithoutBlockingSiblings(t *testing.T) {
@@ -709,7 +713,7 @@ func TestCurrentNodeControllerPromotesConcurrencyQueuedTaskToExplicitAdmission(t
 	case <-time.After(100 * time.Millisecond):
 	}
 
-	observation, err := controller.ObserveWorkflowTaskExecutions([]workflow.TaskID{queued.TaskID})
+	observation, err := controller.ObserveWorkflowTaskExecutions([]runtimeids.TaskID{queued.TaskID})
 	if err != nil {
 		t.Fatalf("ObserveWorkflowTaskExecutions: %v", err)
 	}

@@ -335,7 +335,7 @@ func (c MaterializedEventLog) appendRecordInputsAtomic(
 	}
 	next.LastSequence = records[len(records)-1].Seq()
 	next.UpdatedAt = appendNow
-	candidate, err := snapshot.PrepareAppend(records)
+	candidate, err := snapshot.PrepareAppend(RecordBatch{records: records})
 	if err != nil {
 		s.mu.Unlock()
 		return recordAppendOutcome{records: records}, err
@@ -366,20 +366,14 @@ func buildAppendRecords(inputs []EventRecordAppendInput, version int, previousSe
 		if err != nil {
 			return nil, fmt.Errorf("project event record %d for event-log v%d: %w", index, version, err)
 		}
-		committedAt := input.committedAtUnixMs
-		if !input.preserveCommittedAt {
-			eligible, err := eventPayloadEligibleForCommittedTime(payload)
-			if err != nil {
-				return nil, err
-			}
-			if eligible {
-				committedAt = &appendTimeUnixMs
-			}
-		}
-		records[index], err = newEventRecord(previousSequence+int64(index)+1, input.StepID, payload, committedAt)
+		record, err := newEventRecord(previousSequence+int64(index)+1, input.StepID, payload, input.committedAtUnixMs)
 		if err != nil {
 			return nil, fmt.Errorf("build typed event record %d: %w", index, err)
 		}
+		if !input.preserveCommittedAt && eventPayloadEligibleForCommittedTime(record.payload) {
+			record.committedAtUnixMs = &appendTimeUnixMs
+		}
+		records[index] = record
 	}
 	return records, nil
 }

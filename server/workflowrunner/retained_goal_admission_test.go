@@ -12,7 +12,7 @@ import (
 	"core/server/agentruntime"
 	"core/server/runtimecontrol"
 	"core/server/sessionstore"
-	"core/server/workflow"
+
 	"core/server/workflowexecution"
 	"core/server/workflowruntime"
 	chatpb "core/shared/protoapi/gen/kent/api/chat"
@@ -199,7 +199,7 @@ func TestWorkflowGoalResumeAfterTerminalCompletionInOpenStep(t *testing.T) {
 			Provenance: workflowruntime.AgentCompletionProvenance{ScopeID: execution.Scope().ID(), StepID: stepID},
 			SessionID:  f.sessionID, TransitionID: "done", Commentary: "finished",
 		})
-		if err != nil || !completion.IsApplied() {
+		if err != nil || completion.Continuation == nil {
 			t.Fatalf("terminal completion = %v, %v", completion, err)
 		}
 		resumed, err := f.service.ResumeGoal(t.Context(), &runtimepb.GoalMutationRequest{
@@ -210,7 +210,7 @@ func TestWorkflowGoalResumeAfterTerminalCompletionInOpenStep(t *testing.T) {
 		}
 		err = f.runner.authority.WithCurrentRuntime(t.Context(), f.sessionID, func(_ context.Context, engine *runtime.Engine) error {
 			active := engine.ActiveRun()
-			if active == nil || active.StepID != stepID.String() || !engine.WorkflowTerminalState().Completed {
+			if active == nil || active.StepID != stepID.String() || !engine.WorkflowCompleted() {
 				t.Error("Goal mutation did not remain in the completed Workflow's open Step")
 			}
 			if engine.GoalLoopRunning() {
@@ -228,7 +228,7 @@ type workflowGoalFixture struct {
 	runner    *currentNodeRunnerFixture
 	service   *runtimecontrol.Service
 	sessionID runtimeids.SessionID
-	taskID    workflow.TaskID
+	taskID    runtimeids.TaskID
 }
 
 func newRetainedWorkflowGoalFixture(t *testing.T, status session.GoalStatus) (*currentNodeRunnerFixture, *runtimecontrol.Service, runtimeids.SessionID) {

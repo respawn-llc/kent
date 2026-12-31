@@ -1,4 +1,4 @@
-import { AssistantPhase, RunStatus } from "@/api";
+import { AssistantPhase, NoticeReason, NoticeSeverity, RunStatus } from "@/api";
 import { describe, expect, it } from "bun:test";
 
 import type { ChatTranscriptPayloadByKind } from "@/api";
@@ -357,7 +357,44 @@ describe("transcript live membership and compaction", () => {
     expect(overlap && "row" in overlap && overlap.row).toBe(live);
   });
 
-  it("isolates staged rows until activity exits, then releases them through ordinary membership", () => {
+  it("shows Decision warnings immediately and keeps them before the refreshed compaction summary", () => {
+    const window = new TranscriptWindow();
+    window.dispatch({ kind: "initial-hydration", hydration: hydration([row(30)]) });
+    window.dispatch({ kind: "runtime-activity", activity: compacting });
+    window.dispatch({ kind: "compaction-status", status: started });
+    const fallback = committed(40, {
+      case: "notice",
+      value: {
+        reason: NoticeReason.DECISION_FALLBACK,
+        severity: NoticeSeverity.WARNING,
+        decisionConnectionId: "local-decision",
+      },
+    });
+    const failure = committed(45, {
+      case: "notice",
+      value: { ...fallback.row.value, reason: NoticeReason.DECISION_SELECTION_FAILURE },
+    });
+    const summary = committed(50, {
+      case: "notice",
+      value: { reason: NoticeReason.COMPACTION, severity: NoticeSeverity.INFO, compaction: { count: 1 } },
+    });
+    window.dispatch({ kind: "committed-row", row: fallback });
+    expect(sequences(window)).toEqual([30, 40]);
+    window.dispatch({ kind: "committed-row", row: failure });
+    window.dispatch({ kind: "committed-row", row: summary });
+    window.dispatch({ kind: "compaction-status", status: completed });
+    expect(sequences(window)).toEqual([30, 40, 45, 50]);
+    window.dispatch({
+      kind: "scratch-hydration",
+      hydration: {
+        ...hydration([summary], 1),
+        TailSegment: { Entries: [summary], HasMoreAbove: true, OlderCursor: 500 },
+      },
+    });
+    expect(sequences(window)).toEqual([30, 40, 45, 50]);
+  });
+
+  it("shows committed assistant output during compaction even when compaction fails", () => {
     const window = new TranscriptWindow();
     const initial = hydration([row(30)], 0, compacting, activeCompaction);
     window.dispatch({
@@ -397,10 +434,10 @@ describe("transcript live membership and compaction", () => {
       },
     });
     expect(window.dispatch({ kind: "committed-row", row: finished }).kind).toBe("accepted");
-    expect(sequences(window)).toEqual([30]);
-    expect(window.snapshot.items.at(-1)).toMatchObject({ kind: "assistant", state: "live" });
+    expect(sequences(window)).toEqual([30, 40]);
+    expect(window.snapshot.items.at(-1)).toMatchObject({ kind: "assistant", state: "committed" });
     window.dispatch({ kind: "compaction-status", status: { ...started, State: "failed" } });
-    expect(sequences(window)).toEqual([30]);
+    expect(sequences(window)).toEqual([30, 40]);
     const released = window.dispatch({ kind: "runtime-activity", activity: idle });
     expect(released).toEqual({ kind: "accepted", effects: [] });
     expect(sequences(window)).toEqual([30, 40]);
@@ -419,12 +456,12 @@ describe("transcript live membership and compaction", () => {
     window.dispatch({ kind: "runtime-activity", activity: compacting });
     expect(window.dispatch({ kind: "compaction-status", status: started }).kind).toBe("accepted");
     window.dispatch({ kind: "committed-row", row: row(50) });
-    expect(sequences(window)).toEqual([30, 40]);
+    expect(sequences(window)).toEqual([30, 40, 50]);
 
     expect(window.dispatch({ kind: "compaction-status", status: completed }).effects).toEqual([
       { kind: "scratch-rehydration" },
     ]);
-    expect(sequences(window)).toEqual([30, 40]);
+    expect(sequences(window)).toEqual([30, 40, 50]);
     const before = window.snapshot.items.map((item) => item.key);
     window.dispatch({
       kind: "scratch-hydration",
@@ -434,7 +471,7 @@ describe("transcript live membership and compaction", () => {
       },
     });
     expect(sequences(window)).toEqual([30, 40, 50]);
-    expect(window.snapshot.items.slice(0, 2).map((item) => item.key)).toEqual(before);
+    expect(window.snapshot.items.map((item) => item.key)).toEqual(before);
     expect(window.snapshot.newer.cursor).toBeNull();
   });
 
@@ -519,7 +556,7 @@ describe("transcript live membership and compaction", () => {
     expect(sequences(window)).toEqual([10, 20, 60]);
   });
 
-  it("settles a global-tail page during staging with unchanged page edges through success until hydration", () => {
+  it("respects a newly loaded tail boundary during compaction and keeps its edges until hydration", () => {
     const window = new TranscriptWindow();
     window.dispatch({ kind: "initial-hydration", hydration: hydration([row(30)]) });
     window.dispatch({ kind: "committed-row", row: row(40) });

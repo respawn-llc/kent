@@ -369,7 +369,7 @@ func (e *Engine) cascadeCompleteActiveGoalOnWorkflowCompletion(stepID string) {
 	if e == nil || e.store == nil {
 		return
 	}
-	if !e.WorkflowTerminalState().Completed {
+	if !e.WorkflowCompleted() {
 		return
 	}
 	e.goalMutationMu.Lock()
@@ -539,7 +539,7 @@ func (e *Engine) surfaceRunErrorRaw(err error) {
 	e.surfaceRunErrorWith(
 		err,
 		func(intent steeringIntent) error {
-			return e.steerOrdered(sessionSteeringProvenance(), intent)
+			return e.steerOrderedClose(sessionSteeringProvenance(), intent)
 		},
 	)
 }

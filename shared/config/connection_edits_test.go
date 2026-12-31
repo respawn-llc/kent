@@ -201,6 +201,15 @@ model = 'gpt-4o' # retain this authored setting
 
 	endpoint := "http://localhost:1234/v1"
 	definition := ProviderConnection{Protocol: ConnectionResponses, Endpoint: &endpoint}
+	if err := AddProviderConnection(path, "decision", ProviderConnection{Protocol: ConnectionSystemOne, Endpoint: &endpoint}); err != nil {
+		t.Fatal(err)
+	}
+	if app := loadConfigTestApp(t, workspace, LoadOptions{}); app.Settings.Connection != nil {
+		t.Fatalf("decision-only catalog assigned a default: %v", app.Settings.Connection)
+	}
+	if err := SetDefaultProviderConnection(path, "decision"); err == nil {
+		t.Fatal("decision-only default accepted")
+	}
 	if err := AddProviderConnection(path, "first", definition); err != nil {
 		t.Fatal(err)
 	}

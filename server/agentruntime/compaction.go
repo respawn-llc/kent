@@ -15,6 +15,7 @@ import (
 	"core/shared/runtimeinput"
 	"core/shared/serverapi"
 	"core/shared/textutil"
+	"core/shared/transcriptmodel"
 )
 
 type compactionMode string
@@ -29,11 +30,9 @@ const (
 	compactionModeManual                 compactionMode = "manual"
 	compactionModeWorkflowPostCompletion compactionMode = "workflow_post_completion"
 
-	compactionSoonReminderPercent          = 85
-	compactionPreservedUserMessageMaxChars = 4_000
+	compactionSoonReminderPercent = 85
 
 	additionalCompactionInstructionsHeader                 = "# Additional user instructions or commentary for this task:"
-	compactionPreservedUserMessageHeader                   = "# Last user message before handoff (work may have been done after it was sent):"
 	workflowPostCompletionCompactionAdditionalInstructions = "The current Workflow assignment is complete. Summarize the completed assignment and its durable handoff as completed work. Do not describe the assignment as ongoing, and do not add a current-assignment reminder."
 	handoffDisabledByUserMessage                           = "User disabled the handoff manually for now. They do not want you to hand off at this time, so please keep working or retry this tool later."
 	handoffTooEarlyMessage                                 = "It's too early to handoff right now. Don't worry, you still have plenty of time and memory to finish your work, so continue the current task for now. Only retry trigger_handoff after an explicit developer message says handoff is enabled."
@@ -212,7 +211,7 @@ func (e *Engine) compactContext(
 			}
 			return err
 		}
-		_, compactReceipt, err := e.compactNow(stepCtx, stepID, mode, instructions, modelRequestRetriesAllowed)
+		_, compactReceipt, err := e.compactNow(stepCtx, stepID, mode, instructions, llm.RetryOrdinary)
 		receipt = compactReceipt
 		return err
 	})
@@ -252,9 +251,13 @@ func (e *Engine) maybeReserveEagerCompaction(activeKind ActiveKind, assistant ll
 			if !e.eagerCompactionEligible() {
 				return nil
 			}
-			_, _, compactErr := e.compactNow(stepCtx, stepID, compactionModeAuto, compactionInstructionsInput{}, modelRequestSingleAttempt)
+			_, _, compactErr := e.compactNow(stepCtx, stepID, compactionModeAuto, compactionInstructionsInput{}, llm.RetrySingleAttempt)
 			return compactErr
 		})
+		if fatal, ok := resultGroupFatalFromError(err); ok && !fatal.Committed {
+			// A required passive notice write can abort the Step hosting speculative compaction.
+			return fatal
+		}
 		e.surfaceRunError(err)
 		return nil
 	}) {
@@ -272,7 +275,7 @@ func (e *Engine) autoCompactIfNeeded(ctx context.Context, stepID string, preview
 		if len(preview) == 0 {
 			return nil, nil
 		}
-		assembly, err := e.assembleRequest(ctx, stepID, preview, true, true)
+		assembly, err := e.assembleRequest(ctx, preview, true)
 		if err != nil {
 			return nil, err
 		}
@@ -288,7 +291,7 @@ func (e *Engine) autoCompactIfNeeded(ctx context.Context, stepID string, preview
 	if !e.compactionBudget(projected...).forced() {
 		return nil
 	}
-	if _, _, err := e.compactNow(ctx, stepID, compactionModeAuto, compactionInstructionsInput{}, modelRequestRetriesAllowed); err != nil {
+	if _, _, err := e.compactNow(ctx, stepID, compactionModeAuto, compactionInstructionsInput{}, llm.RetryOrdinary, projected...); err != nil {
 		return fmt.Errorf("auto compaction failed: %w", err)
 	}
 	if e.compactionBudget(projected...).forced() {
@@ -309,7 +312,7 @@ func (e *Engine) estimatedCurrentTokenUsage(preview ...llm.ResponseItem) int {
 	if e != nil {
 		estimated = e.estimatedProviderHistoryTokens()
 	}
-	estimated += llm.EstimateItemsTokens(e.connectionSnapshot().estimator, preview)
+	estimated += llm.EstimateItemsTokens(e.connectionSnapshot().TokenEstimator, preview)
 	if e.modelRequests().TokenUsage() != nil {
 		if baseline, ok := e.modelRequests().TokenUsage().estimateCurrentContextTokens(estimated); ok {
 			return baseline
@@ -323,7 +326,8 @@ func (e *Engine) compactNow(
 	stepID string,
 	mode compactionMode,
 	instructionsInput compactionInstructionsInput,
-	retryPolicy modelRequestRetryPolicy,
+	retryPolicy llm.GenerationRetryPolicy,
+	preview ...llm.ResponseItem,
 ) (_ compactionResult, receipt session.CommitReceipt, err error) {
 	defer func() {
 		if err == nil || receipt.Committed {
@@ -340,16 +344,16 @@ func (e *Engine) compactNow(
 		return compactionResult{}, session.CommitReceipt{}, errCompactionDisabledModeNone
 	}
 
-	input, replacementEnd := e.transcriptRuntimeState().SnapshotRequestItems()
+	input, replacementEnd, appendPosition := e.transcriptRuntimeState().snapshotWithAppendPosition()
 	if len(input) == 0 {
 		return compactionResult{}, session.CommitReceipt{}, nil
 	}
 
-	providerID := e.connectionSnapshot().transportCapabilities.ProviderID
+	providerID := e.connectionSnapshot().TransportCapabilities.ProviderID
 
 	compactionFailure := func(result compactionResult, err error) error {
 		feedbackErr := e.emitLocalCompactionToolCallFeedback(stepID, result.localToolCallRejectionCount)
-		provider := e.connectionSnapshot().transportCapabilities.ProviderID
+		provider := e.connectionSnapshot().TransportCapabilities.ProviderID
 		notice := steering.CompactionFailed[*outputReducer](mode, result.engine, provider, err)
 		return errors.Join(err, feedbackErr, e.steer(stepID, notice))
 	}
@@ -371,7 +375,11 @@ func (e *Engine) compactNow(
 		return compactionResult{}, session.CommitReceipt{}, err
 	}
 	instructions := compactionInstructionsForMode(mode, instructionsInput)
-	preservedUserMessageText := lastVisibleUserMessageSinceLatestCompaction(input)
+	var priorInstructions *session.CompactionPreservedInstructions
+	var candidates []session.PreservedInstruction
+	if e.cfg.Decision != nil {
+		priorInstructions, candidates = e.transcriptRuntimeState().compactionCandidates()
+	}
 	var result compactionResult
 	remote := e.contextPolicy.CompactionMode == contextpb.CompactionMode_COMPACTION_MODE_PROVIDER_NATIVE
 	var dispatchFactory dispatchRequestFactory
@@ -423,7 +431,7 @@ func (e *Engine) compactNow(
 			}
 			slog.LogAttrs(ctx, slog.LevelError, "remote compaction returned a malformed checkpoint", attrs...)
 
-			if retryPolicy == modelRequestRetriesAllowed {
+			if retryPolicy == llm.RetryOrdinary {
 				localFactory, factoryErr := e.localCompactionDispatchRequestFactory(stepID)
 				if factoryErr != nil {
 					err = errors.Join(err, factoryErr)
@@ -451,18 +459,27 @@ func (e *Engine) compactNow(
 		return compactionResult{}, session.CommitReceipt{}, compactionFailure(result, err)
 	}
 
-	output := compactionOutput{
-		summary: result.items,
+	output := compactionOutput{summary: result.items}
+	if mode == compactionModeWorkflowPostCompletion {
+		output.workflowInputEnd = &appendPosition
 	}
-	if mode != compactionModeWorkflowPostCompletion && !e.WorkflowTerminalState().Completed {
+	if mode != compactionModeWorkflowPostCompletion && !e.WorkflowCompleted() {
 		if execution, active := e.currentNodeExecutionConfig(); active {
 			node := execution.Instructions.CurrentNode
 			output.continuingCurrentNode = &node
 		}
 	}
-	if preservedUserMessageText != nil {
-		if preservedMessage, ok := compactionPreservedUserMessage(*preservedUserMessageText); ok {
-			output.preservedUserMessage = &preservedMessage
+	selectedMessages, err := e.selectInstructions(ctx, stepID, candidates)
+	if err != nil {
+		if ctx.Err() != nil {
+			return compactionResult{}, session.CommitReceipt{}, ctx.Err()
+		}
+		e.decisionWarning(stepID, transcript.DecisionSelectionFailure, e.cfg.Decision.Target.ID)
+		output.preservedInstructions = priorInstructions
+	} else if len(selectedMessages) > 0 {
+		output.preservedInstructions = &session.CompactionPreservedInstructions{
+			Introduction: strings.TrimSpace(prompts.CompactionPreservedInstructions),
+			Messages:     selectedMessages,
 		}
 	}
 	if mode == compactionModeHandoff {
@@ -470,6 +487,15 @@ func (e *Engine) compactNow(
 			if futureMessage, ok := handoffFutureAgentMessage(req.futureAgentMessage); ok {
 				output.futureAgentMessage = &futureMessage
 			}
+		}
+	}
+	if output.preservedInstructions != nil {
+		if err := e.fitCompactionInstructions(ctx, &output, session.CompactionEngine(result.engine), input, preview); err != nil {
+			if ctx.Err() != nil {
+				return compactionResult{}, session.CommitReceipt{}, ctx.Err()
+			}
+			output.preservedInstructions = nil
+			slog.WarnContext(ctx, "estimate compaction Decision carryover", "step_id", stepID, "error", err)
 		}
 	}
 	replacementReceipt, replacementErr := e.replaceCompactedHistory(stepID, result.engine, mode, output)
@@ -524,35 +550,7 @@ func (e *Engine) emitLocalCompactionToolCallFeedback(stepID string, count int) e
 	return err
 }
 
-func lastVisibleUserMessageSinceLatestCompaction(items []llm.ResponseItem) *string {
-	start := 0
-	for i := len(items) - 1; i >= 0; i-- {
-		if !isCompactionBoundaryItem(items[i]) {
-			continue
-		}
-		start = i + 1
-		break
-	}
-	for i := len(items) - 1; i >= start; i-- {
-		item := items[i]
-		if item.Type != llm.ResponseItemTypeMessage ||
-			item.Role == nil ||
-			*item.Role != llm.RoleUser {
-			continue
-		}
-		if item.MessageType != nil {
-			continue
-		}
-		content, present := textutil.OptionalTrimmed(item.Content)
-		if !present {
-			continue
-		}
-		return textutil.Value(content)
-	}
-	return nil
-}
-
-func (e *Engine) applyPendingHandoffIfNeeded(ctx context.Context, stepID string) (bool, error) {
+func (e *Engine) applyPendingHandoffIfNeeded(ctx context.Context, stepID string, preview ...llm.ResponseItem) (bool, error) {
 	req := e.compaction.RequestSnapshot()
 	if req == nil {
 		return false, nil
@@ -561,7 +559,7 @@ func (e *Engine) applyPendingHandoffIfNeeded(ctx context.Context, stepID string)
 	if err != nil {
 		return false, err
 	}
-	_, _, err = e.compactNow(ctx, stepID, compactionModeHandoff, instructions, modelRequestRetriesAllowed)
+	_, _, err = e.compactNow(ctx, stepID, compactionModeHandoff, instructions, llm.RetryOrdinary, preview...)
 	return err == nil, err
 }
 

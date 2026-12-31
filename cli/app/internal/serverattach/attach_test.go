@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"core/cli/app/internal/remoteattach"
+	"core/internal/testharness/httpclient"
 	"core/shared/apicontract"
 	"core/shared/client"
 	"core/shared/config"
@@ -204,12 +205,12 @@ func dialWorkspaceServerWithRoot(t *testing.T, rootID string, attachProject bool
 			}
 		}
 	}))
-	wsURL := "ws" + server.URL[len("http"):]
+	target := client.WebSocketTarget(httpclient.WebSocketURL(t, server.URL))
 	dial := func(ctx context.Context, _ config.Connection, projectID string, _ string) (*client.Remote, error) {
 		if !attachProject {
-			return client.DialRemoteURL(ctx, wsURL)
+			return client.DialRemote(ctx, target)
 		}
-		return client.DialRemoteURLForProject(ctx, wsURL, projectID)
+		return client.DialRemoteForProject(ctx, target, projectID)
 	}
 	return dial, server.Close, disconnected
 }

@@ -44,6 +44,7 @@ type exclusiveRunState struct {
 	startedAt         time.Time
 	closing           bool
 	interrupted       bool
+	runtimeAbort      *resultGroupFatal
 	turnStateLifetime *llm.CodexTurnStateLifetime
 }
 
@@ -64,6 +65,9 @@ func (s *defaultExclusiveStepLifecycle) reserve(pending *pendingOperationalWork)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.engine.closed.Load() {
+		return nil, ErrEngineClosed
+	}
 	if pending != nil {
 		pending.order = *s.engine.nextPendingWorkSteerAdmission()
 	}
@@ -135,6 +139,13 @@ func (s *defaultExclusiveStepLifecycle) run(ctx context.Context, options exclusi
 }
 
 func (s *defaultExclusiveStepLifecycle) finishStep(stepID string, options exclusiveStepOptions, err error) error {
+	if fatal, ok := resultGroupFatalFromError(err); ok {
+		s.requestRuntimeAbort(fatal)
+		if requested := s.closeActiveStepQueueAndTakeRuntimeAbort(stepID); requested != nil {
+			fatal = requested
+		}
+		return s.finishRuntimeAbort(stepID, options, fatal)
+	}
 	if isAgentStepKind(options.ActiveKind) {
 		if drainErr := s.engine.drainRuntimeOperations(context.Background()); drainErr != nil &&
 			!errors.Is(drainErr, ErrEngineClosed) {
@@ -142,11 +153,13 @@ func (s *defaultExclusiveStepLifecycle) finishStep(stepID string, options exclus
 		}
 		err = errors.Join(err, s.engine.takeApprovalCommentaryError(stepID))
 	}
-	s.closeActiveStepQueue(stepID)
+	if fatal := s.closeActiveStepQueueAndTakeRuntimeAbort(stepID); fatal != nil {
+		err = errors.Join(err, fatal)
+	}
 	if fatal, ok := resultGroupFatalFromError(err); ok {
 		return s.finishRuntimeAbort(stepID, options, fatal)
 	}
-	if clearReasoningErr := s.engine.steer(stepID, steering.ClearReasoningState[*outputReducer]()); clearReasoningErr != nil {
+	if clearReasoningErr := s.engine.steerRuntimeClose(stepID, steering.ClearReasoningState[*outputReducer]()); clearReasoningErr != nil {
 		err = errors.Join(err, fmt.Errorf("clear reasoning state at agent step termination: %w", clearReasoningErr))
 	}
 	finishedAt := time.Now().UTC()
@@ -170,6 +183,67 @@ func (s *defaultExclusiveStepLifecycle) finishStep(stepID string, options exclus
 		publishLiveRunFinished()
 	}
 	return err
+}
+
+func (s *defaultExclusiveStepLifecycle) requestRuntimeAbort(fatal *resultGroupFatal) {
+	if fatal == nil {
+		return
+	}
+	s.engine.outputMutationMu.Lock()
+	afterUnlock := s.requestRuntimeAbortUnderOutputMutationLock(fatal)
+	s.engine.outputMutationMu.Unlock()
+	if afterUnlock != nil {
+		afterUnlock()
+	}
+}
+
+// The caller holds outputMutationMu so Step failure and admission closure become visible together.
+func (s *defaultExclusiveStepLifecycle) requestRuntimeAbortUnderOutputMutationLock(fatal *resultGroupFatal) func() {
+	s.mu.Lock()
+	run := s.active
+	if run == nil {
+		run = s.suspended
+	}
+	if run == nil || run.closing {
+		s.closeAdmissionAfterRuntimeAbortLocked()
+		s.mu.Unlock()
+		return func() {
+			s.engine.finishRuntimeAbortWithoutStep(fatal)
+		}
+	}
+	if run.runtimeAbort == nil {
+		run.runtimeAbort = fatal
+	}
+	s.closeAdmissionAfterRuntimeAbortLocked()
+	cancel := run.cancel
+	s.mu.Unlock()
+	return cancel
+}
+
+func (s *defaultExclusiveStepLifecycle) closeAdmissionAfterRuntimeAbort() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closeAdmissionAfterRuntimeAbortLocked()
+}
+
+func (s *defaultExclusiveStepLifecycle) closeAdmissionAfterRuntimeAbortLocked() {
+	s.engine.closed.Store(true)
+	s.engine.runtimeFIFO.BeginClose()
+}
+
+func (s *defaultExclusiveStepLifecycle) closeActiveStepQueueAndTakeRuntimeAbort(stepID string) *resultGroupFatal {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, run := range []*exclusiveRunState{s.active, s.suspended} {
+		if run == nil || run.stepID != stepID {
+			continue
+		}
+		run.closing = true
+		fatal := run.runtimeAbort
+		run.runtimeAbort = nil
+		return fatal
+	}
+	return nil
 }
 
 func (s *defaultExclusiveStepLifecycle) finishRuntimeAbort(
@@ -197,9 +271,8 @@ func (s *defaultExclusiveStepLifecycle) finishRuntimeAbort(
 	if publishLiveRunFinished != nil {
 		publishLiveRunFinished()
 	}
-	s.engine.surfaceRunError(errors.Join(ancillaryErr, publicationErr))
-	s.engine.SetStreamingError(runtimeAbortFeedbackMessage(fatal))
-	s.engine.closeAdmissionAfterRuntimeAbort()
+	s.engine.surfaceRunErrorRaw(errors.Join(ancillaryErr, publicationErr))
+	ancillaryErr = errors.Join(ancillaryErr, s.engine.reportRuntimeAbortDiagnostic(fatal))
 	return &resultGroupRuntimeAbort{
 		fatal:     fatal,
 		ancillary: errors.Join(ancillaryErr, publicationErr),
@@ -256,7 +329,7 @@ func (s *defaultExclusiveStepLifecycle) publishTerminalStep(
 	if options.EmitRunState {
 		// StepEnded precedes live-turn finalization. Publish its completed state
 		// after finalization has cleared turn-owned activity such as Supervisor.
-		if activityErr := s.engine.steer(stepID, steering.RuntimeActivityChanged[*outputReducer]()); activityErr != nil {
+		if activityErr := s.engine.steerRuntimeClose(stepID, steering.RuntimeActivityChanged[*outputReducer]()); activityErr != nil {
 			activityErr = fmt.Errorf("publish finalized Runtime activity: %w", activityErr)
 			err = errors.Join(err, activityErr)
 			publicationErr = errors.Join(publicationErr, activityErr)
@@ -288,7 +361,7 @@ func (s *defaultExclusiveStepLifecycle) publishStepFinished(
 		state.Failure = err
 		state.RuntimeAborted = runtimeAbort != nil
 	}
-	_ = s.engine.steer(stepID, steering.RunStateChanged[*outputReducer](state))
+	_ = s.engine.steerRuntimeClose(stepID, steering.RunStateChanged[*outputReducer](state))
 }
 
 func (s *defaultExclusiveStepLifecycle) InterruptCurrent(beforeCancel func(*RunSnapshot)) (*RunSnapshot, error) {
@@ -411,15 +484,6 @@ func (s *defaultExclusiveStepLifecycle) ApplyForActiveStep(stepID string, apply 
 		return ErrActiveStepInactive
 	}
 	return apply()
-}
-
-func (s *defaultExclusiveStepLifecycle) closeActiveStepQueue(stepID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.active == nil || s.active.stepID != stepID {
-		return
-	}
-	s.active.closing = true
 }
 
 func (s *defaultExclusiveStepLifecycle) begin(ctx context.Context, options exclusiveStepOptions, waitForNext bool) (context.Context, string, error) {
@@ -657,8 +721,7 @@ func (s *defaultExclusiveStepLifecycle) CompleteAgentStepBoundary(ctx context.Co
 	if stepID == nil {
 		return nil
 	}
-	s.engine.compaction.SetManualCompactionEligible(true)
-	s.engine.persistManualCompactEligibilityBestEffort(*stepID, true)
+	s.engine.markAgentStepBoundary(*stepID)
 	return s.drainAgentStepBoundary(ctx, *stepID)
 }
 

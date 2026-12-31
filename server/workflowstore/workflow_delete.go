@@ -8,17 +8,7 @@ import (
 	"core/shared/runtimeids"
 )
 
-type WorkflowDeleteImpact struct {
-	WorkflowID                     runtimeids.WorkflowID
-	Version                        int64
-	ProjectCount                   int64
-	LinkCount                      int64
-	DefaultReplacementProjectCount int64
-	TaskCount                      int64
-	CurrentNodeCount               int64
-	PendingApprovalCount           int64
-	BlockedTaskCount               int64
-}
+type WorkflowDeleteImpact sqlitegen.GetWorkflowDeleteImpactRow
 
 type WorkflowDeleteRequest struct {
 	WorkflowID           runtimeids.WorkflowID
@@ -48,18 +38,10 @@ func (s *Store) PreviewWorkflowDelete(ctx context.Context, workflowID runtimeids
 	if err != nil {
 		return WorkflowDeleteImpact{}, err
 	}
-	return workflowDeleteImpactFromRow(row), nil
+	return WorkflowDeleteImpact(row), nil
 }
 
 func (s *Store) DeleteWorkflow(ctx context.Context, req WorkflowDeleteRequest) (WorkflowDeleteResult, error) {
-	impact, err := s.PreviewWorkflowDelete(ctx, req.WorkflowID)
-	if err != nil {
-		return WorkflowDeleteResult{}, err
-	}
-	if blockers := workflowDeleteBlockers(req, impact); len(blockers) > 0 {
-		return WorkflowDeleteResult{Impact: impact, Blockers: blockers}, nil
-	}
-
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return WorkflowDeleteResult{}, err
@@ -73,7 +55,7 @@ func (s *Store) DeleteWorkflow(ctx context.Context, req WorkflowDeleteRequest) (
 	if err != nil {
 		return WorkflowDeleteResult{}, err
 	}
-	impact = workflowDeleteImpactFromRow(current)
+	impact := WorkflowDeleteImpact(current)
 	if blockers := workflowDeleteBlockers(req, impact); len(blockers) > 0 {
 		return WorkflowDeleteResult{Impact: impact, Blockers: blockers}, nil
 	}
@@ -125,20 +107,6 @@ func (s *Store) DeleteWorkflow(ctx context.Context, req WorkflowDeleteRequest) (
 		Impact:                  impact,
 		TaskAttentionResolution: resolution,
 	}, nil
-}
-
-func workflowDeleteImpactFromRow(row sqlitegen.GetWorkflowDeleteImpactRow) WorkflowDeleteImpact {
-	return WorkflowDeleteImpact{
-		WorkflowID:                     row.WorkflowID,
-		Version:                        row.Version,
-		ProjectCount:                   row.ProjectCount,
-		LinkCount:                      row.LinkCount,
-		DefaultReplacementProjectCount: row.DefaultReplacementProjectCount,
-		TaskCount:                      row.TaskCount,
-		CurrentNodeCount:               row.CurrentNodeCount,
-		PendingApprovalCount:           row.PendingApprovalCount,
-		BlockedTaskCount:               row.BlockedTaskCount,
-	}
 }
 
 func workflowDeleteBlockers(req WorkflowDeleteRequest, impact WorkflowDeleteImpact) []WorkflowDeleteBlocker {

@@ -956,8 +956,12 @@ func TestServiceResolveTransitionForkRollbackActivatesChildInPreservedWorktree(t
 		t.Fatal(err)
 	}
 	err = runtimeService.ActivateSessionRuntime(context.Background(), launch.SessionPlan{
-		Descriptor: descriptor, ActiveSettings: activateSettings,
-		QuestionsEnabled: true, AutoCompactionEnabled: true,
+		Descriptor: descriptor,
+		RuntimeSettings: launch.RuntimeSettings{
+			ActiveSettings:        activateSettings,
+			QuestionsEnabled:      true,
+			AutoCompactionEnabled: true,
+		},
 	})
 	if err != nil {
 		t.Fatalf("ActivateSessionRuntime: %v", err)

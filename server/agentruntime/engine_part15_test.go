@@ -119,6 +119,7 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 		"/bin/sh", "-c", "read line",
 	)
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{
+		Decision:               testCompactionDecision(),
 		Model:                  "gpt-6-sol",
 		GlobalConfigDir:        globalConfigDir,
 		BackgroundShellManager: manager,
@@ -142,7 +143,7 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 		t.Fatalf("append seed message: %v", err)
 	}
 
-	if _, _, err := eng.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed); err != nil {
+	if _, _, err := eng.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, llm.RetryOrdinary); err != nil {
 		t.Fatalf("compactNow: %v", err)
 	}
 	if _, err := eng.buildActiveTurnDispatchRequest(t.Context(), stepID, nil, true); err != nil {
@@ -201,6 +202,7 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 
 	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	reopened := mustNewTestEngine(t, reopenedStore, &fakeClient{}, tools.NewRegistry(), Config{
+		Decision:               testCompactionDecision(),
 		Model:                  "gpt-6-sol",
 		GlobalConfigDir:        globalConfigDir,
 		BackgroundShellManager: manager,
@@ -263,6 +265,7 @@ func TestCompactionDispatchCapturesShellsStartedAndFinishedDuringIdleInterval(t 
 	}
 	t.Cleanup(releaseCompaction)
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
+		Decision:               testCompactionDecision(),
 		Model:                  "gpt-6-sol",
 		BackgroundShellManager: manager,
 		GlobalConfigDir:        globalConfigDir,
@@ -274,7 +277,7 @@ func TestCompactionDispatchCapturesShellsStartedAndFinishedDuringIdleInterval(t 
 	compactionDone := make(chan error, 1)
 	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	go func() {
-		_, _, compactErr := eng.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed)
+		_, _, compactErr := eng.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, llm.RetryOrdinary)
 		compactionDone <- compactErr
 	}()
 	select {
@@ -540,7 +543,11 @@ type failOnHistoryReplacementAgentResetObservation struct {
 	failed bool
 }
 
-func (o *failOnHistoryReplacementAgentResetObservation) ObservePersistedStore(_ context.Context, snapshot session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
+func (o *failOnHistoryReplacementAgentResetObservation) ObservePersistedStore(
+	_ context.Context,
+	publication session.PersistedStorePublication,
+) (session.CommitReceipt, error) {
+	snapshot := publication.Snapshot
 	if !o.failed && snapshot.Meta.LastSequence >= 2 {
 		o.failed = true
 		return session.CommitReceipt{}, errors.New("persist observer failed after history replacement append")

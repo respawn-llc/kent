@@ -6,6 +6,7 @@ import (
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
+	"core/shared/workflowcontract"
 )
 
 func workflowRecordForCLI(record *pb.WorkflowRecord) (workflowRecordJSON, error) {
@@ -16,7 +17,7 @@ func workflowRecordForCLI(record *pb.WorkflowRecord) (workflowRecordJSON, error)
 	mode := protoapi.WorkflowExecutionTargetMode.FromProto(record.ExecutionTargetPolicy.Mode)
 	result := workflowRecordJSON{
 		ID: id, Name: record.Name, Description: record.Description, Version: record.Version,
-		ExecutionTargetPolicy: workflowExecutionTargetPolicyJSON{Mode: serverapi.WorkflowExecutionTargetMode(mode), CustomRef: record.ExecutionTargetPolicy.CustomRef},
+		ExecutionTargetPolicy: workflowExecutionTargetPolicyJSON{Mode: workflowcontract.ExecutionTargetMode(mode), CustomRef: record.ExecutionTargetPolicy.CustomRef},
 	}
 	if record.ProjectLink != nil {
 		result.ProjectLink = &workflowListProjectLinkJSON{Default: record.ProjectLink.Default}

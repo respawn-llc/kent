@@ -30,6 +30,7 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
+	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
 )
 
@@ -103,9 +104,9 @@ func newTaskRecoveryFixtureWithResumeSteps(
 	client := scriptedllm.NewClient(scriptedllm.Script{Steps: steps})
 	app := newCoreTestAppWithOptions(t, resolved.Config, auth.EmptyState(),
 
-		Options{MetadataStore: metadataStore, RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		Options{MetadataStore: metadataStore, RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return client, nil
-		})})
+		}})
 	if err := app.MetadataStore().SetProjectKey(ctx, binding.ProjectID, "REC"); err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +136,7 @@ func newTaskRecoveryFixtureWithResumeSteps(
 	}
 	f.moveTarget = addCoreRecoveryMoveTarget(t, store, taskID, *agent)
 	_, err = app.WorkflowClient().StartWorkflowTask(ctx, &taskpb.StartRequest{
-		TaskId: string(taskID), SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+		TaskId: taskID.String(), SetupOperationId: worktreecontract.NewSetupOperationID().String(),
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD},
 	})
 	if err != nil {
@@ -158,7 +159,7 @@ func (f *taskRecoveryFixture) interruptAndDelete(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := f.app.WorkflowClient().InterruptWorkflowTask(ctx, &taskpb.InterruptRequest{
-		TaskId: string(f.task.ID), Reason: textutil.Value("user_interrupt"),
+		TaskId: f.task.ID.String(), Reason: textutil.Value("user_interrupt"),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +172,7 @@ func (f *taskRecoveryFixture) interruptAndDelete(t *testing.T) {
 func (f *taskRecoveryFixture) resume(t *testing.T, selection *taskpb.ExecutionTargetSelection, branch *string) *taskpb.ResumeSuccess {
 	t.Helper()
 	response, err := f.app.WorkflowClient().ResumeWorkflowTask(context.Background(), &taskpb.ResumeRequest{
-		TaskId: string(f.task.ID), SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+		TaskId: f.task.ID.String(), SetupOperationId: worktreecontract.NewSetupOperationID().String(),
 		ExecutionTarget: selection, BranchName: branch,
 	})
 	if err != nil {
@@ -183,7 +184,7 @@ func (f *taskRecoveryFixture) resume(t *testing.T, selection *taskpb.ExecutionTa
 func (f *taskRecoveryFixture) resumeSetupFailure(t *testing.T, selection *taskpb.ExecutionTargetSelection, branch *string) *worktreepb.SetupRetainedDetails {
 	t.Helper()
 	response, err := f.app.WorkflowClient().ResumeWorkflowTask(context.Background(), &taskpb.ResumeRequest{
-		TaskId: string(f.task.ID), SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+		TaskId: f.task.ID.String(), SetupOperationId: worktreecontract.NewSetupOperationID().String(),
 		ExecutionTarget: selection, BranchName: branch,
 	})
 	var retained *worktreecontract.SetupRetainedError
@@ -367,7 +368,7 @@ func TestWorkflowUnavailableTargetReplacementUsesSourceWorkspace(t *testing.T) {
 	}
 	waitRecoveryModel(t, f.second, f.store, f.task.ID)
 	target := f.assertEvidence(t)
-	if target.Task.ManagedWorktreeID != nil || target.Task.ExecutionTarget.Mode != workflow.ExecutionTargetModeNone {
+	if target.Task.ManagedWorktreeID != nil || target.Task.ExecutionTarget.Mode != workflowcontract.ExecutionTargetModeNone {
 		t.Fatalf("Task did not switch to source Workspace: %+v", target.Task)
 	}
 	if _, err := os.Stat(marker); err != nil {
@@ -394,7 +395,7 @@ func TestWorkflowUnavailableTargetReplacementCreatesFreshBranch(t *testing.T) {
 	ref := strings.TrimSpace(testsetup.RunGit(t, f.binding.CanonicalRoot, "symbolic-ref", "HEAD"))
 	selection := &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_CUSTOM_REF, CustomRef: &ref}
 	_, err := f.app.WorkflowClient().ResumeWorkflowTask(context.Background(), &taskpb.ResumeRequest{
-		TaskId: string(f.task.ID), SetupOperationId: worktreecontract.NewSetupOperationID().String(), ExecutionTarget: selection,
+		TaskId: f.task.ID.String(), SetupOperationId: worktreecontract.NewSetupOperationID().String(), ExecutionTarget: selection,
 	})
 	var collision *serverapi.WorkflowTaskInitialBranchError
 	if !errors.As(err, &collision) || collision.Reason != serverapi.WorkflowTaskInitialBranchErrorReasonLocalCollision {
@@ -428,7 +429,7 @@ func TestWorkflowMoveReplacementStopsWorkBeforeSetup(t *testing.T) {
 	f.setup(t, "exit 1\n")
 	ref, branch := "no-such-ref", "move-replacement"
 	request := &taskpb.MoveRequest{
-		TaskId: string(f.task.ID), TargetNodeId: string(f.moveTarget), BranchName: &branch,
+		TaskId: f.task.ID.String(), TargetNodeId: string(f.moveTarget), BranchName: &branch,
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_CUSTOM_REF, CustomRef: &ref},
 	}
 	if _, err := f.app.WorkflowClient().MoveWorkflowTask(context.Background(), request); err == nil {
@@ -511,7 +512,7 @@ func TestWorkflowMoveFromDoneRetainsFailedCandidateWithoutAdoption(t *testing.T)
 	script := f.setup(t, "printf preserved > setup-output\nexit 1\n")
 	branch := "done-failed-target"
 	request := &taskpb.MoveRequest{
-		TaskId: string(f.task.ID), TargetNodeId: string(f.moveTarget), BranchName: &branch,
+		TaskId: f.task.ID.String(), TargetNodeId: string(f.moveTarget), BranchName: &branch,
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD},
 	}
 	result, err := f.app.WorkflowClient().MoveWorkflowTask(context.Background(), request)
@@ -555,7 +556,7 @@ func TestWorkflowMoveClientCancellationDoesNotCancelReplacementSetup(t *testing.
 	branch := "canceled-client-target"
 	result := testsetup.Start(func() (*taskpb.MoveSuccess, error) {
 		return f.app.WorkflowClient().MoveWorkflowTask(caller, &taskpb.MoveRequest{
-			TaskId: string(f.task.ID), TargetNodeId: string(f.moveTarget), BranchName: &branch,
+			TaskId: f.task.ID.String(), TargetNodeId: string(f.moveTarget), BranchName: &branch,
 			ExecutionTarget: &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD},
 		})
 	})
@@ -590,7 +591,7 @@ func TestWorkflowMoveClientCancellationDoesNotCancelReplacementSetup(t *testing.
 	}
 }
 
-func addCoreRecoveryMoveTarget(t *testing.T, store *workflowstore.Store, taskID workflow.TaskID, source workflow.NodeID) workflow.NodeID {
+func addCoreRecoveryMoveTarget(t *testing.T, store *workflowstore.Store, taskID runtimeids.TaskID, source workflow.NodeID) workflow.NodeID {
 	t.Helper()
 	ctx := context.Background()
 	targetContext, err := store.GetTaskExecutionTargetContext(ctx, taskID)
@@ -617,14 +618,14 @@ func addCoreRecoveryMoveTarget(t *testing.T, store *workflowstore.Store, taskID 
 			DisplayName: "Move target", SubagentRole: "default",
 		})
 		request.TransitionGroups = append(request.TransitionGroups,
-			workflowstore.TransitionGroupRecord{ID: incoming, WorkflowID: workflowID, SourceNodeID: source, TransitionID: "move", DisplayName: "Move"},
-			workflowstore.TransitionGroupRecord{ID: outgoing, WorkflowID: workflowID, SourceNodeID: target, TransitionID: "finish", DisplayName: "Done"},
+			workflow.TransitionGroup{ID: incoming, WorkflowID: workflowID, SourceNodeID: source, TransitionID: "move", DisplayName: "Move"},
+			workflow.TransitionGroup{ID: outgoing, WorkflowID: workflowID, SourceNodeID: target, TransitionID: "finish", DisplayName: "Done"},
 		)
 		request.Edges = append(request.Edges,
-			workflowstore.EdgeRecord{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: workflowID, TransitionGroupID: incoming,
+			workflow.Edge{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: workflowID, TransitionGroupID: incoming,
 				Key: "move", TargetNodeID: target, ContextMode: workflow.ContextModeNewSession,
 				AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, PromptTemplate: "Continue work."},
-			workflowstore.EdgeRecord{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: workflowID, TransitionGroupID: outgoing,
+			workflow.Edge{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: workflowID, TransitionGroupID: outgoing,
 				Key: "finish", TargetNodeID: *terminal, ContextMode: workflow.ContextModeNewSession,
 				AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
 		)
@@ -643,7 +644,7 @@ func (f *taskRecoveryFixture) waitInterrupted(t *testing.T) workflow.CurrentNode
 	return current[0]
 }
 
-func waitRecoveryModel(t *testing.T, barrier *testsetup.StartBarrier, store *workflowstore.Store, taskID workflow.TaskID) {
+func waitRecoveryModel(t *testing.T, barrier *testsetup.StartBarrier, store *workflowstore.Store, taskID runtimeids.TaskID) {
 	t.Helper()
 	select {
 	case <-barrier.Entered():

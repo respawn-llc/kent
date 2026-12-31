@@ -69,6 +69,33 @@
 - Generated-folder recovery notices follow the [full-warning wrapping policy](ongoing-scrollback-buffer.md#grouping-and-separators).
 - Generated skills are always seeded. `[skills]` settings only control their model visibility. Empty files, invalid frontmatter, duplicate names, symlinks, and non-regular generated entries are rejected.
 
+### File mentions in `AGENTS.md`
+
+Kent must expand mentions independently in each global and Workspace or Worktree root `AGENTS.md` it loads. Kent must append the full contents of included files after the original instructions in the same developer message. Mentions must not cause Kent to discover additional instruction files automatically.
+
+Kent must resolve ordinary relative mentions from the directory of the file that contains them, after following symlinks. Kent must use Go's `filepath.Abs` behavior for Windows drive-relative and current-drive-rooted mentions. Kent must expand `~/` relative to the server user's home directory. Mentions may reference readable regular text files outside the project through absolute paths, parent paths or symlinks. Kent must not request approval for these reads.
+
+Kent must follow mentions in source order under the same limits as the original `AGENTS.md`. After appending a file, Kent must follow its mentions before continuing with the next sibling. Kent must stop cycles. Each appended file must use the same H1 template and blank line as `AGENTS.md`. Its heading must identify the resolved target using the model-facing path rules.
+
+Kent must recognize `@` at the start of a line, after whitespace or after opening punctuation such as `(`, `[` or a quote. The path must start immediately after `@`. Kent must ignore `name@file` and `\@file`.
+
+In `AGENTS.md` and files with the extensions `.md`, `.mdx` or `.markdown`, Kent must ignore mentions in Markdown code spans and code blocks but recognize mentions in comments. Kent must scan other text files literally, including indented lines.
+
+Kent must accept Unicode names, including emoji, and names without extensions. Kent must accept both `@<./path with spaces.md>` and `@./path\ with\ spaces.md`. The closing `>` must occur on the same line.
+
+Unescaped whitespace, control characters and Windows-reserved filename characters must end a bare path. Kent must accept `/` as a path separator on every platform. On Windows, Kent must also recognize drive prefixes and `\` separators. Kent must treat punctuation such as commas, periods and `#` as literal filename characters.
+
+Kent must accept UTF-8 text without NUL bytes regardless of extension. Kent must not unpack or convert files. Kent must skip mentioned files larger than 272 KiB before reading their contents. For missing, inaccessible, non-regular, binary or individually oversized files, Kent must keep other eligible files and give no user or model warning.
+
+Kent must count distinct requested paths across all levels of one reminder, including failed lookups. Kent must skip repeated requests and include each resolved file at most once. Kent must allow up to 100 distinct paths and must not look up the 101st.
+
+If Kent encounters a 101st distinct path or including a file would take the complete reminder above 40,000 estimated tokens including headings, Kent must stop expansion and discard all appended files. Kent must keep the original instructions in full and append only this note:
+
+```text
+---END FILE---
+This file contains mentions of other files (with `@`-syntax). Read the provided documents in full when relevant to your work.
+```
+
 ## Core Tools And Runtime Integration
 
 - The core model tools are `exec_command`, `write_stdin`, `view_image`, `patch`, `ask_question`, and `trigger_handoff`.
@@ -184,7 +211,7 @@ You can use `kent run steer <source-session-id> "message"` to respond.
 - The post-processing architecture must support adding processors without replacing the processing pipeline.
 - `/ps` shows background processes whose owning Session belongs to the selected Project and operates on processes selected from that list.
 - Process recent-output previews are UTF-8 text. A preview leaves valid UTF-8 unchanged and converts each contiguous run of invalid bytes to one Unicode replacement character. This preview projection must not change raw shell output, saved logs, or Inline Output.
-- Background process IDs are unique for one server lifetime. Their Session association controls Project list membership, notices, and history. Process Get, Inline Output, and termination use the process ID without requiring an attached Project or revalidating Project membership.
+- Background process IDs are unique for one server lifetime. A Workflow Transition must not change the Session ID that owns a running shell process. The process's Session association controls Project list membership, notices, and history. Process Get, Inline Output, and termination use the process ID without requiring an attached Project or revalidating Project membership.
 - Kent must keep at most 1,000 completed background processes per server lifetime, except processes whose terminal notices await delivery. When completed processes exceed this limit, Kent must remove the already-delivered completed process with the oldest direct-access time and its saved log and completion output from `/ps` and process controls.
 - If no already-delivered completed process is eligible for removal, Kent must temporarily exceed the limit without discarding pending terminal notices. Kent must panic in debug mode and report an operator diagnostic in production mode for this overflow.
 - Kent performs terminal event creation, delivery/finalization, and only then retention eviction and artifact cleanup.
@@ -243,7 +270,8 @@ You can use `kent run steer <source-session-id> "message"` to respond.
 - Automatic completion must expose the output-file path only when the output shown to the model is truncated. Foreground results must expose the output-file path only when output is truncated.
 - Successful concise background completion must show the output-file path instead of nonempty command output. Failed completions must show failure output, and recoverable warnings must stay visible. Omitting nonempty successful output counts as truncation for completion path visibility, and the result must not claim there was no output. A concise completion must show its path only once. Recoverable warnings count as output but do not imply command-log content.
 - An invalid background-completion state fails fast with diagnostics in debug mode. Production reports the terminal process facts unchanged, records the diagnostic, and reports an explicit Kent error. It must not invent successful or empty output.
-- Transient model-step failures retry after `1s`, `2s`, `4s`, `8s`, and `16s`. Ongoing mode shows concise model/API errors. Detail and logs include full details.
+- Kent recognizes overload from the structured `server_is_overloaded` code on OpenAI, ChatGPT, and OpenAI-compatible Responses connections, and from HTTP `503` on DeepSeek connections. Grok service failures use ordinary transient retries.
+- When a main Agent Step receives a confirmed overload, Kent must retry after `20s`, doubling the wait after each overload up to `5m`. Kent must stop starting retries when 20 minutes have elapsed since the first overload. Other transient model-step failures retry after `1s`, `2s`, `4s`, `8s`, and `16s`. Ongoing mode shows concise model/API errors. Detail and logs include full details.
 - An incomplete model response with reason `max_messages` must be treated as transient and retried at most three times after `1s`, `2s`, and `4s`. These retries must not change the request or conversation history.
 - After a provider HTTP 400, Kent may append error results for tool calls that were interrupted without output only when no matching live operation exists, rebuild the request, and retry. Each synthetic error uses the original call's output kind and states that the call was interrupted with no output. Kent never rewrites or removes history, never fabricates success, and leaves matching live operations alone. A 400 without missing outputs surfaces unchanged. Each live repair records a user-only warning with the number of closed calls.
 - Speculative compaction must use this bounded missing-tool-output repair. Each corrected request fails immediately on ordinary provider failures.
@@ -344,17 +372,20 @@ Idle-resume reminder behavior is defined in [Idle Resume Reminder](idle-resume-r
 
 - When nano is configured and `nano.features.session_naming` is true, Kent must automatically name unnamed interactive main Sessions, headless Sessions, and subagent Sessions, including subagents launched by Workflow agents.
 - Kent must not automatically rename the Workflow agent Session whose execution was started by the Workflow.
+- When Nano is not configured or Nano Session naming is disabled, Kent must save a formatted name at creation for a new, unnamed interactive main Session or standalone headless Session. This creation-time naming rule excludes Workflow agent Sessions and model-spawned subagents.
+- If a Nano naming attempt fails to produce a usable title for an interactive main Session or standalone headless Session, Kent must save the formatted name when the Session has no name. This failure rule excludes Workflow agent Sessions and model-spawned subagents.
+- The formatted name must contain the capitalized Agent role, a colon and space, and the Session Short ID. Configured Agent role names must contain at least one letter or digit; Kent must reject configured role names composed only of underscores and hyphens. Kent must treat runs of underscores and hyphens in the role as single word breaks and capitalize each word, as in `Coder Low: 138` for `coder_low`. For a Session without a Short ID, Kent must use its full UUID.
 - Unnamed subagents must display as `Subagent <short_id>`, using the existing Session Short ID. When a generated title is saved while the Session is a subagent, Kent must save the complete name as `Subagent <short_id>: <summary>`. If it has already been promoted to an interactive Session, Kent must save the summary without the prefix.
 - Clients must display saved names exactly as saved, including manually entered names. They must not add generated-title prefixes at display time. The server may use the fixed prefix when creating persisted generated names.
 - Promotion must not change a saved name. Open Session lists must reflect asynchronous saved-name changes without manual refresh.
 - New subagents must not save synthetic placeholder names. Kent must treat every existing saved name as named, including synthetic names, without migration or text-based classification.
-- For a new Session, naming must start in parallel after the first completed Agent Step following its first contentful input, including that Step's caused tools and committed results. Kent must not wait for the Turn to finish.
+- For a new Session, Nano naming must start in parallel after the first completed Agent Step following its first contentful input, including that Step's caused tools and committed results. Kent must not wait for the Turn to finish.
 - Contentful input must mean the first nonblank user input or initial subagent assignment or Goal. Tool output, reminders, and other server-generated context must not qualify.
 - Naming must include commentary from that Step when present. A tool-calling Step without commentary must qualify.
 - Kent must name an existing unnamed Session only when the user submits further input, after the continuation's first completed Agent Step. Opening a Session or restarting the server must not trigger historical naming.
 - Continued Sessions must use the existing first-prompt preview, limited to its first nonblank line and 120 characters, plus commentary from the continuation's first Step when present. Naming must not add a historical transcript read.
 - Initial delegated assignments must populate the existing first-prompt preview. Continued Sessions without a saved preview must skip automatic naming.
-- Naming must use text input and text output through one nano Step. Its work must have a server-wide lifetime with the nano inference timeout.
+- Nano naming must use text input and text output through one Nano Step. Its work must have a server-wide lifetime with the Nano inference timeout.
 - Naming must use at most 85% of the configured nano context window for its input, including prompt overhead, leaving room for output. Kent must middle-truncate the initial input and optional commentary as necessary, retaining their beginning and ending without changing Session history.
 - If the minimal naming prompt cannot fit, Kent must report a naming failure.
 - The naming prompt must include initial user-turn or Goal text and include model commentary only when available.
@@ -523,7 +554,7 @@ Idle-resume reminder behavior is defined in [Idle Resume Reminder](idle-resume-r
 - Fresh main hydration, Reviewer request construction, and post-compaction hydration share one canonical stable prefix: applicable Headless context, Subagents, Skills, Worktree context, Agents.md instructions, then active Goal continuation or Workflow context.
 - Workflow Sessions assigned to a managed Worktree must include that Worktree's context in their first model request. Worktree context must use distinct wording for conversation startup, post-compaction continuation, and an execution-target switch. Post-compaction wording must describe the inherited execution context without implying that compaction moved files.
 - Fresh main and Reviewer requests append Environment after that stable prefix.
-- Post-compaction hydration must place compacted or handoff output before Environment and manual user carryover after Environment, except for the provider-native continuation ordering below.
+- Post-compaction hydration must place compacted or handoff output before Environment and the selected user-instruction reminder after Environment, except for the provider-native continuation ordering below.
 - Successful OpenAI V2 compaction must validate and save one encrypted checkpoint. It must place its continuation reminder as the first ordinary developer message after the system prompt, before other developer context, the unchanged checkpoint, and Environment.
 - Successful Grok native compaction must keep the complete returned output array, including every item, its order, and opaque provider content, contiguous and unchanged through saved output, hydration, resume, subsequent generation, and re-compaction. Grok must use the same generation-context layout as other providers, with the continuation reminder and stable context before the output array and Environment after it.
 - Each native continuation reminder must belong to the saved generation and use the ordinary developer-notice contract. Local compaction must use its summary wrapper without that native reminder.
@@ -573,13 +604,17 @@ Idle-resume reminder behavior is defined in [Idle Resume Reminder](idle-resume-r
 ### User instructions across compaction
 
 - With a [Decision Model](decision-models.md) configured, `[decision.features.compaction]` must default to `enabled = true` for every Session. With Decisions unconfigured or this feature disabled, Kent must run ordinary compaction without selecting or carrying user instructions, invoking Nano fallback, or issuing a selection warning.
-- Kent must evaluate the previous structured selection followed by new user messages in chronological order. Kent must send only their full text and question identifiers, excluding Question answers, assistant replies and tool output. Kent must store the original selected messages with the compaction output and render them in chronological order as a Markdown reminder. Kent must not derive candidates from a rendered reminder or scan earlier transcript history.
+- Kent must evaluate the previous structured selection followed by new user-authored Session messages in chronological order, including queued messages and Headless prompts. Kent must send only the candidates' full text and question identifiers. Kent must exclude Question answers, assistant replies, tool output, automatic Goal and Workflow input, and messages from other agents.
+- Kent must store the original selected messages, their original commit times when available, and their introduction with the compaction output. For a nonempty selection, Kent must post one developer reminder. An editable Markdown prompt must introduce the messages as earlier user instructions preserved before handoff, followed by their verbatim text in chronological order. Prefix each timed message with local `HH:mm`. If any timed message predates the day the generation starts, group the messages by local date with one `YYYY-MM-DD` heading per day. Prompt edits must apply only to future compactions. Space fitting and request generation must use the same reminder. Kent must leave already-saved context unchanged and must not derive candidates from a rendered reminder or scan earlier transcript history.
+- Terminal UI and Desktop must show one collapsed entry per posted user-instruction reminder. Its label must be “Preserved 1 user instruction” or “Preserved N user instructions”, counting the original messages in that reminder after filtering and space fitting. Expanding the entry must show all those messages in their original order. An empty selection must produce no reminder entry.
+- An older last-message notice in saved history must use its original descriptive compact label. Expanding it must show the saved notice text unchanged.
 - Kent must omit a message that cannot fit alone within the Decision input budget. With up to two eligible candidates, Kent must carry all without inference. With more candidates, any message may drop out, including every member of the previous selection.
-- One embedded, human-editable prompt must ask which instructions, corrections, rules and tasks still matter. For equivalent instructions it must favor the first complete statement. For standalone reversals it must favor the later instruction. When a correction changes only part of a larger relevant message, it must favor keeping both.
-- With more than two eligible candidates, Kent must submit one question per candidate in one request when the batch fits. Each question must have the full batch as context. Kent must keep candidates whose yes-probability meets the `threshold` in `[decision.features.compaction]`.
+- One embedded, human-editable policy must give examples of which instructions, corrections, preferences and rules to preserve. The selector must retain deadlines and timing constraints, including relative deadlines for a single task. It must exclude plain one-off task requests and retain mixed messages that also set a rule or constraint. For equivalent instructions it must favor the first complete statement. For standalone reversals it must favor the later instruction. When a correction changes only part of a larger relevant message, it must favor keeping both.
+- Each batch must share the selection policy once alongside the original messages in chronological order. Kent must submit one yes/no question per candidate in one request when the batch fits. Each question must identify its message within the current batch and have the full batch as context. Kent must keep candidates whose yes-probability meets the `threshold` in `[decision.features.compaction]`. The threshold must default to `0.65`.
 - Kent must allow headroom for estimation error and split oversized batches chronologically, including after provider overflow. Batch count should target ten or fewer per compaction. Retries and optional Nano fallback may increase call count. Kent must combine batch selections without a final comparison request.
 - A selector failure must never fail compaction. When selection fails, Kent must warn in the transcript and carry forward the prior selection without adding new messages from the failed selection. An empty candidate list must produce no call or warning.
 - If the new main-model context would overflow, Kent must drop the largest selected messages first until the estimate fits. Only surviving messages may enter the next selection.
+- If Kent cannot estimate whether the reminder fits, it must log the failure and complete ordinary compaction without that reminder or a transcript warning about the estimation failure.
 
 ### Model request continuity
 - The main-agent prompt-cache key is always the Kent Session ID. Compaction and Session Contract changes add no cache-key suffix, namespace, or generation. Reviewer requests use the Session's reviewer key.

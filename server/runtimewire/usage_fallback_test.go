@@ -64,7 +64,7 @@ func TestUsageFallbackContinuesAfterBareGrokSocketExhaustion(t *testing.T) {
 	}
 	a, b := endpoint(true), endpoint(false)
 	targets := map[config.ConnectionID]string{"a": a.URL, "b": b.URL}
-	factory := RuntimeClientFactoryFunc(func(_ context.Context, request RuntimeClientRequest) (llm.Client, error) {
+	factory := func(_ context.Context, request RuntimeClientRequest) (llm.Client, error) {
 		registration, err := llm.ResolveConnectionVariant(config.ProviderConnection{Protocol: config.ConnectionGrokAPIKey, EnvironmentVariable: textutil.Value("KENT_TEST_GROK_KEY")})
 		if err != nil {
 			return nil, err
@@ -74,7 +74,7 @@ func TestUsageFallbackContinuesAfterBareGrokSocketExhaustion(t *testing.T) {
 			Registration: registration, Auth: request.Connection.Auth, ConnectionID: &request.Connection.ID,
 			ContextWindowTokens: request.ActiveSettings.ModelContextWindow, RequestCapabilities: &request.RequestCapabilities,
 		})
-	})
+	}
 	wiring, store := newUsageFallbackRuntimeWithReviewer(t, nil, launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), time.Minute), a.URL, b.URL, config.CompactionModeLocal, config.ReviewerSettings{Frequency: "off"}, factory)
 	if _, err := wiring.Engine.SubmitUserMessage(t.Context(), "hello"); err != nil {
 		t.Fatal(err)
@@ -196,12 +196,12 @@ func testUsageFallbackReviewer(t *testing.T, explicit, unavailable, preparationF
 	}
 	var factory RuntimeClientFactory
 	if preparationFailure {
-		factory = RuntimeClientFactoryFunc(func(ctx context.Context, req RuntimeClientRequest) (llm.Client, error) {
+		factory = func(ctx context.Context, req RuntimeClientRequest) (llm.Client, error) {
 			if req.Connection.ID == "b" && req.Purpose == RuntimeClientPurposeReviewer {
 				return nil, errors.New("fixture Reviewer resource preparation failure")
 			}
 			return NewRuntimeClient(ctx, nil, nil, req)
-		})
+		}
 	}
 	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 	if explicit || unavailable || preparationFailure {
@@ -320,13 +320,17 @@ func newUsageFallbackRuntimeWithReviewer(t *testing.T, persistence *sessiontest.
 		Shell:          config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
 	}
 	inputs := RuntimeInputs{
-		EnabledTools:      enabled,
 		ClientFactory:     factory,
 		FilesystemContext: runtimeWireFilesystemContext(t, root),
-		ConnectionScope:   config.ConnectionScope{Selection: &scope},
+		RuntimeSettings: launch.RuntimeSettings{
+			EnabledTools:          enabled,
+			ConnectionScope:       config.ConnectionScope{Selection: &scope},
+			QuestionsEnabled:      true,
+			AutoCompactionEnabled: true,
+		},
 	}
 	if reviewer.Connection != nil {
-		inputs.Sources = map[string]config.Origin{
+		inputs.Source.Sources = map[string]config.Origin{
 			"reviewer.connection": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "reviewer.connection"}},
 		}
 	}
@@ -339,7 +343,7 @@ func newUsageFallbackRuntimeWithReviewer(t *testing.T, persistence *sessiontest.
 			}
 		}
 		targets := map[config.ConnectionID]string{"a": a, "b": b}
-		inputs.ClientFactory = RuntimeClientFactoryFunc(func(_ context.Context, request RuntimeClientRequest) (llm.Client, error) {
+		inputs.ClientFactory = func(_ context.Context, request RuntimeClientRequest) (llm.Client, error) {
 			registration, err := llm.ResolveConnectionVariant(request.Connection.Definition)
 			if err != nil {
 				return nil, err
@@ -355,9 +359,9 @@ func newUsageFallbackRuntimeWithReviewer(t *testing.T, persistence *sessiontest.
 				ModelVerbosity:      string(request.ActiveSettings.ModelVerbosity),
 				RequestCapabilities: &request.RequestCapabilities,
 			})
-		})
+		}
 	}
-	inputs.Settings = settings
+	inputs.ActiveSettings = settings
 	wiring, err := newTestRuntimeWiring(t, inputs, RuntimeDependencies{Store: store, ConnectionRotation: rotation, Logger: t})
 	if err != nil {
 		t.Fatal(err)
@@ -436,12 +440,18 @@ func TestUsageFallbackCooldownExpiryKeepsCurrentConnection(t *testing.T) {
 		},
 	}
 	rotation := launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), time.Microsecond)
-	resolve := connectionMaterializer(store, RuntimeInputs{
-		Settings:        settings,
-		ConnectionScope: config.ConnectionScope{Selection: settings.Connection},
-	}, RuntimeClientPurposeMain, rotation, config.Load, func(config.Settings, RuntimeClientPurpose, RuntimeClientFactory, llm.ProviderCapabilities) (llm.Client, error) {
-		return nil, errors.New("unchanged connection must not reconstruct its client")
-	})
+	deps := RuntimeDependencies{Store: store, ConnectionRotation: rotation}
+	resolve := deps.connectionMaterializer(RuntimeInputs{
+		ClientFactory: func(context.Context, RuntimeClientRequest) (llm.Client, error) {
+			return nil, errors.New("unchanged connection must not reconstruct its client")
+		},
+		RuntimeSettings: launch.RuntimeSettings{
+			ActiveSettings:        settings,
+			ConnectionScope:       config.ConnectionScope{Selection: settings.Connection},
+			QuestionsEnabled:      true,
+			AutoCompactionEnabled: true,
+		},
+	}, RuntimeClientPurposeMain)
 	// Exercise eligibility changing during selection without asserting scheduler
 	// timing: either still unavailable or usable with its existing resources.
 	for range 10000 {

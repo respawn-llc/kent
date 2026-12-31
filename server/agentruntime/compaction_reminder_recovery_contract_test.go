@@ -90,6 +90,16 @@ func TestForkBeforeReminderDoesNotInheritReminderAdmission(t *testing.T) {
 	if forkedStore.Meta().CompactionSoonReminderIssued {
 		t.Fatal("fork before reminder inherited reminder admission")
 	}
+	forked := newReminderRecoveryEngine(t, forkedStore, &fakeClient{}, nil)
+	seedReminderUsage(t, forked)
+	if err := withActiveTestRun(t, forked, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
+		return forked.maybeAppendCompactionReminder(stepID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if reminders := countCompactionSoonReminderWarnings(forked, forked.ChatSnapshot()); reminders != 1 {
+		t.Fatalf("fresh reminders in fork = %d, want one", reminders)
+	}
 }
 
 func TestForkAfterReminderPreservesReminderAdmission(t *testing.T) {

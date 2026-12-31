@@ -163,6 +163,7 @@ func TestMalformedRemoteCompactionFallbackUsesOverflowRepairedInput(t *testing.T
 		t.Fatalf("persist tool output: %v", err)
 	}
 
+	completeManualEligibilityAgentStep(t, engine)
 	if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
@@ -321,6 +322,7 @@ func testGrokCompactionCacheDispatch(t *testing.T, protocol config.ConnectionPro
 	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact")}); err != nil {
 		t.Fatal(err)
 	}
+	completeManualEligibilityAgentStep(t, engine)
 	scheduleManualCompactionAndWait(t, engine)
 	if len(client.request.Tools) != 1 || len(wire.Tools) != 1 || wire.CacheKey != engine.SessionID() ||
 		wire.Tier != "priority" || wire.Instructions != client.request.SystemPrompt || wire.Instructions == "" ||
@@ -352,7 +354,7 @@ func testGrokCompactionCacheDispatch(t *testing.T, protocol config.ConnectionPro
 	for _, event := range window.Records {
 		if record, ok := mustSessionEventPayload(event).(session.CacheRequestObservationRecord); ok {
 			found = true
-			if record.TerminalHash != expected.terminalHash || record.CacheKey != wire.CacheKey || record.ChunkCount != expected.chunkCount {
+			if record.TerminalHash != expected.terminalHash || record.CacheKey == nil || *record.CacheKey != wire.CacheKey || record.ChunkCount != expected.chunkCount {
 				t.Fatalf("cache observation differs from dispatch: %+v", record)
 			}
 		}
@@ -383,6 +385,7 @@ func testRemoteCompactionInheritsEffectiveFastMode(t *testing.T) {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
+	completeManualEligibilityAgentStep(t, engine)
 	if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
@@ -411,6 +414,7 @@ func TestRemoteCompactionPreservesNativeWebSearchDeclaration(t *testing.T) {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
+	completeManualEligibilityAgentStep(t, engine)
 	if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
@@ -441,6 +445,7 @@ func TestRemoteCompactionTransientRetryReusesUnchangedDispatchState(t *testing.T
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
+	completeManualEligibilityAgentStep(t, engine)
 	if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
@@ -617,7 +622,7 @@ func TestRemoteCompactionOrdinaryProviderFailuresDoNotFallbackToLocal(t *testing
 			client.compactionErrors = nil
 			client.compactionErr = test.err
 			err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
-				_, _, compactErr := engine.compactNow(test.ctx(), stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed)
+				_, _, compactErr := engine.compactNow(test.ctx(), stepID, compactionModeManual, compactionInstructionsInput{}, llm.RetryOrdinary)
 				return compactErr
 			})
 			if err == nil {
@@ -658,7 +663,7 @@ func TestMalformedRemoteCompactionPanicsInDebugBeforeLocalFallback(t *testing.T)
 	}()
 
 	_ = withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
-		_, _, compactErr := engine.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed)
+		_, _, compactErr := engine.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, llm.RetryOrdinary)
 		return compactErr
 	})
 }
@@ -730,7 +735,7 @@ func TestMalformedRemoteCompactionJoinsLocalFailureAndKeepsOneDiagnostic(t *test
 	client.responses = []llm.Response{{ToolCalls: []llm.ToolCall{{ID: "local-failure", Name: "exec_command"}}}}
 
 	err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
-		_, _, compactErr := engine.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed)
+		_, _, compactErr := engine.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, llm.RetryOrdinary)
 		return compactErr
 	})
 	var checkpointErr *llm.CompactionCheckpointContractError
@@ -769,7 +774,7 @@ func TestMalformedRemoteCompactionJoinsLocalDispatchFailure(t *testing.T) {
 		if err := seedMessages(engine, &stepID, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 			return err
 		}
-		_, _, err := engine.compactNow(ctx, stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed)
+		_, _, err := engine.compactNow(ctx, stepID, compactionModeManual, compactionInstructionsInput{}, llm.RetryOrdinary)
 		return err
 	})
 	var checkpointErr *llm.CompactionCheckpointContractError
@@ -813,6 +818,7 @@ func newRemoteCompactionFixture(
 		t.Fatalf("persist compaction input: %v", err)
 	}
 	restoreStep()
+	completeManualEligibilityAgentStep(t, engine)
 	return store, client, engine
 }
 
