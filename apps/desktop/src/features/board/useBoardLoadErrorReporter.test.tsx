@@ -2,8 +2,9 @@ import { CancelledError } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, mock, vi } from "bun:test";
 import type * as ReactI18next from "react-i18next";
+import type { StatusController } from "@/app-facade";
 
-const push = vi.fn();
+const push = vi.fn<StatusController["push"]>();
 
 const actualAppFacade = await import("@/app-facade");
 const actualReactI18next: typeof ReactI18next = await import("react-i18next");

@@ -5,17 +5,20 @@ import { worktreeErrorMessage } from "./worktreeErrorMessage";
 
 beforeAll(initializeI18n);
 
-it.each([undefined, {}])("reports the retained moves without exposing unstructured diagnostics: %j", (blocked) => {
-  const diagnostic = "A background process still owns this Worktree";
-  const sessionCount = 50n;
-  const error = partialWorktreeDeletionError({
-    retargetedSessions: sessionCount,
-    diagnostic,
-    blocked,
-  });
-  const message = worktreeErrorMessage(error, appI18n.t);
-  expect(message).not.toContain(diagnostic);
-  expect(message).toContain(
-    appI18n.t("chat.worktree.deletePartial", { sessionCount: sessionCount.toString() }),
-  );
-});
+it.each([undefined, {}])(
+  "reports the retained moves without exposing unstructured diagnostics: %j",
+  (blocked) => {
+    const diagnostic = "A background process still owns this Worktree";
+    const sessionCount = 50n;
+    const error = partialWorktreeDeletionError({
+      retargetedSessions: sessionCount,
+      diagnostic,
+      blocked,
+    });
+    const message = worktreeErrorMessage(error, appI18n.t);
+    expect(message).not.toContain(diagnostic);
+    expect(message).toContain(
+      appI18n.t("chat.worktree.deletePartial", { sessionCount: sessionCount.toString() }),
+    );
+  },
+);
