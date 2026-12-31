@@ -2,7 +2,6 @@ package runtimeview
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"core/server/agentruntime"
@@ -991,16 +990,22 @@ func transcriptNoticeFromFact(stepID *string, fact *runtime.TranscriptNoticeRowF
 		return nil, err
 	}
 	notice := &transcriptpb.NoticeRow{
-		Reason:                reason,
-		Severity:              severity,
-		StepId:                textutil.Pointer(stepID),
-		LegacyText:            optionalStringPointer(fact.LegacyText),
-		SourcePath:            textutil.OptionalTrimmedString(fact.SourcePath),
-		Worktree:              worktree,
-		CondensedText:         optionalNonBlankString(fact.CondensedText),
-		CompactLabel:          optionalNonBlankString(fact.CompactLabel),
-		ThinkingEffort:        textutil.Pointer(fact.ThinkingEffort),
-		PreservedInstructions: slices.Clone(fact.PreservedInstructions),
+		Reason:         reason,
+		Severity:       severity,
+		StepId:         textutil.Pointer(stepID),
+		LegacyText:     optionalStringPointer(fact.LegacyText),
+		SourcePath:     textutil.OptionalTrimmedString(fact.SourcePath),
+		Worktree:       worktree,
+		CondensedText:  optionalNonBlankString(fact.CondensedText),
+		CompactLabel:   optionalNonBlankString(fact.CompactLabel),
+		ThinkingEffort: textutil.Pointer(fact.ThinkingEffort),
+	}
+	if instructions := fact.PreservedInstructions; instructions != nil {
+		count, err := protoapi.Int32(instructions.Count, "preserved instruction count")
+		if err != nil {
+			return nil, err
+		}
+		notice.PreservedInstructions = &transcriptpb.PreservedInstructions{Count: count, Body: instructions.Body}
 	}
 	if messageType := strings.TrimSpace(string(fact.MessageType)); messageType != "" {
 		typed, err := transcriptNoticeMessageType(llm.MessageType(messageType))
