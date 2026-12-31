@@ -4958,7 +4958,7 @@ func TestWorkflowHandoffDeliversBackgroundNoticeToSuccessorQuestion(t *testing.T
 		t.Fatalf("read successor execution prompt state: %v", err)
 	}
 	foundPendingQuestion := false
-	for _, taskExecution := range taskExecutions[task.ID].Executions {
+	for _, taskExecution := range taskExecutions[task.ID] {
 		if !taskExecution.Ref.CurrentNode.Equal(successor) || taskExecution.Agent == nil {
 			continue
 		}
