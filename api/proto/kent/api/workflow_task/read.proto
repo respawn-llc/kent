@@ -223,7 +223,10 @@ message ListScope {
 }
 
 message ListItem {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   string short_id = 2 [(buf.validate.field).string.min_len = 1];
   string workflow_id = 3 [
     (buf.validate.field).string.uuid = true,
@@ -389,12 +392,8 @@ message SearchGroup {
     }
   ];
   string task_id = 3 [
-    (buf.validate.field).string.min_len = 1,
-    (buf.validate.field).cel = {
-      id: "kent.workflow_task.search_group_task_id_trimmed"
-      message: "task_id must be trimmed"
-      expression: "this == this.trim()"
-    }
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
   string short_id = 4 [
     (buf.validate.field).string.min_len = 1,
@@ -603,7 +602,10 @@ message DependencyProgress {
 }
 
 message BoardTaskCard {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   string short_id = 2 [(buf.validate.field).string.min_len = 1];
   string title = 3 [(buf.validate.field).string.min_len = 1];
   MarkdownPreview preview = 4 [(buf.validate.field).required = true];
@@ -654,12 +656,8 @@ message BoardNodeCardsListSuccess {
 
 message GetRequest {
   optional string task_id = 1 [
-    (buf.validate.field).string.min_len = 1,
-    (buf.validate.field).cel = {
-      id: "kent.workflow_task.get_task_id_trimmed"
-      message: "task_id must be trimmed"
-      expression: "this == this.trim()"
-    }
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
   optional string project_id = 2 [
     (buf.validate.field).string.min_len = 1,
@@ -687,7 +685,10 @@ message GetRequest {
 }
 
 message TaskSummary {
-  string id = 1 [(buf.validate.field).string.min_len = 1];
+  string id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   string project_id = 2 [(buf.validate.field).string.min_len = 1];
   string workflow_id = 3 [
     (buf.validate.field).string.uuid = true,
@@ -781,7 +782,10 @@ message DependencyAddAvailability {
 }
 
 message DependencyItem {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   string short_id = 2 [(buf.validate.field).string.min_len = 1];
   string title = 3 [(buf.validate.field).string.min_len = 1];
   string workflow_id = 4 [
@@ -888,11 +892,17 @@ message GetSuccess {
 }
 
 message LabelsGetRequest {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
 }
 
 message AssignedLabelIds {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   repeated string label_ids = 2 [
     (buf.validate.field).repeated = {
       max_items: 100
@@ -948,7 +958,10 @@ message WrongProjectDetails {
 message NormalizedTooShortDetails {}
 
 message TaskNotFoundDetails {
-  optional string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  optional string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   optional string project_id = 2 [(buf.validate.field).string.min_len = 1];
   optional string short_id = 3 [(buf.validate.field).string.min_len = 1];
 
@@ -1020,6 +1033,10 @@ message SearchError {
   }
 }
 
+message TaskShortIDAmbiguousDetails {
+  string short_id = 1 [(buf.validate.field).string.min_len = 1];
+}
+
 message GetError {
   string code = 1 [
     (buf.validate.field).string.min_len = 1,
@@ -1034,6 +1051,10 @@ message GetError {
     TaskNotFoundDetails task_not_found = 3 [(kent.api.shared.kent_result_field) = {
       role: RESULT_FIELD_ROLE_ERROR_DETAIL
       error_code: "task_not_found"
+    }];
+    TaskShortIDAmbiguousDetails task_short_id_ambiguous = 6 [(kent.api.shared.kent_result_field) = {
+      role: RESULT_FIELD_ROLE_ERROR_DETAIL
+      error_code: "task_short_id_ambiguous"
     }];
     kent.api.shared.InternalFailureDetails internal_failure = 4 [(kent.api.shared.kent_result_field) = {
       role: RESULT_FIELD_ROLE_ERROR_DETAIL

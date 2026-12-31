@@ -1,6 +1,10 @@
 package workflow
 
-import "testing"
+import (
+	"testing"
+
+	"core/shared/runtimeids"
+)
 
 func TestAgentExecutionSelectionCanonicalizesAssigneeThinkingAndOrigin(t *testing.T) {
 	thinking, err := NewThinkingValue("  high  ")
@@ -49,7 +53,7 @@ func TestAgentExecutionSelectionRequiresCompleteAssigneeAndOrigin(t *testing.T) 
 }
 
 func TestCurrentNodeWithAgentExecutionSelectionClonesSelection(t *testing.T) {
-	reference, err := NewCurrentNodeReference("task-1", "node-agent", nil)
+	reference, err := NewCurrentNodeReference(runtimeids.NewTaskID(), "node-agent", nil)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference: %v", err)
 	}

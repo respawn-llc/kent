@@ -256,7 +256,10 @@ message AttentionItem {
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
-  string task_id = 5 [(buf.validate.field).string.min_len = 1];
+  string task_id = 5 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   string task_short_id = 6 [(buf.validate.field).string.min_len = 1];
   string task_title = 7 [(buf.validate.field).string.min_len = 1];
   google.protobuf.Timestamp occurred_at = 8 [(buf.validate.field).required = true];
@@ -327,7 +330,10 @@ message AttentionListResult {
 }
 
 message TaskAttentionListRequest {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
 }
 
 message TaskAttentionListSuccess {
@@ -431,7 +437,10 @@ message WorkflowTaskAttentionTarget {
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
-  string task_id = 3 [(buf.validate.field).string.min_len = 1];
+  string task_id = 3 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   optional string task_short_id = 4 [(buf.validate.field).string.min_len = 1];
   optional string task_title = 5 [(buf.validate.field).string.min_len = 1];
   optional string session_id = 6 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];

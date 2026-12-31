@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strings"
 
-	"core/server/workflow"
 	"core/shared/runtimeids"
 )
 
@@ -46,12 +45,12 @@ type TaskExecutionSnapshot struct {
 }
 
 type workflowTaskExecutionReadSnapshot struct {
-	executions map[workflow.TaskID]TaskExecutionSnapshot
+	executions map[runtimeids.TaskID]TaskExecutionSnapshot
 }
 
 // CurrentWorkflowTaskExecutionSnapshots opportunistically refreshes the
 // immutable read projection without waiting for live runtime ownership.
-func (a *Authority) CurrentWorkflowTaskExecutionSnapshots() (map[workflow.TaskID]TaskExecutionSnapshot, error) {
+func (a *Authority) CurrentWorkflowTaskExecutionSnapshots() (map[runtimeids.TaskID]TaskExecutionSnapshot, error) {
 	if a == nil {
 		return nil, errors.New("session runtime authority is required")
 	}
@@ -67,13 +66,13 @@ func (a *Authority) CurrentWorkflowTaskExecutionSnapshots() (map[workflow.TaskID
 	}
 	current := a.workflowTaskReads.Load()
 	if current == nil {
-		return map[workflow.TaskID]TaskExecutionSnapshot{}, nil
+		return map[runtimeids.TaskID]TaskExecutionSnapshot{}, nil
 	}
 	return cloneTaskExecutionSnapshots(current.executions), nil
 }
 
-func (a *Authority) tryWorkflowTaskExecutionSnapshotsLocked() (map[workflow.TaskID]TaskExecutionSnapshot, bool, error) {
-	snapshots := map[workflow.TaskID]TaskExecutionSnapshot{}
+func (a *Authority) tryWorkflowTaskExecutionSnapshotsLocked() (map[runtimeids.TaskID]TaskExecutionSnapshot, bool, error) {
+	snapshots := map[runtimeids.TaskID]TaskExecutionSnapshot{}
 	for _, execution := range a.byScope {
 		ref, live := execution.liveWorkflow()
 		if !live {
@@ -87,16 +86,16 @@ func (a *Authority) tryWorkflowTaskExecutionSnapshotsLocked() (map[workflow.Task
 	return snapshots, true, nil
 }
 
-func (a *Authority) CurrentScopedTaskExecutionSnapshots(projectID string, workflowID runtimeids.WorkflowID, taskIDs []workflow.TaskID) (map[workflow.TaskID]TaskExecutionSnapshot, error) {
+func (a *Authority) CurrentScopedTaskExecutionSnapshots(projectID string, workflowID runtimeids.WorkflowID, taskIDs []runtimeids.TaskID) (map[runtimeids.TaskID]TaskExecutionSnapshot, error) {
 	if a == nil {
 		return nil, errors.New("session runtime authority is required")
 	}
 	if strings.TrimSpace(projectID) == "" || workflowID.IsZero() {
 		return nil, errors.New("workflow execution scope is required")
 	}
-	snapshots := make(map[workflow.TaskID]TaskExecutionSnapshot, len(taskIDs))
+	snapshots := make(map[runtimeids.TaskID]TaskExecutionSnapshot, len(taskIDs))
 	for _, taskID := range taskIDs {
-		if strings.TrimSpace(string(taskID)) == "" {
+		if taskID.IsZero() {
 			return nil, errors.New("workflow task id is required")
 		}
 		if _, duplicate := snapshots[taskID]; duplicate {
@@ -122,7 +121,7 @@ func (a *Authority) CurrentScopedTaskExecutionSnapshots(projectID string, workfl
 }
 
 func tryAppendTaskExecutionSnapshot(
-	snapshots map[workflow.TaskID]TaskExecutionSnapshot,
+	snapshots map[runtimeids.TaskID]TaskExecutionSnapshot,
 	execution *execution,
 	ref WorkflowExecutionRef,
 ) (bool, error) {
@@ -160,8 +159,8 @@ func tryAppendTaskExecutionSnapshot(
 	return true, nil
 }
 
-func cloneTaskExecutionSnapshots(source map[workflow.TaskID]TaskExecutionSnapshot) map[workflow.TaskID]TaskExecutionSnapshot {
-	cloned := make(map[workflow.TaskID]TaskExecutionSnapshot, len(source))
+func cloneTaskExecutionSnapshots(source map[runtimeids.TaskID]TaskExecutionSnapshot) map[runtimeids.TaskID]TaskExecutionSnapshot {
+	cloned := make(map[runtimeids.TaskID]TaskExecutionSnapshot, len(source))
 	for taskID, snapshot := range source {
 		executions := make([]TaskExecution, len(snapshot.Executions))
 		for index, execution := range snapshot.Executions {
@@ -181,7 +180,7 @@ func cloneTaskExecutionSnapshots(source map[workflow.TaskID]TaskExecutionSnapsho
 	return cloned
 }
 
-func sortTaskExecutionSnapshots(snapshots map[workflow.TaskID]TaskExecutionSnapshot) {
+func sortTaskExecutionSnapshots(snapshots map[runtimeids.TaskID]TaskExecutionSnapshot) {
 	for taskID, snapshot := range snapshots {
 		sort.Slice(snapshot.Executions, func(i, j int) bool {
 			return workflowExecutionLess(snapshot.Executions[i], snapshot.Executions[j])

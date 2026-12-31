@@ -56,7 +56,7 @@ func (s *Store) AssociateTaskSession(ctx context.Context, req TaskSessionAssocia
 
 func bindSessionToTask(ctx context.Context, q *sqlitegen.Queries, req TaskSessionAssociationRequest) error {
 	bound, err := q.BindSessionToTask(ctx, sqlitegen.BindSessionToTaskParams{
-		TaskID:    sql.NullString{String: string(req.CurrentNode.TaskID), Valid: true},
+		TaskID:    &req.CurrentNode.TaskID,
 		SessionID: req.SessionID.String(),
 	})
 	if err != nil {
@@ -96,14 +96,14 @@ func taskSessionAssociationFromRequest(req TaskSessionAssociationRequest) TaskSe
 	}
 }
 
-func (s *Store) CountTaskSessions(ctx context.Context, taskID workflow.TaskID) (int64, error) {
-	if strings.TrimSpace(string(taskID)) == "" {
+func (s *Store) CountTaskSessions(ctx context.Context, taskID runtimeids.TaskID) (int64, error) {
+	if taskID.IsZero() {
 		return 0, errors.New("task id is required")
 	}
-	return s.queries.CountTaskSessions(ctx, sql.NullString{String: string(taskID), Valid: true})
+	return s.queries.CountTaskSessions(ctx, &taskID)
 }
 
-func (s *Store) TaskIDForSession(ctx context.Context, sessionID runtimeids.SessionID) (*workflow.TaskID, error) {
+func (s *Store) TaskIDForSession(ctx context.Context, sessionID runtimeids.SessionID) (*runtimeids.TaskID, error) {
 	if sessionID.IsZero() {
 		return nil, errors.New("session id is required")
 	}
@@ -113,16 +113,8 @@ func (s *Store) TaskIDForSession(ctx context.Context, sessionID runtimeids.Sessi
 	return s.taskIDForSessionOwnership(ctx, sessionID)
 }
 
-func (s *Store) taskIDForSessionOwnership(ctx context.Context, sessionID runtimeids.SessionID) (*workflow.TaskID, error) {
-	rawTaskID, err := s.metadata.WorkflowTaskIDForSession(ctx, sessionID.String())
-	if err != nil {
-		return nil, err
-	}
-	if rawTaskID == nil {
-		return nil, nil
-	}
-	taskID := workflow.TaskID(*rawTaskID)
-	return &taskID, nil
+func (s *Store) taskIDForSessionOwnership(ctx context.Context, sessionID runtimeids.SessionID) (*runtimeids.TaskID, error) {
+	return s.metadata.WorkflowTaskIDForSession(ctx, sessionID.String())
 }
 
 func (s *Store) LatestTaskSessionForNode(ctx context.Context, currentNode workflow.CurrentNodeReference) (TaskSessionAssociation, error) {
@@ -265,7 +257,7 @@ func (s *Store) ResolveCurrentNodeStartContext(ctx context.Context, reference wo
 }
 
 func (s *Store) resolveCurrentNodeStartContext(ctx context.Context, currentNode workflow.CurrentNode) (CurrentNodeStartContext, error) {
-	taskRow, err := s.queries.GetTask(ctx, string(currentNode.Reference.TaskID))
+	taskRow, err := s.queries.GetTask(ctx, currentNode.Reference.TaskID)
 	if err != nil {
 		return CurrentNodeStartContext{}, err
 	}
@@ -571,7 +563,7 @@ func latestTaskSessionForNode(ctx context.Context, q *sqlitegen.Queries, current
 	var associatedAtUnixMs int64
 	if branchKey, branchScoped := currentNode.TransitionBranchKey(); branchScoped {
 		row, err := q.GetLatestBranchTaskSessionAssociationForNode(ctx, sqlitegen.GetLatestBranchTaskSessionAssociationForNodeParams{
-			TaskID:              sql.NullString{String: string(currentNode.TaskID), Valid: true},
+			TaskID:              &currentNode.TaskID,
 			NodeID:              nodeID,
 			TransitionBranchKey: sql.NullString{String: string(branchKey), Valid: true},
 		})
@@ -582,7 +574,7 @@ func latestTaskSessionForNode(ctx context.Context, q *sqlitegen.Queries, current
 		associatedAtUnixMs = row.AssociatedAtUnixMs
 	} else {
 		row, err := q.GetLatestSerialTaskSessionAssociationForNode(ctx, sqlitegen.GetLatestSerialTaskSessionAssociationForNodeParams{
-			TaskID: sql.NullString{String: string(currentNode.TaskID), Valid: true},
+			TaskID: &currentNode.TaskID,
 			NodeID: nodeID,
 		})
 		if err != nil {

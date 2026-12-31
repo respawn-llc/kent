@@ -33,7 +33,9 @@ describe("TaskInitiatingActionDialogs", () => {
     "retries a %s setup failure from its operation response and stays pending until completion",
     async (kind) => {
       const action =
-        kind === "start" ? startTaskInitiatingAction("task-1") : resumeTaskInitiatingAction("task-1");
+        kind === "start"
+          ? startTaskInitiatingAction("00000000-0000-4000-8000-000000000001")
+          : resumeTaskInitiatingAction("00000000-0000-4000-8000-000000000001");
       const completion = deferred<TaskInitiatingActionResult>();
       const execute = vi
         .fn(async (): Promise<TaskInitiatingActionResult> => completion.promise)
@@ -94,7 +96,7 @@ describe("TaskInitiatingActionDialogs", () => {
   });
 
   it("carries a fresh branch choice when retrying Resume after replacement setup failure", async () => {
-    const action = resumeTaskInitiatingAction("task-1");
+    const action = resumeTaskInitiatingAction("00000000-0000-4000-8000-000000000001");
     const execute = vi.fn<MoveExecuteStub>(async () => {
       throw retainedSetupError("fresh_replacement");
     });
@@ -264,7 +266,10 @@ describe("TaskInitiatingActionDialogs", () => {
     await user.click(screen.getByTestId("initiate-action"));
     await user.click(await screen.findByTestId("dependency-confirmation-view"));
 
-    expect(onResult).toHaveBeenCalledWith({ kind: "view_dependencies", taskID: "task-1" });
+    expect(onResult).toHaveBeenCalledWith({
+      kind: "view_dependencies",
+      taskID: "00000000-0000-4000-8000-000000000001",
+    });
     expect(screen.queryByTestId("dependency-confirmation-view")).not.toBeInTheDocument();
   });
 
@@ -392,7 +397,7 @@ function Harness({
       <button
         data-testid="initiate-action"
         onClick={() => {
-          controller.run(startTaskInitiatingAction("task-1"));
+          controller.run(startTaskInitiatingAction("00000000-0000-4000-8000-000000000001"));
         }}
         type="button"
       />
@@ -404,7 +409,7 @@ function Harness({
 function MoveHarness({
   execute,
   action = moveTaskInitiatingAction({
-    taskID: "task-1",
+    taskID: "00000000-0000-4000-8000-000000000001",
     targetNodeID: "node-2",
     commentary: "keep this",
     transitionKey: "next",

@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +19,10 @@ func TestTaskShowFromWorkspaceSharedByProjects(t *testing.T) {
 	f := newWorktreeCommandFixture(t)
 	ctx := t.Context()
 	store := f.core.MetadataStore()
+	f.a.ProjectKey = "REVIEW"
+	if err := store.SetProjectKey(ctx, f.a.ProjectID, f.a.ProjectKey); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.AttachWorkspaceToProject(ctx, f.other.ProjectID, f.a.CanonicalRoot); err != nil {
 		t.Fatal(err)
 	}
@@ -38,6 +41,19 @@ func TestTaskShowFromWorkspaceSharedByProjects(t *testing.T) {
 	var edited, editErr bytes.Buffer
 	if code := taskEditSubcommand([]string{created.Task.Id, "--source-workspace", f.a.CanonicalRoot}, &edited, &editErr); code != 0 {
 		t.Fatalf("task edit with shared source workspace exited %d: %s", code, &editErr)
+	}
+	mixedCaseShortID := "ReView" + strings.TrimPrefix(created.Task.ShortId, f.a.ProjectKey)
+	if code := taskEditSubcommand([]string{mixedCaseShortID, "--title", "Edited by Short ID"}, &edited, &editErr); code != 0 {
+		t.Fatalf("task edit by mixed-case Short ID exited %d: %s", code, &editErr)
+	}
+	detail, err := f.core.WorkflowClient().GetWorkflowTask(ctx, &taskpb.GetRequest{TaskId: &created.Task.Id})
+	if err != nil || detail.GetTask().GetSummary().GetTitle() != "Edited by Short ID" {
+		t.Fatalf("Task after mixed-case edit = %v, %v", detail, err)
+	}
+	for _, project := range []string{f.other.ProjectKey, "ZZ", "."} {
+		if code := taskEditSubcommand([]string{created.Task.ShortId, "--project", project, "--title", "Edited by Short ID"}, &edited, &editErr); code != 0 {
+			t.Fatalf("unique Task edit with --project %s exited %d: %s", project, code, &editErr)
+		}
 	}
 	for _, ref := range []string{created.Task.Id, created.Task.ShortId} {
 		var out, stderr bytes.Buffer
@@ -70,7 +86,60 @@ func TestTaskShowFromWorkspaceSharedByProjects(t *testing.T) {
 	}
 }
 
-func TestTaskShowFullIDUsesImplicitProjectForNotice(t *testing.T) {
+func TestTaskEditDisambiguatesCollidingShortIDs(t *testing.T) {
+	f := newWorktreeCommandFixture(t)
+	ctx := t.Context()
+	remote := f.core.WorkflowClient()
+	create := func(projectID, title string) *taskpb.TaskSummary {
+		t.Helper()
+		linked, err := remote.CreateAndLinkWorkflowToProject(ctx, &workflowpb.CreateAndLinkProjectRequest{
+			ProjectId: projectID, Name: title, DefaultPolicy: workflowpb.ProjectLinkDefaultMode_WORKFLOW_PROJECT_LINK_DEFAULT_MODE_ALWAYS.Enum(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		created, err := remote.CreateWorkflowTask(ctx, &taskpb.CreateRequest{
+			ProjectId: projectID, WorkflowId: &linked.Workflow.Id, Title: title,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return created.Task
+	}
+	first := create(f.a.ProjectID, "First")
+	store := f.core.MetadataStore()
+	if err := store.SetProjectKey(ctx, f.a.ProjectID, "RENAMED"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetProjectKey(ctx, f.other.ProjectID, f.a.ProjectKey); err != nil {
+		t.Fatal(err)
+	}
+	second := create(f.other.ProjectID, "Second")
+	if first.ShortId != second.ShortId {
+		t.Fatalf("Short IDs = %q and %q, want a collision", first.ShortId, second.ShortId)
+	}
+	checkTitle := func(id, want string) {
+		t.Helper()
+		result, err := remote.GetWorkflowTask(ctx, &taskpb.GetRequest{TaskId: &id})
+		if err != nil || result.GetTask().GetSummary().GetTitle() != want {
+			t.Fatalf("Task %s = %v, %v; want title %q", id, result, err, want)
+		}
+	}
+	var out, stderr bytes.Buffer
+	if code := taskEditSubcommand([]string{first.ShortId, "--title", "Edited"}, &out, &stderr); code != 1 {
+		t.Fatalf("ambiguous edit exited %d: %s", code, &stderr)
+	}
+	checkTitle(first.Id, "First")
+	checkTitle(second.Id, "Second")
+	stderr.Reset()
+	if code := taskEditSubcommand([]string{second.ShortId, "--project", f.a.ProjectKey, "--title", "Edited"}, &out, &stderr); code != 0 {
+		t.Fatalf("disambiguated edit exited %d: %s", code, &stderr)
+	}
+	checkTitle(first.Id, "First")
+	checkTitle(second.Id, "Edited")
+}
+
+func TestTaskShowReportsActualProjectFromAnyDirectory(t *testing.T) {
 	f := newWorktreeCommandFixture(t)
 	ctx := t.Context()
 	workflow, err := f.core.WorkflowClient().CreateAndLinkWorkflowToProject(ctx, &workflowpb.CreateAndLinkProjectRequest{
@@ -87,29 +156,24 @@ func TestTaskShowFullIDUsesImplicitProjectForNotice(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name       string
-		root       string
-		wantNotice bool
+		name string
+		root string
 	}{
-		{name: "different Project", root: f.a.CanonicalRoot, wantNotice: true},
+		{name: "different Project", root: f.a.CanonicalRoot},
 		{name: "same Project", root: f.b.CanonicalRoot},
 		{name: "unregistered Workspace", root: t.TempDir()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Chdir(tc.root)
 			var out, stderr bytes.Buffer
-			if code := taskShowSubcommand([]string{created.Task.Id, "--json"}, &out, &stderr); code != 0 {
+			if code := taskShowSubcommand([]string{created.Task.ShortId, "--json"}, &out, &stderr); code != 0 {
 				t.Fatalf("task show exited %d: %s", code, &stderr)
 			}
 			var detail taskShowOutput
-			if err := json.Unmarshal(out.Bytes(), &detail); err != nil || detail.Summary.ID != created.Task.Id {
+			if err := json.Unmarshal(out.Bytes(), &detail); err != nil || detail.Summary.ID != created.Task.Id || detail.Project.GetProjectKey() != f.other.ProjectKey {
 				t.Fatalf("task show returned %s (%v)", &out, err)
 			}
-			if tc.wantNotice {
-				if !slices.Contains(strings.Fields(stderr.String()), f.other.ProjectKey) {
-					t.Fatalf("task show notice did not name Project %q: %s", f.other.ProjectKey, &stderr)
-				}
-			} else if stderr.Len() != 0 {
+			if stderr.Len() != 0 {
 				t.Fatalf("unexpected task show notice: %s", &stderr)
 			}
 		})

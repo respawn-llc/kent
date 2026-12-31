@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"errors"
 	"fmt"
 	"testing"
@@ -27,7 +28,7 @@ import (
 )
 
 func TestCompletedAssistantTurnPublishesAttentionWithoutTranscriptSubscriber(t *testing.T) {
-	node, err := workflow.NewCurrentNodeReference("notification-task", "notification-node", nil)
+	node, err := workflow.NewCurrentNodeReference(idfixture.TaskID("notification-task"), "notification-node", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

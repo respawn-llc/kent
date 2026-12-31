@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"core/cli/app"
+	"core/internal/testharness/idfixture"
 	"core/shared/clientui"
 	"core/shared/config"
 	"core/shared/protoapi"
@@ -194,7 +195,7 @@ func TestRunWatchCallerCancellationKeepsInterruptExitCode(t *testing.T) {
 func TestTaskObservationRendersDiscriminatorAndTaskTargetForOneQuestion(t *testing.T) {
 	sessionID := "11111111-1111-4111-8111-111111111111"
 	response := &taskpb.ObserveSuccess{
-		TaskId: "task-1", TaskShortId: "T-1",
+		TaskId: idfixture.UUID("task-1"), TaskShortId: "T-1",
 		Outcomes: []*taskpb.ObserveOutcome{{Outcome: &taskpb.ObserveOutcome_Question{Question: &taskpb.ObserveQuestion{
 			NodeKey: stringPointerForTest("build"),
 			Question: observationQuestionForTest(t, serverapi.ObservationQuestion{Ask: &clientui.PendingAsk{
@@ -205,8 +206,7 @@ func TestTaskObservationRendersDiscriminatorAndTaskTargetForOneQuestion(t *testi
 		}}}},
 	}
 	var output bytes.Buffer
-	projectRef := "workspace path/$branch"
-	if code := writeTaskObservation(&output, io.Discard, response, projectRef, false); code != 0 {
+	if code := writeTaskObservation(&output, io.Discard, response, false); code != 0 {
 		t.Fatalf("writeTaskObservation exit code = %d", code)
 	}
 	text := output.String()
@@ -214,10 +214,7 @@ func TestTaskObservationRendersDiscriminatorAndTaskTargetForOneQuestion(t *testi
 		!strings.Contains(text, "build") ||
 		!strings.Contains(text, commandString([]string{
 			config.Command, "question", "answer",
-			"--task", response.TaskShortId,
-		})) ||
-		!strings.Contains(text, commandString([]string{
-			"--project", projectRef,
+			"--task", response.TaskId,
 		})) ||
 		strings.Contains(text, "--session "+sessionID) {
 		t.Fatalf("task observation output = %q", text)
@@ -235,7 +232,7 @@ func TestTaskObservationUsesSessionTargetsForParallelQuestions(t *testing.T) {
 		t.Fatal(err)
 	}
 	response := &taskpb.ObserveSuccess{
-		TaskId: "task-1", TaskShortId: "T-1",
+		TaskId: idfixture.UUID("task-1"), TaskShortId: "T-1",
 		Outcomes: []*taskpb.ObserveOutcome{
 			{Outcome: &taskpb.ObserveOutcome_Question{Question: &taskpb.ObserveQuestion{
 				Question: observationQuestionForTest(t, serverapi.ObservationQuestion{Ask: &clientui.PendingAsk{
@@ -252,7 +249,7 @@ func TestTaskObservationUsesSessionTargetsForParallelQuestions(t *testing.T) {
 		},
 	}
 	var output bytes.Buffer
-	if code := writeTaskObservation(&output, io.Discard, response, ".", false); code != 0 {
+	if code := writeTaskObservation(&output, io.Discard, response, false); code != 0 {
 		t.Fatalf("writeTaskObservation exit code = %d", code)
 	}
 	text := output.String()
@@ -295,11 +292,11 @@ func TestTaskObservationQuestionIdentityAcrossPromptKinds(t *testing.T) {
 					Question: &taskpb.ObserveQuestion{Question: observationQuestionForTest(t, question)},
 				}}
 				response := &taskpb.ObserveSuccess{
-					TaskId: "task-1", TaskShortId: "T-1",
+					TaskId: idfixture.UUID("task-1"), TaskShortId: "T-1",
 					Outcomes: []*taskpb.ObserveOutcome{outcome, outcome},
 				}
 				var stdout, stderr bytes.Buffer
-				if code := writeTaskObservation(&stdout, &stderr, response, ".", false); code != 0 || stderr.Len() != 0 {
+				if code := writeTaskObservation(&stdout, &stderr, response, false); code != 0 || stderr.Len() != 0 {
 					t.Fatalf("write observation: code=%d stderr=%q", code, stderr.String())
 				}
 				identity := runtimeids.SessionIdentity{ID: sessionID, ShortID: number}

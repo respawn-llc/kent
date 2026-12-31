@@ -102,7 +102,7 @@ func projectTaskBodyPreview(t *testing.T, fixture currentNodeViewFixture, body s
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
-	detail, err := fixture.detail.GetTask(fixture.ctx, string(task.ID))
+	detail, err := fixture.detail.GetTask(fixture.ctx, task.ID)
 	if err != nil {
 		t.Fatalf("TaskDetail.GetTask: %v", err)
 	}

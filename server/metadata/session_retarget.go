@@ -340,10 +340,10 @@ func validateSessionWorkspaceRetargetWorkflowOwnership(
 	}
 	taskIDs := make([]string, 0, len(taskIDRows))
 	for _, taskID := range taskIDRows {
-		if !taskID.Valid {
+		if taskID == nil {
 			return errors.New("workflow task session has no owning task")
 		}
-		taskIDs = append(taskIDs, taskID.String)
+		taskIDs = append(taskIDs, taskID.String())
 	}
 	if len(taskIDs) == 0 {
 		return nil

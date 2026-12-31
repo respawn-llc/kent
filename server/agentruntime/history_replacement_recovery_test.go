@@ -13,7 +13,7 @@ import (
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
 	"core/server/tools"
-	"core/server/workflow"
+
 	"core/server/workflowruntime"
 	"core/shared/runtimeids"
 	"core/shared/sessioncontract"
@@ -843,7 +843,7 @@ type failingWorkflowTaskAwarenessSource struct {
 	err error
 }
 
-func (c failingWorkflowTaskAwarenessSource) TaskAwareness(context.Context, workflow.TaskID) (workflowruntime.TaskAwareness, error) {
+func (c failingWorkflowTaskAwarenessSource) TaskAwareness(context.Context, runtimeids.TaskID) (workflowruntime.TaskAwareness, error) {
 	return workflowruntime.TaskAwareness{}, c.err
 }
 
