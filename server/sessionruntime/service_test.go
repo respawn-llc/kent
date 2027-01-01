@@ -1,14 +1,13 @@
 package sessionruntime
 
 import (
-	"bytes"
 	"context"
 	"core/server/runlog"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -18,7 +17,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"core/internal/testharness/httpclient"
 	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
 	"core/prompts"
@@ -741,229 +739,211 @@ func TestServicePassesRuntimeClientFactoryIntoInteractiveRuntime(t *testing.T) {
 }
 
 func TestDecisionCapacityIsSharedAcrossSessionsOnOneAuthority(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		fixture := newSessionRuntimeFixture(t)
-		settings := config.DefaultOnboardingSettings()
-		chatID, decisionID := config.ConnectionID("chat"), config.ConnectionID("decision")
-		chatEndpoint, decisionEndpoint := "http://127.0.0.1:1/v1", "http://127.0.0.1:2/v1"
-		settings.Connection = config.SingleConnection(chatID)
-		settings.ConnectionOrder = []config.ConnectionID{chatID, decisionID}
-		settings.Connections = map[config.ConnectionID]config.ProviderConnection{
-			chatID:     {Protocol: config.ConnectionResponses, Endpoint: &chatEndpoint},
-			decisionID: {Protocol: config.ConnectionSystemOne, Endpoint: &decisionEndpoint},
+	fixture := newSessionRuntimeFixture(t)
+	type heldRequest struct{ release func() }
+	requests := make(chan heldRequest, 4)
+	providerShutdown := make(chan struct{})
+	native := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/systemone" {
+			http.Error(w, "unexpected provider request path", http.StatusBadRequest)
+			return
 		}
-		settings.Model = "gpt-6-sol"
-		settings.ModelContextWindow = 60_000
-		settings.ContextCompactionThresholdTokens = 30_000
-		settings.CompactionMode = config.CompactionModeLocal
-		settings.Reviewer.Frequency = "off"
-		settings.Timeouts.ModelRequestSeconds = 10
-		settings.Decision.Connection = config.SingleConnection(decisionID)
-		settings.Decision.Model = new("local-decision")
-		settings.Decision.Window = new(60_000)
-		settings.Decision.Concurrency = 1
-		appConfig := testsetup.ProgrammaticConfigAt(
-			fixture.config.PersistenceRoot,
-			fixture.config.WorkspaceRoot,
-			settings,
-			testsetup.OmitReviewerContextWindow,
-		)
-		resolver := authservice.NewConnectionResolver(
-			appConfig.PersistenceRoot,
-			nil,
-			nil,
-			testsetup.StaticConfigLoaders(appConfig),
-		)
-
-		type heldRequest struct{ release func() }
-		requests := make(chan heldRequest, 4)
-		previousTransport := http.DefaultTransport
-		http.DefaultTransport = httpclient.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
-			if request.URL.Path != "/v1/systemone" {
-				return nil, fmt.Errorf("unexpected provider request path %q", request.URL.Path)
-			}
-			var payload struct {
-				Questions map[string]json.RawMessage `json:"questions"`
-			}
-			if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
-				return nil, err
-			}
-			stopped := make(chan struct{})
-			release := sync.OnceFunc(func() { close(stopped) })
-			requests <- heldRequest{release: release}
-			select {
-			case <-request.Context().Done():
-				return nil, request.Context().Err()
-			case <-stopped:
-			}
-			type answer struct {
-				Type string  `json:"type"`
-				Noul float64 `json:"noul"`
-			}
-			answers := make(map[string]answer, len(payload.Questions))
-			for name := range payload.Questions {
-				answers[name] = answer{Type: "noul", Noul: 1}
-			}
-			encoded, err := json.Marshal(struct {
-				Answers map[string]answer `json:"answers"`
-			}{Answers: answers})
-			if err != nil {
-				return nil, err
-			}
-			header := make(http.Header)
-			header.Set("Content-Type", "application/json")
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     header,
-				Body:       io.NopCloser(bytes.NewReader(encoded)),
-				Request:    request,
-			}, nil
-		})
-
-		authority := NewAuthority(AuthorityOptions{
-			ConnectionResolver:            resolver,
-			DecisionPermits:               semaphore.NewWeighted(int64(settings.Decision.Concurrency)),
-			OpenRunLog:                    testsetup.OpenMemoryRunLog,
-			WorkspaceMembership:           fixture.metadata,
-			ProjectWorkspaceContextReader: fixture.metadata,
-			StoreOptions:                  fixture.metadata.AuthoritativeSessionStoreOptions(),
-		})
-		var held []heldRequest
-		defer func() {
-			for _, request := range held {
-				request.release()
-			}
-			for {
-				select {
-				case request := <-requests:
-					request.release()
-				default:
-					goto released
-				}
-			}
-		released:
-			if err := authority.Close(context.Background()); err != nil {
-				t.Errorf("close configured Session Runtime Authority: %v", err)
-			}
-			http.DefaultTransport = previousTransport
-		}()
-
-		second, err := session.Create(
-			filepath.Dir(fixture.store.Dir()),
-			"decision-capacity-session-b",
-			fixture.config.WorkspaceRoot,
-			sessioncontract.SessionCategoryMain,
-			fixture.metadata.AuthoritativeSessionStoreOptions()...,
-		)
+		var payload struct {
+			Questions map[string]json.RawMessage `json:"questions"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, "invalid provider request", http.StatusBadRequest)
+			return
+		}
+		stopped := make(chan struct{})
+		release := sync.OnceFunc(func() { close(stopped) })
+		select {
+		case requests <- heldRequest{release: release}:
+		case <-r.Context().Done():
+			return
+		case <-providerShutdown:
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-providerShutdown:
+			return
+		case <-stopped:
+		}
+		type answer struct {
+			Type string  `json:"type"`
+			Noul float64 `json:"noul"`
+		}
+		answers := make(map[string]answer, len(payload.Questions))
+		for name := range payload.Questions {
+			answers[name] = answer{Type: "noul", Noul: 1}
+		}
+		encoded, err := json.Marshal(struct {
+			Answers map[string]answer `json:"answers"`
+		}{Answers: answers})
 		if err != nil {
-			t.Fatal(err)
+			http.Error(w, "could not encode provider response", http.StatusInternalServerError)
+			return
 		}
-		stores := []*session.Store{fixture.store, second}
-		clients := make(map[string]*sessionRuntimeTestLLMClient, len(stores))
-		for _, store := range stores {
-			responses := make([]llm.Response, 4)
-			for index := range responses {
-				responses[index] = llm.Response{
-					Assistant: llm.Message{
-						Role:    llm.RoleAssistant,
-						Content: textutil.Value("completed"),
-						Phase:   textutil.Value(llm.MessagePhaseFinal),
-					},
-					Usage: llm.Usage{WindowTokens: 200_000},
-				}
-			}
-			clients[store.Identity().ID.String()] = &sessionRuntimeTestLLMClient{responses: responses}
-		}
-		api := NewAPI(fixture.metadata, authority, APIOptions{
-			RuntimeClientFactory: func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
-				client := clients[request.SessionID]
-				if client == nil {
-					return nil, fmt.Errorf("missing Session client for %q", request.SessionID)
-				}
-				return client, nil
-			},
-		})
-		for _, store := range stores {
-			if err := api.ActivateSessionRuntime(t.Context(), launch.SessionPlan{
-				Descriptor: activationDescriptor(t, store.Identity().ID),
-				RuntimeSettings: launch.RuntimeSettings{
-					ActiveSettings:        settings,
-					Source:                appConfig.Source,
-					QuestionsEnabled:      true,
-					AutoCompactionEnabled: true,
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(encoded)
+	}))
+	t.Cleanup(native.Close)
+	t.Cleanup(func() { close(providerShutdown) })
+
+	settings := config.DefaultOnboardingSettings()
+	chatID, decisionID := config.ConnectionID("chat"), config.ConnectionID("decision")
+	chatEndpoint, decisionEndpoint := "http://127.0.0.1:1/v1", native.URL+"/v1"
+	settings.Connection = config.SingleConnection(chatID)
+	settings.ConnectionOrder = []config.ConnectionID{chatID, decisionID}
+	settings.Connections = map[config.ConnectionID]config.ProviderConnection{
+		chatID:     {Protocol: config.ConnectionResponses, Endpoint: &chatEndpoint},
+		decisionID: {Protocol: config.ConnectionSystemOne, Endpoint: &decisionEndpoint},
+	}
+	settings.Model = "gpt-6-sol"
+	settings.ModelContextWindow = 60_000
+	settings.ContextCompactionThresholdTokens = 30_000
+	settings.CompactionMode = config.CompactionModeLocal
+	settings.Reviewer.Frequency = "off"
+	settings.Timeouts.ModelRequestSeconds = 10
+	settings.Decision.Connection = config.SingleConnection(decisionID)
+	settings.Decision.Model = new("local-decision")
+	settings.Decision.Window = new(60_000)
+	settings.Decision.Concurrency = 1
+	appConfig := testsetup.ProgrammaticConfigAt(
+		fixture.config.PersistenceRoot,
+		fixture.config.WorkspaceRoot,
+		settings,
+		testsetup.OmitReviewerContextWindow,
+	)
+	resolver := authservice.NewConnectionResolver(
+		appConfig.PersistenceRoot,
+		nil,
+		nil,
+		testsetup.StaticConfigLoaders(appConfig),
+	)
+	fixture.authority.options.ConnectionResolver = resolver
+	fixture.authority.options.DecisionPermits = semaphore.NewWeighted(int64(settings.Decision.Concurrency))
+
+	second, err := session.Create(
+		filepath.Dir(fixture.store.Dir()),
+		"decision-capacity-session-b",
+		fixture.config.WorkspaceRoot,
+		sessioncontract.SessionCategoryMain,
+		fixture.metadata.AuthoritativeSessionStoreOptions()...,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stores := []*session.Store{fixture.store, second}
+	clients := make(map[string]*sessionRuntimeTestLLMClient, len(stores))
+	for _, store := range stores {
+		responses := make([]llm.Response, 4)
+		for index := range responses {
+			responses[index] = llm.Response{
+				Assistant: llm.Message{
+					Role:    llm.RoleAssistant,
+					Content: textutil.Value("completed"),
+					Phase:   textutil.Value(llm.MessagePhaseFinal),
 				},
-			}); err != nil {
-				t.Fatalf("activate Session %s: %v", store.Identity().ID, err)
+				Usage: llm.Usage{WindowTokens: 200_000},
 			}
-			if err := authority.WithCurrentRuntime(t.Context(), store.Identity().ID, func(ctx context.Context, engine *runtimepkg.Engine) error {
-				for _, message := range []string{"keep first", "keep second", "keep third"} {
-					if _, err := engine.SubmitUserMessage(ctx, message); err != nil {
-						return err
-					}
+		}
+		clients[store.Identity().ID.String()] = &sessionRuntimeTestLLMClient{responses: responses}
+	}
+	api := NewAPI(fixture.metadata, fixture.authority, APIOptions{
+		RuntimeClientFactory: func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
+			client := clients[request.SessionID]
+			if client == nil {
+				return nil, fmt.Errorf("missing Session client for %q", request.SessionID)
+			}
+			return client, nil
+		},
+	})
+	for _, store := range stores {
+		if err := api.ActivateSessionRuntime(t.Context(), launch.SessionPlan{
+			Descriptor: activationDescriptor(t, store.Identity().ID),
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        settings,
+				Source:                appConfig.Source,
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
+		}); err != nil {
+			t.Fatalf("activate Session %s: %v", store.Identity().ID, err)
+		}
+		if err := fixture.authority.WithCurrentRuntime(t.Context(), store.Identity().ID, func(ctx context.Context, engine *runtimepkg.Engine) error {
+			for _, message := range []string{"keep first", "keep second", "keep third"} {
+				if _, err := engine.SubmitUserMessage(ctx, message); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("seed Session %s: %v", store.Identity().ID, err)
+		}
+	}
+
+	completions := make(chan error, len(stores))
+	accepted := make(chan struct{}, len(stores))
+	for _, store := range stores {
+		id := store.Identity().ID
+		go func() {
+			completions <- fixture.authority.WithCurrentRuntime(t.Context(), id, func(ctx context.Context, engine *runtimepkg.Engine) error {
+				if err := engine.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{}, nil); err != nil {
+					return err
+				}
+				accepted <- struct{}{}
+				if err := engine.RunWhenIdle(ctx, runtimepkg.ActiveKindRuntimeMaintenance, func() error { return nil }); err != nil {
+					return err
+				}
+				if engine.CompactionCount() != 1 {
+					return fmt.Errorf("Session %s completed %d compactions", id, engine.CompactionCount())
 				}
 				return nil
-			}); err != nil {
-				t.Fatalf("seed Session %s: %v", store.Identity().ID, err)
-			}
-		}
-
-		completions := make(chan error, len(stores))
-		for _, store := range stores {
-			id := store.Identity().ID
-			go func() {
-				completions <- authority.WithCurrentRuntime(t.Context(), id, func(ctx context.Context, engine *runtimepkg.Engine) error {
-					if err := engine.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{}, nil); err != nil {
-						return err
-					}
-					if err := engine.RunWhenIdle(ctx, runtimepkg.ActiveKindRuntimeMaintenance, func() error { return nil }); err != nil {
-						return err
-					}
-					if engine.CompactionCount() != 1 {
-						return fmt.Errorf("Session %s completed %d compactions", id, engine.CompactionCount())
-					}
-					return nil
-				})
-			}()
-		}
-		synctest.Wait()
-		first := make([]heldRequest, 0, 2)
-	collectFirst:
+			})
+		}()
+	}
+	awaitRequest := func(stage string) heldRequest {
+		t.Helper()
 		for {
 			select {
 			case request := <-requests:
-				first = append(first, request)
-			default:
-				break collectFirst
+				return request
+			case <-time.After(5 * time.Second):
+				t.Fatalf("timed out waiting for provider request %s", stage)
+				return heldRequest{}
 			}
 		}
-		held = append(held, first...)
-		if len(first) != 1 {
-			t.Fatalf("provider requests while both Sessions compacted = %d, want one", len(first))
+	}
+	first := awaitRequest("while both Sessions compacted")
+	for range stores {
+		select {
+		case <-accepted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for both compactions to be admitted")
 		}
-		first[0].release()
-		synctest.Wait()
-		secondRequests := make([]heldRequest, 0, 1)
-	collectSecond:
-		for {
-			select {
-			case request := <-requests:
-				secondRequests = append(secondRequests, request)
-			default:
-				break collectSecond
-			}
-		}
-		held = append(held, secondRequests...)
-		if len(secondRequests) != 1 {
-			t.Fatalf("provider requests after the first slot opened = %d, want one", len(secondRequests))
-		}
-		secondRequests[0].release()
-		synctest.Wait()
-		for range stores {
-			if err := <-completions; err != nil {
+	}
+	select {
+	case extra := <-requests:
+		extra.release()
+		t.Fatal("a second provider request started while the first reply was held")
+	case <-time.After(100 * time.Millisecond):
+	}
+	first.release()
+	nextRequest := awaitRequest("after the first slot opened")
+	nextRequest.release()
+	for range stores {
+		select {
+		case err := <-completions:
+			if err != nil {
 				t.Fatalf("compact both Sessions: %v", err)
 			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for both compactions to complete")
 		}
-	})
+	}
 }
 
 func TestSessionFastModeRemainsEngineLocalAcrossActivationMutationAndReopen(t *testing.T) {

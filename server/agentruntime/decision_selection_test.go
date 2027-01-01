@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -34,17 +33,18 @@ type controlledDecisionRequest struct {
 	replies        chan controlledDecisionReply
 	cancelObserved chan struct{}
 	stop           chan struct{}
-	stopOnce       sync.Once
 }
 
 type controlledDecisionProvider struct {
 	requests chan *controlledDecisionRequest
-	mu       sync.Mutex
-	calls    []*controlledDecisionRequest
+	shutdown chan struct{}
 }
 
 func newControlledDecisionProvider(capacity int) *controlledDecisionProvider {
-	return &controlledDecisionProvider{requests: make(chan *controlledDecisionRequest, capacity)}
+	return &controlledDecisionProvider{
+		requests: make(chan *controlledDecisionRequest, capacity),
+		shutdown: make(chan struct{}),
+	}
 }
 
 func (p *controlledDecisionProvider) request(ctx context.Context, batch llm.DecisionBatch, _ func([]byte) error) (llm.DecisionResult, error) {
@@ -54,9 +54,6 @@ func (p *controlledDecisionProvider) request(ctx context.Context, batch llm.Deci
 		cancelObserved: make(chan struct{}, 1),
 		stop:           make(chan struct{}),
 	}
-	p.mu.Lock()
-	p.calls = append(p.calls, call)
-	p.mu.Unlock()
 	select {
 	case p.requests <- call:
 	case <-ctx.Done():
@@ -67,7 +64,10 @@ func (p *controlledDecisionProvider) request(ctx context.Context, batch llm.Deci
 		return reply.result, reply.err
 	case <-ctx.Done():
 		call.cancelObserved <- struct{}{}
-		<-call.stop
+		select {
+		case <-call.stop:
+		case <-p.shutdown:
+		}
 		return llm.DecisionResult{}, ctx.Err()
 	}
 }
@@ -81,15 +81,6 @@ func (p *controlledDecisionProvider) availableRequests() []*controlledDecisionRe
 		default:
 			return requests
 		}
-	}
-}
-
-func (p *controlledDecisionProvider) stopAll() {
-	p.mu.Lock()
-	requests := slices.Clone(p.calls)
-	p.mu.Unlock()
-	for _, request := range requests {
-		request.stopOnce.Do(func() { close(request.stop) })
 	}
 }
 
@@ -118,7 +109,7 @@ func (r *controlledDecisionRequest) reply(result llm.DecisionResult, err error) 
 }
 
 func (r *controlledDecisionRequest) stopAfterCancellation() {
-	r.stopOnce.Do(func() { close(r.stop) })
+	close(r.stop)
 }
 
 type controlledDecisionSelection struct {
@@ -147,7 +138,7 @@ func startControlledDecisionSelection(
 	}()
 	t.Cleanup(func() {
 		selection.cancel()
-		provider.stopAll()
+		close(provider.shutdown)
 	})
 	return selection
 }

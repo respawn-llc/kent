@@ -88,11 +88,21 @@ func TestDecisionConcurrencyRejectsNonpositiveValues(t *testing.T) {
 }
 
 func TestDecisionConcurrencyCannotBeOverriddenByWorkspace(t *testing.T) {
-	_, workspace, globalPath := newConfigTestFile(t)
-	writeConfigTestFile(t, globalPath, "[decision]\nconcurrency = 3\n")
-	writeConfigTestFile(t, filepath.Join(workspace, ConfigDirName, "config.toml"), "[decision]\nconcurrency = 2\n")
-	if _, err := Load(workspace, workspace, LoadOptions{}); err == nil {
-		t.Fatal("workspace decision concurrency accepted")
+	for _, tc := range []struct {
+		name string
+		file string
+	}{
+		{name: "shared workspace", file: "config.toml"},
+		{name: "private Main Workspace", file: "config.local.toml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, workspace, globalPath := newConfigTestFile(t)
+			writeConfigTestFile(t, globalPath, "[decision]\nconcurrency = 3\n")
+			writeConfigTestFile(t, filepath.Join(workspace, ConfigDirName, tc.file), "[decision]\nconcurrency = 2\n")
+			if _, err := Load(workspace, workspace, LoadOptions{}); err == nil {
+				t.Fatal("workspace decision concurrency accepted")
+			}
+		})
 	}
 }
 
