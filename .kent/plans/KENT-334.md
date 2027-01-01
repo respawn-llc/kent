@@ -75,8 +75,6 @@
   representable canceled Tasks become terminal Current Nodes; only canceled
   Tasks whose Workflow has no terminal Node are deleted after their Sessions
   become workflow-neutral and external artifacts remain untouched.
-- The frozen `tui-rs/` tree is outside KENT-334. Do not edit, build, test,
-  migrate, regenerate, or use Rust artifacts as protocol constraints.
 - Forced completion outside an agent Session accepts either a Session selector or an unambiguous Task selector. It does not add a Current Node selector.
 - Manual movement is a Task-level action. Kent does not offer movement of one
   Current Node within parallel work. After Task-wide Interrupt has fully
@@ -391,7 +389,7 @@
 
 - [x] **Run focused parallel and migration tests.** Exercise fan-out admission, independent per-Session interruption, Task-wide script interruption, partial arrival, restart, Resume, all-branches Join, branch-scoped context selection, migration preservation, and discarded history. **Done when:** metadata/workflow packages pass repeatedly without timing flakes and migrated fixtures expose no Run/Placement/history data.
 
-- [x] **Perform repository-wide verification; manual QA excluded.** Run the scoped non-Rust equivalents of `./scripts/test.sh`, `./scripts/ci-check.sh`, and `./scripts/build.sh --output ./bin/kent`. **Done when:** server/Desktop tests and builds, scoped CI checks, formatting, and docs verification pass and the built binary is refreshed. Manual QA is explicitly excluded by the takeover goal and was not run.
+- [x] **Perform repository-wide verification; manual QA excluded.** Run the scoped equivalents of `./scripts/test.sh`, `./scripts/ci-check.sh`, and `./scripts/build.sh --output ./bin/kent`. **Done when:** server/Desktop tests and builds, scoped CI checks, formatting, and docs verification pass and the built binary is refreshed. Manual QA is explicitly excluded by the takeover goal and was not run.
 
 ## Verification state
 
@@ -400,6 +398,6 @@
 - Earlier slice checks are historical and do not imply that the changing
   worktree is repository-wide green.
 - Final verification is recorded in
-  `.kent/evidence/KENT-334-cutover-checklist.md`. Scoped non-Rust tests, CI
+  `.kent/evidence/KENT-334-cutover-checklist.md`. Scoped tests, CI
   checks, docs verification, and builds pass. Manual QA and deployment are
-  excluded by the takeover goal; Rust is frozen and outside this boundary.
+  excluded by the takeover goal.

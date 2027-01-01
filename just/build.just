@@ -37,10 +37,6 @@ _mobile variant:
         *) echo "Usage: just build mobile [debug|release|ios]" >&2; exit 2 ;;
     esac
 
-# Frozen Rust is explicit-only while tui-rs/ remains frozen.
-rust *args:
-    @bash scripts/quiet-on-success.sh --success done cargo build --manifest-path tui-rs/Cargo.toml --workspace --locked {{ args }}
-
 # Build the native Desktop application.
 desktop *args:
     @bash scripts/quiet-on-success.sh --success done just build _desktop {{ args }}

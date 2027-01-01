@@ -5,5 +5,3 @@ src/.generated
 public
 bun.lock
 dev/specs
-dev/rust
-dev/rust-tui-tests.md
