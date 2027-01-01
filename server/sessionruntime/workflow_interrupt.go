@@ -10,11 +10,11 @@ import (
 	"core/shared/runtimeids"
 )
 
-// WorkflowInterruptSelection separates scopes that authorize Interrupt from
-// non-authorizing scopes that Workflow Execution must drain once a Task-wide
-// Interrupt has been authorized.
+// WorkflowInterruptSelection separates running scopes that authorize Interrupt
+// from finalizing and queued scopes that require their own lifecycle handling.
 type WorkflowInterruptSelection struct {
 	Interruptible []WorkflowExecutionSelection
+	Finalizing    []WorkflowExecutionSelection
 	Queued        []WorkflowExecutionSelection
 }
 
@@ -101,6 +101,7 @@ func (a *Authority) withWorkflowSelection(taskID runtimeids.TaskID, sessionID *r
 		case executionPhaseRunning:
 			selection.Interruptible = append(selection.Interruptible, selected)
 		case executionPhaseFinalizing:
+			selection.Finalizing = append(selection.Finalizing, selected)
 		default:
 			panic(fmt.Sprintf("workflow execution scope %s has invalid phase %d", execution.scope.ID(), execution.phase))
 		}

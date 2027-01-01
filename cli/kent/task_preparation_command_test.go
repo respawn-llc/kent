@@ -198,6 +198,7 @@ func TestTaskPreparationReportsRetainedPreviousWorktree(t *testing.T) {
 			case "resume":
 				code = taskResumeSubcommand([]string{taskID}, &stdout, &stderr)
 			case "move":
+				nodes = []*taskpb.AttentionCurrentNode{{NodeId: taskPreparationMoveDestination(t, service, taskID)}}
 				code = taskMoveSubcommand([]string{taskID, "prepared"}, &stdout, &stderr)
 			}
 			list := commandString([]string{config.Command, "worktree", "list"})
@@ -285,6 +286,11 @@ func TestTaskPreparationLostObservationOffersInspectionWithoutReplay(t *testing.
 			case "resume":
 				code = taskResumeSubcommand([]string{taskID}, &stdout, &stderr)
 			case "move":
+				nodes = []*taskpb.AttentionCurrentNode{{NodeId: taskPreparationMoveDestination(
+					t,
+					fixture.core.WorkflowClient(),
+					taskID,
+				)}}
 				code = taskMoveSubcommand([]string{taskID, "prepared"}, &stdout, &stderr)
 			}
 			inspect := commandString([]string{config.Command, "task", "show", taskID})
@@ -293,4 +299,18 @@ func TestTaskPreparationLostObservationOffersInspectionWithoutReplay(t *testing.
 			}
 		})
 	}
+}
+
+func taskPreparationMoveDestination(
+	t *testing.T,
+	service apicontract.WorkflowService,
+	taskID string,
+) string {
+	t.Helper()
+	detail, err := service.GetWorkflowTask(t.Context(), &taskpb.GetRequest{TaskId: &taskID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentID, _ := saveTaskMoveTestGraph(t, service, detail.Task.Summary.WorkflowId, "prepared")
+	return agentID
 }

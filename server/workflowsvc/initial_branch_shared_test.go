@@ -14,7 +14,8 @@ import (
 type initialBranchControllerRunner struct{}
 
 type pendingAgentControllerRunner struct {
-	prepare func(context.Context, []workflowstore.CurrentNodeStartContext) ([]workflowstore.PlannedCurrentNodeSession, error)
+	prepare    func(context.Context, []workflowstore.CurrentNodeStartContext) ([]workflowstore.PlannedCurrentNodeSession, error)
+	assignment func(workflow.CurrentNodeReference) workflowexecution.CurrentNodeAssignment
 }
 
 func (r pendingAgentControllerRunner) PrepareCurrentNode(ctx context.Context, input workflowstore.CurrentNodeStartContext, _ workflowruntime.TaskPromptDelivery) (workflowexecution.CurrentNodePreparation, error) {
@@ -22,6 +23,9 @@ func (r pendingAgentControllerRunner) PrepareCurrentNode(ctx context.Context, in
 		sessions, err := r.prepare(ctx, []workflowstore.CurrentNodeStartContext{input})
 		if err != nil {
 			return workflowexecution.CurrentNodePreparation{}, err
+		}
+		if r.assignment != nil {
+			return workflowexecution.NewAgentPreparation(&sessions[0], r.assignment(input.CurrentNode.Reference)), nil
 		}
 		return workflowexecution.NewAgentPreparation(&sessions[0], pendingAgentAssignment), nil
 	}

@@ -714,7 +714,7 @@ func TestCurrentNodeControllerInterruptNoOpsOnlyForMatchingInterruptedSession(t 
 
 func TestCurrentNodeControllerTaskInterruptRejectsPartiallyInterruptedTask(t *testing.T) {
 	interrupted := currentNodeReferenceForControllerTest(t, "task-partially-interrupted", "node-interrupted")
-	waiting := currentNodeReferenceForControllerTest(t, interrupted.TaskID.String(), "node-waiting")
+	waiting := currentNodeReferenceForControllerTaskID(t, interrupted.TaskID, "node-waiting")
 	store := &currentNodeControllerStore{
 		currentNodes: []workflow.CurrentNode{
 			{

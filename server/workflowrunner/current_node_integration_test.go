@@ -2015,7 +2015,7 @@ func TestManualMoveToRetainedTargetAssignsBeforeResumingLockedSession(t *testing
 	if err != nil {
 		t.Fatalf("prepare Manual Move to Audit Script: %v", err)
 	}
-	if _, err := f.controller.ApplyManualMove(context.Background(), auditMove, nil); err != nil {
+	if _, err := f.controller.ManualMove(context.Background(), auditMove, nil); err != nil {
 		t.Fatalf("apply Manual Move to Audit Script: %v", err)
 	}
 	f.waitForCurrentNode(t, task.ID, func(nodes []workflow.CurrentNode) bool {
@@ -2034,11 +2034,12 @@ func TestManualMoveToRetainedTargetAssignsBeforeResumingLockedSession(t *testing
 	if err != nil {
 		t.Fatalf("prepare Manual Move to retained Review: %v", err)
 	}
-	moved, err := f.controller.ApplyManualMove(context.Background(), prepared, nil)
+	moved, err := f.controller.ManualMove(context.Background(), prepared, nil)
 	if err != nil {
 		t.Fatalf("apply Manual Move to retained Review: %v", err)
 	}
-	if len(moved.Mutation.Created) != 1 ||
+	if moved.Outcome != workflowstore.ManualMoveResultOutcomeApplied ||
+		len(moved.Mutation.Created) != 1 ||
 		moved.Mutation.Created[0].SessionID == nil ||
 		*moved.Mutation.Created[0].SessionID != *review.SessionID {
 		t.Fatalf("Manual Move target = %+v, want retained Session %s", moved.Mutation.Created, *review.SessionID)
@@ -2106,11 +2107,12 @@ func TestManualMoveFromInterruptedScriptAssignsAgentBeforeModelRequest(t *testin
 	if err != nil {
 		t.Fatalf("prepare Script-to-Agent Manual Move: %v", err)
 	}
-	moved, err := f.controller.ApplyManualMove(context.Background(), prepared, nil)
+	moved, err := f.controller.ManualMove(context.Background(), prepared, nil)
 	if err != nil {
 		t.Fatalf("apply Script-to-Agent Manual Move: %v", err)
 	}
-	if len(moved.Mutation.Created) != 1 {
+	if moved.Outcome != workflowstore.ManualMoveResultOutcomeApplied ||
+		len(moved.Mutation.Created) != 1 {
 		t.Fatalf("Script-to-Agent Manual Move target = %+v, want one Agent", moved.Mutation.Created)
 	}
 	targetNode := f.waitForCurrentNode(t, task.ID, func(nodes []workflow.CurrentNode) bool {
@@ -2178,12 +2180,9 @@ func TestManualMoveAssignmentPreparationFailureLeavesOriginCurrent(t *testing.T)
 	f.mu.Lock()
 	f.clientErr = cause
 	f.mu.Unlock()
-	moved, err := f.controller.ApplyManualMove(context.Background(), prepared, nil)
+	_, err = f.controller.ManualMove(context.Background(), prepared, nil)
 	if !errors.Is(err, cause) {
 		t.Fatalf("Manual Move error = %v, want %v", err, cause)
-	}
-	if moved.Outcome != "" {
-		t.Fatalf("Manual Move result = %+v, want unapplied zero result", moved)
 	}
 	nodes, err := f.store.ListCurrentNodes(context.Background(), task.ID)
 	if err != nil {
@@ -2247,7 +2246,7 @@ func TestManualMoveRetainedSessionCompactionPreparationFailurePreservesPromptFac
 	f.mu.Lock()
 	f.clientErr = cause
 	f.mu.Unlock()
-	if _, err := f.controller.ApplyManualMove(context.Background(), prepared, nil); err != nil {
+	if _, err := f.controller.ManualMove(context.Background(), prepared, nil); err != nil {
 		t.Fatalf("ApplyManualMove: %v", err)
 	}
 	f.waitForCurrentNode(t, task.ID, func(nodes []workflow.CurrentNode) bool {
@@ -2437,7 +2436,7 @@ func TestManualMoveAssignmentFailureInterruptsCommittedDestination(t *testing.T)
 	if err != nil {
 		t.Fatalf("prepare Manual Move: %v", err)
 	}
-	moved, err := f.controller.ApplyManualMove(context.Background(), prepared, nil)
+	moved, err := f.controller.ManualMove(context.Background(), prepared, nil)
 	if err != nil {
 		t.Fatalf("Manual Move: %v", err)
 	}
@@ -2917,11 +2916,16 @@ func TestCompletedReplacementSynchronizesRetainedResidentSessionTools(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			moved, err := f.controller.ApplyManualMove(ctx, prepared, replacement)
+			moved, err := f.controller.ManualMove(ctx, prepared, func(context.Context) (*workflowstore.ExecutionTargetCandidate, error) {
+				return replacement, nil
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(moved.Mutation.Created) != 1 || moved.Mutation.Created[0].SessionID == nil || *moved.Mutation.Created[0].SessionID != sessionID {
+			if moved.Outcome != workflowstore.ManualMoveResultOutcomeApplied ||
+				len(moved.Mutation.Created) != 1 ||
+				moved.Mutation.Created[0].SessionID == nil ||
+				*moved.Mutation.Created[0].SessionID != sessionID {
 				t.Fatalf("reopening replaced retained Session: %+v", moved)
 			}
 			f.waitForModelRequests(t, 3)

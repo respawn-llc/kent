@@ -39,6 +39,23 @@ func (f failingResolutionPromptFeed) PromptResolvedScope(
 	return f.err
 }
 
+func newManualMoveQuestionController(
+	t *testing.T,
+	authority *sessionruntime.Authority,
+) (*CurrentNodeController, *currentNodeControllerStore, workflowstore.ManualMovePreparation, runtimeids.TaskID) {
+	t.Helper()
+	fixture := newControllerTaskFixture(t, 1)
+	prepared, _ := prepareManualMoveToTerminal(t, fixture.store, fixture.task.ID, fixture.task.WorkflowID)
+	store := &currentNodeControllerStore{Store: fixture.store}
+	controller := newCurrentNodeControllerForTest(t, store, &countingCurrentNodeRunner{}, authority, 1)
+	t.Cleanup(func() {
+		if err := controller.Close(); err != nil {
+			t.Errorf("close Manual Move controller: %v", err)
+		}
+	})
+	return controller, store, prepared, fixture.task.ID
+}
+
 func TestCurrentNodeControllerTaskInterruptClosesWaitingQuestionAndRunningScope(t *testing.T) {
 	shellPath, err := exec.LookPath("sh")
 	if err != nil {
@@ -198,7 +215,13 @@ func TestCurrentNodeControllerArbitratesPendingApproval(t *testing.T) {
 			feed := &currentNodeApprovalFeed{resolutionStarted: make(chan string, 1), resolutionRelease: make(chan struct{})}
 			t.Cleanup(feed.release)
 			fixture := newCurrentNodeQuestionFixtureWithPromptFeed(t, feed)
-			reference := currentNodeReferenceForControllerTest(t, test.id, "node-approval")
+			taskID := idfixture.TaskID(test.id)
+			moveController := fixture.controller
+			var movePreparation workflowstore.ManualMovePreparation
+			if test.manualMove {
+				moveController, _, movePreparation, taskID = newManualMoveQuestionController(t, fixture.authority)
+			}
+			reference := currentNodeReferenceForControllerTaskID(t, taskID, "node-approval")
 			request := askquestion.AskQuestionRequest{
 				ToolCallID: runtimeids.ToolCallID("approval-" + test.id), StepID: uuid.NewString(), Question: "Allow access?", Approval: true,
 				ApprovalOptions: []askquestion.AskQuestionApprovalOption{{Decision: askquestion.AskQuestionApprovalDecisionAllowOnce}},
@@ -236,7 +259,8 @@ func TestCurrentNodeControllerArbitratesPendingApproval(t *testing.T) {
 			operationDone := make(chan error, 1)
 			operation := func() error {
 				if test.manualMove {
-					return fixture.controller.InterruptForManualMove(context.Background(), reference.TaskID, nil)
+					_, err := moveController.ManualMove(context.Background(), movePreparation, nil)
+					return err
 				}
 				return fixture.controller.Interrupt(context.Background(), InterruptSelector{TaskID: reference.TaskID})
 			}
@@ -355,8 +379,9 @@ func TestCurrentNodeControllerManualMoveCancelsWaitingQuestionAndStopsSibling(t 
 		t.Skipf("sh executable unavailable: %v", err)
 	}
 	fixture := newCurrentNodeQuestionFixture(t)
-	question := currentNodeReferenceForControllerTest(t, "task-manual-move-question", "node-question")
-	running := currentNodeReferenceForControllerTest(t, "task-manual-move-question", "node-running")
+	controller, manualStore, prepared, taskID := newManualMoveQuestionController(t, fixture.authority)
+	question := currentNodeReferenceForControllerTaskID(t, taskID, "node-question")
+	running := currentNodeReferenceForControllerTaskID(t, taskID, "node-running")
 	request := askquestion.AskQuestionRequest{
 		ToolCallID: "ask-manual-move-question",
 		StepID:     uuid.NewString(),
@@ -376,8 +401,8 @@ func TestCurrentNodeControllerManualMoveCancelsWaitingQuestionAndStopsSibling(t 
 	})
 	waitForRunningCurrentNode(t, fixture.authority, running)
 
-	if err := fixture.controller.InterruptForManualMove(context.Background(), running.TaskID, nil); err != nil {
-		t.Fatalf("InterruptForManualMove: %v", err)
+	if _, err := controller.ManualMove(context.Background(), prepared, nil); err != nil {
+		t.Fatalf("ManualMove: %v", err)
 	}
 	if _, live := fixture.authority.ExecutionByScope(runningHandle.Scope().ID()); live {
 		t.Fatal("manual move left the running sibling live")
@@ -393,10 +418,10 @@ func TestCurrentNodeControllerManualMoveCancelsWaitingQuestionAndStopsSibling(t 
 	case <-time.After(3 * time.Second):
 		t.Fatal("manual move did not cancel the waiting Question")
 	}
-	if _, interrupted := fixture.store.interruption(running); !interrupted {
+	if _, interrupted := manualStore.interruption(running); !interrupted {
 		t.Fatal("manual move did not persist the sibling interruption")
 	}
-	if _, interrupted := fixture.store.interruption(question); !interrupted {
+	if _, interrupted := manualStore.interruption(question); !interrupted {
 		t.Fatal("manual move did not persist the waiting Question interruption")
 	}
 }
@@ -407,9 +432,10 @@ func TestCurrentNodeControllerManualMoveCleansUpAfterQuestionResolutionPublicati
 		t,
 		failingResolutionPromptFeed{err: publicationFailure},
 	)
-	reference := currentNodeReferenceForControllerTest(
+	controller, manualStore, prepared, taskID := newManualMoveQuestionController(t, fixture.authority)
+	reference := currentNodeReferenceForControllerTaskID(
 		t,
-		"task-manual-move-publication-failure",
+		taskID,
 		"node-question",
 	)
 	request := askquestion.AskQuestionRequest{
@@ -424,9 +450,9 @@ func TestCurrentNodeControllerManualMoveCleansUpAfterQuestionResolutionPublicati
 		_ = pending.handle.Wait(context.Background())
 	})
 
-	err := fixture.controller.InterruptForManualMove(context.Background(), reference.TaskID, nil)
+	_, err := controller.ManualMove(context.Background(), prepared, nil)
 	if !errors.Is(err, publicationFailure) {
-		t.Fatalf("InterruptForManualMove error = %v, want publication failure", err)
+		t.Fatalf("ManualMove error = %v, want publication failure", err)
 	}
 	if _, live := fixture.authority.ExecutionByScope(pending.handle.Scope().ID()); live {
 		t.Fatal("manual move publication failure left the waiting Question live")
@@ -439,14 +465,10 @@ func TestCurrentNodeControllerManualMoveCleansUpAfterQuestionResolutionPublicati
 	case <-time.After(3 * time.Second):
 		t.Fatal("manual move publication failure did not cancel the waiting Question")
 	}
-	if _, interrupted := fixture.store.interruption(reference); !interrupted {
+	if _, interrupted := manualStore.interruption(reference); !interrupted {
 		t.Fatal("manual move publication failure did not persist interruption")
 	}
-	if err := fixture.controller.InterruptForManualMove(
-		context.Background(),
-		reference.TaskID,
-		nil,
-	); err != nil {
+	if _, err := controller.ManualMove(context.Background(), prepared, nil); err != nil {
 		t.Fatalf("second Manual Move remained fenced: %v", err)
 	}
 }

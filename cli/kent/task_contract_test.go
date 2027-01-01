@@ -458,13 +458,13 @@ func TestTaskMoveStructuredValuesSelectionAndDependencyGuidance(t *testing.T) {
 	count := 2
 	var stderr bytes.Buffer
 	const taskID = "11111111-1111-4111-8111-111111111111"
-	writeTaskDependencyConfirmationRequired(&stderr, "KENT-2", taskID, &count, "")
+	writeTaskDependencyConfirmationRequiredForCommand(&stderr, "KENT-2", taskID, &count, "", nil)
 	if stderr.Len() == 0 {
 		t.Fatalf("guidance=%q", stderr.String())
 	}
 	const recoveryCommand = "kent task move 11111111-1111-4111-8111-111111111111 22222222-2222-4222-8222-222222222222"
 	stderr.Reset()
-	writeTaskDependencyConfirmationRequired(&stderr, "KENT-2", taskID, &count, recoveryCommand)
+	writeTaskDependencyConfirmationRequiredForCommand(&stderr, "KENT-2", taskID, &count, recoveryCommand, nil)
 	if !strings.Contains(stderr.String(), recoveryCommand+" --ignore-dependencies") {
 		t.Fatalf("forced-completion dependency guidance=%q", stderr.String())
 	}
@@ -472,12 +472,13 @@ func TestTaskMoveStructuredValuesSelectionAndDependencyGuidance(t *testing.T) {
 	writeWorkflowExecutionTargetSelectionRequiredForCommand(
 		&stderr,
 		serverapi.NewWorkflowPolicyTargetSelectionRequirement(),
-		recoveryCommand,
+		strings.Fields(recoveryCommand),
+		nil,
+		nil,
 	)
 	if !strings.Contains(stderr.String(), recoveryCommand+" --execution-target head") {
 		t.Fatalf("forced-completion selection guidance=%q", stderr.String())
 	}
-
 	response := &taskpb.MoveSuccess{Outcome: &taskpb.MoveSuccess_DependencyConfirmationRequired{
 		DependencyConfirmationRequired: &taskpb.DependencyConfirmationRequired{UnsatisfiedDependencyCount: int32(count)},
 	}}
@@ -504,10 +505,10 @@ func TestTaskMoveSetupRecoveryPreservesStructuredInput(t *testing.T) {
 	base, err := taskMoveRecoveryArgs(
 		"00000000-0000-4000-8000-000000000001",
 		"done",
+		nil,
 		&commentary,
 		&transition,
 		map[string]map[string]string{"plan": {"summary": "done"}},
-		true,
 		true,
 	)
 	if err != nil {

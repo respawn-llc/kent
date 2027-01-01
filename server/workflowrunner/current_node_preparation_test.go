@@ -341,7 +341,7 @@ func TestFanoutPreparationFailureLeavesSourceBeforeExplicitRetry(t *testing.T) {
 	f.waitForTaskQuiescence(t, task.ID)
 }
 
-func TestManualMoveDrainAndShutdownCanFinishTogether(t *testing.T) {
+func TestManualMoveShutdownSurfacesCancellationAfterDrain(t *testing.T) {
 	requestStarted := make(chan struct{})
 	requestStopping := make(chan struct{})
 	releaseRequest := make(chan struct{})
@@ -364,13 +364,34 @@ func TestManualMoveDrainAndShutdownCanFinishTogether(t *testing.T) {
 	case <-time.After(currentNodeRunnerWait):
 		t.Fatal("provider execution did not start")
 	}
+	definition, _, err := f.store.GetDefinition(t.Context(), task.WorkflowID)
+	if err != nil {
+		t.Fatalf("GetDefinition: %v", err)
+	}
+	var terminal workflow.NodeID
+	for _, node := range definition.Nodes {
+		if node.Kind() == workflow.NodeKindTerminal {
+			terminal = workflow.NodeIDOf(node)
+			break
+		}
+	}
+	if terminal == "" {
+		t.Fatal("Workflow has no Terminal Node")
+	}
+	prepared, err := f.store.PrepareManualMove(t.Context(), workflowstore.ManualMoveRequest{
+		TaskID: task.ID, TargetNodeID: terminal,
+	})
+	if err != nil {
+		t.Fatalf("PrepareManualMove: %v", err)
+	}
 	shutdownObserved := make(chan struct{})
 	moveDone := make(chan error, 1)
 	go func() {
 		moveDone <- f.controller.RunTaskOperation(context.Background(), func(ctx context.Context) error {
 			stop := context.AfterFunc(ctx, func() { close(shutdownObserved) })
 			defer stop()
-			return f.controller.InterruptForManualMove(ctx, task.ID, nil)
+			_, err := f.controller.ManualMove(ctx, prepared, nil)
+			return err
 		})
 	}()
 	select {
@@ -388,11 +409,18 @@ func TestManualMoveDrainAndShutdownCanFinishTogether(t *testing.T) {
 	release()
 	select {
 	case err := <-moveDone:
-		if err != nil {
-			t.Fatalf("drain accepted Manual Move: %v", err)
+		if err == nil {
+			t.Fatal("Manual Move succeeded after controller shutdown canceled the accepted operation")
 		}
 	case <-time.After(currentNodeRunnerWait):
 		t.Fatal("Manual Move and shutdown deadlocked while finalizing the exact execution")
+	}
+	currentNodes, err := f.store.ListCurrentNodes(t.Context(), task.ID)
+	if err != nil {
+		t.Fatalf("ListCurrentNodes after shutdown: %v", err)
+	}
+	if len(currentNodes) != 1 || currentNodes[0].Reference.NodeID == terminal {
+		t.Fatalf("Current Nodes after shutdown = %+v, want interrupted source Node", currentNodes)
 	}
 	select {
 	case err := <-closeDone:
