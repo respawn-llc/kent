@@ -133,7 +133,7 @@ func (e *Engine) assembleRequest(ctx context.Context, extra []llm.ResponseItem, 
 func (e *Engine) applyGenerationSettings(ctx context.Context, req *llm.Request, effort string) {
 	req.ReasoningEffort = effort
 	req.FastMode = e.FastModeEnabled()
-	if e.supportsPromptCacheKey(ctx) {
+	if e.supportsPromptCacheObservation(ctx) {
 		if cacheKey := e.conversationPromptCacheKey(e.SessionID()); cacheKey != "" {
 			req.PromptCacheKey = cacheKey
 			req.PromptCacheScope = transcript.CacheWarningScopeConversation
@@ -266,12 +266,12 @@ func (e *Engine) validateToolChoiceSupport(ctx context.Context, mode llm.ToolCho
 	return llm.ValidateToolChoiceSupport(capabilities, mode)
 }
 
-func (e *Engine) supportsPromptCacheKey(ctx context.Context) bool {
+func (e *Engine) supportsPromptCacheObservation(ctx context.Context) bool {
 	caps, err := e.providerCapabilities(ctx)
 	if err != nil {
 		return false
 	}
-	return llm.SupportsPromptCacheKeyProvider(caps)
+	return llm.SupportsPromptCacheObservationProvider(caps)
 }
 
 func (e *Engine) enableNativeWebSearch(ctx context.Context) (bool, error) {

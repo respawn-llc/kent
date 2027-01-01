@@ -41,6 +41,7 @@ type LocalToolRuntimeContext struct {
 	EstimateText                    func(string) int
 	AllowNonCwdEdits                bool
 	SupportsVision                  func() bool
+	SupportsDocuments               func() bool
 	RawImageOriginalDetail          func() bool
 	AskQuestionBroker               *askquestion.AskQuestionBroker
 	QuestionsEnabledGetter          func() bool
@@ -109,8 +110,11 @@ func BuildLocalRuntimeHandler(def tools.Definition, ctx LocalToolRuntimeContext)
 		}
 		access.Approver = ctx.OutsideWorkspaceReadApprover
 		return readimagetool.New(readimagetool.Config{
-			Access: access, Supported: ctx.SupportsVision,
-			Audit: ctx.ViewImageOutsideWorkspaceLogger, RawImageOriginalDetail: ctx.RawImageOriginalDetail,
+			Access:                 access,
+			Supported:              ctx.SupportsVision,
+			SupportsDocuments:      ctx.SupportsDocuments,
+			Audit:                  ctx.ViewImageOutsideWorkspaceLogger,
+			RawImageOriginalDetail: ctx.RawImageOriginalDetail,
 		})
 	default:
 		return nil, fmt.Errorf("unsupported local runtime builder %q for tool %q", def.LocalRuntimeBuilder(), def.ID)
@@ -234,6 +238,7 @@ type LocalToolRegistryOptions struct {
 	EstimateText             func(string) int
 	AllowNonCwdEdits         bool
 	SupportsVision           func() bool
+	SupportsDocuments        func() bool
 	RawImageOriginalDetail   func() bool
 	Logger                   Logger
 	Background               *shelltool.Manager
@@ -283,6 +288,7 @@ func NewLocalToolRegistryBinding(opts LocalToolRegistryOptions) (*LocalToolRegis
 		EstimateText:                 opts.EstimateText,
 		AllowNonCwdEdits:             opts.AllowNonCwdEdits,
 		SupportsVision:               opts.SupportsVision,
+		SupportsDocuments:            opts.SupportsDocuments,
 		RawImageOriginalDetail:       opts.RawImageOriginalDetail,
 		AskQuestionBroker:            broker,
 		QuestionsEnabledGetter:       opts.QuestionsEnabledGetter,

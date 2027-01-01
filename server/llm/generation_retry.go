@@ -152,9 +152,6 @@ func retryProvider[T any](ctx context.Context, schedule GenerationRetrySchedule,
 		var delay time.Duration
 		if providerOverloadRetry {
 			delay = nextOverloadRetryDelay
-			if delay >= time.Until(*overloadWindowDeadline) {
-				break
-			}
 		} else {
 			delays := schedule.Failures
 			if errors.Is(err, ErrModelStreamStalled) {
@@ -169,6 +166,10 @@ func retryProvider[T any](ctx context.Context, schedule GenerationRetrySchedule,
 				break
 			}
 			delay = delays[index]
+		}
+		delay = RetryDelay(err, delay)
+		if providerOverloadRetry && delay >= time.Until(*overloadWindowDeadline) {
+			break
 		}
 		if err := rpcwire.WaitForRetry(ctx, delay); err != nil {
 			return zero, err

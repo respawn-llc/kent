@@ -22,6 +22,10 @@ func validateReasoningStreamEvent(evt responses.ResponseStreamEventUnion) error 
 		if !evt.JSON.OutputIndex.Valid() || !evt.JSON.SummaryIndex.Valid() {
 			return fmt.Errorf("reasoning stream event requires output and summary indexes")
 		}
+	case "response.reasoning_text.delta", "response.reasoning_text.done":
+		if !evt.JSON.OutputIndex.Valid() || !evt.JSON.ContentIndex.Valid() {
+			return fmt.Errorf("reasoning text stream event requires output and content indexes")
+		}
 	case "response.output_item.added", "response.output_item.done":
 		if evt.Item.Type == "reasoning" && !evt.JSON.OutputIndex.Valid() {
 			return fmt.Errorf("reasoning output item event requires an output index")
