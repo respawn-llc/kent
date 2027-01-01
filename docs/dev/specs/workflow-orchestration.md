@@ -335,6 +335,8 @@
 - Abrupt process death may occur before startup finishes.
 - Server startup must leave saved Current Nodes untouched. Explicit Resume owns reconciliation of saved executable work that has no live execution or queued start.
 - A direct Transition that uses the same Session without an Approval, pause, Session change, or intervening Node uses that Active Session Runtime and Steers exactly one next assignment. Kent must not close and reopen the Runtime for that continuation.
+- After the source Agent Turn ends in a direct same-Session Transition, Kent must start the next Agent Turn with the successor's assignment. A background shell completion must not start an intervening Agent Turn or restart an Agent Turn that the Workflow has advanced from. If the same Session is still working on the successor Node, Kent must deliver the completion to that Session as usual.
+- When a background shell completion arrives during compaction for a same-Session Workflow handoff, the successor's first Agent request must include the completion notice with the prepared Workflow summary. The transcript must show one completion row at the completion's chronological position.
 - Context-Preservation Mode selects the target Session and assignment template. It must not change the Transition's ownership of assignment delivery.
 - When a Node Transition reuses a Session during an active model or tool turn, the target assignment must follow the source turn's durable tool result.
 - Authorized Workflow activation, including ordinary Task Resume, must establish the authoritative Current Node assignment before accepting selected model-visible input or starting a provider request.
@@ -671,6 +673,7 @@
 - An operation selecting no managed worktree rejects an explicit branch name. Locking that Execution Target consumes the pending branch choice.
 - Before an initiating operation changes Task state, Kent validates the pending branch with Git branch-name rules and rejects an exact matching local branch or locally available remote-tracking branch on any configured remote. Kent must not contact or fetch remotes for collision detection. A same-named tag is not a branch collision.
 - Kent repeats the point-in-time collision check immediately before Worktree creation. Git branch creation rejects a matching local branch created after that check. Task Start must leave the Task at Start and be unapplied. Manual Move must be unapplied. Resume returns applied after queueing its Current Nodes, then interrupts them when asynchronous preparation reports the collision. A matching remote-tracking ref created after the final check may coexist with the new local Task branch and must not fail or roll back creation.
+- If Git reports a failure while creating the Task's first managed Worktree, Task Start must include the underlying Git diagnostic in its failure result without changing the failure classification. `kent task start` must show that diagnostic in its failure output.
 - A later initiating operation may replace the pending branch while no managed Worktree is bound. Successful binding consumes the then-current pending choice, including a replacement accepted after the materialization snapshot, and makes managed Worktree metadata the sole branch authority.
 - After creation, an initiating request may repeat the exact branch recorded in managed Worktree metadata as an idempotent assertion, except when reopening a completed Task with a usable original Execution Target. That reopening must reject every explicit branch name, including the recorded branch. Outside the unavailable-original-target replacement flow, a different branch is rejected as an attempted rename. The idempotent assertion also applies when an overlapping request supplied a post-snapshot replacement before the Worktree bound and encounters that Worktree afterward.
 - Automatic managed Worktree root naming must use the Task Short ID regardless of a custom branch name.
@@ -705,6 +708,10 @@
 
 ## Project Keys And Task IDs
 
+- Every Task must keep its UUIDv4 identity. Kent must accept and present full Task IDs only as bare canonical UUIDv4 text.
+- For an invalid full Task ID, Kent must report the standard UUID validation error.
+- Only when reading stored Session metadata, Kent must recognize `task-` followed by a canonical UUIDv4 in a compaction's continuing Current Node reference or a Workflow assignment identity. Both identify the same Task as the bare UUID. This exception lasts only while Kent reads those historical storage formats.
+- Kent must preserve the original transcript bytes, offsets, and message content. It must not resolve prefixed Task IDs in conversation text. New metadata must use bare UUIDs.
 - Project keys are uppercase, globally unique within a persistence root, 2-8 chars, and match `^[A-Z][A-Z0-9]{1,7}$`.
 - Project creation chooses a key explicitly. The default suggestion can use the first three letters of the project name.
 - A Project without a Project Key receives one before Kent creates its first Task Short ID. Kent derives the suggestion from the Project name and resolves collisions.

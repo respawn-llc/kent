@@ -99,7 +99,6 @@ func TestRetryTerminalEventsRedeliversOnlyUndeliveredCompletion(t *testing.T) {
 	}
 	if initial.Type != retried.Type ||
 		!reflect.DeepEqual(initial.Snapshot, retried.Snapshot) ||
-		initial.NoticeSuppressed != retried.NoticeSuppressed ||
 		initial.completion == nil ||
 		retried.completion == nil ||
 		initial.completion.source != retried.completion.source ||

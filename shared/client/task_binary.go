@@ -1,6 +1,7 @@
 package client
 
 import (
+	"errors"
 	"fmt"
 
 	"core/shared/protoapi"
@@ -19,6 +20,8 @@ func taskEntityGeneratedError(code string, detail proto.Message) error {
 	switch typed := detail.(type) {
 	case *taskpb.TaskNotFoundDetails:
 		return serverapi.ErrWorkflowTaskNotFound
+	case *taskpb.TaskShortIDAmbiguousDetails:
+		return fmt.Errorf("%w: %q", serverapi.ErrWorkflowTaskShortIDAmbiguous, typed.ShortId)
 	case *taskpb.SelfTargetDetails:
 		return &serverapi.WorkflowTaskMutationSelfTargetError{TaskID: typed.TaskId}
 	case *taskpb.StartConflictDetails:
@@ -58,9 +61,14 @@ func taskExecutionResolutionGeneratedError(detail *taskpb.ExecutionTargetResolut
 
 func taskInitialBranchGeneratedError(detail *taskpb.InitialBranchDetails) error {
 	reason := protoapi.TaskInitialBranchReason.FromProto(detail.Reason)
+	var cause error
+	if detail.Diagnostic != nil {
+		cause = errors.New(*detail.Diagnostic)
+	}
 	return &serverapi.WorkflowTaskInitialBranchError{
 		Reason: serverapi.WorkflowTaskInitialBranchErrorReason(reason), BranchName: detail.BranchName,
 		Ref: detail.Ref, Remote: detail.Remote, ExistingBranchName: detail.ExistingBranchName,
+		Cause: cause,
 	}
 }
 

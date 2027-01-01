@@ -42,7 +42,7 @@ func (e *Engine) finalizeLiveToolCompletion(result tools.Result) finalizedToolCo
 			result.Name,
 		))
 	}
-	callMeta, snapshotErr := e.transcriptRuntimeState().ToolPresentation(result.CallID)
+	callMeta, snapshotErr := e.transcriptState.ToolPresentation(result.CallID)
 	if snapshotErr != nil {
 		panic(fmt.Sprintf(
 			"tool result presentation invariant violated: authoritative call presentation is invalid (call_id=%q tool=%q): %v",

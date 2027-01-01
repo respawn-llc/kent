@@ -2,6 +2,7 @@ package startup
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"encoding/json"
 	"errors"
 	"io"
@@ -373,7 +374,7 @@ func TestAdmittedCurrentNodeSurvivesCoreReopen(t *testing.T) {
 	}
 
 	restarted := newMemoryServeTestServer(t, request, open())
-	detail, err := restarted.WorkflowClient().GetWorkflowTask(context.Background(), &taskpb.GetRequest{TaskId: proto.String(string(taskID))})
+	detail, err := restarted.WorkflowClient().GetWorkflowTask(context.Background(), &taskpb.GetRequest{TaskId: proto.String(taskID.String())})
 	if err != nil {
 		t.Fatalf("GetWorkflowTask after restart: %v", err)
 	}
@@ -397,7 +398,7 @@ func TestAdmittedCurrentNodeSurvivesCoreReopen(t *testing.T) {
 	}
 }
 
-func createAdmittedCurrentNodeForRecovery(t *testing.T, server *ServeServer) (workflow.TaskID, workflow.CurrentNodeReference) {
+func createAdmittedCurrentNodeForRecovery(t *testing.T, server *ServeServer) (runtimeids.TaskID, workflow.CurrentNodeReference) {
 	t.Helper()
 	ctx := context.Background()
 	client := server.WorkflowClient()
@@ -456,11 +457,11 @@ func createAdmittedCurrentNodeForRecovery(t *testing.T, server *ServeServer) (wo
 	if err != nil {
 		t.Fatalf("workflowstore.New: %v", err)
 	}
-	target, err := store.GetTaskExecutionTargetContext(ctx, workflow.TaskID(task.Task.Id))
+	target, err := store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Task.Id))
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := store.PlanTaskStart(ctx, workflow.TaskID(task.Task.Id), &workflowstore.ExecutionTargetCandidate{
+	plan, err := store.PlanTaskStart(ctx, idfixture.ParseTaskID(task.Task.Id), &workflowstore.ExecutionTargetCandidate{
 		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: target.SourceWorkspaceID, SourceWorkspaceRoot: target.SourceWorkspaceRoot},
 	})
@@ -475,7 +476,7 @@ func createAdmittedCurrentNodeForRecovery(t *testing.T, server *ServeServer) (wo
 		t.Fatalf("StartTask created current nodes = %+v, want one", started.Mutation.Created)
 	}
 	currentNode := started.Mutation.Created[0].Reference
-	return workflow.TaskID(task.Task.Id), currentNode
+	return idfixture.ParseTaskID(task.Task.Id), currentNode
 }
 
 func TestServeRequiresContext(t *testing.T) {

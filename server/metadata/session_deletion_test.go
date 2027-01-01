@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"core/internal/testharness/idfixture"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -23,7 +24,7 @@ func TestDeleteSessionUsesCurrentRetentionAuthorityAndPreservesHistory(t *testin
 		{
 			name: "serial Current Node",
 			setup: func(t *testing.T, fixture *sessionDeletionFixture) {
-				insertTaskCurrentNode(t, fixture.store.db, "task-1", "node-agent", nil)
+				insertTaskCurrentNode(t, fixture.store.db, idfixture.TaskID("task-1"), "node-agent", nil)
 				fixture.bindCurrentNodeSession(t, nil)
 			},
 			outcome: sessionDeletionBlocked,
@@ -31,10 +32,10 @@ func TestDeleteSessionUsesCurrentRetentionAuthorityAndPreservesHistory(t *testin
 		{
 			name: "branch Current Node",
 			setup: func(t *testing.T, fixture *sessionDeletionFixture) {
-				insertTaskActiveFanout(t, fixture.store.db, "task-1")
-				insertTaskActiveFanoutBranch(t, fixture.store.db, "task-1", "implementation")
+				insertTaskActiveFanout(t, fixture.store.db, idfixture.TaskID("task-1"))
+				insertTaskActiveFanoutBranch(t, fixture.store.db, idfixture.TaskID("task-1"), "implementation")
 				branch := currentSchemaBranch("implementation")
-				insertTaskCurrentNode(t, fixture.store.db, "task-1", "node-agent", branch)
+				insertTaskCurrentNode(t, fixture.store.db, idfixture.TaskID("task-1"), "node-agent", branch)
 				fixture.bindCurrentNodeSession(t, branch)
 			},
 			outcome: sessionDeletionBlocked,
@@ -45,7 +46,7 @@ func TestDeleteSessionUsesCurrentRetentionAuthorityAndPreservesHistory(t *testin
 		{
 			name: "dormant association",
 			setup: func(t *testing.T, fixture *sessionDeletionFixture) {
-				insertTaskCurrentNode(t, fixture.store.db, "task-1", "node-start", nil)
+				insertTaskCurrentNode(t, fixture.store.db, idfixture.TaskID("task-1"), "node-start", nil)
 				fixture.bindSessionToTask(t, fixture.targetSessionID)
 				fixture.insertAssociation(t, fixture.targetSessionID, "node-agent", fixture.now)
 			},
@@ -53,7 +54,7 @@ func TestDeleteSessionUsesCurrentRetentionAuthorityAndPreservesHistory(t *testin
 				_, err := fixture.store.queries.GetLatestSerialTaskSessionAssociationForNode(
 					t.Context(),
 					sqlitegen.GetLatestSerialTaskSessionAssociationForNodeParams{
-						TaskID: sql.NullString{String: "task-1", Valid: true},
+						TaskID: new(idfixture.TaskID("task-1")),
 						NodeID: workflowGraphSeedID(t, fixture.store.db, "node-agent").([]byte),
 					},
 				)
@@ -66,7 +67,7 @@ func TestDeleteSessionUsesCurrentRetentionAuthorityAndPreservesHistory(t *testin
 		{
 			name: "terminal Task and historical provenance",
 			setup: func(t *testing.T, fixture *sessionDeletionFixture) {
-				insertTaskCurrentNode(t, fixture.store.db, "task-1", "node-done", nil)
+				insertTaskCurrentNode(t, fixture.store.db, idfixture.TaskID("task-1"), "node-done", nil)
 				fixture.bindCurrentNodeSession(t, nil)
 				fixture.bindSessionToTask(t, fixture.targetSessionID)
 				fixture.bindSessionToTask(t, fixture.survivingSessionID)
@@ -93,13 +94,13 @@ WHERE id = ?`, fixture.targetSessionID, fixture.targetSessionID, fixture.survivi
 				var currentSession sql.NullString
 				if err := fixture.store.db.QueryRow(`SELECT session_id
 FROM task_current_nodes
-WHERE task_id = 'task-1'`).Scan(&currentSession); err != nil {
+WHERE task_id = X'7afaa346b4bf42bf9dc21e9ae8098874'`).Scan(&currentSession); err != nil {
 					t.Fatalf("read surviving Current Node: %v", err)
 				}
 				if currentSession.Valid {
 					t.Fatalf("terminal Current Node Session = %v, want null", currentSession)
 				}
-				assertMetadataRowCount(t, fixture.store.db, "tasks", "id", "task-1", 1)
+				assertMetadataRowCount(t, fixture.store.db, "tasks", "id", idfixture.TaskID("task-1"), 1)
 				assertMetadataRowCount(t, fixture.store.db, "session_prompt_history_entries", "session_id", fixture.targetSessionID, 0)
 				assertMetadataRowCount(t, fixture.store.db, "session_workflow_node_associations", "session_id", fixture.targetSessionID, 0)
 				assertMetadataRowCount(t, fixture.store.db, "session_workflow_node_associations", "session_id", fixture.survivingSessionID, 1)
@@ -210,8 +211,8 @@ func newSessionDeletionFixture(t *testing.T) *sessionDeletionFixture {
 func insertSessionDeletionRecord(t *testing.T, store *Store, binding Binding, sessionID string, now int64) {
 	t.Helper()
 	execSeed(t, store.db, "Session", `INSERT INTO sessions (
-    id, project_id, workspace_id, artifact_relpath, created_at_unix_ms, updated_at_unix_ms, metadata_json
-) VALUES (?, ?, ?, ?, ?, ?, '{}')`,
+    id, project_id, workspace_id, artifact_relpath, created_at_unix_ms, updated_at_unix_ms
+) VALUES (?, ?, ?, ?, ?, ?)`,
 		sessionID,
 		binding.ProjectID,
 		binding.WorkspaceID,
@@ -225,7 +226,7 @@ func (fixture *sessionDeletionFixture) bindCurrentNodeSession(t *testing.T, bran
 	t.Helper()
 	_, err := fixture.store.db.Exec(`UPDATE task_current_nodes
 SET session_id = ?
-WHERE task_id = 'task-1'
+WHERE task_id = X'7afaa346b4bf42bf9dc21e9ae8098874'
   AND (
       (transition_branch_key IS NULL AND ? IS NULL)
       OR transition_branch_key = ?
@@ -241,7 +242,7 @@ WHERE task_id = 'task-1'
 
 func (fixture *sessionDeletionFixture) bindSessionToTask(t *testing.T, sessionID string) {
 	t.Helper()
-	if _, err := fixture.store.db.Exec(`UPDATE sessions SET task_id = 'task-1' WHERE id = ?`, sessionID); err != nil {
+	if _, err := fixture.store.db.Exec(`UPDATE sessions SET task_id = X'7afaa346b4bf42bf9dc21e9ae8098874' WHERE id = ?`, sessionID); err != nil {
 		t.Fatalf("bind Session %s to Task: %v", sessionID, err)
 	}
 }
@@ -258,11 +259,11 @@ func (fixture *sessionDeletionFixture) insertPendingApproval(
 	sourceSessionID sql.NullString,
 ) {
 	t.Helper()
-	insertTaskCurrentNode(t, fixture.store.db, "task-1", "node-agent", nil)
+	insertTaskCurrentNode(t, fixture.store.db, idfixture.TaskID("task-1"), "node-agent", nil)
 	execSeed(t, fixture.store.db, "pending Approval", `INSERT INTO task_pending_approvals (
     id, source_task_id, source_node_id, source_transition_branch_key, source_session_id,
     transition_group_id, materialized_values_json, created_at_unix_ms
-) VALUES ('approval-1', 'task-1', ?, NULL, ?, ?, '{}', ?)`,
+) VALUES ('approval-1', X'7afaa346b4bf42bf9dc21e9ae8098874', ?, NULL, ?, ?, '{}', ?)`,
 		workflowGraphSeedID(t, fixture.store.db, "node-agent"),
 		sourceSessionID,
 		workflowGraphSeedID(t, fixture.store.db, "group-done"),
@@ -270,7 +271,7 @@ func (fixture *sessionDeletionFixture) insertPendingApproval(
 	)
 }
 
-func assertMetadataRowCount(t *testing.T, db *sql.DB, table, column, value string, want int) {
+func assertMetadataRowCount(t *testing.T, db *sql.DB, table, column string, value any, want int) {
 	t.Helper()
 	query := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE %s = ?", table, column)
 	var got int

@@ -48,7 +48,7 @@ export function AppSubscriptionUsage() {
         align="end"
         className="max-h-[var(--radix-popover-content-available-height)] w-80 max-w-[calc(100vw_-_var(--space-5))] overflow-hidden text-sm"
       >
-        <UsageContent model={model} virtualized />
+        <UsageContent model={model} placement="chrome" />
       </PopoverContent>
     </Popover>
   );

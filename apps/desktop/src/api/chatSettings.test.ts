@@ -232,7 +232,7 @@ describe("Chat Settings descriptor adapter", () => {
   });
 
   it("reads an existing Session with paired Task facts and independent parent lineage", async () => {
-    const taskID = "task-existing";
+    const taskID = "00000000-0000-4000-8000-000000002004";
     const parentID = "323e4567-e89b-42d3-a456-426614174000";
     const transport = new FakeRpcTransport([
       {
@@ -642,7 +642,10 @@ describe("Chat Settings descriptor adapter", () => {
   });
 
   it("rejects unpaired Task facts without manufacturing a navigation target", async () => {
-    for (const taskFacts of [{ taskId: "task-existing" }, { taskShortId: "KENT-416" }]) {
+    for (const taskFacts of [
+      { taskId: "00000000-0000-4000-8000-000000002004" },
+      { taskShortId: "KENT-416" },
+    ]) {
       const transport = new FakeRpcTransport([
         {
           descriptor: ChatSettingsService.method.read,
@@ -883,7 +886,7 @@ describe("Chat Settings descriptor adapter", () => {
       },
       {
         wire: create(ReadErrorSchema, { code: "future_error" }),
-        expected: { kind: "unknown", code: "future_error", knownDetail: null },
+        expected: { kind: "unknown" },
       },
     ];
     for (const { wire, expected } of cases) {

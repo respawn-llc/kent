@@ -17,7 +17,7 @@ import (
 )
 
 type TaskStatusLiveObservationSource interface {
-	ObserveWorkflowTaskExecutions([]workflow.TaskID) (workflowexecution.WorkflowTaskExecutionObservation, error)
+	ObserveWorkflowTaskExecutions([]runtimeids.TaskID) (workflowexecution.WorkflowTaskExecutionObservation, error)
 }
 
 type TaskStatusObservation struct {
@@ -56,7 +56,7 @@ func NewTaskStatusProjection(
 	}, nil
 }
 
-func (p *TaskStatusProjection) Observe(taskIDs []workflow.TaskID) (TaskStatusObservation, error) {
+func (p *TaskStatusProjection) Observe(taskIDs []runtimeids.TaskID) (TaskStatusObservation, error) {
 	if p == nil || p.liveObservation == nil {
 		return TaskStatusObservation{}, errors.New("task status projection live observation is required")
 	}
@@ -83,23 +83,23 @@ type taskStatusLiveState struct {
 }
 
 func taskStatusLiveStatesJSON(observation workflowexecution.WorkflowTaskExecutionObservation) (string, error) {
-	statesByTask := make(map[workflow.TaskID]taskStatusLiveState)
-	for taskID, references := range observation.ConcurrencyQueued {
-		if len(references) == 0 {
+	statesByTask := make(map[runtimeids.TaskID]taskStatusLiveState)
+	for taskID, queued := range observation.ConcurrencyQueued {
+		if !queued {
 			continue
 		}
 		statesByTask[taskID] = taskStatusLiveState{
-			TaskID:    string(taskID),
+			TaskID:    taskID.String(),
 			HasQueued: true,
 		}
 	}
 	for taskID, snapshot := range observation.Executions {
-		if len(snapshot.Executions) == 0 {
+		if len(snapshot) == 0 {
 			continue
 		}
 		state := statesByTask[taskID]
-		state.TaskID = string(taskID)
-		for _, execution := range snapshot.Executions {
+		state.TaskID = taskID.String()
+		for _, execution := range snapshot {
 			state.HasRunning = state.HasRunning || !execution.Queued
 			state.HasQueued = state.HasQueued || execution.Queued
 			state.WaitingQuestion = state.WaitingQuestion ||
@@ -125,7 +125,7 @@ func (p *TaskStatusProjection) project(
 	ctx context.Context,
 	observation TaskStatusObservation,
 	queries *sqlitegen.Queries,
-	taskIDs []workflow.TaskID,
+	taskIDs []runtimeids.TaskID,
 	definition *definitionSnapshot,
 ) ([]TaskStatusProjectionResult, error) {
 	if len(taskIDs) == 0 {
@@ -152,7 +152,7 @@ func (p *TaskStatusProjection) project(
 	for i, row := range rows {
 		task := row.TaskRecord
 		taskID := taskIDs[i]
-		if task.ID != string(taskID) {
+		if task.ID != taskID {
 			return nil, fmt.Errorf("workflow projection returned task %q for %q", task.ID, taskID)
 		}
 		status, err := decodeStatus(taskStatusInput{TaskID: task.ID, Kind: row.Kind,
@@ -169,7 +169,7 @@ func (p *TaskStatusProjection) project(
 		}
 		currentNodes := currentNodesByTask[taskID]
 		quiescent := observation.Live.Quiescence[taskID]
-		liveExecutions := append([]sessionruntime.TaskExecution(nil), observation.Live.Executions[taskID].Executions...)
+		liveExecutions := observation.Live.Executions[taskID]
 		results[i] = TaskStatusProjectionResult{
 			Task:           task,
 			Definition:     *definition,

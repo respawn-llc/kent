@@ -175,7 +175,7 @@ func (e ProjectLabelOrderError) Is(target error) bool {
 }
 
 type TaskLabelTaskNotFoundError struct {
-	TaskID string
+	TaskID runtimeids.TaskID
 }
 
 func (e TaskLabelTaskNotFoundError) Error() string {
@@ -200,7 +200,7 @@ func (e TaskLabelNotFoundError) Is(target error) bool {
 }
 
 type TaskLabelWrongProjectError struct {
-	TaskID         *workflow.TaskID
+	TaskID         *runtimeids.TaskID
 	ProjectID      string
 	LabelID        string
 	LabelProjectID string

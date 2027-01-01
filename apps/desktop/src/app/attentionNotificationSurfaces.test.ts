@@ -11,7 +11,7 @@ import {
 const taskTarget = {
   kind: "workflow_task",
   workflowID: "workflow-1",
-  taskID: "task-1",
+  taskID: "00000000-0000-4000-8000-000000000001",
   taskShortID: "KENT-859",
   taskTitle: "Review workspace",
   focus: { kind: "question", askIDs: ["ask-1"] },

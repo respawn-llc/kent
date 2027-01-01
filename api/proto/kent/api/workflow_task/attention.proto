@@ -21,6 +21,7 @@ enum AttentionNotificationKind {
   ATTENTION_NOTIFICATION_KIND_APPROVAL = 2;
   ATTENTION_NOTIFICATION_KIND_WORKFLOW_APPROVAL = 3;
   ATTENTION_NOTIFICATION_KIND_INTERRUPTED_CURRENT_NODE = 4;
+  ATTENTION_NOTIFICATION_KIND_SESSION_QUESTION_BATCH = 5;
 }
 
 enum ExecutionTargetUnavailableCause {
@@ -255,7 +256,10 @@ message AttentionItem {
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
-  string task_id = 5 [(buf.validate.field).string.min_len = 1];
+  string task_id = 5 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   string task_short_id = 6 [(buf.validate.field).string.min_len = 1];
   string task_title = 7 [(buf.validate.field).string.min_len = 1];
   google.protobuf.Timestamp occurred_at = 8 [(buf.validate.field).required = true];
@@ -326,7 +330,10 @@ message AttentionListResult {
 }
 
 message TaskAttentionListRequest {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
 }
 
 message TaskAttentionListSuccess {
@@ -365,10 +372,23 @@ message AttentionNotificationID {
     defined_only: true
     not_in: [0]
   }];
-  string uuid = 2 [
-    (buf.validate.field).string.min_len = 1,
-    (buf.validate.field).string.(kent.api.shared.nonblank) = true
-  ];
+  oneof value {
+    option (buf.validate.oneof).required = true;
+    string uuid = 2 [
+      (buf.validate.field).string.min_len = 1,
+      (buf.validate.field).string.(kent.api.shared.nonblank) = true
+    ];
+    string batch_uuid = 3 [
+      (buf.validate.field).string.min_len = 1,
+      (buf.validate.field).string.uuid = true,
+      (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+    ];
+  }
+  option (buf.validate.message).cel = {
+    id: "kent.workflow_task.attention_id_value_kind"
+    message: "Session Question batches require the batch UUID variant"
+    expression: "(this.kind == 5) == has(this.batch_uuid)"
+  };
 }
 
 message WorkflowApprovalState {
@@ -417,7 +437,10 @@ message WorkflowTaskAttentionTarget {
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
-  string task_id = 3 [(buf.validate.field).string.min_len = 1];
+  string task_id = 3 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   optional string task_short_id = 4 [(buf.validate.field).string.min_len = 1];
   optional string task_title = 5 [(buf.validate.field).string.min_len = 1];
   optional string session_id = 6 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
@@ -487,7 +510,9 @@ message AttentionNotification {
       "(this.id.kind == 1 && has(this.question)) || "
       "(this.id.kind == 2 && has(this.approval)) || "
       "(this.id.kind == 3 && has(this.workflow_approval)) || "
-      "(this.id.kind == 4 && has(this.interrupted_current_node))"
+      "(this.id.kind == 4 && has(this.interrupted_current_node)) || "
+      "(this.id.kind == 5 && has(this.question) && has(this.target.session_prompt) && "
+      "this.question.display_count > 1 && !has(this.question.access_file_count))"
   };
   option (buf.validate.message).cel = {
     id: "kent.workflow_task.notification_approval_target"

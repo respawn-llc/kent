@@ -92,11 +92,11 @@ func TestWorkflowAssignmentResumeWaitsBehindEarlierRuntimeMutation(t *testing.T)
 	if receipt, err := currentSteer.Wait(t.Context()); err != nil || !receipt.Committed {
 		t.Fatalf("Resume assignment receipt = %+v, error=%v", receipt, err)
 	}
-	projection, err := store.ActiveWorkflowAssignmentProjection()
+	projection, err := store.ActiveWorkflowAssignmentIdentity()
 	if err != nil {
 		t.Fatalf("load final assignment projection: %v", err)
 	}
-	if projection == nil || projection.SourcePath == nil || *projection.SourcePath != current.Identity() {
+	if projection == nil || *projection != current.Identity() {
 		t.Fatalf("final assignment projection = %+v, want queued Resume assignment %q", projection, current.Identity())
 	}
 	if got := workflowModeRecordCount(t, store); got != 2 {
@@ -170,11 +170,13 @@ func TestDormantWorkflowAssignmentResumeUsesPersistedAssignmentIdentity(t *testi
 	for _, test := range []struct {
 		name          string
 		seedIdentity  *string
+		clear         bool
 		wantRecordAdd int
 	}{
 		{name: "missing assignment", seedIdentity: nil, wantRecordAdd: 1},
 		{name: "different assignment", seedIdentity: textutil.Value("run-previous"), wantRecordAdd: 1},
 		{name: "exact assignment", seedIdentity: textutil.Value(assignment.Identity()), wantRecordAdd: 0},
+		{name: "cleared assignment", seedIdentity: textutil.Value(assignment.Identity()), clear: true, wantRecordAdd: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			store := mustCreateFileTestSession(t)
@@ -186,6 +188,15 @@ func TestDormantWorkflowAssignmentResumeUsesPersistedAssignmentIdentity(t *testi
 					Content:     textutil.Value("existing assignment"),
 				}); err != nil {
 					t.Fatalf("seed assignment: %v", err)
+				}
+			}
+			if test.clear {
+				if _, _, err := appendTestEvent(t, store, "clear", llm.Message{
+					Role:        llm.RoleDeveloper,
+					MessageType: textutil.Value(llm.MessageTypeWorkflowModeExit),
+					Content:     textutil.Value("assignment discarded"),
+				}); err != nil {
+					t.Fatalf("clear assignment: %v", err)
 				}
 			}
 			before := workflowModeRecordCount(t, store)
@@ -210,12 +221,11 @@ func TestDormantWorkflowAssignmentResumeUsesPersistedAssignmentIdentity(t *testi
 			if got := after - before; got != test.wantRecordAdd {
 				t.Fatalf("Workflow assignment record delta = %d, want %d", got, test.wantRecordAdd)
 			}
-			projection, err := store.ActiveWorkflowAssignmentProjection()
+			projection, err := store.ActiveWorkflowAssignmentIdentity()
 			if err != nil {
 				t.Fatalf("load active assignment projection: %v", err)
 			}
-			if projection == nil || projection.SourcePath == nil ||
-				(test.wantRecordAdd == 1 && *projection.SourcePath != assignment.Identity()) {
+			if projection == nil || *projection != assignment.Identity() {
 				t.Fatalf("active assignment projection = %+v, want restored identity %q", projection, assignment.Identity())
 			}
 		})

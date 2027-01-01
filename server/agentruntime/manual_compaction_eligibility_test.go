@@ -201,11 +201,11 @@ func TestCompactionCandidatesUseOrdinaryUserPrompts(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			eng := mustNewExecTestEngine(t, mustCreateTestSession(t), &fakeClient{}, Config{Decision: testCompactionDecision()})
 			for _, message := range llm.MessagesFromItems(test.items) {
-				if err := eng.transcriptRuntimeState().AppendMessage(nil, message, nil); err != nil {
+				if err := eng.transcriptState.AppendMessage(nil, message, nil); err != nil {
 					t.Fatal(err)
 				}
 			}
-			_, got := eng.transcriptRuntimeState().compactionCandidates()
+			_, got := eng.transcriptState.compactionCandidates()
 			if (got != nil) != (test.want != nil) {
 				t.Fatalf("carryover prompt presence = %t, want %t", got != nil, test.want != nil)
 			}

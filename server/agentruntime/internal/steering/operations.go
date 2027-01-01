@@ -50,19 +50,19 @@ func HistoryReplacement[R interface{ HistoryReplacement(H) error }, H any](paylo
 }
 
 type resultGroupReport[R interface {
-	ResultGroupReport(C, tools.Result, *tools.AskQuestionBatchMetadata) error
+	ResultGroupReport(C, tools.Result, tools.QuestionBatch) error
 }, C any] struct {
 	collector C
 	unit      tools.Result
-	batch     *tools.AskQuestionBatchMetadata
+	batch     tools.QuestionBatch
 }
 
 func (i resultGroupReport[R, C]) dispatch(r R) error {
 	return r.ResultGroupReport(i.collector, i.unit, i.batch)
 }
 func ResultGroupReport[R interface {
-	ResultGroupReport(C, tools.Result, *tools.AskQuestionBatchMetadata) error
-}, C any](collector C, unit tools.Result, batch *tools.AskQuestionBatchMetadata) Intent[R] {
+	ResultGroupReport(C, tools.Result, tools.QuestionBatch) error
+}, C any](collector C, unit tools.Result, batch tools.QuestionBatch) Intent[R] {
 	return Intent[R]{op: resultGroupReport[R, C]{collector, unit, batch}, priority: normal}
 }
 

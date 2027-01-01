@@ -9,10 +9,9 @@ import (
 
 	"core/server/workflow"
 	"core/server/workflowscript"
+	"core/shared/markdown"
 
-	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/text"
 )
 
 type workflowScriptContractFindingKind string
@@ -42,7 +41,7 @@ func TestEmbeddedWorkflowScriptExampleGuardRejectsDuplicateAuthority(t *testing.
 	t.Run("unknown execution identity", func(t *testing.T) {
 		findings := analyzeWorkflowScriptExamples([]byte("```json\n" + `{
   "_kent": {
-    "task_id": "task-1",
+    "task_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
     "node_id": "node-1",
     "execution_id": "scope-1"
   }
@@ -53,7 +52,7 @@ func TestEmbeddedWorkflowScriptExampleGuardRejectsDuplicateAuthority(t *testing.
 	t.Run("missing Current Node identity", func(t *testing.T) {
 		findings := analyzeWorkflowScriptExamples([]byte("```json\n" + `{
   "_kent": {
-    "task_id": "task-1"
+    "task_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
   }
 }` + "\n```\n"))
 		assertWorkflowScriptFinding(t, findings, findingIncompleteWorkflowScriptIdentity)
@@ -61,7 +60,7 @@ func TestEmbeddedWorkflowScriptExampleGuardRejectsDuplicateAuthority(t *testing.
 }
 
 func analyzeWorkflowScriptExamples(source []byte) []workflowScriptContractFinding {
-	document := goldmark.New().Parser().Parse(text.NewReader(source))
+	document := markdown.Parse(source)
 	var findings []workflowScriptContractFinding
 	identityExamples := 0
 	_ = ast.Walk(document, func(node ast.Node, entering bool) (ast.WalkStatus, error) {

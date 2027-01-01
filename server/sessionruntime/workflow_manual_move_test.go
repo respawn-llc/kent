@@ -2,6 +2,8 @@ package sessionruntime
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+	"core/shared/runtimeids"
 	"errors"
 	"os/exec"
 	"testing"
@@ -20,7 +22,7 @@ func TestAuthorityManualMoveSelectionCancelsPendingQuestionsAndClosesPromptAdmis
 		t.Skipf("sh executable unavailable: %v", err)
 	}
 	authority := NewAuthority(AuthorityOptions{})
-	taskID := workflow.TaskID("task-manual-move-prompt-close")
+	taskID := idfixture.TaskID("task-manual-move-prompt-close")
 	ref := WorkflowExecutionRef{
 		ProjectID:   "project-manual-move",
 		WorkflowID:  testsetup.WorkflowID(t, "workflow-manual-move"),
@@ -43,11 +45,11 @@ func TestAuthorityManualMoveSelectionCancelsPendingQuestionsAndClosesPromptAdmis
 	})
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		snapshot, snapshotErr := currentScopedTaskExecutionSnapshot(authority, ref.ProjectID, ref.WorkflowID, taskID)
+		snapshot, snapshotErr := authority.CurrentScopedTaskExecutions(ref.ProjectID, ref.WorkflowID, taskID)
 		if snapshotErr != nil {
 			t.Fatalf("CurrentScopedTaskExecutionSnapshot: %v", snapshotErr)
 		}
-		if len(snapshot.Executions) == 1 && !snapshot.Executions[0].Queued {
+		if len(snapshot) == 1 && !snapshot[0].Queued {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -116,7 +118,7 @@ func TestAuthorityManualMoveSelectionClassifiesPendingApproval(t *testing.T) {
 		t.Skipf("sh executable unavailable: %v", err)
 	}
 	authority := NewAuthority(AuthorityOptions{})
-	taskID := workflow.TaskID("task-manual-move-approval")
+	taskID := idfixture.TaskID("task-manual-move-approval")
 	ref := WorkflowExecutionRef{
 		ProjectID:   "project-manual-move",
 		WorkflowID:  testsetup.WorkflowID(t, "workflow-manual-move-approval"),
@@ -172,7 +174,7 @@ func TestAuthorityManualMoveSelectionClassifiesPendingApproval(t *testing.T) {
 	}
 }
 
-func mustWorkflowCurrentNodeReference(t *testing.T, taskID workflow.TaskID, nodeID workflow.NodeID) workflow.CurrentNodeReference {
+func mustWorkflowCurrentNodeReference(t *testing.T, taskID runtimeids.TaskID, nodeID workflow.NodeID) workflow.CurrentNodeReference {
 	t.Helper()
 	reference, err := workflow.NewCurrentNodeReference(taskID, nodeID, nil)
 	if err != nil {

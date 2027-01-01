@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
+
 	"time"
 
 	"core/server/sessionruntime"
@@ -16,7 +16,7 @@ import (
 const interruptCleanupTimeout = 300 * time.Second
 
 type currentNodeInterruptCleanupState struct {
-	taskID      workflow.TaskID
+	taskID      runtimeids.TaskID
 	stopHandles []sessionruntime.ExecutionHandle
 	waitHandles []sessionruntime.ExecutionHandle
 	references  []workflow.CurrentNodeReference
@@ -192,13 +192,13 @@ func interruptSelectorAlreadyInterrupted(
 // scopes; queued work remains conflicting.
 func (c *CurrentNodeController) InterruptForManualMove(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	beforeSelection func() error,
 ) error {
 	if c == nil {
 		return errors.New("current node workflow controller is required")
 	}
-	if strings.TrimSpace(string(taskID)) == "" {
+	if taskID.IsZero() {
 		return errors.New("workflow task id is required")
 	}
 	var (
@@ -274,7 +274,7 @@ func (c *CurrentNodeController) InterruptForManualMove(
 }
 
 func (c *CurrentNodeController) drainQueuedAdmissionsLocked(
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	fence *currentNodeInterruptFence,
 	references *[]workflow.CurrentNodeReference,
 ) []workflow.CurrentNodeReferenceKey {

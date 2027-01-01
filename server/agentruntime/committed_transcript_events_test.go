@@ -320,7 +320,7 @@ func TestResultGroupPublishesOneCommittedToolResult(t *testing.T) {
 	*result.Summary = "handler"
 	*events[start].ToolResult.CondensedText = "subscriber"
 	*events[start].ToolResult.Presentation.ShellExitCode = 1
-	stored, ok := eng.transcriptRuntimeState().ToolCompletionSnapshot(call.ID)
+	stored, ok := eng.transcriptState.ToolCompletionSnapshot(call.ID)
 	if !ok || *stored.Summary != "original" || *stored.CondensedText != "condensed" || *stored.Presentation.ShellExitCode != 0 {
 		t.Fatalf("committed result changed after delivery: %+v", stored)
 	}
@@ -374,9 +374,6 @@ func TestFinalAnswerToolCallMaterializationPublishesToolCallRowsBeforeLocalEntry
 	})
 	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
-	executor := defaultStepExecutor{
-		engine: eng,
-	}
 
 	local, err := prepareExecutorToolCalls(eng, []llm.ToolCall{{
 		ID:    "call-1",
@@ -390,7 +387,7 @@ func TestFinalAnswerToolCallMaterializationPublishesToolCallRowsBeforeLocalEntry
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = executor.materializeFinalAnswerToolCalls(context.Background(), stepID, accepted)
+	_, _, err = eng.materializeFinalAnswerToolCalls(context.Background(), stepID, accepted)
 	if err != nil {
 		t.Fatalf("materialize final-answer tool calls: %v", err)
 	}

@@ -55,13 +55,19 @@ type LocalToolRuntimeContext struct {
 }
 
 type LocalToolRegistryBinding struct {
-	registry *tools.Registry
-	ctx      LocalToolRuntimeContext
-	enabled  []toolspec.ID
-	mu       sync.Mutex
+	configRoot string
+	registry   *tools.Registry
+	ctx        LocalToolRuntimeContext
+	enabled    []toolspec.ID
+	mu         sync.Mutex
 }
 
 func BuildLocalRuntimeHandler(def tools.Definition, ctx LocalToolRuntimeContext) (tools.Handler, error) {
+	access := tools.FileAccessPolicyConfig{
+		Context:               ctx.FilesystemContext,
+		Permissions:           ctx.WorkspacePermissions,
+		AllowOutsideWorkspace: ctx.AllowNonCwdEdits,
+	}
 	switch def.LocalRuntimeBuilder() {
 	case tools.LocalRuntimeBuilderExecCommand:
 		workingDirectory := ctx.FilesystemContext.Access.WorkingDirectory.LexicalPath
@@ -78,28 +84,16 @@ func BuildLocalRuntimeHandler(def tools.Definition, ctx LocalToolRuntimeContext)
 			return nil, fmt.Errorf("write_stdin background manager is unavailable")
 		}
 		return shelltool.NewWriteStdinTool(ctx.BackgroundShellManager), nil
-	case tools.LocalRuntimeBuilderPatch:
+	case tools.LocalRuntimeBuilderPatch, tools.LocalRuntimeBuilderEdit:
 		if ctx.OutsideWorkspaceEditApprover == nil {
-			return nil, fmt.Errorf("patch outside-workspace approver is unavailable")
+			return nil, fmt.Errorf("%s outside-workspace approver is unavailable", def.ID)
 		}
-		return patchtool.New(
-			ctx.FilesystemContext,
-			patchtool.WithWorkspacePermissions(ctx.WorkspacePermissions),
-			patchtool.WithAllowOutsideWorkspace(ctx.AllowNonCwdEdits),
-			patchtool.WithOutsideWorkspaceApprover(ctx.OutsideWorkspaceEditApprover),
-			patchtool.WithPathDenyPolicy(ctx.EditPathDenyPolicy),
-		)
-	case tools.LocalRuntimeBuilderEdit:
-		if ctx.OutsideWorkspaceEditApprover == nil {
-			return nil, fmt.Errorf("edit outside-workspace approver is unavailable")
+		access.Approver = ctx.OutsideWorkspaceEditApprover
+		access.PathDenyPolicy = ctx.EditPathDenyPolicy
+		if def.LocalRuntimeBuilder() == tools.LocalRuntimeBuilderPatch {
+			return patchtool.New(access)
 		}
-		return edittool.New(
-			ctx.FilesystemContext,
-			edittool.WithWorkspacePermissions(ctx.WorkspacePermissions),
-			edittool.WithAllowOutsideWorkspace(ctx.AllowNonCwdEdits),
-			edittool.WithOutsideWorkspaceApprover(ctx.OutsideWorkspaceEditApprover),
-			edittool.WithPathDenyPolicy(ctx.EditPathDenyPolicy),
-		)
+		return edittool.New(access)
 	case tools.LocalRuntimeBuilderAskQuestion:
 		if ctx.AskQuestionBroker == nil {
 			return nil, fmt.Errorf("ask_question broker is unavailable")
@@ -114,21 +108,14 @@ func BuildLocalRuntimeHandler(def tools.Definition, ctx LocalToolRuntimeContext)
 		if ctx.OutsideWorkspaceReadApprover == nil {
 			return nil, fmt.Errorf("view_image outside-workspace approver is unavailable")
 		}
-		opts := []readimagetool.Option{
-			readimagetool.WithWorkspacePermissions(ctx.WorkspacePermissions),
-			readimagetool.WithAllowOutsideWorkspace(ctx.AllowNonCwdEdits),
-			readimagetool.WithOutsideWorkspaceApprover(ctx.OutsideWorkspaceReadApprover),
-		}
-		if ctx.ViewImageOutsideWorkspaceLogger != nil {
-			opts = append(opts, readimagetool.WithOutsideWorkspaceAuditLogger(ctx.ViewImageOutsideWorkspaceLogger))
-		}
-		if ctx.RawImageOriginalDetail != nil {
-			opts = append(opts, readimagetool.WithRawImageOriginalDetail(ctx.RawImageOriginalDetail))
-		}
-		if ctx.SupportsDocuments != nil {
-			opts = append(opts, readimagetool.WithDocumentInputs(ctx.SupportsDocuments))
-		}
-		return readimagetool.New(ctx.FilesystemContext, ctx.SupportsVision, opts...)
+		access.Approver = ctx.OutsideWorkspaceReadApprover
+		return readimagetool.New(readimagetool.Config{
+			Access:                 access,
+			Supported:              ctx.SupportsVision,
+			SupportsDocuments:      ctx.SupportsDocuments,
+			Audit:                  ctx.ViewImageOutsideWorkspaceLogger,
+			RawImageOriginalDetail: ctx.RawImageOriginalDetail,
+		})
 	default:
 		return nil, fmt.Errorf("unsupported local runtime builder %q for tool %q", def.LocalRuntimeBuilder(), def.ID)
 	}
@@ -137,13 +124,18 @@ func BuildLocalRuntimeHandler(def tools.Definition, ctx LocalToolRuntimeContext)
 func (b *LocalToolRegistryBinding) ReplaceEnabledTools(enabled []toolspec.ID) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	previous := b.enabled
-	b.enabled = append([]toolspec.ID(nil), enabled...)
-	if err := b.rebuildLocked(); err != nil {
-		b.enabled = previous
-		return err
+	ctx := b.ctx
+	if enabledToolsContainShell(enabled) && ctx.ModelContextWindow <= 0 {
+		return errors.New("model context window is required for shell tools")
 	}
-	return nil
+	if enabledToolsNeedEditDenyPolicy(enabled) {
+		policy, err := generatedAssetsEditDenyPolicy(b.configRoot)
+		if err != nil {
+			return err
+		}
+		ctx.EditPathDenyPolicy = policy
+	}
+	return b.installLocked(append([]toolspec.ID(nil), enabled...), ctx)
 }
 
 func (b *LocalToolRegistryBinding) ReplaceFilesystemContext(next tools.FilesystemContext) error {
@@ -155,13 +147,9 @@ func (b *LocalToolRegistryBinding) ReplaceFilesystemContext(next tools.Filesyste
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	previous := b.ctx.FilesystemContext
-	b.ctx.FilesystemContext = next.Clone()
-	if err := b.rebuildLocked(); err != nil {
-		b.ctx.FilesystemContext = previous
-		return err
-	}
-	return nil
+	ctx := b.ctx
+	ctx.FilesystemContext = next
+	return b.installLocked(b.enabled, ctx)
 }
 
 func (b *LocalToolRegistryBinding) FilesystemContext() tools.FilesystemContext {
@@ -170,10 +158,12 @@ func (b *LocalToolRegistryBinding) FilesystemContext() tools.FilesystemContext {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.ctx.FilesystemContext.Clone()
+	return b.ctx.FilesystemContext
 }
 
 func (b *LocalToolRegistryBinding) RetainExecutionTarget(root tools.FilesystemRoot) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.ctx.WorkspacePermissions.Retain(root)
 }
 
@@ -190,35 +180,20 @@ func (b *LocalToolRegistryBinding) BindExecutionCorrelation(correlation *runtime
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	previous := b.ctx.ExecutionCorrelation
-	b.ctx.ExecutionCorrelation = correlation
-	if err := b.rebuildLocked(); err != nil {
-		b.ctx.ExecutionCorrelation = previous
-		return err
-	}
-	return nil
+	ctx := b.ctx
+	ctx.ExecutionCorrelation = correlation
+	return b.installLocked(b.enabled, ctx)
 }
 
-func (b *LocalToolRegistryBinding) rebuild() error {
-	if b == nil {
-		return fmt.Errorf("local tool registry binding is required")
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.rebuildLocked()
-}
-
-func (b *LocalToolRegistryBinding) rebuildLocked() error {
-	if b.registry == nil {
-		b.registry = tools.NewRegistry()
-	}
-	handlers, err := localRuntimeHandlers(b.enabled, b.ctx)
+func (b *LocalToolRegistryBinding) installLocked(enabled []toolspec.ID, ctx LocalToolRuntimeContext) error {
+	handlers, err := localRuntimeHandlers(enabled, ctx)
 	if err != nil {
 		return err
 	}
 	if err := b.registry.ReplaceHandlers(handlers...); err != nil {
 		return err
 	}
+	b.enabled, b.ctx = enabled, ctx
 	return nil
 }
 
@@ -278,9 +253,6 @@ func NewLocalToolRegistryBinding(opts LocalToolRegistryOptions) (*LocalToolRegis
 	if err := validateFilesystemContext(opts.FilesystemContext); err != nil {
 		return nil, nil, nil, err
 	}
-	if enabledToolsContainShell(opts.Enabled) && opts.ModelContextWindow <= 0 {
-		return nil, nil, nil, errors.New("model context window is required for shell tools")
-	}
 	if opts.ExecutionCorrelation != nil {
 		if err := opts.ExecutionCorrelation.Validate(); err != nil {
 			return nil, nil, nil, fmt.Errorf("validate execution correlation: %w", err)
@@ -298,14 +270,6 @@ func NewLocalToolRegistryBinding(opts LocalToolRegistryOptions) (*LocalToolRegis
 	background.SetMinimumExecToBgTime(opts.MinimumExecToBgTime)
 	patchOutsideWorkspaceApprover := NewOutsideWorkspaceApprover(broker)
 	readOutsideWorkspaceApprover := NewOutsideWorkspaceApprover(broker)
-	var editPathDenyPolicy tools.PathDenyPolicy
-	if enabledToolsNeedEditDenyPolicy(opts.Enabled) {
-		var err error
-		editPathDenyPolicy, err = generatedAssetsEditDenyPolicy(opts.GlobalConfigDir)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-	}
 	staticContracts, err := toolcontracts.Prepare(jsoncontract.NewPreparer(opts.Debug))
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("prepare local static tool contracts: %w", err)
@@ -316,7 +280,7 @@ func NewLocalToolRegistryBinding(opts LocalToolRegistryOptions) (*LocalToolRegis
 	}
 	ctx := LocalToolRuntimeContext{
 		WorkspacePermissions:         tools.NewWorkspacePermissions(workspaceRootLookup(opts.WorkspaceMembership, opts.Debug)),
-		FilesystemContext:            opts.FilesystemContext.Clone(),
+		FilesystemContext:            opts.FilesystemContext,
 		OwnerSessionID:               opts.OwnerSessionID,
 		ExecutionCorrelation:         opts.ExecutionCorrelation,
 		ShellOutputMaxChars:          opts.ShellOutputMaxChars,
@@ -333,7 +297,6 @@ func NewLocalToolRegistryBinding(opts LocalToolRegistryOptions) (*LocalToolRegis
 		TriggerHandoffController:     opts.TriggerHandoffController,
 		OutsideWorkspaceEditApprover: patchOutsideWorkspaceApprover,
 		OutsideWorkspaceReadApprover: readOutsideWorkspaceApprover,
-		EditPathDenyPolicy:           editPathDenyPolicy,
 		ViewImageOutsideWorkspaceLogger: readimagetool.OutsideWorkspaceAuditLogger(func(entry readimagetool.OutsideWorkspaceAudit) {
 			if opts.Logger == nil {
 				return
@@ -347,11 +310,11 @@ func NewLocalToolRegistryBinding(opts LocalToolRegistryOptions) (*LocalToolRegis
 		}),
 	}
 	binding := &LocalToolRegistryBinding{
-		registry: registry,
-		ctx:      ctx,
-		enabled:  append([]toolspec.ID(nil), opts.Enabled...),
+		configRoot: opts.GlobalConfigDir,
+		registry:   registry,
+		ctx:        ctx,
 	}
-	if err := binding.rebuild(); err != nil {
+	if err := binding.ReplaceEnabledTools(opts.Enabled); err != nil {
 		return nil, nil, nil, err
 	}
 	return binding, broker, background, nil
@@ -361,13 +324,21 @@ func NewFilesystemContext(workdir string, targetRoot string, projectID string) (
 	if strings.TrimSpace(projectID) == "" {
 		return tools.FilesystemContext{}, errors.New("Project identity is required")
 	}
-	working, target, err := validatedFilesystemRoots(workdir, targetRoot)
+	working, err := requiredRootForPath(workdir)
 	if err != nil {
+		return tools.FilesystemContext{}, fmt.Errorf("resolve working directory: %w", err)
+	}
+	target, err := requiredRootForPath(targetRoot)
+	if err != nil {
+		return tools.FilesystemContext{}, fmt.Errorf("resolve execution target root: %w", err)
+	}
+	ctx := tools.FilesystemContext{Access: tools.FileAccessScope{
+		WorkingDirectory: working, ExecutionTargetRoot: target, ProjectID: projectID,
+	}}
+	if err := validateFilesystemContext(ctx); err != nil {
 		return tools.FilesystemContext{}, err
 	}
-	return tools.FilesystemContext{Access: tools.FileAccessScope{
-		WorkingDirectory: working, ExecutionTargetRoot: target, ProjectID: projectID,
-	}}, nil
+	return ctx, nil
 }
 
 type ExecutionRoots struct {
@@ -406,25 +377,6 @@ func (r ExecutionRoots) Rebind(projectID string, managed *tools.ManagedWorktreeP
 	return next, err
 }
 
-func validatedFilesystemRoots(workdir, targetRoot string) (tools.FilesystemRoot, tools.FilesystemRoot, error) {
-	working, err := requiredRootForPath(workdir)
-	if err != nil {
-		return tools.FilesystemRoot{}, tools.FilesystemRoot{}, fmt.Errorf("resolve working directory: %w", err)
-	}
-	target, err := requiredRootForPath(targetRoot)
-	if err != nil {
-		return tools.FilesystemRoot{}, tools.FilesystemRoot{}, fmt.Errorf("resolve execution target root: %w", err)
-	}
-	inside, err := tools.FilesystemRootContains(target, working.RealPath)
-	if err != nil {
-		return tools.FilesystemRoot{}, tools.FilesystemRoot{}, fmt.Errorf("validate working directory containment: %w", err)
-	}
-	if !inside {
-		return tools.FilesystemRoot{}, tools.FilesystemRoot{}, fmt.Errorf("working directory %q is outside execution target root %q", workdir, targetRoot)
-	}
-	return working, target, nil
-}
-
 func requiredRootForPath(root string) (tools.FilesystemRoot, error) {
 	resolved, err := trustedRootForPath(root)
 	if err != nil {
@@ -446,12 +398,18 @@ func validateFilesystemContext(context tools.FilesystemContext) error {
 	if context.Access.WorkingDirectory.Info == nil || context.Access.ExecutionTargetRoot.Info == nil {
 		return fmt.Errorf("%w: required filesystem root is unavailable", os.ErrNotExist)
 	}
-	inside, err := tools.FilesystemRootContains(context.Access.ExecutionTargetRoot, context.Access.WorkingDirectory.RealPath)
+	for _, root := range []tools.FilesystemRoot{context.Access.WorkingDirectory, context.Access.ExecutionTargetRoot} {
+		if !root.Info.IsDir() {
+			return fmt.Errorf("filesystem root %q is not a directory", root.LexicalPath)
+		}
+	}
+	inside, err := context.Access.ExecutionTargetRoot.Contains(context.Access.WorkingDirectory.RealPath)
 	if err != nil {
 		return err
 	}
 	if !inside {
-		return errors.New("working directory is outside execution target root")
+		return fmt.Errorf("working directory %q is outside execution target root %q",
+			context.Access.WorkingDirectory.LexicalPath, context.Access.ExecutionTargetRoot.LexicalPath)
 	}
 	return nil
 }
@@ -466,14 +424,7 @@ func trustedRootForPath(root string) (tools.FilesystemRoot, error) {
 		return tools.FilesystemRoot{}, fmt.Errorf("resolve trusted root: %w", err)
 	}
 	info, statErr := os.Stat(absolute)
-	if errors.Is(statErr, os.ErrNotExist) {
-		real, err := config.ResolveExistingAncestorRealPath(absolute)
-		if err != nil {
-			return tools.FilesystemRoot{}, fmt.Errorf("resolve trusted root real path: %w", err)
-		}
-		return tools.FilesystemRoot{LexicalPath: absolute, RealPath: real}, nil
-	}
-	if statErr != nil {
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 		return tools.FilesystemRoot{}, fmt.Errorf("stat trusted root: %w", statErr)
 	}
 	real, err := config.ResolveExistingAncestorRealPath(absolute)

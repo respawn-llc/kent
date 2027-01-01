@@ -17,7 +17,8 @@ function ActiveProcessesChip({ target, count }: Readonly<{ target: ChatSessionTa
     <InteractiveChip
       variant="ghost"
       size="default"
-      className="shrink-0 whitespace-nowrap"
+      className="chat-composer-chip shrink-0 whitespace-nowrap"
+      title={t("processes.activeCount", { count })}
       onClick={(event) => {
         const origin = event.currentTarget;
         void roots
@@ -28,7 +29,7 @@ function ActiveProcessesChip({ target, count }: Readonly<{ target: ChatSessionTa
       }}
     >
       <ComposerIcon kind="processes" />
-      {t("processes.activeCount", { count })}
+      <span>{t("processes.activeCount", { count })}</span>
     </InteractiveChip>
   );
 }

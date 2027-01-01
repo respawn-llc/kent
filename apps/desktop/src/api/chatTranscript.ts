@@ -89,7 +89,6 @@ function background(value: T.BackgroundActivity): Payloads["background_activity"
     Preview: value.preview ?? null,
     ExitCode: value.exitCode === undefined ? null : safeNumber(value.exitCode),
     UserRequestedKill: value.userRequestedKill,
-    NoticeSuppressed: value.noticeSuppressed,
     Diagnostic: diagnostic(value.diagnostic),
   };
 }
@@ -102,7 +101,15 @@ function prompt(value: T.PromptValid): Payloads["prompt"] {
   }
   return {
     state: "pending",
-    prompt: branch.case === "question" ? questionPrompt(branch.value) : approvalPrompt(branch.value),
+    prompt:
+      branch.case === "question"
+        ? {
+            ...questionPrompt(branch.value),
+            ...(value.questionBatchNotificationId === undefined
+              ? {}
+              : { questionBatchNotificationID: value.questionBatchNotificationId }),
+          }
+        : approvalPrompt(branch.value),
   };
 }
 

@@ -1,5 +1,6 @@
 ## Authority And Client Boundaries
 
+- Kent must use GitHub Flavored Markdown (GFM) without additional extensions when parsing instructions, reasoning, and terminal content.
 - Worktree entry, exit, startup, and post-compaction reminders must shorten their CWD relative to the formatting Working Directory when contained within it, relative to home otherwise, and use an absolute path outside both. General environment CWD and Session rebind target-directory context must use absolute paths. Existing conversation content is never rewritten to apply path presentation.
 - Main Workspace roots in Worktree reminders must use home-relative paths when inside the user's home directory and absolute paths otherwise. Their display must not depend on the current Working Directory.
 - Patch presentation uses an absolute path supplied by the model exactly as its display label while resolving its canonical filesystem target separately. Image-tool clients collapse structured path labels without changing tool arguments, persisted results, or model-visible arbitrary text. Errors and diagnostics may use absolute paths.
@@ -68,6 +69,33 @@
 - A Kent upgrade must replace valid, unchanged generated content with the upgrade's content without causing recovery or a new warning.
 - Generated-folder recovery notices follow the [full-warning wrapping policy](ongoing-scrollback-buffer.md#grouping-and-separators).
 - Generated skills are always seeded. `[skills]` settings only control their model visibility. Empty files, invalid frontmatter, duplicate names, symlinks, and non-regular generated entries are rejected.
+
+### File mentions in `AGENTS.md`
+
+Kent must expand mentions independently in each global and Workspace or Worktree root `AGENTS.md` it loads. Kent must append the full contents of included files after the original instructions in the same developer message. Mentions must not cause Kent to discover additional instruction files automatically.
+
+Kent must resolve ordinary relative mentions from the directory of the file that contains them, after following symlinks. Kent must use Go's `filepath.Abs` behavior for Windows drive-relative and current-drive-rooted mentions. Kent must expand `~/` relative to the server user's home directory. Mentions may reference readable regular text files outside the project through absolute paths, parent paths or symlinks. Kent must not request approval for these reads.
+
+Kent must follow mentions in source order under the same limits as the original `AGENTS.md`. After appending a file, Kent must follow its mentions before continuing with the next sibling. Kent must stop cycles. Each appended file must use the same H1 template and blank line as `AGENTS.md`. Its heading must identify the resolved target using the model-facing path rules.
+
+Kent must recognize `@` at the start of a line, after whitespace or after opening punctuation such as `(`, `[` or a quote. The path must start immediately after `@`. Kent must ignore `name@file` and `\@file`.
+
+In `AGENTS.md` and files with the extensions `.md`, `.mdx` or `.markdown`, Kent must ignore mentions in Markdown code spans and code blocks but recognize mentions in comments. Kent must scan other text files literally, including indented lines.
+
+Kent must accept Unicode names, including emoji, and names without extensions. Kent must accept both `@<./path with spaces.md>` and `@./path\ with\ spaces.md`. The closing `>` must occur on the same line.
+
+Unescaped whitespace, control characters and Windows-reserved filename characters must end a bare path. Kent must accept `/` as a path separator on every platform. On Windows, Kent must also recognize drive prefixes and `\` separators. Kent must treat punctuation such as commas, periods and `#` as literal filename characters.
+
+Kent must accept UTF-8 text without NUL bytes regardless of extension. Kent must not unpack or convert files. Kent must skip mentioned files larger than 272 KiB before reading their contents. For missing, inaccessible, non-regular, binary or individually oversized files, Kent must keep other eligible files and give no user or model warning.
+
+Kent must count distinct requested paths across all levels of one reminder, including failed lookups. Kent must skip repeated requests and include each resolved file at most once. Kent must allow up to 100 distinct paths and must not look up the 101st.
+
+If Kent encounters a 101st distinct path or including a file would take the complete reminder above 40,000 estimated tokens including headings, Kent must stop expansion and discard all appended files. Kent must keep the original instructions in full and append only this note:
+
+```text
+---END FILE---
+This file contains mentions of other files (with `@`-syntax). Read the provided documents in full when relevant to your work.
+```
 
 ## Core Tools And Runtime Integration
 
@@ -184,7 +212,7 @@ You can use `kent run steer <source-session-id> "message"` to respond.
 - The post-processing architecture must support adding processors without replacing the processing pipeline.
 - `/ps` shows background processes whose owning Session belongs to the selected Project and operates on processes selected from that list.
 - Process recent-output previews are UTF-8 text. A preview leaves valid UTF-8 unchanged and converts each contiguous run of invalid bytes to one Unicode replacement character. This preview projection must not change raw shell output, saved logs, or Inline Output.
-- Background process IDs are unique for one server lifetime. Their Session association controls Project list membership, notices, and history. Process Get, Inline Output, and termination use the process ID without requiring an attached Project or revalidating Project membership.
+- Background process IDs are unique for one server lifetime. A Workflow Transition must not change the Session ID that owns a running shell process. The process's Session association controls Project list membership, notices, and history. Process Get, Inline Output, and termination use the process ID without requiring an attached Project or revalidating Project membership.
 - Kent must keep at most 1,000 completed background processes per server lifetime, except processes whose terminal notices await delivery. When completed processes exceed this limit, Kent must remove the already-delivered completed process with the oldest direct-access time and its saved log and completion output from `/ps` and process controls.
 - If no already-delivered completed process is eligible for removal, Kent must temporarily exceed the limit without discarding pending terminal notices. Kent must panic in debug mode and report an operator diagnostic in production mode for this overflow.
 - Kent performs terminal event creation, delivery/finalization, and only then retention eviction and artifact cleanup.
@@ -284,6 +312,7 @@ You can use `kent run steer <source-session-id> "message"` to respond.
 - If an accepted Allow-commentary Steering Intent fails during its Step-Boundary application, Kent ends that Agent Step with a visible error before another provider request. Kent must not retry the commentary, restore the Approval, or report the failed message as model-visible.
 - Denial commentary travels only with the Approval answer and creates no separate model-visible user message. Patch, edit, and `view_image` denied tool errors use the literal `User also said:` commentary marker. This marker must not change each tool's surrounding error prose, quoting, serialization, typed payload where present, or client presentation.
 - When one model response prepares several valid `ask_question` calls, Kent must make them pending concurrently in original model-call order under the same Step. Pending prompt projections must identify the original prepared Questions and whether any await materialization. A single-prompt answer is in flight until a later prepared Question becomes pending or the same Exact Execution Scope closes. Clients keep the accepted Question visible but disabled until authoritative prompt state changes or removes it. Desktop collects drafts and submits answers through its [Chat batch contract](desktop-chat.md#questions-and-approvals).
+- Ordinary Session Questions prepared together in one Agent Step must share one Question batch for notifications. Answering one of those Questions must not trigger another notification for that batch.
 - A typed prompt-answer batch uses the Step identity as its only batch identity. Each entry uses its Tool Call ID. The batch and its entries have no generated prompt, request, operation, or Approval identity and no replay memo. Each submitted entry is an answered Question, an answered Approval, or a declined prompt.
 - Kent validates the complete typed batch before resolving any prompt. A malformed entry rejects the batch without resolving valid siblings.
 - The order of submitted batch entries has no meaning. Kent resolves submitted prompts pending for that Step in server prompt order. Ordinary Questions follow model tool-call order. Approval order across tool calls follows server materialization order and has no product guarantee.
@@ -345,17 +374,20 @@ Idle-resume reminder behavior is defined in [Idle Resume Reminder](idle-resume-r
 
 - When nano is configured and `nano.features.session_naming` is true, Kent must automatically name unnamed interactive main Sessions, headless Sessions, and subagent Sessions, including subagents launched by Workflow agents.
 - Kent must not automatically rename the Workflow agent Session whose execution was started by the Workflow.
+- When Nano is not configured or Nano Session naming is disabled, Kent must save a formatted name at creation for a new, unnamed interactive main Session or standalone headless Session. This creation-time naming rule excludes Workflow agent Sessions and model-spawned subagents.
+- If a Nano naming attempt fails to produce a usable title for an interactive main Session or standalone headless Session, Kent must save the formatted name when the Session has no name. This failure rule excludes Workflow agent Sessions and model-spawned subagents.
+- The formatted name must contain the capitalized Agent role, a colon and space, and the Session Short ID. Configured Agent role names must contain at least one letter or digit; Kent must reject configured role names composed only of underscores and hyphens. Kent must treat runs of underscores and hyphens in the role as single word breaks and capitalize each word, as in `Coder Low: 138` for `coder_low`. For a Session without a Short ID, Kent must use its full UUID.
 - Unnamed subagents must display as `Subagent <short_id>`, using the existing Session Short ID. When a generated title is saved while the Session is a subagent, Kent must save the complete name as `Subagent <short_id>: <summary>`. If it has already been promoted to an interactive Session, Kent must save the summary without the prefix.
 - Clients must display saved names exactly as saved, including manually entered names. They must not add generated-title prefixes at display time. The server may use the fixed prefix when creating persisted generated names.
 - Promotion must not change a saved name. Open Session lists must reflect asynchronous saved-name changes without manual refresh.
 - New subagents must not save synthetic placeholder names. Kent must treat every existing saved name as named, including synthetic names, without migration or text-based classification.
-- For a new Session, naming must start in parallel after the first completed Agent Step following its first contentful input, including that Step's caused tools and committed results. Kent must not wait for the Turn to finish.
+- For a new Session, Nano naming must start in parallel after the first completed Agent Step following its first contentful input, including that Step's caused tools and committed results. Kent must not wait for the Turn to finish.
 - Contentful input must mean the first nonblank user input or initial subagent assignment or Goal. Tool output, reminders, and other server-generated context must not qualify.
 - Naming must include commentary from that Step when present. A tool-calling Step without commentary must qualify.
 - Kent must name an existing unnamed Session only when the user submits further input, after the continuation's first completed Agent Step. Opening a Session or restarting the server must not trigger historical naming.
 - Continued Sessions must use the existing first-prompt preview, limited to its first nonblank line and 120 characters, plus commentary from the continuation's first Step when present. Naming must not add a historical transcript read.
 - Initial delegated assignments must populate the existing first-prompt preview. Continued Sessions without a saved preview must skip automatic naming.
-- Naming must use text input and text output through one nano Step. Its work must have a server-wide lifetime with the nano inference timeout.
+- Nano naming must use text input and text output through one Nano Step. Its work must have a server-wide lifetime with the Nano inference timeout.
 - Naming must use at most 85% of the configured nano context window for its input, including prompt overhead, leaving room for output. Kent must middle-truncate the initial input and optional commentary as necessary, retaining their beginning and ending without changing Session history.
 - If the minimal naming prompt cannot fit, Kent must report a naming failure.
 - The naming prompt must include initial user-turn or Goal text and include model commentary only when available.
@@ -398,6 +430,7 @@ Idle-resume reminder behavior is defined in [Idle Resume Reminder](idle-resume-r
 - A higher configuration layer's `system_prompt_file` must replace the lower layer's configured selection. A role-specific selection must override the inherited default-agent selection. Kent must not accumulate competing configured custom prompt files. This selection must not change Automatic `SYSTEM.md` discovery and priority, built-in prompts, AGENTS.md, Skills, or locked Session history behavior.
 - Kent must reject an explicitly empty configured `system_prompt_file`. Omission must inherit the lower-layer selection.
 - Settings with file-relative paths must resolve against the configuration file that supplied the winning value. `worktrees.setup_script` must resolve relative to its source Workspace. Effective-setting reports must identify the winning layer, full property key, and originating file path or environment/command-line option. Inherited properties must report their originating source unchanged.
+- When Kent reuses a Session's saved tools list, effective-setting reports must identify the Session as the source instead of the original command-line option or environment variable.
 - Clients must perform only the minimum validation supported by the configuration library and needed to read and try the values they need. Clients must take on no other configuration-validation responsibility. If the library cannot parse a configuration file, the client command must fail.
 - Client configuration reads must be limited to connection discovery and genuinely local preferences, including client lifecycle hooks. TUI Session startup and settings must use the existing server-owned Session and Chat settings APIs rather than reading operational configuration locally.
 - The server must validate operational configuration at startup. Clients must not initialize server persistence, Worktree directories, or managed ripgrep configuration. The server must own Session preparation.
@@ -576,7 +609,7 @@ Idle-resume reminder behavior is defined in [Idle Resume Reminder](idle-resume-r
 - With a [Decision Model](decision-models.md) configured, `[decision.features.compaction]` must default to `enabled = true` for every Session. With Decisions unconfigured or this feature disabled, Kent must run ordinary compaction without selecting or carrying user instructions, invoking Nano fallback, or issuing a selection warning.
 - Kent must evaluate the previous structured selection followed by new user-authored Session messages in chronological order, including queued messages and Headless prompts. Kent must send only the candidates' full text and question identifiers. Kent must exclude Question answers, assistant replies, tool output, automatic Goal and Workflow input, and messages from other agents.
 - Kent must store the original selected messages, their original commit times when available, and their introduction with the compaction output. For a nonempty selection, Kent must post one developer reminder. An editable Markdown prompt must introduce the messages as earlier user instructions preserved before handoff, followed by their verbatim text in chronological order. Prefix each timed message with local `HH:mm`. If any timed message predates the day the generation starts, group the messages by local date with one `YYYY-MM-DD` heading per day. Prompt edits must apply only to future compactions. Space fitting and request generation must use the same reminder. Kent must leave already-saved context unchanged and must not derive candidates from a rendered reminder or scan earlier transcript history.
-- Terminal UI and Desktop must show one collapsed entry per posted user-instruction reminder. Its label must be “Preserved 1 user instruction” or “Preserved N user instructions”, counting the original messages in that reminder after filtering and space fitting. Expanding the entry must show all those messages in their original order. An empty selection must produce no reminder entry.
+- Terminal UI and Desktop must show one collapsed entry per posted user-instruction reminder. Its label must be “Preserved 1 user instruction” or “Preserved N user instructions”, counting the original messages in that reminder after filtering and space fitting. Expanding the entry must show the exact reminder text sent to the model, including its introduction, local date headings, timestamps, and message formatting. An empty selection must produce no reminder entry.
 - An older last-message notice in saved history must use its original descriptive compact label. Expanding it must show the saved notice text unchanged.
 - Kent must omit a message that cannot fit alone within the Decision input budget. With up to two eligible candidates, Kent must carry all without inference. With more candidates, any message may drop out, including every member of the previous selection.
 - One embedded, human-editable policy must give examples of which instructions, corrections, preferences and rules to preserve. The selector must retain deadlines and timing constraints, including relative deadlines for a single task. It must exclude plain one-off task requests and retain mixed messages that also set a rule or constraint. For equivalent instructions it must favor the first complete statement. For standalone reversals it must favor the later instruction. When a correction changes only part of a larger relevant message, it must favor keeping both.
@@ -664,7 +697,7 @@ Idle-resume reminder behavior is defined in [Idle Resume Reminder](idle-resume-r
 - Another eligible answer is skipped rather than queued while review is active.
 - The Reviewer receives shorter tool output than the main agent and returns minimal JSON `{"suggestions":["..."]}`.
 - Invalid Reviewer payloads are ignored non-fatally.
-- A Reviewer generation failure creates one later Reviewer error row when the Runtime can receive it.
+- A Reviewer generation failure creates one later transcript row when the Runtime can receive it. TUI and Desktop must present the row as a warning without collapsing the main answer. The compact warning must show `Supervisor failed: ` followed by the first line of the failure detail, truncated as needed to fit on one line.
 - Reviewer phase changes and completion create no transcript row.
 - Nonempty suggestions create one later Reviewer feedback row and request one ordinary main-agent follow-up at the next available model boundary.
 - A follow-up that returns a nonblank final answer reports the suggestions as applied.

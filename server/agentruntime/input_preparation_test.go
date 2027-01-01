@@ -75,7 +75,8 @@ func TestBackgroundCompletionDuringPreparationFinishesWithinSubmission(t *testin
 	go func() {
 		engine.HandleBackgroundShellUpdate(BackgroundShellEvent{
 			Type: BackgroundShellEventCompleted, ID: "background-job", ActivityID: activityID, State: "completed",
-		}, true)
+		})
+
 		close(eventApplied)
 	}()
 	waitForPendingRuntimeOperation(t, engine)

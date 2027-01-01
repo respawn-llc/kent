@@ -51,7 +51,7 @@ func TestCompactionCacheObservationRequestBuildsExactConversationReplica(t *test
 		t.Fatalf("build compaction instructions input: %v", err)
 	}
 	instructions := compactionInstructions(instructionsInput)
-	input := eng.transcriptRuntimeState().SnapshotItems()
+	input := eng.transcriptState.SnapshotItems()
 	request, err := eng.compactionRequest(context.Background(), input, instructions)
 	if err != nil {
 		t.Fatalf("build compaction cache observation request: %v", err)
@@ -121,7 +121,7 @@ func TestRemoteCompactionCollapsesToolPayloadAfterOverflowAndPersistsCacheWarnin
 		t.Fatalf("append tool output: %v", err)
 	}
 
-	initialInput := eng.transcriptRuntimeState().SnapshotItems()
+	initialInput := eng.transcriptState.SnapshotItems()
 	initialJSON, err := json.Marshal(initialInput)
 	if err != nil {
 		t.Fatalf("marshal initial input: %v", err)
@@ -224,7 +224,7 @@ func TestRemoteCompactionDoesNotRepairUnsupportedViewImagePayload(t *testing.T) 
 		t.Fatalf("append view-image tool output: %v", err)
 	}
 
-	initialInput := eng.transcriptRuntimeState().SnapshotItems()
+	initialInput := eng.transcriptState.SnapshotItems()
 	hasCall, hasOutput, hasPromoted := viewImageProviderUnitPresence(initialInput, "call-view-image-1")
 	if !hasCall || !hasOutput || !hasPromoted {
 		t.Fatalf(

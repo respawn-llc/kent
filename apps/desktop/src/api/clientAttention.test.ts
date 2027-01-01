@@ -14,7 +14,7 @@ const base = {
   id: "attention-1",
   projectId: "project-1",
   workflowId: "11111111-1111-4111-8111-111111111111",
-  taskId: "task-1",
+  taskId: "00000000-0000-4000-8000-000000000001",
   taskShortId: "T-1",
   taskTitle: "Task",
   occurredAt: { seconds: 0n, nanos: 1_000_000 },
@@ -71,7 +71,7 @@ it.each([undefined, "11111111-1111-4111-8111-111111111111"])(
       ]),
       unexpectedProjectOverflow,
     );
-    const { items } = await api.listTaskAttention("task-1");
+    const { items } = await api.listTaskAttention("00000000-0000-4000-8000-000000000001");
     expect(items).toHaveLength(1);
     expect(items[0]?.kind).toBe("interrupted_current_node");
     if (items[0]?.kind !== "interrupted_current_node") throw new Error("Expected interruption.");
@@ -98,7 +98,7 @@ it("keeps a structured access Approval without question copy", async () => {
       },
     },
   });
-  expect(client(question).listTaskAttention("task-1")).resolves.toMatchObject({
+  expect(client(question).listTaskAttention("00000000-0000-4000-8000-000000000001")).resolves.toMatchObject({
     items: [
       {
         currentNode: { nodeID: "node-1" },
@@ -132,7 +132,7 @@ it("keeps a structured access Approval without question copy", async () => {
       },
     },
   });
-  expect(client(withoutTargets).listTaskAttention("task-1")).rejects.toThrow();
+  expect(client(withoutTargets).listTaskAttention("00000000-0000-4000-8000-000000000001")).rejects.toThrow();
   expect(
     client(
       create(pb.QuestionAttentionSchema, {
@@ -152,7 +152,7 @@ it("keeps a structured access Approval without question copy", async () => {
           },
         }),
       }),
-    ).listTaskAttention("task-1"),
+    ).listTaskAttention("00000000-0000-4000-8000-000000000001"),
   ).rejects.toThrow();
 });
 
@@ -172,7 +172,7 @@ it("preserves the full Question and Task context without inventing a recommendat
       sessionName: "Session one",
       question: { question: { case: "ask", value: ask } },
     }),
-  ).listTaskAttention("task-1");
+  ).listTaskAttention("00000000-0000-4000-8000-000000000001");
   expect(result.items[0]).toMatchObject({
     id: base.id,
     taskID: base.taskId,

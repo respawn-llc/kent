@@ -90,14 +90,14 @@ type CurrentNodeAttentionLifecycle interface {
 type CurrentNodeAutomaticIntent = workflowstore.CurrentNodeAutomaticIntent
 
 type currentNodeStore interface {
-	PlanTaskStart(context.Context, workflow.TaskID, *workflowstore.ExecutionTargetCandidate) (workflowstore.TaskStartPlan, error)
+	PlanTaskStart(context.Context, runtimeids.TaskID, *workflowstore.ExecutionTargetCandidate) (workflowstore.TaskStartPlan, error)
 	CommitTaskStart(context.Context, workflowstore.TaskStartPlan, []workflowstore.PlannedCurrentNodeSession) (workflowstore.StartTaskResult, error)
-	PlanTaskResume(context.Context, workflow.TaskID, []workflow.CurrentNodeReference, *workflowstore.ExecutionTargetCandidate) (workflowstore.TaskResumePlan, error)
+	PlanTaskResume(context.Context, runtimeids.TaskID, []workflow.CurrentNodeReference, *workflowstore.ExecutionTargetCandidate) (workflowstore.TaskResumePlan, error)
 	CommitTaskResume(context.Context, workflowstore.TaskResumePlan, []workflowstore.PlannedCurrentNodeSession) (workflowstore.TaskResumeCommitResult, error)
 	PlanManualMove(context.Context, workflowstore.ManualMovePreparation, *workflowstore.ExecutionTargetCandidate) (workflowstore.ManualMovePlan, error)
 	CommitManualMove(context.Context, workflowstore.ManualMovePlan, []workflowstore.PlannedCurrentNodeSession) (workflowstore.ManualMoveResult, error)
-	ListCurrentNodes(context.Context, workflow.TaskID) ([]workflow.CurrentNode, error)
-	PreflightTaskResume(context.Context, workflow.TaskID) ([]workflowstore.CurrentNodeResumeClassification, error)
+	ListCurrentNodes(context.Context, runtimeids.TaskID, ...workflow.CurrentNodeReference) ([]workflow.CurrentNode, error)
+	PreflightTaskResume(context.Context, runtimeids.TaskID, ...workflow.CurrentNodeReference) ([]workflowstore.CurrentNodeResumeClassification, error)
 	AdmitCurrentNode(context.Context, workflow.CurrentNodeReference) (session.CommitReceipt, error)
 	PendingApproval(context.Context, workflow.ApprovalID) (workflow.PendingApproval, error)
 	PlanPendingApproval(context.Context, workflow.ApprovalID) (workflowstore.PendingApprovalPlan, error)
@@ -105,13 +105,14 @@ type currentNodeStore interface {
 	InterruptAdmittedCurrentNode(context.Context, workflow.CurrentNodeReference, workflow.CurrentNodeInterruptionReason, workflow.CurrentNodeInterruptionDetail) error
 	InterruptCurrentNode(context.Context, workflow.CurrentNodeReference, workflow.CurrentNodeInterruptionReason, workflow.CurrentNodeInterruptionDetail) error
 	PublishCurrentNodeInterruption(context.Context, workflow.CurrentNodeReference) error
-	ReconcileTaskResume(context.Context, workflow.TaskID) error
+	ReconcileCurrentNodeResume(context.Context, workflow.CurrentNodeReference) error
 	PlanCurrentNodeCompletion(context.Context, workflowstore.CurrentNodeCompletionRequest) (workflowstore.CurrentNodeCompletionPlan, error)
 	CommitCurrentNodeCompletion(context.Context, workflowstore.CurrentNodeCompletionPlan, []workflowstore.PlannedCurrentNodeSession) (workflowstore.CurrentNodeCompletionOutcome, error)
 	ValidateCurrentNodeSessionBinding(context.Context, runtimeids.SessionID, workflow.CurrentNodeReference) error
 	ResolveCurrentSessionNode(context.Context, runtimeids.SessionID) (*workflow.CurrentNode, error)
+	TaskIDForSession(context.Context, runtimeids.SessionID) (*runtimeids.TaskID, error)
 	CurrentNodeAwaitingApproval(context.Context, workflow.CurrentNodeReference) (bool, error)
-	TaskExecutionScope(context.Context, workflow.TaskID) (workflowstore.TaskExecutionScope, error)
+	TaskExecutionScope(context.Context, runtimeids.TaskID) (workflowstore.TaskExecutionScope, error)
 }
 
 // CurrentNodeController owns Node execution. Its mutex,
@@ -142,7 +143,7 @@ type CurrentNodeController struct {
 	agentCapacityActive int
 	interrupts          currentNodeInterruptState
 	workerErr           error
-	lastAutomaticTask   *workflow.TaskID
+	lastAutomaticTask   *runtimeids.TaskID
 	taskExecutionReads  atomic.Pointer[workflowTaskControllerReadSnapshot]
 	lifecycleBarrier    sync.RWMutex
 	closeMu             sync.Mutex
@@ -187,8 +188,8 @@ func NewCurrentNodeController(
 		interrupts:       newCurrentNodeInterruptState(),
 	}
 	controller.taskExecutionReads.Store(&workflowTaskControllerReadSnapshot{
-		concurrencyQueued: map[workflow.TaskID][]workflow.CurrentNodeReference{},
-		quiescence:        map[workflow.TaskID]bool{},
+		concurrencyQueued: map[runtimeids.TaskID]bool{},
+		quiescence:        map[runtimeids.TaskID]bool{},
 	})
 	controller.workerWG.Add(1)
 	go controller.runAdmissions()
@@ -502,7 +503,7 @@ func (c *CurrentNodeController) Close() error {
 
 func (c *CurrentNodeController) runTaskMutation(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	operation func(context.Context) error,
 ) error {
 	if c == nil {
@@ -530,7 +531,7 @@ type currentNodeLifecycleContextKey struct{}
 func runCurrentNodeTaskMutation[T any](
 	ctx context.Context,
 	controller *CurrentNodeController,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	operation func(context.Context) (T, error),
 ) (T, error) {
 	var result T

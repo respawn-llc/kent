@@ -1,6 +1,7 @@
 package workflowview
 
 import (
+	"core/internal/testharness/idfixture"
 	"testing"
 
 	"core/internal/testharness/testsetup"
@@ -10,7 +11,7 @@ import (
 )
 
 func TestWorkflowCurrentNodeProjectsMaterializedAgentSelection(t *testing.T) {
-	reference, err := workflow.NewCurrentNodeReference("task-1", "agent-1", nil)
+	reference, err := workflow.NewCurrentNodeReference(idfixture.TaskID("task-1"), "agent-1", nil)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference: %v", err)
 	}
@@ -40,7 +41,7 @@ func TestWorkflowCurrentNodeProjectsMaterializedAgentSelection(t *testing.T) {
 }
 
 func TestWorkflowCurrentNodeOmitsSelectionForNonAgentProjection(t *testing.T) {
-	reference, err := workflow.NewCurrentNodeReference("task-1", "script-1", nil)
+	reference, err := workflow.NewCurrentNodeReference(idfixture.TaskID("task-1"), "script-1", nil)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference: %v", err)
 	}
@@ -57,7 +58,7 @@ func TestWorkflowCurrentNodeOmitsSelectionForNonAgentProjection(t *testing.T) {
 
 func TestTaskDetailCurrentNodesUseWorkflowDisplayNames(t *testing.T) {
 	detail := &TaskDetail{metadata: testsetup.OpenStore(t, t.TempDir())}
-	reference, err := workflow.NewCurrentNodeReference("task-1", "node-uuid", nil)
+	reference, err := workflow.NewCurrentNodeReference(idfixture.TaskID("task-1"), "node-uuid", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

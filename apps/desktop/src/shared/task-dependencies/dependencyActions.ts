@@ -5,12 +5,13 @@ import { useTranslation } from "react-i18next";
 import * as Atom from "effect/reactivity/Atom";
 import * as Effect from "effect/Effect";
 import type { TaskDependencyDirection, TaskDependencyItem, TaskDetail } from "@/api";
-import { errorMessage } from "@/api";
+import { WorkflowTaskDependencyError } from "@/api";
 import {
   invalidateProjectBoardQueries,
   mutationPendingAtom,
   queryAtom,
   queryKeys,
+  requestFailureMessage,
   useAppServices,
   useStatusController,
   type TaskSearchResult,
@@ -106,9 +107,21 @@ export function useTaskDependencyActions(projectID: string, taskID: string, pair
         taskID,
         pair: { blockerTaskID, blockedTaskID },
         report(kind, error) {
+          let body: string;
+          if (error instanceof WorkflowTaskDependencyError) {
+            body = t(
+              kind === "add"
+                ? "task.dependenciesRejected"
+                : error.reason === "missing_task"
+                  ? "app.requestFailure.taskMissing"
+                  : "task.dependenciesRemoveRejected",
+            );
+          } else {
+            body = requestFailureMessage(error, t, t("app.requestFailure.generic"));
+          }
           push({
             id: `task-dependency-${kind}-error`,
-            body: errorMessage(error),
+            body,
             tone: "danger",
             title: t(kind === "add" ? "task.dependenciesAddFailed" : "task.dependenciesRemoveFailed"),
             durationMs: kind === "remove" ? 5000 : Infinity,

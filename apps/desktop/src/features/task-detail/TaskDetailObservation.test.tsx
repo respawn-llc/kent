@@ -20,7 +20,7 @@ it("releases Task observation and disables reads while inactive, and releases ob
   const model = createTaskDetailViewModel({
     services,
     client,
-    taskID: "task-1",
+    taskID: "00000000-0000-4000-8000-000000000001",
     enabled: true,
     t: appI18n.t,
     push: vi.fn(),
@@ -45,10 +45,10 @@ it("releases Task observation and disables reads while inactive, and releases ob
   const readCount = services.transport.descriptorCalls.length;
   await act(async () => {
     await Promise.all([
-      client.invalidateQueries({ queryKey: queryKeys.task("task-1") }),
-      client.invalidateQueries({ queryKey: queryKeys.taskAttention("task-1") }),
-      client.invalidateQueries({ queryKey: queryKeys.activity("task-1") }),
-      client.invalidateQueries({ queryKey: queryKeys.comments("task-1") }),
+      client.invalidateQueries({ queryKey: queryKeys.task("00000000-0000-4000-8000-000000000001") }),
+      client.invalidateQueries({ queryKey: queryKeys.taskAttention("00000000-0000-4000-8000-000000000001") }),
+      client.invalidateQueries({ queryKey: queryKeys.activity("00000000-0000-4000-8000-000000000001") }),
+      client.invalidateQueries({ queryKey: queryKeys.comments("00000000-0000-4000-8000-000000000001") }),
     ]);
   });
   expect(services.transport.descriptorCalls).toHaveLength(readCount);

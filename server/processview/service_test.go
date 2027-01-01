@@ -524,7 +524,8 @@ func (f processViewFixture) startCommand(t *testing.T, id string, command string
 		t.Fatal(err)
 	}
 	identity.StepID = stepID
-	result, err := f.tool.Call(tools.WithExecutionIdentity(ctx, identity), tools.Call{
+	ctx, _ = tools.BeginExecution(ctx, identity)
+	result, err := f.tool.Call(ctx, tools.Call{
 		ID:     runtimeids.ToolCallID(id),
 		Name:   toolspec.ToolExecCommand,
 		Input:  input,

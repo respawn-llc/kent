@@ -17,7 +17,7 @@ type Call struct {
 	Name             toolspec.ID
 	Input            json.RawMessage
 	StepID           string
-	AskQuestionBatch *AskQuestionBatchMetadata
+	AskQuestionBatch QuestionBatch
 }
 
 type AskQuestionOrigin string
@@ -26,17 +26,52 @@ const (
 	AskQuestionOriginModelTool AskQuestionOrigin = "model_tool"
 )
 
-type AskQuestionBatchMetadata struct {
-	Origin           AskQuestionOrigin
-	StepID           string
-	ToolCallID       runtimeids.ToolCallID
-	BatchToolCallIDs []string
-	CandidateOrdinal int
+type QuestionBatch interface {
+	ToolCallIDs() []string
+	Position(runtimeids.ToolCallID) (int, bool)
+	Len() int
+	Equal(QuestionBatch) bool
+	roster() *questionBatch
 }
 
-func (b AskQuestionBatchMetadata) Clone() *AskQuestionBatchMetadata {
-	b.BatchToolCallIDs = slices.Clone(b.BatchToolCallIDs)
-	return &b
+type questionBatch struct {
+	ids       []string
+	positions map[runtimeids.ToolCallID]int
+}
+
+func NewQuestionBatch(ids []string) (QuestionBatch, error) {
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("prepared Question batch is empty")
+	}
+	positions := make(map[runtimeids.ToolCallID]int, len(ids))
+	for i, raw := range ids {
+		id := runtimeids.ToolCallID(raw)
+		if err := id.Validate(); err != nil {
+			return nil, err
+		}
+		if _, exists := positions[id]; exists {
+			return nil, fmt.Errorf("prepared Question batch repeats tool call %q", id)
+		}
+		positions[id] = i
+	}
+	return &questionBatch{ids: slices.Clone(ids), positions: positions}, nil
+}
+
+func (b *questionBatch) ToolCallIDs() []string {
+	return slices.Clone(b.ids)
+}
+
+func (b *questionBatch) Position(id runtimeids.ToolCallID) (int, bool) {
+	index, ok := b.positions[id]
+	return index, ok
+}
+
+func (b *questionBatch) Len() int { return len(b.ids) }
+
+func (b *questionBatch) roster() *questionBatch { return b }
+
+func (b *questionBatch) Equal(other QuestionBatch) bool {
+	return other != nil && (b == other.roster() || slices.Equal(b.ids, other.roster().ids))
 }
 
 type Result struct {

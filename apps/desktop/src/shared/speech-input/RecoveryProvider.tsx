@@ -70,12 +70,14 @@ function RecoveryContent({
   model: ReturnType<typeof createSpeechRecovery>;
 }>) {
   const { t } = useTranslation();
+  const message =
+    entry.delivery === undefined
+      ? speechFailureMessage(entry.error, t)
+      : t(entry.delivery.kind === "copied" ? "speech.copied" : "speech.copyFailed");
   const copyFailed = entry.delivery?.kind === "copy-failed" ? entry.delivery : null;
   return (
     <div className="grid gap-[var(--space-3)]">
-      <p className="whitespace-pre-wrap">
-        {copyFailed === null ? speechFailureMessage(entry.error, t) : t("speech.copyFailed")}
-      </p>
+      <p className="whitespace-pre-wrap">{message}</p>
       {entry.source.kind === "browser" && <p>{t("speech.browserTemporary")}</p>}
       {entry.source.kind === "native" && (
         <code className="select-text break-all">{entry.source.original.path}</code>
