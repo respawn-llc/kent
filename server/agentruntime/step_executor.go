@@ -29,7 +29,7 @@ const (
 )
 
 type preparedCompletedResponse struct {
-	path                    responsePath
+	runProgressDeferred     bool
 	next                    completedResponseNext
 	phaseTurn               phaseProtocolTurn
 	assistant               llm.Message
@@ -335,38 +335,34 @@ const (
 	responseWorkflowFinal
 )
 
-type responsePath uint8
-
-const (
-	responseMayFinish responsePath = iota
-	responseContinueAfterTools
-	responseContinueAtBoundary
-	responseMissingPhase
-	responseRequireFinalPhase
-	responseMissingContent
-)
-
-// Decide fixed continuations before publishing the committed message. Only
-// possible finishes need to wait for the Step's Run disposition.
-func (e *Engine) responsePath(resp llm.Response, assistant llm.Message, phase phaseProtocolTurn, calls acceptedResponseCalls) responsePath {
-	ordinary := !e.goalActive() && !e.currentNodeExecutionActive()
-	ended := ordinary && resp.EndTurn != nil && *resp.EndTurn
-	switch {
-	case calls.hasCalls() && (ended && len(calls.local) > 0 ||
-		!ended && (assistant.NativeResponse == nil || !responseCompletesAfterTools(assistant, phase, calls))):
-		return responseContinueAfterTools
-	case ordinary && resp.EndTurn != nil && !*resp.EndTurn ||
-		!ended && assistant.Content == nil && responseContainsProgress(resp):
-		return responseContinueAtBoundary
-	case !ended && assistant.Content == nil:
-		return responseMissingContent
-	case phase.MissingAssistantPhase:
-		return responseMissingPhase
-	case phase.EnforcePhaseProtocol && !messagePhaseIs(assistant, llm.MessagePhaseFinal):
-		return responseRequireFinalPhase
-	default:
-		return responseMayFinish
+func (e *Engine) ordinaryEndTurn(resp llm.Response) *bool {
+	if resp.EndTurn == nil || e.goalActive() || e.currentNodeExecutionActive() {
+		return nil
 	}
+	return resp.EndTurn
+}
+
+func continuesAfterTools(phase phaseProtocolTurn, calls acceptedResponseCalls, ended bool) bool {
+	if ended {
+		return len(calls.local) > 0
+	}
+	return calls.hasCalls() && (phase.Assistant.NativeResponse == nil || !responseCompletesAfterTools(phase.Assistant, phase, calls))
+}
+
+// Publish known commentary at commit, before a tool or boundary can block.
+// A possible finish needs the live Step decision for its progress phase.
+func (e *Engine) deferRunProgress(stepID string, resp llm.Response, phase phaseProtocolTurn, calls acceptedResponseCalls) bool {
+	if !e.liveRun.headless(stepID) {
+		return false
+	}
+	if continuesAfterTools(phase, calls, false) && (resp.EndTurn == nil || !*resp.EndTurn || continuesAfterTools(phase, calls, true)) {
+		return false
+	}
+	if !messagePhaseIs(phase.Assistant, llm.MessagePhaseCommentary) {
+		return true
+	}
+	endTurn := e.ordinaryEndTurn(resp)
+	return !phase.EnforcePhaseProtocol && (endTurn == nil || *endTurn)
 }
 
 func (e *Engine) applyCompletedResponse(
@@ -408,16 +404,19 @@ func (e *Engine) executeCompletedResponse(
 			e.cascadeCompleteActiveGoalOnWorkflowCompletion(stepID)
 			return responseWorkflowFinished, nil
 		}
-		if prepared.path == responseContinueAfterTools {
-			return responseContinue, nil
-		}
 	}
 
+	endTurn := e.ordinaryEndTurn(resp)
+	ended := endTurn != nil && *endTurn
+	if continuesAfterTools(phase, calls, ended) {
+		return responseContinue, nil
+	}
 	e.submitSessionNaming(resp)
-	if prepared.path == responseContinueAtBoundary {
+	if endTurn != nil && !*endTurn ||
+		!ended && assistant.Content == nil && responseContainsProgress(resp) {
 		return responseContinue, e.stepLifecycle.CompleteAgentStepBoundary(ctx)
 	}
-	if prepared.path == responseMissingContent {
+	if !ended && assistant.Content == nil {
 		return responseContinue, errors.New("provider contract violation: response contained no final content, tool calls, reasoning, or commentary")
 	}
 
@@ -432,10 +431,10 @@ func (e *Engine) executeCompletedResponse(
 			return responseContinue, err
 		}
 	}
-	if prepared.path == responseMissingPhase {
+	if phase.MissingAssistantPhase {
 		return responseContinue, nil
 	}
-	if prepared.path == responseRequireFinalPhase {
+	if phase.EnforcePhaseProtocol && !messagePhaseIs(assistant, llm.MessagePhaseFinal) {
 		return responseContinue, e.steer(stepID, steering.ModelFeedback[*outputReducer](commentaryWithoutToolCallsWarning))
 	}
 	if e.messageFlow.HasPendingUserSteers() || e.backgroundFlow.HasPendingNotices() {
@@ -578,8 +577,8 @@ func (e *Engine) prepareCompletedResponse(ctx context.Context, stepID string, re
 	silentFinalAnswer := isBlankFinalAnswer(assistantMsg) &&
 		!e.goalActive() &&
 		!e.currentNodeExecutionActive()
-	if resp.EndTurn != nil && !e.goalActive() && !e.currentNodeExecutionActive() {
-		silentFinalAnswer = *resp.EndTurn && len(acceptedCalls.local) == 0 &&
+	if endTurn := e.ordinaryEndTurn(resp); endTurn != nil {
+		silentFinalAnswer = *endTurn && len(acceptedCalls.local) == 0 &&
 			(assistantMsg.Content == nil || strings.TrimSpace(*assistantMsg.Content) == "")
 	}
 	if silentFinalAnswer && acceptedCalls.hasCalls() && resp.EndTurn == nil {
@@ -655,12 +654,12 @@ func (e *Engine) prepareCompletedResponse(ctx context.Context, stepID string, re
 			return preparedCompletedResponse{}, err
 		}
 	}
-	path := e.responsePath(resp, assistantMsg, phaseTurn, acceptedCalls)
+	deferProgress := e.deferRunProgress(stepID, resp, phaseTurn, acceptedCalls)
 	assistantCommitResult := steeringAssistantCommitResult{}
 	if err := e.steer(
 		stepID,
 		steering.AssistantCommit[*outputReducer](steering.AssistantResponse{
-			RunProgressDeferred: path == responseMayFinish && e.liveRun.headless(stepID),
+			RunProgressDeferred: deferProgress,
 			NativeResponse:      assistantMsg.NativeResponse, Content: assistantMsg.Content,
 			Phase: assistantMsg.Phase, ToolCalls: assistantMsg.ToolCalls, ReasoningItems: assistantMsg.ReasoningItems,
 		}, &assistantCommitResult),
@@ -677,7 +676,7 @@ func (e *Engine) prepareCompletedResponse(ctx context.Context, stepID string, re
 		e.markAgentStepBoundary(stepID)
 	}
 	return preparedCompletedResponse{
-		path:                    path,
+		runProgressDeferred:     deferProgress,
 		next:                    completedResponseNextAccepted,
 		assistantEventPublished: assistantCommitResult.assistantEventPublished,
 		phaseTurn:               phaseTurn,

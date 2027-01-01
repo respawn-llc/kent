@@ -65,7 +65,7 @@ func (s *defaultExclusiveStepLifecycle) resolveResponse(stepID string, prepared 
 	if refusal != nil {
 		return headlessFinishRefused, e.liveRun.warnHeadlessFinish(stepID, refusal)
 	}
-	if progress && prepared.path == responseMayFinish {
+	if progress && prepared.runProgressDeferred {
 		// A terminal response can carry a provider commentary phase. Only
 		// the Run progress projection uses the accepted turn disposition.
 		if ending && message.Phase != nil {

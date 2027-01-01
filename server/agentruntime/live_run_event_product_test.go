@@ -171,6 +171,65 @@ func TestUserStepDuringStoppedGoalHandoff(t *testing.T) {
 	}
 }
 
+func TestHeadlessPauseAtCommitPreservesExplicitContinuation(t *testing.T) {
+	t.Run("before warning", func(t *testing.T) { testPauseAtCommit(t, 1) })
+	t.Run("after warning", func(t *testing.T) { testPauseAtCommit(t, 2) })
+}
+
+func testPauseAtCommit(t *testing.T, continuingCall int) {
+	store := mustCreateTestSession(t)
+	owner := leases.New()
+	t.Cleanup(owner.Close)
+	owner.Claim(store.Identity(), "held", leases.Options{})
+	client := newScriptedGoalLoopClient()
+	for call := 1; call <= 3; call++ {
+		client.releaseCall(call)
+	}
+	events := &liveRunEventCollector{}
+	var engine *Engine
+	var progress []string
+	engine = mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{
+		Model: "gpt-6-sol", Leases: owner, EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
+		OnEvent: func(event Event) {
+			events.accept(event)
+			if event.Kind == EventAssistantMessage && client.callCount() == continuingCall {
+				if _, err := engine.ApplyGoal(t.Context(), CurrentGoalStatus{Status: session.GoalStatusPaused, Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
+					t.Error(err)
+				}
+			}
+			if event.Kind == EventRunResponseAccepted || event.Kind == EventAssistantMessage && !event.RunProgressDeferred {
+				progress = append(progress, messageContent(event.Message))
+			}
+		},
+	})
+	client.response = func(call int, _ llm.Request) llm.Response {
+		if owner.Inspect("held") == nil {
+			t.Errorf("lease cleared before call %d", call)
+		}
+		switch call {
+		case continuingCall:
+			if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "work", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
+				t.Error(err)
+			}
+			response := finalTextResponse("continuing")
+			response.EndTurn = new(false)
+			return response
+		case 3:
+			return finalTextResponse("retry")
+		default:
+			return finalTextResponse("first finish")
+		}
+	}
+	if err := engine.SubmitHeadlessPrompt(t.Context(), "continue", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	result := events.single(t)
+	if client.callCount() != 3 || messageContent(result.AssistantMessage) != "retry" || owner.Inspect("held") != nil ||
+		len(progress) != 2 || progress[0] != "continuing" || progress[1] != "retry" {
+		t.Fatalf("calls=%d answer=%q progress=%v lease=%v", client.callCount(), messageContent(result.AssistantMessage), progress, owner.Inspect("held"))
+	}
+}
+
 func TestPauseBeforeHeadlessUserCompletionRefusesProgress(t *testing.T) {
 	store := mustCreateTestSession(t)
 	owner := leases.New()

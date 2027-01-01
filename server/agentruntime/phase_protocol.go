@@ -61,7 +61,7 @@ func (e *Engine) applyPhaseProtocol(ctx context.Context, resp llm.Response) (pha
 	}
 	effectivePhasePresent := effectivePhase.Value() != nil
 	enforcePhaseProtocol := phaseProtocolEnabled && (structuredPhaseProtocol || effectivePhasePresent)
-	if resp.EndTurn != nil && !e.goalActive() && !e.currentNodeExecutionActive() {
+	if e.ordinaryEndTurn(resp) != nil {
 		enforcePhaseProtocol = false
 	}
 	missingAssistantPhase := enforcePhaseProtocol && effectivePhase.IsAbsent()
