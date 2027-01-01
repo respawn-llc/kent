@@ -713,7 +713,8 @@ func taskInterruptSubcommand(args []string, stdout io.Writer, stderr io.Writer) 
 
 func taskApproveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" task approve", stderr, taskApproveUsage)
-	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
+	var projectRef *string
+	registerOptionalStringFlag(fs, "project", taskProjectFlagHelp, &projectRef)
 	transitionKey := fs.String("transition", "", "Workflow Transition key to select an approval")
 	sourceNodeKey := fs.String("from", "", "source Node key to select an approval")
 	positionals, ok, exitCode := parseInterspersedPositionals(fs, args)

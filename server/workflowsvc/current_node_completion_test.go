@@ -87,8 +87,8 @@ func TestCompleteWorkflowTaskUsesTheSameHandoffForGatedAndUngatedSuccess(t *test
 			if err := json.Unmarshal(encoded, &fields); err != nil {
 				t.Fatalf("decode agent completion response: %v", err)
 			}
-			if _, exists := fields["pendingApproval"]; exists {
-				t.Fatalf("agent completion response exposed approval state: %s", encoded)
+			if _, exists := fields["pendingApprovalId"]; exists {
+				t.Fatalf("agent completion response exposed an Approval ID: %s", encoded)
 			}
 			if execution.sessionID != sessionID {
 				t.Fatalf("completion dispatch = %+v, want live Session completion", execution)

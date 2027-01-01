@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
 
 	"core/shared/apicontract"
@@ -12,6 +13,7 @@ import (
 	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
+	"core/shared/serverapi"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -25,6 +27,33 @@ type taskSelectorCapture struct {
 type taskApprovalSelectorCapture struct {
 	apicontract.WorkflowService
 	request *taskpb.ApproveRequest
+}
+
+type ambiguousTaskApprovalCapture struct {
+	apicontract.WorkflowService
+	getRequests  []*taskpb.GetRequest
+	approveCalls int
+}
+
+func (s *ambiguousTaskApprovalCapture) GetWorkflowTask(
+	_ context.Context,
+	req *taskpb.GetRequest,
+) (*taskpb.GetSuccess, error) {
+	s.getRequests = append(s.getRequests, proto.Clone(req).(*taskpb.GetRequest))
+	if req.ProjectId == nil {
+		return nil, serverapi.ErrWorkflowTaskShortIDAmbiguous
+	}
+	return &taskpb.GetSuccess{Task: &taskpb.TaskDetail{
+		Summary: &taskpb.TaskSummary{Id: uuid.NewString(), ShortId: req.GetShortId()},
+	}}, nil
+}
+
+func (s *ambiguousTaskApprovalCapture) ApproveWorkflowTask(
+	context.Context,
+	*taskpb.ApproveRequest,
+) (*taskpb.ApproveSuccess, error) {
+	s.approveCalls++
+	return nil, errors.New("unexpected approval request")
 }
 
 func (s *taskApprovalSelectorCapture) ApproveWorkflowTask(
@@ -166,6 +195,23 @@ func TestTaskApproveTrimsWorkflowKeySelectorsBeforeSending(t *testing.T) {
 	if target == nil || target.TransitionKey == nil || *target.TransitionKey != "review_ready" ||
 		target.SourceNodeKey == nil || *target.SourceNodeKey != "review" {
 		t.Fatalf("approval selectors = %+v, want trimmed Transition and source Node keys", target)
+	}
+}
+
+func TestTaskApproveRequiresProjectForAmbiguousShortID(t *testing.T) {
+	unsetSessionIDEnvironmentForTest(t)
+	fixture := newWorktreeCommandFixture(t)
+	capture := &ambiguousTaskApprovalCapture{WorkflowService: fixture.core.WorkflowClient()}
+	useTaskLifecycleCommandGateway(t, fixture, capture, nil)
+
+	var stdout, stderr bytes.Buffer
+	code := taskApproveSubcommand([]string{"KNT-1"}, &stdout, &stderr)
+	if code != 1 || capture.approveCalls != 0 {
+		t.Fatalf("approve exit=%d calls=%d stdout=%q stderr=%q", code, capture.approveCalls, stdout.String(), stderr.String())
+	}
+	if len(capture.getRequests) != 1 || capture.getRequests[0].ProjectId != nil ||
+		capture.getRequests[0].GetShortId() != "KNT-1" {
+		t.Fatalf("ambiguous Task lookup requests = %+v", capture.getRequests)
 	}
 }
 
