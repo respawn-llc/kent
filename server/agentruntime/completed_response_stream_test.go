@@ -706,15 +706,28 @@ func assertSupersededStreamPrecedesFinalContinuation(t *testing.T, events []Even
 }
 
 func TestHeadlessRunLeaseAcceptsRetryAfterTools(t *testing.T) {
+	const answer = "finished after checking"
+	t.Run("final phase", func(t *testing.T) {
+		testHeadlessRunRetryAfterTools(t, scriptedllm.FinalAnswer(answer))
+	})
+	t.Run("explicit end turn", func(t *testing.T) {
+		retry := scriptedllm.FinalAnswer(answer)
+		retry.Response.Assistant.Phase = textutil.Value(llm.MessagePhaseCommentary)
+		retry.Response.EndTurn = new(true)
+		testHeadlessRunRetryAfterTools(t, retry)
+	})
+}
+
+func testHeadlessRunRetryAfterTools(t *testing.T, retry scriptedllm.Step) {
 	store := mustCreateTestSession(t)
 	owner := leases.New()
 	t.Cleanup(owner.Close)
 	owner.Claim(store.Identity(), "held", leases.Options{})
-	const answer = "finished after checking"
+	answer := messageContent(retry.Response.Assistant)
 	client := scriptedllm.NewClient(scriptedllm.Script{Steps: []scriptedllm.Step{
 		scriptedllm.FinalAnswer("premature"),
 		scriptedllm.ToolBatch("", llm.ToolCall{ID: "check", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"cmd":"true"}`)}),
-		scriptedllm.FinalAnswer(answer),
+		retry,
 	}})
 	events := &liveRunEventCollector{}
 	engine := mustNewExecTestEngine(t, store, client, Config{

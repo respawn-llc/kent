@@ -64,6 +64,11 @@ func (s *defaultExclusiveStepLifecycle) resolveResponse(stepID string, message l
 		return headlessFinishRefused, e.liveRun.warnHeadlessFinish(stepID, refusal)
 	}
 	if progress {
+		// A terminal response can carry a provider commentary phase. Only
+		// the Run progress projection uses the accepted turn disposition.
+		if ending && message.Phase != nil {
+			message.Phase = new(llm.MessagePhaseFinal)
+		}
 		return decision, e.acceptRunProgress(stepID, message, provenance)
 	}
 	return decision, nil
@@ -76,8 +81,8 @@ func (c *liveRunCoordinator) resolveResponse(stepID string, message llm.Message,
 	if group == nil || !group.headless || group.step.StepID != stepID || group.step.Status != RunStatusRunning {
 		return headlessFinishUndecided, nil, false
 	}
-	nonblankFinal := message.Content != nil && strings.TrimSpace(*message.Content) != "" &&
-		(isRunFinal(message) || disposition != continueStep && message.Phase == nil)
+	nonblank := message.Content != nil && strings.TrimSpace(*message.Content) != ""
+	nonblankFinal := nonblank && (disposition != continueStep || isRunFinal(message))
 	if nonblankFinal {
 		group.candidate = &liveRunFinalCandidate{message, provenance}
 	}
@@ -88,7 +93,7 @@ func (c *liveRunCoordinator) resolveResponse(stepID string, message llm.Message,
 			return headlessFinishSilentRetry, nil, false
 		}
 	}
-	return group.finishDecision, refusal, nonblankFinal
+	return group.finishDecision, refusal, nonblank && message.Phase != nil
 }
 
 type headlessFinishDecision uint8

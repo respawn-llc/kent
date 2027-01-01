@@ -117,7 +117,8 @@ func (l *headlessPromptLauncher) prepareContinuation(ctx context.Context, req se
 		Mode: launch.ModeHeadless, Intent: req.Intent, CallerSessionID: req.CallerSessionID, Overrides: req.Overrides,
 	}
 	result, err := l.continueSession(ctx, steer, sessionContinuation{
-		itemID: runtimeids.NewQueueItemID(),
+		itemID:      runtimeids.NewQueueItemID(),
+		headlessRun: true,
 		prepare: func(ctx context.Context, selection continuationSelection) (sessionlaunch.PlanResult, error) {
 			if selection.active {
 				identity, err := l.boot.SessionLaunch.PrepareActiveRun(ctx, id, req.CallerSessionID, req.Overrides.ThinkingLevel)
@@ -151,9 +152,10 @@ type continuationResult struct {
 }
 
 type sessionContinuation struct {
-	itemID  runtimeids.QueueItemID
-	prepare func(context.Context, continuationSelection) (sessionlaunch.PlanResult, error)
-	observe *continuationObservation
+	headlessRun bool
+	itemID      runtimeids.QueueItemID
+	prepare     func(context.Context, continuationSelection) (sessionlaunch.PlanResult, error)
+	observe     *continuationObservation
 }
 
 type continuationSelection struct {
@@ -300,6 +302,7 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 				return continuationResult{}, err
 			}
 			candidate.Resource, candidate.Idle = resource, true
+			candidate.HeadlessRun = request.headlessRun
 			if resource != nil {
 				if err := steer.RecordHistory(ctx); err != nil {
 					return continuationResult{}, err

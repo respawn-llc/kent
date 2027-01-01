@@ -49,7 +49,7 @@ func PublishRunPromptProgress(progress serverapi.RunPromptProgressSink, evt runt
 
 func RunPromptProgressFromRuntimeEvent(evt runtime.Event) (*runpromptpb.ProgressEvent, bool) {
 	switch evt.Kind {
-	case runtime.EventAssistantMessage, runtime.EventRunFinalAccepted:
+	case runtime.EventAssistantMessage, runtime.EventRunResponseAccepted:
 		if evt.RunProgressDeferred {
 			return nil, false
 		}

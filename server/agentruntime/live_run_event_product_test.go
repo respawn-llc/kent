@@ -183,7 +183,7 @@ func TestPauseBeforeHeadlessUserCompletionRefusesProgress(t *testing.T) {
 	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{
 		Model: "gpt-6-sol", Leases: owner, EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
 		OnEvent: func(event Event) {
-			if event.Kind == EventRunFinalAccepted {
+			if event.Kind == EventRunResponseAccepted {
 				progress++
 			}
 		},
@@ -210,7 +210,7 @@ func TestPauseBeforeHeadlessUserCompletionRefusesProgress(t *testing.T) {
 
 func TestStopBeforeHeadlessStepPublicationDiscardsGoalContinuation(t *testing.T) {
 	t.Run("before decision", func(t *testing.T) { testStopAtResponse(t, EventAssistantMessage) })
-	t.Run("after decision", func(t *testing.T) { testStopAtResponse(t, EventRunFinalAccepted) })
+	t.Run("after decision", func(t *testing.T) { testStopAtResponse(t, EventRunResponseAccepted) })
 }
 
 func testStopAtResponse(t *testing.T, stopAt EventKind) {
@@ -424,7 +424,7 @@ func testHeadlessRunLeaseRefusesFinalDuringUnacceptedSteer(t *testing.T, candida
 		Model: "gpt-6-sol", Leases: owner,
 		OnEvent: func(event Event) {
 			events.accept(event)
-			if event.Kind == EventRunFinalAccepted {
+			if event.Kind == EventRunResponseAccepted {
 				progress <- struct{}{}
 			}
 		},

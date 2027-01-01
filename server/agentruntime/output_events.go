@@ -94,14 +94,11 @@ func isRunFinal(message llm.Message) bool {
 }
 
 func (e *Engine) acceptRunProgress(stepID string, message llm.Message, provenance *TranscriptCommittedRowProvenance) error {
-	if !isRunFinal(message) {
-		return nil
-	}
-	return e.steer(stepID, steering.RunFinalAccepted[*outputReducer](steeringCommittedAssistantMessage{message: message, provenance: provenance}))
+	return e.steer(stepID, steering.RunResponseAccepted[*outputReducer](steeringCommittedAssistantMessage{message: message, provenance: provenance}))
 }
 
-func (out *outputReducer) RunFinalAccepted(response steeringCommittedAssistantMessage) error {
-	return out.emitStepEvent(Event{Kind: EventRunFinalAccepted, Message: response.message, CommittedProvenance: response.provenance})
+func (out *outputReducer) RunResponseAccepted(response steeringCommittedAssistantMessage) error {
+	return out.emitStepEvent(Event{Kind: EventRunResponseAccepted, Message: response.message, CommittedProvenance: response.provenance})
 }
 
 func (out *outputReducer) LiveRunFinished(result LiveRunResult) error {
