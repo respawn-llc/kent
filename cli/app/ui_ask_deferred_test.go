@@ -111,8 +111,8 @@ func TestAskEventDefersWhileProcessListOverlayIsOpen(t *testing.T) {
 	testSetMainInput(m, "/ps")
 
 	m = updateUIModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
-	if !m.processList.open || m.surface() != uiSurfaceProcessList {
-		t.Fatalf("expected process list surface open, visible=%t surface=%q", m.processList.open, m.surface())
+	if m.processList.overlay == nil || m.surface() != uiSurfaceProcessList {
+		t.Fatalf("expected process list surface open, visible=%t surface=%q", m.processList.overlay != nil, m.surface())
 	}
 
 	next, projectionCommand := m.Update(askEventMsg{event: testQuestionAskEvent("ask-1", "Pick one", "a", "b")})
@@ -130,7 +130,7 @@ func TestAskEventDefersWhileProcessListOverlayIsOpen(t *testing.T) {
 	}
 
 	m = updateUIModel(t, m, tea.KeyMsg{Type: tea.KeyEsc})
-	if m.processList.open {
+	if m.processList.overlay != nil {
 		t.Fatal("expected esc to close process list overlay")
 	}
 	if m.view.Mode() != tui.ModeOngoing {

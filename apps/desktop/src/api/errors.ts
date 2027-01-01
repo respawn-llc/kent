@@ -248,6 +248,16 @@ export class TransportError extends Error {
   }
 }
 
+export class RequestTransportError extends TransportError {
+  constructor(
+    readonly kind: "connection_open" | "connection_setup_rejection" | "reply_deadline" | "peer_rejection",
+    message: string,
+  ) {
+    super(message);
+    this.name = "RequestTransportError";
+  }
+}
+
 export type ContractIssueDiagnostic = Readonly<{
   code: string;
   path: readonly string[];
@@ -269,6 +279,20 @@ export class ContractError extends Error {
     this.name = "ContractError";
     this.diagnostics = retainedDiagnostics;
     this.totalDiagnosticCount = completeDiagnosticCount;
+  }
+}
+
+export class InvalidResponseError extends ContractError {
+  readonly reason: "malformed_reply" | "wrong_operation";
+
+  constructor(
+    readonly phase: "connection_setup" | "request",
+    message: string,
+    options?: ErrorOptions & Readonly<{ reason?: InvalidResponseError["reason"] }>,
+  ) {
+    super(message, [], 0, options);
+    this.name = "InvalidResponseError";
+    this.reason = options?.reason ?? "malformed_reply";
   }
 }
 

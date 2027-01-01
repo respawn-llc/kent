@@ -41,6 +41,13 @@ export function attentionNotifications(transport: RpcTransport, reportOverflow: 
             return streamCompletionFailure(completion);
           },
           onEvent(event) {
+            const { payload } = event;
+            if (
+              (payload.case === "pending" || payload.case === "resolved") &&
+              payload.value.id.questionBatchNotificationId !== undefined
+            ) {
+              return;
+            }
             emit({ kind: "event", event: attentionEvent(event) });
           },
         },

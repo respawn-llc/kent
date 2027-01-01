@@ -15,8 +15,9 @@ Run a headless subagent session. This will start a real Kent agent with optional
 - Prefer continuing sessions over starting new ones for re-reviews, continuation of work, follow-ups, discussion, and start new ones separate tasks.
 - If you're an agent, you can't control your own session.
 
-Active-run controls:
-  `steer` queues a message for an active run.
+Session controls:
+  `steer` queues a message for an active run or starts a run in an eligible idle Session.
+  Humans can also resume an interrupted Workflow Node this way. Agents must use `kent task resume`.
   `stop` interrupts an active run.
   `wait` prints the final answer when the run ends.
   `watch` also returns when the agent asks a question or requests access.

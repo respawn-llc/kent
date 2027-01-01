@@ -88,8 +88,7 @@ func (m *uiModel) nativeProgressEligible() bool {
 	return m.pendingNewChatActions > 0 || m.isCompacting() ||
 		m.runtimeActivityProjection.GetReviewer() == runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INVOKING ||
 		(m.pendingDetailTranscript != nil && m.pendingDetailTranscript.detailMode) ||
-		m.worktrees.create.submitting ||
-		m.worktrees.deleteConfirm.submitting
+		m.worktrees.hasPendingMutation()
 }
 
 func (m *uiModel) reconcileNativeProgress() tea.Cmd {

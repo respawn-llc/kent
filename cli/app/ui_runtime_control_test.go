@@ -297,42 +297,19 @@ func (f *runtimeControlFakeClient) RecordPromptHistory(_ context.Context, reques
 }
 
 func TestGoalShowSupersededByMutationDoesNotOverwriteMutationResult(t *testing.T) {
-	m := newProjectedClosedUIModel(&runtimeControlFakeClient{})
+	client := &runtimeControlFakeClient{goal: runtimeControlTestGoal("latest", runtimepb.GoalStatus_RUNTIME_GOAL_STATUS_ACTIVE)}
+	m := newProjectedClosedUIModel(client)
 	m.setKnownSessionTarget(detailTestSessionID)
 	m.openGoalOverlay(nil, nil)
-
-	if cmd := m.goalRuntimeCommand(goalRuntimePause, ""); cmd == nil {
-		t.Fatal("initial Goal mutation did not start")
-	}
-	mutationToken := m.goalRuntimePending.token
-	if cmd := m.goalRuntimeCommand(goalRuntimeShow, ""); cmd == nil {
-		t.Fatal("Goal read did not start")
-	}
-	showToken := m.goalRuntimeToken
-	showMutationSerial := m.goalRuntimeMutationSerial
+	pause := m.goalRuntimeCommand(goalRuntimePause, "")
+	show := m.goalRuntimeCommand(goalRuntimeShow, "")().(goalRuntimeDoneMsg)
 	if cmd := m.goalRuntimeCommand(goalRuntimePause, ""); cmd != nil {
 		t.Fatal("matching Goal mutation did not coalesce")
 	}
-
-	paused := &runtimepb.GoalView{
-		Goal: &runtimepb.Goal{Id: "goal-1", Objective: "latest", Status: runtimepb.GoalStatus_RUNTIME_GOAL_STATUS_PAUSED}}
-	m.applyGoalRuntimeDone(goalRuntimeDoneMsg{
-		token:          mutationToken,
-		sessionID:      m.currentRuntimeSessionID(),
-		mutationSerial: m.goalRuntimePending.inFlightMutationSerial,
-		operation:      goalRuntimePause,
-		mutation: &runtimepb.GoalMutationSuccess{
-			Kind: runtimepb.GoalMutationResultKind_GOAL_MUTATION_RESULT_KIND_AUTHORITATIVE_GOAL,
-			Goal: paused.Goal}})
-	stale := &runtimepb.GoalView{
-		Goal: &runtimepb.Goal{Id: "goal-1", Objective: "stale", Status: runtimepb.GoalStatus_RUNTIME_GOAL_STATUS_ACTIVE}}
-	m.applyGoalRuntimeDone(goalRuntimeDoneMsg{
-		token:          showToken,
-		sessionID:      m.currentRuntimeSessionID(),
-		mutationSerial: showMutationSerial,
-		operation:      goalRuntimeShow,
-		goal:           stale})
-
+	if cmd := m.applyGoalRuntimeDone(pause().(goalRuntimeDoneMsg)); cmd != nil {
+		t.Fatal("duplicate Pause scheduled")
+	}
+	m.applyGoalRuntimeDone(show)
 	if m.goal.goal == nil ||
 		m.goal.goal.Objective != "latest" ||
 		m.goal.goal.Status != runtimepb.GoalStatus_RUNTIME_GOAL_STATUS_PAUSED {
@@ -351,50 +328,24 @@ func TestGoalSetSettlesWarningBeforePendingFollowUp(t *testing.T) {
 	client := &runtimeControlFakeClient{goalCallEvents: &events}
 	m := newProjectedClosedUIModel(client)
 	m.setKnownSessionTarget(detailTestSessionID)
-	if cmd := m.goalRuntimeCommand(goalRuntimeSet, "first"); cmd == nil {
-		t.Fatal("initial Goal Set did not start")
-	}
-	pending := m.goalRuntimePending
-	mutationSerial := m.goalRuntimeMutationSerial
+	set := m.goalRuntimeCommand(goalRuntimeSet, "first")().(goalRuntimeDoneMsg)
 	if cmd := m.goalRuntimeCommand(goalRuntimePause, ""); cmd != nil {
 		t.Fatal("pending follow-up started before the first Goal Set settled")
 	}
-	setResult := &runtimepb.GoalSetSuccess{
-		Outcome: &runtimepb.GoalSetSuccess_Mutation{
-			Mutation: &runtimepb.GoalMutationSuccess{
-				Kind: runtimepb.GoalMutationResultKind_GOAL_MUTATION_RESULT_KIND_AUTHORITATIVE_GOAL,
-				Goal: &runtimepb.Goal{
-					Id:        "goal-1",
-					Objective: "first",
-					Status:    runtimepb.GoalStatus_RUNTIME_GOAL_STATUS_ACTIVE,
-				},
-			},
-		},
-		Diagnostic: &runtimepb.GoalSetError{
-			Code: "internal_failure",
-			Detail: &runtimepb.GoalSetError_InternalFailure{
-				InternalFailure: &sharedpb.InternalFailureDetails{
-					Operation: proto.String("runtime.detach"),
-					Cause:     proto.String("release failed"),
-				},
-			},
-		},
-	}
-	cmd := m.applyGoalRuntimeDone(goalRuntimeDoneMsg{
-		token:          pending.token,
-		sessionID:      m.currentRuntimeSessionID(),
-		mutationSerial: mutationSerial,
-		operation:      goalRuntimeSet,
-		objective:      "first",
-		setResult:      setResult,
-	})
+	set.setResult.Diagnostic = &runtimepb.GoalSetError{
+		Code: "internal_failure",
+		Detail: &runtimepb.GoalSetError_InternalFailure{
+			InternalFailure: &sharedpb.InternalFailureDetails{
+				Operation: proto.String("runtime.detach"),
+				Cause:     proto.String("release failed")}}}
+	cmd := m.applyGoalRuntimeDone(set)
 	if m.goal.goal == nil || m.goal.goal.Objective != "first" {
 		t.Fatalf("committed Goal was not applied before warning: %+v", m.goal.goal)
 	}
 	if m.transientStatusKind != uiStatusNoticeWarning {
 		t.Fatalf("warning status kind = %v, want warning", m.transientStatusKind)
 	}
-	if cmd == nil || !m.goalRuntimePending.inFlight {
+	if cmd == nil {
 		t.Fatal("follow-up was not admitted before warning settlement")
 	}
 	events = append(events, "warning-visible")
@@ -418,32 +369,14 @@ func TestGoalFollowUpRetainsCapturedSessionAndClient(t *testing.T) {
 	if setCmd == nil {
 		t.Fatal("initial Goal Set did not start")
 	}
-	pending := m.goalRuntimePending
+
 	if cmd := m.goalRuntimeCommand(goalRuntimePause, ""); cmd != nil {
 		t.Fatal("pending follow-up started before the first Goal Set settled")
 	}
-	followUp := m.applyGoalRuntimeDone(goalRuntimeDoneMsg{
-		token:          pending.token,
-		sessionID:      pending.sessionID,
-		mutationSerial: pending.inFlightMutationSerial,
-		operation:      goalRuntimeSet,
-		objective:      pending.inFlightObjective,
-		setResult: &runtimepb.GoalSetSuccess{
-			Outcome: &runtimepb.GoalSetSuccess_Mutation{
-				Mutation: &runtimepb.GoalMutationSuccess{
-					Kind: runtimepb.GoalMutationResultKind_GOAL_MUTATION_RESULT_KIND_AUTHORITATIVE_GOAL,
-					Goal: &runtimepb.Goal{Id: "goal-1", Objective: "first", Status: runtimepb.GoalStatus_RUNTIME_GOAL_STATUS_ACTIVE},
-				},
-			},
-		},
-	})
+	followUp := m.applyGoalRuntimeDone(setCmd().(goalRuntimeDoneMsg))
 	if followUp == nil {
 		t.Fatal("Goal Set did not return its pending follow-up")
 	}
-	if !m.goalRuntimePending.inFlight || m.goalRuntimePending.sessionID != detailTestSessionID {
-		t.Fatalf("follow-up admission = %+v, want captured session-a request", m.goalRuntimePending)
-	}
-
 	m.setKnownSessionTarget(runtimeids.NewSessionID().String())
 	m.engine = clientB
 	rawMessage := followUp()
@@ -475,7 +408,7 @@ func TestRuntimeInterruptNotAcceptedClearsPendingAttempt(t *testing.T) {
 	if !m.hasPendingInterrupt() {
 		t.Fatal("interrupt attempt was not marked pending")
 	}
-	done := cmd().(runtimeControlDoneMsg)
+	done := cmd().(interruptDoneMsg)
 	next, _ := m.Update(done)
 	updated := next.(*uiModel)
 
@@ -489,7 +422,7 @@ func TestRuntimeInterruptNotAcceptedClearsPendingAttempt(t *testing.T) {
 		t.Fatal("not-accepted interrupt changed outstanding admission")
 	}
 	updated.handleRuntimeMainViewRefreshed(runtimeMainViewRefreshedMsg{
-		token: updated.runtimeMainViewToken,
+		request: updated.runtimeMainViewInFlight,
 		view: &runtimepb.MainView{
 			Status:  &runtimepb.Status{},
 			Session: &runtimepb.SessionView{SessionId: detailTestSessionID},
@@ -503,6 +436,13 @@ func TestRuntimeInterruptNotAcceptedClearsPendingAttempt(t *testing.T) {
 	if updated.isBusy() || updated.runtimeMainViewInFlight != nil {
 		t.Fatal("authoritative idle refresh left the TUI busy")
 	}
+}
+
+func mainViewReply(m *uiModel, view *runtimepb.MainView) runtimeMainViewRefreshedMsg {
+	if m.runtimeMainViewInFlight == nil {
+		m.startRuntimeMainViewRefresh()
+	}
+	return runtimeMainViewRefreshedMsg{request: m.runtimeMainViewInFlight, view: view}
 }
 
 func TestInterruptedHumanInputRestoresServerOrderBeforeComposer(t *testing.T) {
@@ -679,19 +619,43 @@ func TestThinkingRuntimeCompletionUsesStatusOnly(t *testing.T) {
 	}
 }
 
+func TestSessionRenameAppliesLatestRequestedNameAfterPendingWrite(t *testing.T) {
+	client := &runtimeControlFakeClient{}
+	m := newProjectedTestUIModel(client)
+	first := m.renameCommand(sessionNameCommandMutation("first"))
+	for _, name := range []string{"second", "third"} {
+		if m.renameCommand(sessionNameCommandMutation(name)) != nil {
+			t.Fatal("concurrent rename escaped the pending write")
+		}
+	}
+	_, followUp := m.Update(first())
+	select {
+	case msg := <-runUntilMessage[renameDoneMsg](followUp):
+		if err, ok := msg.(error); ok {
+			t.Fatal(err)
+		}
+		_, _ = m.Update(msg)
+	case <-time.After(time.Second):
+		t.Fatal("follow-up rename did not finish")
+	}
+	if m.sessionName == nil || *m.sessionName != "third" {
+		t.Fatalf("latest requested name was not applied: %v", m.sessionName)
+	}
+}
+
 func TestRuntimeControlCompletionsAreScopedPerOperation(t *testing.T) {
 	client := &runtimeControlFakeClient{}
 	m := newProjectedTestUIModel(client)
 	m.startupCmds = nil
 
-	sessionCmd := m.runtimeControlCommand(runtimeControlSetSessionName, sessionNameCommandMutation("incident triage"))
+	sessionCmd := m.renameCommand(sessionNameCommandMutation("incident triage"))
 	thinkingCmd := m.chatSettingsMutationCommand(&chatsettingspb.MutationOperation{Operation: &chatsettingspb.MutationOperation_Thinking{Thinking: "high"}})
 	sessionMsgs := collectCmdMessages(t, sessionCmd)
 	thinkingMsgs := collectCmdMessages(t, thinkingCmd)
 
-	var sessionDone runtimeControlDoneMsg
+	var sessionDone renameDoneMsg
 	for _, msg := range sessionMsgs {
-		if typed, ok := msg.(runtimeControlDoneMsg); ok {
+		if typed, ok := msg.(renameDoneMsg); ok {
 			sessionDone = typed
 		}
 	}

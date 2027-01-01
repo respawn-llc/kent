@@ -18,6 +18,7 @@ import (
 	"core/shared/textutil"
 	"core/shared/toolspec"
 	"core/shared/transcriptdiag"
+	"golang.org/x/sync/semaphore"
 )
 
 type AgentRuntimePlanOptions struct {
@@ -119,6 +120,7 @@ func (a *Authority) buildAgentResource(
 	resourceContext, cancel := context.WithCancel(context.Background())
 	resource := &agentResource{
 		authority:          a,
+		turnMu:             semaphore.NewWeighted(1),
 		ref:                ref,
 		ctx:                resourceContext,
 		cancel:             cancel,

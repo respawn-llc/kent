@@ -443,7 +443,7 @@ func testHeadlessRunLeaseRefusesFinalDuringUnacceptedSteer(t *testing.T, candida
 	defer declineSteer()
 	steerDone := make(chan error, 1)
 	go func() {
-		_, _, _, err := eng.QueueUserMessageForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "possible continuation", func(func() (bool, error)) (bool, error) {
+		_, err := eng.QueueSteerForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "possible continuation", nil, QueueInputOwner{}, func(func() (bool, error)) (bool, error) {
 			close(admitting)
 			<-decline
 			return false, nil

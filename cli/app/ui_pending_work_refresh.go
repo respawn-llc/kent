@@ -15,15 +15,13 @@ import (
 
 type pendingWorkRefreshOwner struct {
 	sessionID        runtimeids.SessionID
-	generation       uint64
-	inFlight         bool
+	inFlight         *runtimepb.ListPendingWorkRequest
 	followUpRequired bool
 	collection       runtimeinput.PendingWork
-	successfulFetch  bool
 }
 
 type pendingWorkRefreshDoneMsg struct {
-	generation  uint64
+	request     *runtimepb.ListPendingWorkRequest
 	pendingWork runtimeinput.PendingWork
 	err         error
 }
@@ -37,14 +35,7 @@ func (m *uiModel) advancePendingWorkRefreshScope(sessionID runtimeids.SessionID)
 }
 
 func (m *uiModel) resetPendingWorkRefreshScope(sessionID runtimeids.SessionID) {
-	generation := m.pendingWorkRefresh.generation + 1
-	if generation == 0 {
-		panic("Pending Work hydration generation overflow")
-	}
-	m.pendingWorkRefresh = pendingWorkRefreshOwner{
-		sessionID:  sessionID,
-		generation: generation,
-	}
+	m.pendingWorkRefresh = pendingWorkRefreshOwner{sessionID: sessionID}
 }
 
 func (m *uiModel) requestPendingWorkRefresh(sessionID runtimeids.SessionID) tea.Cmd {
@@ -55,51 +46,40 @@ func (m *uiModel) requestPendingWorkRefresh(sessionID runtimeids.SessionID) tea.
 	if sessionID != owner.sessionID {
 		return nil
 	}
-	if owner.inFlight {
+	if owner.inFlight != nil {
 		owner.followUpRequired = true
 		return nil
 	}
 	return m.startPendingWorkRefresh()
 }
 
-func (m *uiModel) requestPendingWorkRefreshIfSuccessful(sessionID runtimeids.SessionID, successful bool) tea.Cmd {
-	if !successful {
-		return nil
-	}
-	return m.requestPendingWorkRefresh(sessionID)
-}
-
 func (m *uiModel) startPendingWorkRefresh() tea.Cmd {
-	if m == nil || m.pendingWorkRefresh.sessionID.IsZero() || m.pendingWorkRefresh.inFlight {
+	if m == nil || m.pendingWorkRefresh.sessionID.IsZero() || m.pendingWorkRefresh.inFlight != nil {
 		return nil
 	}
-	sessionID := m.pendingWorkRefresh.sessionID
-	generation := m.pendingWorkRefresh.generation
-	m.pendingWorkRefresh.inFlight = true
+	request := &runtimepb.ListPendingWorkRequest{SessionId: m.pendingWorkRefresh.sessionID.String()}
+	m.pendingWorkRefresh.inFlight = request
 	client := m.pendingWorkClient
 	return func() tea.Msg {
 		response, err := runtimeControlCall(func(ctx context.Context) (*runtimepb.ListPendingWorkSuccess, error) {
-			return client.ListPendingWork(ctx, &runtimepb.ListPendingWorkRequest{SessionId: sessionID.String()})
+			return client.ListPendingWork(ctx, request)
 		})
 		if err != nil {
-			return pendingWorkRefreshDoneMsg{generation: generation, err: err}
+			return pendingWorkRefreshDoneMsg{request: request, err: err}
 		}
 		pendingWork, err := protoapi.PendingWorkFromProto(response.PendingWork)
-		return pendingWorkRefreshDoneMsg{generation: generation, pendingWork: pendingWork, err: err}
+		return pendingWorkRefreshDoneMsg{request: request, pendingWork: pendingWork, err: err}
 	}
 }
 
 func (m *uiModel) applyPendingWorkRefreshDone(msg pendingWorkRefreshDoneMsg) tea.Cmd {
-	if m == nil || msg.generation != m.pendingWorkRefresh.generation {
+	if m == nil || msg.request == nil || msg.request != m.pendingWorkRefresh.inFlight {
 		return nil
 	}
 	owner := &m.pendingWorkRefresh
-	owner.inFlight = false
+	owner.inFlight = nil
 	if msg.err == nil {
 		owner.collection = msg.pendingWork
-		owner.successfulFetch = true
-	} else if !owner.successfulFetch {
-		owner.collection = runtimeinput.PendingWork{}
 	}
 	followUpRequired := owner.followUpRequired
 	owner.followUpRequired = false

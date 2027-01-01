@@ -123,6 +123,8 @@ type chatStore struct {
 	providerItems    []llm.ResponseItem
 	userInstructions []session.PreservedInstruction
 	compact          *compactionCheckpoint
+	workingSet       uint64
+	cachePrefix      []promptCacheHash
 
 	calls                             map[runtimeids.ToolCallID]*workingToolCall
 	streaming                         []AssistantStreamSnapshot
@@ -131,6 +133,9 @@ type chatStore struct {
 	lastCommittedAssistantFinalAnswer *string
 	transcriptEntryCount              int
 
+	// Only immutable checkpoint and appended items enter the running sum.
+	estimatedSourceItems       int
+	estimatedSourceTokens      int
 	providerTokenEstimate      int
 	providerTokenEstimateDirty bool
 	tokenEstimator             llm.TokenEstimator
@@ -208,7 +213,7 @@ func (s *chatStore) AppendMessage(stepID *string, msg llm.Message, at *transcrip
 	}
 	providerItems := llm.ItemsFromMessages([]llm.Message{msg})
 	for _, item := range providerItems {
-		if isCompactionBoundaryItem(item) {
+		if item.IsCompactionBoundary() {
 			s.userInstructions = nil
 		}
 		if item.Type == llm.ResponseItemTypeMessage && item.Role != nil && *item.Role == llm.RoleUser && item.MessageType == nil && item.Content != nil && strings.TrimSpace(*item.Content) != "" {
@@ -264,7 +269,7 @@ func (s *chatStore) prepareGeneration(items []llm.ResponseItem, entries []ChatEn
 	defer s.mu.Unlock()
 	s.compact = &compactionCheckpoint{Items: llm.CloneResponseItems(llm.PrepareResponsesInputItems(items)), preservedInstructions: instructions}
 	s.transcriptEntryCount += len(entries)
-	s.providerTokenEstimateDirty = true
+	s.resetHistoryEstimatesLocked()
 }
 
 func (s *chatStore) compactionCandidates() (*session.CompactionPreservedInstructions, []session.PreservedInstruction) {
@@ -288,6 +293,18 @@ func (s *chatStore) installWorkingSetLocked(checkpoint *compactionCheckpoint, co
 	s.compact = checkpoint
 	s.providerItems = nil
 	s.userInstructions = nil
+	s.resetHistoryEstimatesLocked()
+}
+
+func (s *chatStore) resetHistoryEstimatesLocked() {
+	s.workingSet++
+	s.cachePrefix = nil
+	s.resetTokenEstimateLocked()
+}
+
+func (s *chatStore) resetTokenEstimateLocked() {
+	s.estimatedSourceItems = 0
+	s.estimatedSourceTokens = 0
 	s.providerTokenEstimateDirty = true
 }
 
@@ -297,8 +314,20 @@ func (s *chatStore) EstimatedProviderTokens() int {
 	if !s.providerTokenEstimateDirty {
 		return s.providerTokenEstimate
 	}
-	items, _ := s.snapshotProviderItemsLocked()
-	total := llm.EstimateItemsTokens(s.tokenEstimator, items)
+	source := s.providerItemsSourceLocked()
+	skip := s.estimatedSourceItems
+	for _, part := range source {
+		start := min(skip, len(part))
+		s.estimatedSourceTokens += llm.EstimateItemsTokens(s.tokenEstimator, part[start:])
+		skip -= start
+	}
+	s.estimatedSourceItems = source.len()
+	// A recorded completion may be updated or replaced by its tool message.
+	// Never fold these temporary outputs into the append-only total.
+	total := s.estimatedSourceTokens
+	s.visitPendingOutputsLocked(source, func(_ int, outputs []llm.ResponseItem) {
+		total += llm.EstimateItemsTokens(s.tokenEstimator, outputs)
+	})
 	if total < 0 {
 		total = 0
 	}
@@ -311,7 +340,7 @@ func (s *chatStore) bindTokenEstimator(estimator llm.TokenEstimator) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.tokenEstimator = estimator
-	s.providerTokenEstimateDirty = true
+	s.resetTokenEstimateLocked()
 }
 
 func (s *chatStore) SnapshotItems() []llm.ResponseItem {
@@ -327,10 +356,11 @@ func (s *chatStore) SnapshotRequestItems() ([]llm.ResponseItem, *int) {
 // Materializing tool outputs can change the length of the request projection.
 // Capture the raw append position under the same read lock as the snapshot.
 func (s *chatStore) snapshotWithAppendPosition() ([]llm.ResponseItem, *int, int) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	items, end := s.snapshotProviderItemsLocked()
-	return items, end, len(s.providerItems)
+	source, end, position := s.requestItemsSource()
+	if source.len() == 0 {
+		return []llm.ResponseItem{}, end, position
+	}
+	return llm.CloneResponseItems(source[:]...), end, position
 }
 
 func (s *chatStore) backgroundNoticesSince(position int) ([]llm.ResponseItem, error) {
@@ -424,7 +454,13 @@ func (s *chatStore) RecordStoredToolCompletion(completion storedToolCompletion) 
 	completion.CompletedBackgroundSessionID = nil
 	completion.Terminal = false
 	completion.ModelWarnings = nil
-	completion.ProviderItems = llm.CloneResponseItems(completion.ProviderItems)
+	// A restored result may precede the call that determines its provider
+	// shape. Own the bytes that will be used to build the pending output.
+	if len(completion.ProviderItems) == 0 {
+		completion.Output = slices.Clone(completion.Output)
+	} else {
+		completion.ProviderItems = llm.CloneResponseItems(completion.ProviderItems)
+	}
 	call.completion = &completion
 	s.providerTokenEstimateDirty = true
 	if !counted && call.synthesized() {
@@ -610,39 +646,64 @@ func (s *chatStore) SeedLastCommittedAssistantFinalAnswerIfAbsent(answer *string
 }
 
 func (s *chatStore) SnapshotMessages() []llm.Message {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	items, _ := s.snapshotProviderItemsLocked()
-	return llm.MessagesFromItems(items)
+	return llm.MessagesFromItems(s.SnapshotItems())
 }
 
-func (s *chatStore) snapshotProviderItemsLocked() ([]llm.ResponseItem, *int) {
-	items := s.providerItemsSourceLocked()
-	materializedToolResults := collectMaterializedToolCalls(items)
-	out := make([]llm.ResponseItem, 0, len(items)+len(s.calls))
-	pendingOutputs := make([]llm.ResponseItem, 0, len(s.calls))
-	inFunctionOutputRun := false
+// Keep the checkpoint separate from the live tail until dispatch. Only a
+// pending completion inserted into the sequence needs an intermediate slice.
+func (s *chatStore) requestItemsSource() (providerItemSource, *int, int) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	source := s.providerItemsSourceLocked()
 	var replacementEnd *int
-	flushPendingOutputs := func() {
-		if len(pendingOutputs) == 0 {
-			return
-		}
-		out = append(out, pendingOutputs...)
-		pendingOutputs = pendingOutputs[:0]
+	if s.compact != nil {
+		replacementEnd = textutil.Value(len(s.compact.Items))
 	}
-	for index, item := range items {
-		if s.compact != nil && index == len(s.compact.Items) {
-			replacementEnd = textutil.Value(len(out))
+	var projected []llm.ResponseItem
+	from := 0
+	s.visitPendingOutputsLocked(source, func(before int, outputs []llm.ResponseItem) {
+		if projected == nil {
+			projected = make([]llm.ResponseItem, 0, source.len()+len(outputs))
 		}
+		projected = source.appendRange(projected, from, before)
+		projected = append(projected, outputs...)
+		from = before
+		// At the boundary the active tail is visited before pending outputs
+		// flush. With no active tail the final flush belongs to the checkpoint.
+		if s.compact != nil && (before < len(s.compact.Items) || len(s.providerItems) == 0) {
+			*replacementEnd += len(outputs)
+		}
+	})
+	if projected != nil {
+		source = providerItemSource{nil, source.appendRange(projected, from, source.len())}
+	}
+	return providerItemSource{slices.Clip(source[0]), slices.Clip(source[1])}, replacementEnd, len(s.providerItems)
+}
+
+// Visit each group immediately before its insertion point. The slices are
+// borrowed for the duration of the callback under the store lock.
+func (s *chatStore) visitPendingOutputsLocked(source providerItemSource, visit func(int, []llm.ResponseItem)) {
+	if len(s.calls) == 0 {
+		return
+	}
+	materializedToolResults := collectMaterializedToolCalls(source[:]...)
+	var pendingOutputs []llm.ResponseItem
+	inFunctionOutputRun := false
+	flushPendingOutputs := func(before int) {
+		if len(pendingOutputs) > 0 {
+			visit(before, pendingOutputs)
+			pendingOutputs = pendingOutputs[:0]
+		}
+	}
+	for index, item := range source.all {
 		if !isToolOutputItem(item.Type) {
 			if inFunctionOutputRun {
-				flushPendingOutputs()
+				flushPendingOutputs(index)
 				inFunctionOutputRun = false
 			} else if !isToolCallItem(item.Type) {
-				flushPendingOutputs()
+				flushPendingOutputs(index)
 			}
 		}
-		out = append(out, item)
 		if !isToolCallItem(item.Type) {
 			if isToolOutputItem(item.Type) {
 				inFunctionOutputRun = true
@@ -663,7 +724,7 @@ func (s *chatStore) snapshotProviderItemsLocked() ([]llm.ResponseItem, *int) {
 		completion := call.completion
 		providerItems := completion.ProviderItems
 		if len(providerItems) > 0 {
-			pendingOutputs = append(pendingOutputs, llm.CloneResponseItems(providerItems)...)
+			pendingOutputs = append(pendingOutputs, providerItems...)
 			continue
 		}
 		itemName, _ := textutil.OptionalTrimmed(item.Name)
@@ -675,14 +736,10 @@ func (s *chatStore) snapshotProviderItemsLocked() ([]llm.ResponseItem, *int) {
 			Type:   llm.ToolOutputItemType(item.Type == llm.ResponseItemTypeCustomToolCall),
 			CallID: textutil.Value(callID),
 			Name:   textutil.OptionalExactString(completionName),
-			Output: append(json.RawMessage(nil), completion.Output...),
+			Output: completion.Output,
 		}})...)
 	}
-	flushPendingOutputs()
-	if s.compact != nil && replacementEnd == nil {
-		replacementEnd = textutil.Value(len(out))
-	}
-	return out, replacementEnd
+	flushPendingOutputs(source.len())
 }
 
 // danglingToolCalls reports tool calls in the current provider-bound item
@@ -692,11 +749,11 @@ func (s *chatStore) snapshotProviderItemsLocked() ([]llm.ResponseItem, *int) {
 func (s *chatStore) danglingToolCalls() []danglingToolCall {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	items := s.providerItemsSourceLocked()
-	materialized := collectMaterializedToolCalls(items)
+	source := s.providerItemsSourceLocked()
+	materialized := collectMaterializedToolCalls(source[:]...)
 	seen := make(map[runtimeids.ToolCallID]struct{})
 	out := make([]danglingToolCall, 0)
-	for _, item := range items {
+	for _, item := range source.all {
 		if !isToolCallItem(item.Type) {
 			continue
 		}
@@ -732,16 +789,45 @@ func isToolOutputItem(itemType llm.ResponseItemType) bool {
 	return itemType == llm.ResponseItemTypeFunctionCallOutput || itemType == llm.ResponseItemTypeCustomToolOutput
 }
 
-func (s *chatStore) providerItemsSourceLocked() []llm.ResponseItem {
-	active := llm.CloneResponseItems(s.providerItems)
-	if s.compact == nil {
-		return active
+// A checkpoint and its active tail form one read-only sequence. Scans can
+// cross the boundary without copying the entire checkpoint.
+type providerItemSource [2][]llm.ResponseItem
+
+func (s *chatStore) providerItemsSourceLocked() providerItemSource {
+	var checkpoint []llm.ResponseItem
+	if s.compact != nil {
+		checkpoint = s.compact.Items
 	}
-	base := llm.CloneResponseItems(s.compact.Items)
-	out := make([]llm.ResponseItem, 0, len(base)+len(active))
-	out = append(out, base...)
-	out = append(out, active...)
-	return out
+	return providerItemSource{checkpoint, s.providerItems}
+}
+
+func (source providerItemSource) len() int {
+	return len(source[0]) + len(source[1])
+}
+
+func (source providerItemSource) all(yield func(int, *llm.ResponseItem) bool) {
+	offset := 0
+	for _, part := range source {
+		for i := range part {
+			if !yield(offset+i, &part[i]) {
+				return
+			}
+		}
+		offset += len(part)
+	}
+}
+
+// Pending results can split either side of the checkpoint. Copy each
+// source range directly to its final position in the request view.
+func (source providerItemSource) appendRange(dst []llm.ResponseItem, start, end int) []llm.ResponseItem {
+	boundary := len(source[0])
+	if start < boundary {
+		dst = append(dst, source[0][start:min(end, boundary)]...)
+	}
+	if end > boundary {
+		dst = append(dst, source[1][max(0, start-boundary):end-boundary]...)
+	}
+	return dst
 }
 
 func firstNonEmpty(values ...string) string {

@@ -16,7 +16,6 @@ import (
 	"core/shared/apicontract"
 	"core/shared/clientui"
 	"core/shared/config"
-	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	onboardingpb "core/shared/protoapi/gen/kent/api/onboarding"
 	"core/shared/serverapi"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -25,10 +24,6 @@ import (
 type unavailableAttentionNotificationClient struct{}
 
 func (unavailableAttentionNotificationClient) SubscribeAttentionNotifications(context.Context, *emptypb.Empty) (apicontract.AttentionNotificationSubscription, error) {
-	return nil, serverapi.ErrStreamUnavailable
-}
-
-func (unavailableAttentionNotificationClient) SubscribeSessionAttentionNotifications(context.Context, *attentionpb.SubscribeRequest) (serverapi.SessionAttentionNotificationSubscription, error) {
 	return nil, serverapi.ErrStreamUnavailable
 }
 
@@ -228,15 +223,20 @@ func (s *Core) newSessionLaunchService(projectCtx projectContext) *sessionlaunch
 }
 
 func (s *Core) runPromptClientForProjectContext(projectCtx projectContext) apicontract.RunPromptService {
-	return runprompt.NewInProcessRunPromptClient(runprompt.HeadlessBootstrap{
+	boot := s.headlessBootstrap()
+	boot.SessionLaunch = s.newSessionLaunchService(projectCtx)
+	return runprompt.NewInProcessRunPromptClient(boot)
+}
+
+func (s *Core) headlessBootstrap() runprompt.HeadlessBootstrap {
+	return runprompt.HeadlessBootstrap{
 		Operations:             s.operations,
 		Metadata:               s.metadataStore,
-		SessionLaunch:          s.newSessionLaunchService(projectCtx),
 		PromptHistory:          s.metadataStore,
 		RuntimeAuthority:       s.runtimeAuthority,
 		LiveRunObserver:        s.runtimeControls,
 		ManagedWorktreeBaseDir: s.cfg.Settings.Worktrees.BaseDir,
-	})
+	}
 }
 
 func (s *Core) Config() config.App {
@@ -423,7 +423,7 @@ func (s *Core) RuntimeLiveControlClient() apicontract.RuntimeLiveControlService 
 	if s == nil || s.runtimeControls == nil {
 		return nil
 	}
-	return s.runtimeControls
+	return liveControlService{Service: s.runtimeControls, core: s}
 }
 
 func (s *Core) ServerStatusClient() apicontract.ServerStatusService {

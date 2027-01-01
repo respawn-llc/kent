@@ -1,204 +1,79 @@
 package attentionnotify
 
 import (
-	"context"
 	"fmt"
-	"io"
 	"sync"
 	"time"
 
-	"core/shared/clientui"
+	"core/server/internal/broadcast"
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
+	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/serverapi"
-	"core/shared/textutil"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-const defaultBufferSize = 64
+const defaultBufferSize = 2048
 
 type Broker struct {
-	mu          sync.Mutex
-	nextSeq     uint64
-	bufferSize  int
-	closed      bool
-	subscribers map[*Subscription]struct{}
+	publishMu sync.Mutex
+	nextSeq   uint64
+	events    *broadcast.Broker[*taskpb.AttentionNotificationEvent]
 }
 
-type Subscription struct {
-	sessionID *string
-	ch        chan clientui.AttentionNotificationEvent
-	broker    *Broker
-	err       error
+type Subscription = broadcast.Subscription[*taskpb.AttentionNotificationEvent]
+
+func NewBroker() *Broker {
+	return &Broker{events: broadcast.New[*taskpb.AttentionNotificationEvent](defaultBufferSize)}
 }
 
-type Option func(*Broker)
-
-func WithBufferSize(size int) Option {
-	return func(b *Broker) {
-		if size > 0 {
-			b.bufferSize = size
-		}
-	}
-}
-
-func NewBroker(options ...Option) *Broker {
-	broker := &Broker{
-		bufferSize:  defaultBufferSize,
-		subscribers: map[*Subscription]struct{}{},
-	}
-	for _, option := range options {
-		if option != nil {
-			option(broker)
-		}
-	}
-	return broker
-}
-
-func (b *Broker) SubscribeDesktop() (*Subscription, error) {
-	return b.subscribe(nil)
-}
-
-func (b *Broker) SubscribeSession(sessionID string) (*Subscription, error) {
-	return b.subscribe(&sessionID)
-}
-
-func (b *Broker) subscribe(sessionID *string) (*Subscription, error) {
+// Subscribe returns live events. Each event is shared by the subscribers and must be treated as read-only.
+func (b *Broker) Subscribe() (*Subscription, error) {
 	if b == nil {
 		return nil, fmt.Errorf("attention notification stream is unavailable: %w", serverapi.ErrStreamUnavailable)
 	}
-	sub := &Subscription{broker: b, sessionID: sessionID, ch: make(chan clientui.AttentionNotificationEvent, b.bufferSize)}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.subscribers[sub] = struct{}{}
-	if b.closed {
-		b.closeLocked(sub, io.EOF)
-	}
-	return sub, nil
+	return b.events.Subscribe(), nil
 }
 
-func (b *Broker) PublishPending(notification clientui.AttentionNotification) error {
-	return b.PublishPendingTo(notification, SessionAndDesktop)
+func (b *Broker) PublishPending(notification *taskpb.AttentionNotification) error {
+	return b.publish(&taskpb.AttentionNotificationEvent{
+		Payload: &taskpb.AttentionNotificationEvent_Pending{Pending: notification},
+	})
 }
 
-type Destination uint8
-
-const (
-	SessionOnly Destination = 1 << iota
-	DesktopOnly
-	SessionAndDesktop = SessionOnly | DesktopOnly
-)
-
-func (b *Broker) PublishPendingTo(notification clientui.AttentionNotification, destination Destination) error {
-	event := clientui.AttentionNotificationEvent{
-		Type:    clientui.AttentionNotificationEventPending,
-		Pending: &notification,
-	}
-	return b.publish(destination, promptDeliverySession(notification.ID.Kind, textutil.OptionalExactString(notification.Target.SessionID)), event)
-}
-
-func (b *Broker) PublishResolved(sessionID *string, id clientui.AttentionNotificationID, occurredAt time.Time) error {
-	return b.PublishResolvedTo(sessionID, id, occurredAt, SessionAndDesktop)
-}
-
-func (b *Broker) PublishResolvedTo(sessionID *string, id clientui.AttentionNotificationID, occurredAt time.Time, destination Destination) error {
-	event := clientui.AttentionNotificationEvent{
-		Type:       clientui.AttentionNotificationEventResolved,
-		ID:         &id,
-		OccurredAt: &occurredAt,
-	}
-	return b.publish(destination, promptDeliverySession(id.Kind, sessionID), event)
-}
-
-func promptDeliverySession(kind clientui.AttentionNotificationKind, sessionID *string) *string {
-	switch kind {
-	case clientui.AttentionNotificationKindQuestion, clientui.AttentionNotificationKindApproval:
-		return sessionID
-	default:
-		return nil
-	}
+func (b *Broker) PublishResolved(sessionID *string, id *taskpb.AttentionNotificationID, occurredAt time.Time) error {
+	return b.publish(&taskpb.AttentionNotificationEvent{
+		Payload: &taskpb.AttentionNotificationEvent_Resolved{Resolved: &taskpb.ResolvedAttentionNotification{
+			Id: id, SessionId: sessionID, OccurredAt: timestamppb.New(occurredAt),
+		}},
+	})
 }
 
 func (b *Broker) PublishSessionNamingFailure(failure *attentionpb.SessionNamingFailure) error {
-	event := clientui.AttentionNotificationEvent{Type: clientui.AttentionNotificationEventSessionNamingFailure, SessionNamingFailure: failure}
-	return b.publish(SessionAndDesktop, textutil.OptionalExactString(failure.SessionId), event)
+	return b.publish(&taskpb.AttentionNotificationEvent{
+		Payload: &taskpb.AttentionNotificationEvent_SessionNamingFailure{SessionNamingFailure: failure},
+	})
 }
 
 func (b *Broker) PublishSessionTurnEnd(completion *attentionpb.SessionTurnEnd) error {
-	event := clientui.AttentionNotificationEvent{Type: clientui.AttentionNotificationEventSessionTurnEnd, SessionTurnEnd: completion}
-	return b.publish(SessionAndDesktop, textutil.OptionalExactString(completion.SessionId), event)
+	return b.publish(&taskpb.AttentionNotificationEvent{
+		Payload: &taskpb.AttentionNotificationEvent_SessionTurnEnd{SessionTurnEnd: completion},
+	})
 }
 
-func (b *Broker) publish(destination Destination, sessionID *string, event clientui.AttentionNotificationEvent) error {
+func (b *Broker) publish(event *taskpb.AttentionNotificationEvent) error {
 	if b == nil {
 		return fmt.Errorf("attention notification stream is unavailable: %w", serverapi.ErrStreamUnavailable)
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.closed {
-		return io.EOF
-	}
+	b.publishMu.Lock()
+	defer b.publishMu.Unlock()
 	b.nextSeq++
 	event.Sequence = b.nextSeq
-	for sub := range b.subscribers {
-		if sub.sessionID == nil {
-			if destination&DesktopOnly == 0 {
-				continue
-			}
-		} else if destination&SessionOnly == 0 || sessionID == nil || *sub.sessionID != *sessionID {
-			continue
-		}
-		select {
-		case sub.ch <- event:
-		default:
-			b.closeLocked(sub, serverapi.ErrStreamGap)
-		}
-	}
-	return nil
+	return b.events.Publish(event)
 }
 
 func (b *Broker) Close(err error) {
-	if b == nil {
-		return
+	if b != nil {
+		b.events.Close(serverapi.NormalizeStreamError(err))
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.closed = true
-	for sub := range b.subscribers {
-		b.closeLocked(sub, err)
-	}
-}
-
-func (b *Broker) closeLocked(sub *Subscription, err error) {
-	if _, active := b.subscribers[sub]; active {
-		delete(b.subscribers, sub)
-		sub.err = err
-		close(sub.ch)
-	}
-}
-
-func (s *Subscription) Next(ctx context.Context) (clientui.AttentionNotificationEvent, error) {
-	if s == nil {
-		return clientui.AttentionNotificationEvent{}, io.EOF
-	}
-	select {
-	case <-ctx.Done():
-		return clientui.AttentionNotificationEvent{}, ctx.Err()
-	case event, ok := <-s.ch:
-		if ok {
-			return event, nil
-		}
-		if s.err != nil {
-			return clientui.AttentionNotificationEvent{}, serverapi.NormalizeStreamError(s.err)
-		}
-		return clientui.AttentionNotificationEvent{}, io.EOF
-	}
-}
-
-func (s *Subscription) Close() error {
-	if s == nil {
-		return nil
-	}
-	s.broker.mu.Lock()
-	s.broker.closeLocked(s, io.EOF)
-	s.broker.mu.Unlock()
-	return nil
 }

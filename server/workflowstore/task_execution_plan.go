@@ -68,7 +68,7 @@ func (s *Store) PlanTaskResume(ctx context.Context, taskID runtimeids.TaskID, re
 	if len(references) == 0 {
 		return TaskResumePlan{}, errors.New("Task Resume requires selected Current Nodes")
 	}
-	prepared, err := s.prepareTaskResume(ctx, taskID)
+	prepared, err := s.prepareTaskResume(ctx, taskID, references...)
 	if err != nil {
 		return TaskResumePlan{}, err
 	}

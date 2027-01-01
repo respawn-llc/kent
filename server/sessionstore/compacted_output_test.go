@@ -15,6 +15,31 @@ import (
 	"core/shared/textutil"
 )
 
+func TestHistoricalWorkflowStoredAssignment(t *testing.T) {
+	root, workspace := t.TempDir(), t.TempDir()
+	persistence := testsetup.OpenStore(t, root)
+	binding := testsetup.ProjectForWorkspace(t, persistence, workspace)
+	options := persistence.AuthoritativeSessionStoreOptions()
+	store, err := session.Create(filepath.Join(root, "projects", binding.ProjectID, "sessions"),
+		"sessions", workspace, sessioncontract.SessionCategoryMain, options...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := idfixture.TaskID("task").String()
+	identity := "workflow-current-node/task-" + task + "/node/branch/review"
+	if _, err := persistence.DB().ExecContext(t.Context(), "UPDATE sessions SET assignment_initialized=1, assignment_identity=? WHERE id=?", identity, store.Meta().SessionID); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := session.Open(store.Dir(), options...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := reopened.ActiveWorkflowAssignmentIdentity()
+	if err != nil || got == nil || *got != "workflow-current-node/"+task+"/node/branch/review" {
+		t.Fatalf("stored assignment did not identify the current branch: %v", err)
+	}
+}
+
 func TestCompactedOutputSurvivesReopenAndClone(t *testing.T) {
 	for _, engine := range []session.CompactionEngine{session.CompactionEngineLocal, session.CompactionEngineRemote} {
 		t.Run(string(engine), func(t *testing.T) {

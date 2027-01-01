@@ -154,66 +154,10 @@ func (c uiInputController) handleGoalConfirmKey(msg tea.KeyMsg) (tea.Model, tea.
 	return m, nil
 }
 
-func (m *uiModel) nextGoalRuntimeToken() uint64 {
-	m.goalRuntimeToken++
-	if m.goalRuntimeToken == 0 {
-		m.goalRuntimeToken++
-	}
-	return m.goalRuntimeToken
-}
-
-type goalRuntimePendingState struct {
-	token                  uint64
-	sessionID              string
-	inFlight               bool
-	inFlightMutationSerial uint64
-	inFlightOperation      goalRuntimeOperation
-	inFlightObjective      string
-	desiredOperation       goalRuntimeOperation
-	desiredObjective       string
-}
-
-func goalRuntimeOperationMutates(operation goalRuntimeOperation) bool {
-	switch operation {
-	case goalRuntimeSet, goalRuntimePause, goalRuntimeResume, goalRuntimeComplete, goalRuntimeClear:
-		return true
-	default:
-		return false
-	}
-}
-
-func (m *uiModel) beginGoalRuntimeMutation(
-	operation goalRuntimeOperation,
-	sessionID string,
-	objective string,
-) (uint64, bool) {
-	if m == nil {
-		return 0, false
-	}
-	sessionID = strings.TrimSpace(sessionID)
-	objective = strings.TrimSpace(objective)
-	if !goalRuntimeOperationMutates(operation) {
-		return m.nextGoalRuntimeToken(), true
-	}
-	if m.goalRuntimePending.inFlight && m.goalRuntimePending.sessionID == sessionID {
-		m.goalRuntimeMutationSerial = nextNonZeroToken(m.goalRuntimeMutationSerial)
-		m.goalRuntimePending.desiredOperation = operation
-		m.goalRuntimePending.desiredObjective = objective
-		return 0, false
-	}
-	m.goalRuntimeMutationSerial = nextNonZeroToken(m.goalRuntimeMutationSerial)
-	token := m.nextGoalRuntimeToken()
-	m.goalRuntimePending = goalRuntimePendingState{
-		token:                  token,
-		sessionID:              sessionID,
-		inFlight:               true,
-		inFlightMutationSerial: m.goalRuntimeMutationSerial,
-		inFlightOperation:      operation,
-		inFlightObjective:      objective,
-		desiredOperation:       operation,
-		desiredObjective:       objective,
-	}
-	return token, true
+type goalRuntimeRequest struct {
+	sessionID string
+	operation goalRuntimeOperation
+	objective string
 }
 
 func (m *uiModel) goalRuntimeCommand(operation goalRuntimeOperation, objective string) tea.Cmd {
@@ -223,38 +167,31 @@ func (m *uiModel) goalRuntimeCommand(operation goalRuntimeOperation, objective s
 	if m.newSessionTarget() != nil && (operation == goalRuntimeCheckSet || operation == goalRuntimeSet) {
 		return m.newSessionActionCmd(chatGoalAction{objective: objective}, nil)
 	}
-	return m.goalRuntimeCommandFor(strings.TrimSpace(m.currentRuntimeSessionID()), operation, objective)
+	return m.startGoalRequest(&goalRuntimeRequest{
+		sessionID: strings.TrimSpace(m.currentRuntimeSessionID()),
+		operation: operation,
+		objective: strings.TrimSpace(objective),
+	})
 }
 
-func (m *uiModel) goalRuntimeCommandFor(
-	sessionID string,
-	operation goalRuntimeOperation,
-	objective string,
-) tea.Cmd {
-	if m == nil {
-		return nil
-	}
-	objective = strings.TrimSpace(objective)
-	sessionID = strings.TrimSpace(sessionID)
-	token := m.goalRuntimeToken
-	if operation != goalRuntimeShow {
-		var shouldStart bool
-		token, shouldStart = m.beginGoalRuntimeMutation(operation, sessionID, objective)
-		if !shouldStart {
+func (m *uiModel) startGoalRequest(request *goalRuntimeRequest) tea.Cmd {
+	sessionID, operation := request.sessionID, request.operation
+	result := goalRuntimeDoneMsg{goalRuntimeRequest: request}
+	switch operation {
+	case goalRuntimeShow:
+		result.observedChange = m.latestGoalChange
+	case goalRuntimeCheckSet, goalRuntimeCheckClear:
+		m.goalCheck = request
+	default:
+		m.goalCheck = nil
+		m.latestGoalChange = request
+		if m.goalWrite != nil && m.goalWrite.sessionID == sessionID {
 			return nil
 		}
+		m.goalWrite = request
 	}
-	mutationSerial := m.goalRuntimeMutationSerial
 	if sessionID == "" {
-		return func() tea.Msg {
-			return goalRuntimeDoneMsg{
-				token:          token,
-				sessionID:      sessionID,
-				mutationSerial: mutationSerial,
-				operation:      operation,
-				objective:      objective,
-			}
-		}
+		return func() tea.Msg { return result }
 	}
 	id, err := runtimeids.ParseSessionID(sessionID)
 	if err != nil {
@@ -264,16 +201,10 @@ func (m *uiModel) goalRuntimeCommandFor(
 	controls := m.sessionControls
 	var set func() chatActionResult
 	if operation == goalRuntimeSet {
-		set = m.captureChatAction(chatGoalAction{objective: objective}, nil)
+		set = m.captureChatAction(chatGoalAction{objective: request.objective}, nil)
 	}
 	return func() tea.Msg {
-		msg := goalRuntimeDoneMsg{
-			token:          token,
-			sessionID:      sessionID,
-			mutationSerial: mutationSerial,
-			operation:      operation,
-			objective:      objective,
-		}
+		msg := result
 		switch operation {
 		case goalRuntimeShow, goalRuntimeCheckSet, goalRuntimeCheckClear:
 			response, err := runtimeGoalCall(func(ctx context.Context) (*runtimepb.GoalShowSuccess, error) {
@@ -311,31 +242,32 @@ func (m *uiModel) applyGoalRuntimeDone(msg goalRuntimeDoneMsg) tea.Cmd {
 	if m == nil {
 		return nil
 	}
-	if msg.operation == goalRuntimeShow {
-		target, ok := m.presentationTarget.(uiKnownSessionTarget)
-		if !ok || msg.sessionID != target.id.String() ||
-			msg.mutationSerial != m.goalRuntimeMutationSerial ||
-			!m.goal.open || m.goal.confirmMode != "" {
-			return nil
-		}
-	} else if goalRuntimeOperationMutates(msg.operation) {
-		if msg.token != m.goalRuntimePending.token {
-			return nil
-		}
-		if msg.mutationSerial != m.goalRuntimePending.inFlightMutationSerial {
-			return nil
-		}
-	} else if msg.token != m.goalRuntimeToken {
+	if msg.sessionID != m.currentRuntimeSessionID() {
 		return nil
 	}
-	if msg.sessionID != "" && strings.TrimSpace(m.currentRuntimeSessionID()) != "" && msg.sessionID != strings.TrimSpace(m.currentRuntimeSessionID()) {
-		return nil
+	var followUpCmd tea.Cmd
+	switch msg.operation {
+	case goalRuntimeShow:
+		target, ok := m.presentationTarget.(uiKnownSessionTarget)
+		if !ok || msg.sessionID != target.id.String() || msg.observedChange != m.latestGoalChange || !m.goal.open || m.goal.confirmMode != "" {
+			return nil
+		}
+	case goalRuntimeCheckSet, goalRuntimeCheckClear:
+		if msg.goalRuntimeRequest != m.goalCheck {
+			return nil
+		}
+		m.goalCheck = nil
+	default:
+		if msg.goalRuntimeRequest != m.goalWrite {
+			return nil
+		}
+		m.goalWrite = nil
+		if msg.err == nil && *m.latestGoalChange != *msg.goalRuntimeRequest {
+			followUpCmd = m.startGoalRequest(m.latestGoalChange)
+		}
 	}
 	m.observeRuntimeRequestResult(msg.err)
 	if msg.err != nil {
-		if goalRuntimeOperationMutates(msg.operation) {
-			m.goalRuntimePending = goalRuntimePendingState{}
-		}
 		detailErr := runtimeattach.FormatSubmissionError(msg.err)
 		if m.goal.open {
 			m.goal.error = detailErr
@@ -346,33 +278,23 @@ func (m *uiModel) applyGoalRuntimeDone(msg goalRuntimeDoneMsg) tea.Cmd {
 			m.sendTransientStatusWithNoticeID(detailErr, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""),
 		)
 	}
-	var followUpCmd tea.Cmd
-	if goalRuntimeOperationMutates(msg.operation) {
-		followUpCmd = m.takeGoalRuntimeFollowUp()
-	}
 	switch msg.operation {
 	case goalRuntimeShow:
 		m.goal.goal = goalCoreFromRuntimeGoal(msg.goal)
 		m.goal.error = ""
-		return followUpCmd
+		return nil
 	case goalRuntimeCheckSet:
-		if msg.mutationSerial != m.goalRuntimeMutationSerial {
-			return followUpCmd
-		}
 		if goalIsActive(msg.goal) {
 			m.openGoalConfirmOverlay("replace", msg.goal, msg.objective, nil)
-			return sequenceCmds(m.activateSurface(uiSurfaceGoal), followUpCmd)
+			return m.activateSurface(uiSurfaceGoal)
 		}
-		return sequenceCmds(m.goalRuntimeCommand(goalRuntimeSet, msg.objective), followUpCmd)
+		return m.goalRuntimeCommand(goalRuntimeSet, msg.objective)
 	case goalRuntimeCheckClear:
-		if msg.mutationSerial != m.goalRuntimeMutationSerial {
-			return followUpCmd
-		}
 		if goalRequiresClearConfirmation(msg.goal) {
 			m.openGoalConfirmOverlay("clear", msg.goal, "", nil)
-			return sequenceCmds(m.activateSurface(uiSurfaceGoal), followUpCmd)
+			return m.activateSurface(uiSurfaceGoal)
 		}
-		return sequenceCmds(m.goalRuntimeCommand(goalRuntimeClear, ""), followUpCmd)
+		return m.goalRuntimeCommand(goalRuntimeClear, "")
 	case goalRuntimeSet:
 		m.goal.goal = goalCoreFromGoalSetResult(msg.setResult)
 		if m.goal.open && strings.TrimSpace(m.goal.confirmMode) != "" {
@@ -405,24 +327,6 @@ func (m *uiModel) applyGoalRuntimeDone(msg goalRuntimeDoneMsg) tea.Cmd {
 	default:
 		return followUpCmd
 	}
-}
-
-func (m *uiModel) takeGoalRuntimeFollowUp() tea.Cmd {
-	pending := m.goalRuntimePending
-	if !pending.inFlight {
-		return nil
-	}
-	if pending.desiredOperation == pending.inFlightOperation &&
-		pending.desiredObjective == pending.inFlightObjective {
-		m.goalRuntimePending = goalRuntimePendingState{}
-		return nil
-	}
-	m.goalRuntimePending = goalRuntimePendingState{}
-	return m.goalRuntimeCommandFor(
-		pending.sessionID,
-		pending.desiredOperation,
-		pending.desiredObjective,
-	)
 }
 
 func (m *uiModel) openGoalOverlay(goal *runtimepb.GoalView, err error) {

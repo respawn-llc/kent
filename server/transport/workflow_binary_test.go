@@ -44,7 +44,7 @@ type taskCreateConflictService struct {
 	apicontract.WorkflowService
 }
 
-func (s *taskCreateConflictService) CreateWorkflowTask(context.Context, *taskpb.CreateRequest) (*taskpb.CreateSuccess, error) {
+func (s *taskCreateConflictService) CreateWorkflowTask(context.Context, *taskpb.CreateRequest) (*taskpb.TaskDetail, error) {
 	return nil, workflowstore.TaskCreateConflictError{Reason: workflowstore.TaskCreateConflictSerialization}
 }
 
@@ -190,8 +190,7 @@ func TestTaskStartDefaultBranchResolutionFailureRoundTrip(t *testing.T) {
 	defer func() { _ = remote.Close() }()
 
 	response, err := remote.StartWorkflowTask(t.Context(), &taskpb.StartRequest{
-		TaskId:           uuid.NewString(),
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+		TaskId: uuid.NewString(),
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{
 			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_DEFAULT_BRANCH,
 		},
@@ -251,18 +250,8 @@ func TestTaskStartPreservesGitCheckoutDiagnostic(t *testing.T) {
 	}
 	defer func() { _ = remote.Close() }()
 
-	setupOperationID := worktreecontract.NewSetupOperationID()
-	setupSubscription, err := remote.SubscribeWorktreeSetup(t.Context(), &worktreepb.SetupSubscribeRequest{
-		SetupOperationId: setupOperationID.String(),
-	})
-	if err != nil {
-		t.Fatalf("SubscribeWorktreeSetup: %v", err)
-	}
-	defer func() { _ = setupSubscription.Close() }()
-
 	result, err := remote.StartWorkflowTask(t.Context(), &taskpb.StartRequest{
-		TaskId:           task.Id,
-		SetupOperationId: setupOperationID.String(),
+		TaskId: task.Id,
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{
 			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD,
 		},
@@ -281,27 +270,13 @@ func TestTaskStartPreservesGitCheckoutDiagnostic(t *testing.T) {
 	}
 	projectedDiagnostic := cause.Error()
 	if !utf8.ValidString(projectedDiagnostic) ||
-		!strings.Contains(projectedDiagnostic, diagnosticTail) {
+		!strings.Contains(projectedDiagnostic, diagnosticTail) ||
+		utf8.RuneCountInString(projectedDiagnostic) > serverapi.WorkflowTaskInitialBranchDiagnosticMaxRunes {
 		t.Fatalf(
-			"StartWorkflowTask diagnostic is valid=%t, gitDiagnosticPresent=%t",
+			"StartWorkflowTask diagnostic is valid=%t, gitDiagnosticPresent=%t, runeCount=%d",
 			utf8.ValidString(projectedDiagnostic),
 			strings.Contains(projectedDiagnostic, diagnosticTail),
-		)
-	}
-
-	setupEvent, err := setupSubscription.Next(t.Context())
-	if err != nil {
-		t.Fatalf("read Task Start setup event: %v", err)
-	}
-	setupDiagnostic := setupEvent.GetFailed().GetDiagnostic()
-	if !utf8.ValidString(setupDiagnostic) ||
-		!strings.Contains(setupDiagnostic, diagnosticTail) ||
-		utf8.RuneCountInString(setupDiagnostic) > serverapi.WorkflowTaskInitialBranchDiagnosticMaxRunes {
-		t.Fatalf(
-			"Task Start setup diagnostic is valid=%t, gitDiagnosticPresent=%t, runeCount=%d",
-			utf8.ValidString(setupDiagnostic),
-			strings.Contains(setupDiagnostic, diagnosticTail),
-			utf8.RuneCountInString(setupDiagnostic),
+			utf8.RuneCountInString(projectedDiagnostic),
 		)
 	}
 
@@ -334,7 +309,8 @@ func TestWorkflowBinaryTaskUnicodeBodyCreateReadEditRoundTrip(t *testing.T) {
 		t.Fatalf("CreateAndLinkWorkflowToProject: %v", err)
 	}
 
-	body := "a" + strings.Repeat("я", 60)
+	preview := "a" + strings.Repeat("я", 95)
+	body := preview + "б"
 	created, err := remote.CreateWorkflowTask(t.Context(), &taskpb.CreateRequest{
 		ProjectId: app.ProjectID(),
 		Title:     "Unicode body preview",
@@ -343,9 +319,9 @@ func TestWorkflowBinaryTaskUnicodeBodyCreateReadEditRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkflowTask: %v", err)
 	}
-	taskID := created.GetTask().GetId()
-	if got := created.GetTask().GetBodyPreview(); got != body {
-		t.Fatalf("created Task preview = %q, want %q", got, body)
+	taskID := created.GetSummary().GetId()
+	if created.GetBody() != body || created.GetSummary().GetBodyPreview() != preview {
+		t.Fatalf("created Task = %+v, want full body %q and preview %q", created, body, preview)
 	}
 
 	initialDetail, err := remote.GetWorkflowTask(t.Context(), &taskpb.GetRequest{TaskId: proto.String(taskID)})
@@ -354,7 +330,7 @@ func TestWorkflowBinaryTaskUnicodeBodyCreateReadEditRoundTrip(t *testing.T) {
 	}
 	if initialDetail.GetTask().GetBody() != body ||
 		initialDetail.GetTask().GetSummary().GetId() != taskID ||
-		initialDetail.GetTask().GetSummary().GetBodyPreview() != body {
+		initialDetail.GetTask().GetSummary().GetBodyPreview() != preview {
 		t.Fatalf("created Task detail = %+v, want ID %q and full body %q", initialDetail.GetTask(), taskID, body)
 	}
 
@@ -480,7 +456,7 @@ func TestTaskDeleteBlockedWorktreeRoundTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, taskID := range []string{first.Id, second.Task.Id} {
+	for _, taskID := range []string{first.Id, second.Summary.Id} {
 		updated, err := store.Queries().BindInitialTaskManagedWorktree(t.Context(), sqlitegen.BindInitialTaskManagedWorktreeParams{
 			TaskID: idfixture.ParseTaskID(taskID), ManagedWorktreeID: sql.NullString{String: worktreeID, Valid: true},
 			UpdatedAtUnixMs: time.Now().UnixMilli(),
@@ -499,7 +475,7 @@ func TestTaskDeleteBlockedWorktreeRoundTrip(t *testing.T) {
 	if !errors.Is(err, worktreecontract.ErrWorktreeBlocked) || !errors.As(err, &blocked) || blocked.Details == nil {
 		t.Fatalf("Task deletion lost the Worktree blocker: %T %v", err, err)
 	}
-	for _, expected := range []*taskpb.TaskSummary{first, second.Task} {
+	for _, expected := range []*taskpb.TaskSummary{first, second.Summary} {
 		retained, err := remote.GetWorkflowTask(t.Context(), &taskpb.GetRequest{TaskId: proto.String(expected.Id)})
 		if err != nil || retained.GetTask().GetSummary().GetTitle() != expected.Title {
 			t.Fatalf("blocked deletion changed Task %q: %v, %v", expected.Id, retained, err)

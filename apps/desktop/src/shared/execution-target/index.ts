@@ -13,11 +13,8 @@ export {
   type TaskInitiatingAction,
 } from "./executionTargetContinuation";
 export {
-  executionTargetBranchFailureMessage,
-  type ExecutionTargetBranchFailure,
-} from "./executionTargetBranchFailureMessage";
-export {
   useTaskInitiatingActionController,
   type TaskInitiatingActionController,
 } from "./useExecutionTargetContinuation";
 export { useTaskInterruptAction } from "./useTaskInterruptAction";
+export { taskRequestKey } from "./taskRequests";

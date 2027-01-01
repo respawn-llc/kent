@@ -84,11 +84,12 @@ func TestSteerDuringLeaseFollowUpSuppliesRunAnswer(t *testing.T) {
 		done <- err
 	}()
 	client.waitStarted(t, 2)
-	_, handle, accepted, err := engine.QueueUserMessageForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "new request", nil)
+	capture := NewQueuedInputCapture()
+	_, err := engine.QueueSteerForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "new request", nil, QueueInputOwner{Capture: capture}, nil)
 	client.releaseCall(2)
-	if err != nil || !accepted {
-		t.Fatalf("steer accepted=%v err=%v", accepted, err)
-	}
+	pendingWorkTestNoError(t, err)
+	handle, err := capture.Wait(t.Context(), nil)
+	pendingWorkTestNoError(t, err)
 	result, err := handle.Wait(t.Context())
 	if submitErr := <-done; submitErr != nil || err != nil || messageContent(result.AssistantMessage) != answer {
 		t.Fatalf("run answer=%v want=%v submit=%v wait=%v", messageContent(result.AssistantMessage), answer, submitErr, err)
@@ -109,7 +110,7 @@ func TestStopReleasesRetainedRunClaimsDuringMaintenance(t *testing.T) {
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
 	done := make(chan error, 1)
-	var handle *LiveRunWaitHandle
+	capture := NewQueuedInputCapture()
 	err := engine.stepLifecycle.Run(t.Context(), exclusiveStepOptions{
 		EmitRunState: true, ActiveKind: ActiveKindUserTurn,
 	}, func(context.Context, string) error {
@@ -121,10 +122,11 @@ func TestStopReleasesRetainedRunClaimsDuringMaintenance(t *testing.T) {
 			})
 		}()
 		pendingWorkTestWait(t, scheduled, "workspace transition")
-		var err error
-		_, handle, _, err = engine.QueueUserMessageForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "continue", nil)
+		_, err := engine.QueueSteerForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "continue", nil, QueueInputOwner{Capture: capture}, nil)
 		return err
 	})
+	pendingWorkTestNoError(t, err)
+	handle, err := capture.Wait(t.Context(), nil)
 	pendingWorkTestNoError(t, err)
 	pendingWorkTestWait(t, started, "maintenance")
 	_, allowPersistence := gate.BlockNext()

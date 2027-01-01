@@ -46,6 +46,7 @@ export {
   pausedTaskFixture,
   backlogTaskFixture,
   taskStartApplied,
+  taskStartCheckoutFailure,
   taskStartFailure,
   taskStartNeedsDependencies,
   taskStartRoute,
@@ -57,7 +58,6 @@ export {
   taskDeleteRoute,
   taskDependencyAddedRoute,
   taskDependencyRemovedRoute,
-  taskDependencyRemovalFailure,
 } from "./lifecycle";
 export {
   taskIdentityFixture,

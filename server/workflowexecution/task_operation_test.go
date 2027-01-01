@@ -8,12 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"core/server/agentruntime"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	"core/server/workflow"
 	"core/server/workflowruntime"
 	"core/server/workflowstore"
 	"core/shared/runtimeids"
+	"core/shared/serverapi"
 )
 
 func TestCurrentNodeControllerStartWaitsForPreparationBeforeAtomicCutover(t *testing.T) {
@@ -315,11 +317,33 @@ func TestCurrentNodeControllerResumePreparesAllBranchesBeforeCutoverAndPreserves
 
 func TestEnsureSessionExecutionReturnsAdmissionFailure(t *testing.T) {
 	f := newControllerTaskFixture(t, 2)
-	nodes := f.interruptBranches(t, f.branchPlan(t))
+	f.moveBranches(t, f.branchPlan(t))
+	nodes, err := f.store.ListCurrentNodes(t.Context(), f.task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nodes) != 2 || nodes[0].Scheduling == nil || nodes[0].Scheduling.Interruption != nil ||
+		nodes[1].Scheduling == nil || nodes[1].Scheduling.Interruption != nil {
+		t.Fatalf("expected two saved executable branches with no interruption after restart: %+v", nodes)
+	}
 	cause := errors.New("retained Session startup failed")
 	controller := f.controller(t, controllerTaskRunner{fixture: f, start: func(context.Context, workflow.CurrentNodeReference, workflowruntime.TaskPromptDelivery) (sessionruntime.ExecutionHandle, error) {
 		return nil, cause
 	}})
+	controller.authority.SetWorkflowSessionExecutionOwner(controller)
+	selected, err := controller.authority.SelectWorkflowSteer(t.Context(), *nodes[0].SessionID)
+	if err != nil || selected == nil {
+		t.Fatalf("classify saved Workflow Session: %v, %v", selected, err)
+	}
+	_, err = controller.authority.PrepareSelectedWorkflowSteer(t.Context(), *nodes[0].SessionID, sessionruntime.AgentLiveSteer, *selected)
+	var rejected *serverapi.WorkflowSteerResumeRequired
+	if !errors.As(err, &rejected) || rejected.TaskID != f.task.ID {
+		t.Fatalf("agent steer after restart: %v", err)
+	}
+	afterAgent, err := f.store.ListCurrentNodes(t.Context(), f.task.ID)
+	if err != nil || !reflect.DeepEqual(afterAgent, nodes) {
+		t.Fatalf("agent steer changed saved work: %+v, %v", afterAgent, err)
+	}
 	if _, err := controller.EnsureSessionExecution(t.Context(), *nodes[0].SessionID); !errors.Is(err, cause) {
 		t.Fatalf("reactivation failure = %v", err)
 	}
@@ -334,6 +358,170 @@ func TestEnsureSessionExecutionReturnsAdmissionFailure(t *testing.T) {
 		if node.Reference.Equal(nodes[0].Reference) && (node.Scheduling == nil || node.Scheduling.State != workflow.CurrentNodeSchedulingInterrupted) {
 			t.Fatalf("failed startup remained admitted: %+v", node)
 		}
+	}
+}
+
+func TestTaskResumeStartsSavedBranchBesideLiveSibling(t *testing.T) {
+	live := newCurrentNodeQuestionFixture(t)
+	f := controllerTaskFixtureInStore(t, live.metadata, live.cfg.WorkspaceRoot, 2)
+	nodes := f.moveBranches(t, f.branchPlan(t))
+	active, saved := nodes[0], nodes[1]
+	id := *active.SessionID
+	if _, err := session.MaterializeCommittedCreation(t.Context(), f.creations[id], f.metadata.AuthoritativeSessionStoreOptions()...); err != nil {
+		t.Fatal(err)
+	}
+	original, _, _ := live.startAgentExecutionForSession(t, active.Reference, id, currentNodeQuestionLLMClient{}, func(ctx context.Context, _ sessionruntime.ExecutionScope, _ sessionruntime.AgentRuntimeBridge) error {
+		<-ctx.Done()
+		return context.Cause(ctx)
+	})
+	defer original.RequestStop()
+	started := make(chan workflow.CurrentNodeReference, 2)
+	controller, err := NewCurrentNodeController(f.store, controllerTaskRunner{
+		fixture: f,
+		start: func(_ context.Context, node workflow.CurrentNodeReference, _ workflowruntime.TaskPromptDelivery) (sessionruntime.ExecutionHandle, error) {
+			started <- node
+			return nil, errors.New("stop after observing startup")
+		},
+	}, live.authority, f.mutations, CurrentNodeControllerConfig{AgentConcurrency: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = controller.Close() })
+	live.authority.SetWorkflowSessionExecutionOwner(controller)
+	selected, err := live.authority.SelectWorkflowSteer(t.Context(), *saved.SessionID)
+	if err != nil || selected == nil {
+		t.Fatalf("classify saved Workflow Session: %v, %v", selected, err)
+	}
+	_, err = live.authority.PrepareSelectedWorkflowSteer(t.Context(), *saved.SessionID, sessionruntime.AgentLiveSteer, *selected)
+	var rejection *serverapi.WorkflowSteerResumeRequired
+	if !errors.As(err, &rejection) || rejection.TaskID != f.task.ID {
+		t.Fatalf("steer rejection = %v", err)
+	}
+	resumed, err := controller.ResumeTask(t.Context(), f.task.ID, nil)
+	if err != nil || resumed.Outcome != TaskResumeApplied || len(resumed.CurrentNodes) != 1 || !resumed.CurrentNodes[0].Reference.Equal(saved.Reference) {
+		t.Fatalf("Task Resume with a live sibling = %+v, %v", resumed, err)
+	}
+	select {
+	case node := <-started:
+		if !node.Equal(saved.Reference) {
+			t.Fatalf("Resume started %v, want saved branch %v", node, saved.Reference)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Resume did not start the saved branch")
+	}
+	if got, _ := live.authority.SessionExecution(id); got != original {
+		t.Fatal("Task Resume replaced the live sibling execution")
+	}
+}
+
+func TestWorkflowSteerRequiresTaskResumeWhileInterruptedExecutionRetires(t *testing.T) {
+	live := newCurrentNodeQuestionFixture(t)
+	f := controllerTaskFixtureInStore(t, live.metadata, live.cfg.WorkspaceRoot, 1)
+	node := f.moveBranches(t, f.branchPlan(t))[0]
+	id := *node.SessionID
+	if _, err := session.MaterializeCommittedCreation(t.Context(), f.creations[id], f.metadata.AuthoritativeSessionStoreOptions()...); err != nil {
+		t.Fatal(err)
+	}
+	retirement := make(chan struct{})
+	defer close(retirement)
+	handle, _, _ := live.startAgentExecutionForSession(t, node.Reference, id, currentNodeQuestionLLMClient{}, func(ctx context.Context, _ sessionruntime.ExecutionScope, _ sessionruntime.AgentRuntimeBridge) error {
+		<-retirement
+		return context.Cause(ctx)
+	})
+	controller, err := NewCurrentNodeController(f.store, controllerTaskRunner{fixture: f}, live.authority, f.mutations, CurrentNodeControllerConfig{AgentConcurrency: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = controller.Close() })
+	live.authority.SetWorkflowSessionExecutionOwner(controller)
+	selection, err := live.authority.SelectWorkflowSteer(t.Context(), id)
+	if err != nil || selection == nil {
+		t.Fatalf("classify published Workflow Session: %v, %v", selection, err)
+	}
+	selected, err := live.authority.PrepareSelectedWorkflowSteer(t.Context(), id, sessionruntime.AgentLiveSteer, *selection)
+	if err != nil || selected == nil {
+		t.Fatalf("select Workflow execution: %v", err)
+	}
+	handle.RequestStop()
+	reason := workflow.CurrentNodeInterruptionReasonUserInterrupt
+	if err := f.store.InterruptCurrentNode(t.Context(), node.Reference, reason, workflow.NewCurrentNodeInterruptionDetail(string(reason), nil)); err != nil {
+		t.Fatal(err)
+	}
+	if current, published := live.authority.SessionExecution(id); !published || current != handle {
+		t.Fatal("interrupted execution retired before the test could steer")
+	}
+	_, _, err = live.authority.AcceptContinuation(t.Context(), sessionruntime.ContinuationInput{Session: id, Workflow: selected,
+		Message: runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "stale input"},
+	})
+	var resume *serverapi.WorkflowSteerResumeRequired
+	if !errors.As(err, &resume) || resume.TaskID != f.task.ID {
+		t.Fatalf("steer during interrupted execution retirement: %v", err)
+	}
+}
+
+func TestTaskResumeReleasesMutationLaneWhilePublishedStartupStops(t *testing.T) {
+	live := newCurrentNodeQuestionFixture(t)
+	f := controllerTaskFixtureInStore(t, live.metadata, live.cfg.WorkspaceRoot, 1)
+	node := f.interruptBranches(t, f.branchPlan(t))[0]
+	id := *node.SessionID
+	if _, err := session.MaterializeCommittedCreation(t.Context(), f.creations[id], f.metadata.AuthoritativeSessionStoreOptions()...); err != nil {
+		t.Fatal(err)
+	}
+	published := make(chan sessionruntime.ExecutionHandle, 1)
+	startup, retirement := make(chan struct{}), make(chan struct{})
+	defer close(startup)
+	defer close(retirement)
+	controller, err := NewCurrentNodeController(f.store, controllerTaskRunner{
+		fixture: f,
+		start: func(ctx context.Context, ref workflow.CurrentNodeReference, _ workflowruntime.TaskPromptDelivery) (sessionruntime.ExecutionHandle, error) {
+			handle, _, _ := live.startAgentExecutionForSession(t, ref, id, currentNodeQuestionLLMClient{}, func(ctx context.Context, _ sessionruntime.ExecutionScope, _ sessionruntime.AgentRuntimeBridge) error {
+				<-retirement
+				return context.Cause(ctx)
+			})
+			published <- handle
+			<-startup
+			return handle, nil
+		},
+	}, live.authority, f.mutations, CurrentNodeControllerConfig{AgentConcurrency: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = controller.Close() })
+	if result, err := controller.ResumeTask(t.Context(), f.task.ID, nil); err != nil || result.Outcome != TaskResumeApplied {
+		t.Fatalf("start saved Node: %+v, %v", result, err)
+	}
+	var handle sessionruntime.ExecutionHandle
+	select {
+	case handle = <-published:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Resume did not publish execution")
+	}
+	if stopped, err := live.authority.InterruptSession(t.Context(), id); err != nil || !stopped {
+		t.Fatalf("Stop published execution: %t, %v", stopped, err)
+	}
+	if current, ok := live.authority.SessionExecution(id); !ok || current != handle {
+		t.Fatal("stopped execution retired before Resume")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() {
+		_, err := controller.ResumeTask(ctx, f.task.ID, nil)
+		finished <- err
+	}()
+	select {
+	case err := <-finished:
+		t.Fatalf("Resume returned before retirement: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	laneCtx, release := context.WithTimeout(t.Context(), 3*time.Second)
+	defer release()
+	if err := f.mutations.Run(laneCtx, f.task.ID, func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if err := <-finished; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled wait: %v", err)
 	}
 }
 
@@ -370,9 +558,13 @@ func TestEnsureSessionExecutionReturnsOwnQueuedStartHandle(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	handle, err := controller.EnsureSessionExecution(t.Context(), sessionID)
+	execution, err := controller.EnsureSessionExecution(t.Context(), sessionID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	handle := execution.Handle
+	if !execution.Resumed {
+		t.Fatal("the exact Current Node publication lost the applied Resume outcome")
 	}
 	t.Cleanup(func() {
 		handle.RequestStop()

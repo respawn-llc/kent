@@ -7,8 +7,7 @@ type Translator = ReturnType<typeof useTranslation>["t"];
 
 export function goalErrorMessage(error: ChatError, t: Translator): string {
   if (error.kind === "runtime_unavailable") return t("chatSettings.errors.runtimeUnavailable");
-  if (error.kind === "internal_failure") return error.cause ?? t("chatSettings.errors.internalFailure");
-  if (error.kind === "unknown") return t("chatSettings.errors.unknown", { code: error.code });
+  if (error.kind === "internal_failure" || error.kind === "unknown") return t("chat.goal.mutationFailed");
   return t("chat.goal.mutationFailed");
 }
 

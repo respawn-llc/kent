@@ -18,15 +18,16 @@ import (
 	"core/server/sessionstore/sessiontest"
 	"core/server/tools"
 	servicecontract "core/shared/apicontract"
-	"core/shared/clientui"
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	resourcepb "core/shared/protoapi/gen/kent/api/resource"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
+	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
 	"google.golang.org/protobuf/types/known/emptypb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func mustRuntimeControlStepID(t *testing.T) runtimeids.StepID {
@@ -56,10 +57,6 @@ func (s liveWatchPromptSourceStub) ListPendingPrompts(string) []runtimeview.Pend
 type failingLiveWatchAttention struct{ err error }
 
 func (f failingLiveWatchAttention) SubscribeAttentionNotifications(context.Context, *emptypb.Empty) (servicecontract.AttentionNotificationSubscription, error) {
-	return nil, f.err
-}
-
-func (f failingLiveWatchAttention) SubscribeSessionAttentionNotifications(context.Context, *attentionpb.SubscribeRequest) (serverapi.SessionAttentionNotificationSubscription, error) {
 	return nil, f.err
 }
 
@@ -118,26 +115,26 @@ type liveWatchObservedAttention struct {
 	once       sync.Once
 }
 
-func (s *liveWatchObservedAttention) SubscribeSessionAttentionNotifications(ctx context.Context, req *attentionpb.SubscribeRequest) (serverapi.SessionAttentionNotificationSubscription, error) {
-	sub, err := s.AttentionNotificationService.SubscribeSessionAttentionNotifications(ctx, req)
+func (s *liveWatchObservedAttention) SubscribeAttentionNotifications(ctx context.Context, req *emptypb.Empty) (servicecontract.AttentionNotificationSubscription, error) {
+	sub, err := s.AttentionNotificationService.SubscribeAttentionNotifications(ctx, req)
 	if s.subscribed != nil {
 		s.once.Do(func() { close(s.subscribed) })
 	}
 	if err == nil && s.receiving != nil {
-		sub = &liveWatchObservedSubscription{SessionAttentionNotificationSubscription: sub, receiving: s.receiving}
+		sub = &liveWatchObservedSubscription{AttentionNotificationSubscription: sub, receiving: s.receiving}
 	}
 	return sub, err
 }
 
 type liveWatchObservedSubscription struct {
-	serverapi.SessionAttentionNotificationSubscription
+	servicecontract.AttentionNotificationSubscription
 	receiving chan struct{}
 	once      sync.Once
 }
 
-func (s *liveWatchObservedSubscription) Next(ctx context.Context) (*attentionpb.NotificationEvent, error) {
+func (s *liveWatchObservedSubscription) Next(ctx context.Context) (*taskpb.AttentionNotificationEvent, error) {
 	s.once.Do(func() { close(s.receiving) })
-	return s.SessionAttentionNotificationSubscription.Next(ctx)
+	return s.AttentionNotificationSubscription.Next(ctx)
 }
 
 type liveWatchBlockingClient struct {
@@ -363,18 +360,69 @@ func TestLiveWatchSurfacesAttentionStreamFailureWhileRunIsBlocked(t *testing.T) 
 }
 
 func TestLiveWatchPromptWakeWinsWhileRunIsBlocked(t *testing.T) {
+	for _, targetKind := range []string{"session_prompt", "workflow_task"} {
+		t.Run(targetKind, func(t *testing.T) {
+			client := newLiveWatchBlockingClient()
+			fixture := startLiveWatchFixture(t, client, client.started, nil, nil)
+			now := time.Now().UTC()
+			fixture.prompts.set(liveWatchQuestionSnapshot(
+				"ask-1", mustRuntimeControlStepID(t).String(), "Continue?", now,
+			))
+			target := liveWatchSessionPromptTarget(fixture.sessionID)
+			if targetKind == "workflow_task" {
+				target.Target = &taskpb.AttentionNotificationTarget_WorkflowTask{WorkflowTask: &taskpb.WorkflowTaskAttentionTarget{
+					WorkflowId: runtimeids.NewWorkflowID().String(),
+					TaskId:     "task-1",
+					SessionId:  new(fixture.sessionID.String()),
+					Focus: &taskpb.AttentionNotificationTaskFocus{Focus: &taskpb.AttentionNotificationTaskFocus_Question{
+						Question: &taskpb.QuestionFocus{AskIds: []string{"ask-1"}},
+					}},
+				}}
+			}
+			publishLiveWatchPromptNotification(t, fixture.broker, target, taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION, "ask-1", now)
+			observed := fixture.observe(t)
+			if observed.err != nil || observed.response.GetOutcome().GetQuestion().GetAsk().GetToolCallId() != "ask-1" {
+				t.Fatalf("LiveWatch result = %+v, want pending Question", observed)
+			}
+		})
+	}
+}
+
+func TestLiveWatchIgnoresPromptNotificationsForOtherSessions(t *testing.T) {
 	client := newLiveWatchBlockingClient()
 	fixture := startLiveWatchFixture(t, client, client.started, nil, nil)
 	now := time.Now().UTC()
 	fixture.prompts.set(liveWatchQuestionSnapshot(
 		"ask-1", mustRuntimeControlStepID(t).String(), "Continue?", now,
 	))
-	fixture.publishPrompt(t, clientui.AttentionNotificationKindQuestion, "ask-1", now)
+	otherSession := runtimeids.NewSessionID().String()
+	notification := &taskpb.AttentionNotificationID{Kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION, Value: &taskpb.AttentionNotificationID_Uuid{Uuid: "other-ask"}}
+	if err := fixture.broker.PublishResolved(&otherSession, notification, now); err != nil {
+		t.Fatalf("PublishResolved: %v", err)
+	}
+	streamErr := errors.New("attention stream interrupted")
+	fixture.broker.Close(streamErr)
 	observed := fixture.observe(t)
-	if observed.err != nil || observed.response.Outcome.GetQuestion() == nil ||
-		observed.response.Outcome.GetQuestion().GetAsk() == nil ||
-		observed.response.Outcome.GetQuestion().GetAsk().ToolCallId != "ask-1" {
-		t.Fatalf("LiveWatch result = %+v, want pending Question", observed)
+	if !errors.Is(observed.err, streamErr) {
+		t.Fatalf("LiveWatch result = %+v, want stream interruption without a prompt wake", observed)
+	}
+}
+
+func TestLiveWatchFindsPendingPromptAfterResolutionInTheSelectedSession(t *testing.T) {
+	client := newLiveWatchBlockingClient()
+	fixture := startLiveWatchFixture(t, client, client.started, nil, nil)
+	now := time.Now().UTC()
+	fixture.prompts.set(liveWatchQuestionSnapshot(
+		"remaining-ask", mustRuntimeControlStepID(t).String(), "Continue?", now,
+	))
+	sessionID := fixture.sessionID.String()
+	notification := &taskpb.AttentionNotificationID{Kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION, Value: &taskpb.AttentionNotificationID_Uuid{Uuid: "resolved-ask"}}
+	if err := fixture.broker.PublishResolved(&sessionID, notification, now); err != nil {
+		t.Fatalf("PublishResolved: %v", err)
+	}
+	observed := fixture.observe(t)
+	if observed.err != nil || observed.response.GetOutcome().GetQuestion().GetAsk().GetToolCallId() != "remaining-ask" {
+		t.Fatalf("LiveWatch result = %+v, want the remaining pending Question", observed)
 	}
 }
 
@@ -389,11 +437,11 @@ func TestLiveWatchWaitsPastExcludedNotificationForEligiblePrompt(t *testing.T) {
 	ask := liveWatchQuestionSnapshot("ask-1", stepID, "Continue?", now)
 	approval := liveWatchAccessApprovalSnapshot("approval-1", stepID, "Allow access?", now.Add(time.Second))
 	fixture.prompts.set(ask)
-	fixture.publishPrompt(t, clientui.AttentionNotificationKindQuestion, "ask-1", now)
+	fixture.publishPrompt(t, taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION, "ask-1", now)
 	fixture.waitForProjection(t)
 
 	fixture.prompts.set(ask, approval)
-	fixture.publishPrompt(t, clientui.AttentionNotificationKindApproval, "approval-1", now.Add(time.Second))
+	fixture.publishPrompt(t, taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_APPROVAL, "approval-1", now.Add(time.Second))
 	observed := fixture.observe(t)
 	question := observed.response.GetOutcome().GetQuestion()
 	if observed.err != nil || question == nil || question.GetApproval() == nil ||
@@ -405,32 +453,36 @@ func TestLiveWatchWaitsPastExcludedNotificationForEligiblePrompt(t *testing.T) {
 func publishLiveWatchPromptNotification(
 	t *testing.T,
 	broker *attentionnotify.Broker,
-	sessionID runtimeids.SessionID,
-	kind clientui.AttentionNotificationKind,
+	target *taskpb.AttentionNotificationTarget,
+	kind taskpb.AttentionNotificationKind,
 	promptID string,
 	occurredAt time.Time,
 ) {
 	t.Helper()
-	notification := clientui.AttentionNotification{
-		ID:         clientui.AttentionNotificationID{Kind: kind, UUID: promptID},
-		OccurredAt: occurredAt,
+	notification := &taskpb.AttentionNotification{
+		Id:         &taskpb.AttentionNotificationID{Kind: kind, Value: &taskpb.AttentionNotificationID_Uuid{Uuid: promptID}},
+		OccurredAt: timestamppb.New(occurredAt),
 		Revision:   1,
-		Target: clientui.AttentionNotificationTarget{
-			Kind:      clientui.AttentionNotificationTargetSessionPrompt,
-			ProjectID: "project-1",
-			SessionID: sessionID.String(),
-		},
+		Target:     target,
 	}
 	switch kind {
-	case clientui.AttentionNotificationKindQuestion:
-		notification.Question = &clientui.AttentionNotificationQuestionState{Preview: "pending", DisplayCount: 1}
-	case clientui.AttentionNotificationKindApproval:
-		notification.Approval = &clientui.AttentionNotificationApprovalState{}
+	case taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION:
+		notification.State = &taskpb.AttentionNotification_Question{Question: &attentionpb.QuestionState{Preview: "pending", DisplayCount: 1}}
+	case taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_APPROVAL:
+		notification.State = &taskpb.AttentionNotification_Approval{Approval: &attentionpb.ApprovalState{}}
 	default:
 		t.Fatalf("unsupported prompt notification kind %q", kind)
 	}
 	if err := broker.PublishPending(notification); err != nil {
 		t.Fatalf("PublishPending: %v", err)
+	}
+}
+
+func liveWatchSessionPromptTarget(id runtimeids.SessionID) *taskpb.AttentionNotificationTarget {
+	return &taskpb.AttentionNotificationTarget{
+		Target: &taskpb.AttentionNotificationTarget_SessionPrompt{SessionPrompt: &taskpb.SessionPromptAttentionTarget{
+			ProjectId: "project-1", SessionId: id.String(),
+		}},
 	}
 }
 
@@ -727,12 +779,12 @@ func (f *liveWatchFixture) waitForProjection(t *testing.T) {
 
 func (f *liveWatchFixture) publishPrompt(
 	t *testing.T,
-	kind clientui.AttentionNotificationKind,
+	kind taskpb.AttentionNotificationKind,
 	promptID string,
 	occurredAt time.Time,
 ) {
 	t.Helper()
-	publishLiveWatchPromptNotification(t, f.broker, f.sessionID, kind, promptID, occurredAt)
+	publishLiveWatchPromptNotification(t, f.broker, liveWatchSessionPromptTarget(f.sessionID), kind, promptID, occurredAt)
 }
 
 func (f *liveWatchFixture) observe(t *testing.T) liveWatchFixtureResult {

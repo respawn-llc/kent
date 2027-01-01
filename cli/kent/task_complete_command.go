@@ -85,7 +85,6 @@ func taskCompleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 			return writeTaskMoveOutcome(
 				stdout,
 				stderr,
-				remote,
 				moved.TaskId,
 				taskShortID,
 				moved.Outcome,

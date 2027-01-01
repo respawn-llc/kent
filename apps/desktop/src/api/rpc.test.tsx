@@ -3,7 +3,13 @@ import { waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { createRpcTransport as createTransport } from "./rpc";
 import { SessionCategory } from "@app/server-api-contract/gen/kent/api/project/session_catalog_pb";
-import { ProtocolMismatchError, RpcError, ServerRootMismatchError } from "./errors";
+import {
+  InvalidResponseError,
+  ProtocolMismatchError,
+  RequestTransportError,
+  RpcError,
+  ServerRootMismatchError,
+} from "./errors";
 import { protocolVersion } from "./rpcSocket";
 import {
   create,
@@ -22,8 +28,9 @@ import {
 import {
   StreamCompletionSchema,
   StreamFailureCode,
+  TransportFailureCode,
 } from "@app/server-api-contract/gen/kent/api/shared/foundation_pb";
-import { subscribeWorkflowProject, type WorkflowProjectEventHandler } from "./workflowProjectEvents";
+import { subscribeWorkflowEvents, type WorkflowProjectEventHandler } from "./workflowProjectEvents";
 import {
   AttachSessionResultSchema,
   ConnectionService,
@@ -57,7 +64,7 @@ import { searchTasks } from "./clientTaskSearch";
 import { deferred } from "@/test-support/chat-runtime";
 
 const sockets = mockRpcWebSockets;
-const reportInvalidResponse = vi.fn();
+const reportInvalidResponse = vi.fn<(error: unknown) => void>();
 
 function createRpcTransport(endpoint: string, expectedRootId?: string) {
   return createTransport(endpoint, reportInvalidResponse, expectedRootId);
@@ -110,7 +117,7 @@ describe("RpcWebSocketTransport", () => {
     expect(descriptorOperation(firstSocket, 1)).toBe(operationName(ServerService.method.getReadiness));
 
     firstSocket.close();
-    expect(mutation).rejects.toThrow("closed");
+    await expect(mutation).rejects.toThrow("closed");
     expect(firstSocket.sent).toHaveLength(2);
 
     const retry = callReadiness(transport);
@@ -119,7 +126,7 @@ describe("RpcWebSocketTransport", () => {
     expect(secondSocket.sent).toHaveLength(2);
     ack(secondSocket, 1);
 
-    expect(retry).resolves.toMatchObject({ outcome: { case: "success" } });
+    await expect(retry).resolves.toMatchObject({ outcome: { case: "success" } });
     expect(firstSocket.sent).toHaveLength(2);
   });
 
@@ -130,7 +137,7 @@ describe("RpcWebSocketTransport", () => {
 
     await setupMockSocket(socket);
     binaryAck(socket, 1, ServerService.method.getReadiness, { result: readinessResult() });
-    expect(readiness).resolves.toMatchObject({
+    await expect(readiness).resolves.toMatchObject({
       outcome: { case: "success", value: { readiness: { ready: true } } },
     });
 
@@ -140,14 +147,16 @@ describe("RpcWebSocketTransport", () => {
     socket.receive(JSON.stringify({ id: descriptorCall(socket, 3).correlation, result: {} }));
     ack(socket, 3);
     ack(socket, 2);
-    expect(concurrentReadiness).resolves.toMatchObject({ outcome: { case: "success" } });
-    expect(request).resolves.toMatchObject({ outcome: { case: "success" } });
+    await expect(concurrentReadiness).resolves.toMatchObject({ outcome: { case: "success" } });
+    await expect(request).resolves.toMatchObject({ outcome: { case: "success" } });
     const malformedReadiness = callReadiness(transport);
     await waitForMockWebSocketSent(socket, 5);
     socket.receive(new Uint8Array([0xff]).buffer);
     expect(reportInvalidResponse.mock.calls[0]?.[0]).toBeInstanceOf(Error);
     malformedBinaryAck(socket, 4);
-    expect(malformedReadiness).rejects.toBeInstanceOf(Error);
+    const failure = await malformedReadiness.catch((cause: unknown) => cause);
+    expect(failure).toBeInstanceOf(InvalidResponseError);
+    expect(failure).toMatchObject({ phase: "request", cause: reportInvalidResponse.mock.lastCall?.[0] });
     const reportedCount = reportInvalidResponse.mock.calls.length;
     malformedBinaryAck(socket, 4);
     expect(reportInvalidResponse.mock.calls).toHaveLength(reportedCount + 1);
@@ -155,9 +164,28 @@ describe("RpcWebSocketTransport", () => {
     const next = callReadiness(transport);
     await waitForMockWebSocketSent(socket, 6);
     ack(socket, 5);
-    expect(next).resolves.toMatchObject({ outcome: { case: "success" } });
+    await expect(next).resolves.toMatchObject({ outcome: { case: "success" } });
     expect(sockets).toHaveLength(1);
     expect(socket.readyState).toBe(MockWebSocket.OPEN);
+  });
+
+  it("identifies a reply for a different operation without disrupting the next request", async () => {
+    const transport = createRpcTransport("ws://127.0.0.1:53082/rpc");
+    const readiness = callReadiness(transport);
+    const socket = sockets[0] ?? failTest("control socket missing");
+    await setupMockSocket(socket);
+    binaryAck(socket, 1, ServerService.method.getReadiness, {
+      result: readinessResult(),
+      operation: operationName(ConnectionService.method.attachSession),
+    });
+    const failure = await readiness.catch((cause: unknown) => cause);
+    expect(failure).toBeInstanceOf(InvalidResponseError);
+    expect(failure).toMatchObject({ phase: "request", reason: "wrong_operation" });
+
+    const next = callReadiness(transport);
+    await waitForMockWebSocketSent(socket, 3);
+    ack(socket, 2);
+    expect(await next).toMatchObject({ outcome: { case: "success" } });
   });
 
   it("runs dedicated calls on a one-use socket without disturbing the control socket", async () => {
@@ -166,7 +194,7 @@ describe("RpcWebSocketTransport", () => {
     const controlSocket = sockets[0] ?? failTest("control socket missing");
     await setupMockSocket(controlSocket);
     ack(controlSocket, 1);
-    expect(readiness).resolves.toMatchObject({ outcome: { case: "success" } });
+    await expect(readiness).resolves.toMatchObject({ outcome: { case: "success" } });
 
     const method = TaskReadService.method.search;
     const search = transport.callDescriptor(
@@ -341,6 +369,38 @@ describe("RpcWebSocketTransport", () => {
     expect(socket.readyState).toBe(MockWebSocket.CLOSED);
   });
 
+  it.each(["rejected", "malformed"] as const)(
+    "reports a %s Session attachment reply as connection setup without sending Stop",
+    async (reply) => {
+      const transport = createRpcTransport("ws://127.0.0.1:53082/rpc");
+      const answer = new ApiClient(transport, unexpectedProjectOverflow).chat.stop({
+        projectID: "22222222-2222-4222-8222-222222222222",
+        sessionID: "33333333-3333-4333-8333-333333333333",
+      });
+      const socket = sockets[0] ?? failTest("attached Session socket missing");
+      await setupMockSocket(socket);
+      const { correlation, operation } = descriptorCall(socket, 1);
+      expect(operation).toBe(operationName(ConnectionService.method.attachSession));
+      const response = encodeEnvelope({
+        frame:
+          reply === "rejected"
+            ? { case: "transportFailure", value: { correlation, code: TransportFailureCode.INVALID_PAYLOAD } }
+            : { case: "result", value: { correlation, operation, payload: Uint8Array.of(0xff) } },
+      });
+      socket.receive(new Uint8Array(response).buffer);
+
+      const error = await answer.catch((cause: unknown) => cause);
+      if (reply === "rejected") {
+        expect(error).toBeInstanceOf(RequestTransportError);
+        expect(error).toMatchObject({ kind: "connection_setup_rejection" });
+      } else {
+        expect(error).toBeInstanceOf(InvalidResponseError);
+        expect(error).toMatchObject({ phase: "connection_setup" });
+      }
+      expect(socket.sent).toHaveLength(2);
+    },
+  );
+
   it("rejects AbortSignal for multiplexed descriptors before opening a socket", async () => {
     const transport = createRpcTransport("ws://127.0.0.1:53082/rpc");
     const method = ServerService.method.getReadiness;
@@ -390,7 +450,7 @@ describe("RpcWebSocketTransport", () => {
     const nextReadiness = callReadiness(transport);
     await waitForMockWebSocketSent(control, 3);
     ack(control, 2);
-    expect(nextReadiness).resolves.toMatchObject({ outcome: { case: "success" } });
+    await expect(nextReadiness).resolves.toMatchObject({ outcome: { case: "success" } });
     expect(control.readyState).toBe(MockWebSocket.OPEN);
     expect(sockets).toHaveLength(2);
   });
@@ -422,7 +482,7 @@ describe("RpcWebSocketTransport", () => {
     const readiness = callReadiness(transport);
     await waitForMockWebSocketSent(socket, 3);
     ack(socket, 2);
-    expect(readiness).resolves.toMatchObject({ outcome: { case: "success" } });
+    await expect(readiness).resolves.toMatchObject({ outcome: { case: "success" } });
     expect(socket.readyState).toBe(MockWebSocket.OPEN);
   });
 
@@ -435,7 +495,7 @@ describe("RpcWebSocketTransport", () => {
     await waitForMockWebSocketSent(socket, 1);
     ackHandshakeRoot(socket, 0, "other-root");
 
-    expect(readiness).rejects.toBeInstanceOf(ServerRootMismatchError);
+    await expect(readiness).rejects.toBeInstanceOf(ServerRootMismatchError);
     expect(socket.sent).toHaveLength(1);
     expect(descriptorOperation(socket, 0)).toBe(operationName(ConnectionService.method.handshake));
   });
@@ -452,7 +512,7 @@ describe("RpcWebSocketTransport", () => {
     expect(descriptorOperation(socket, 1)).toBe(operationName(ServerService.method.getReadiness));
     ack(socket, 1);
 
-    expect(readiness).resolves.toMatchObject({ outcome: { case: "success" } });
+    await expect(readiness).resolves.toMatchObject({ outcome: { case: "success" } });
   });
 
   it("keeps no-timeout control calls pending past the generic request deadline", async () => {
@@ -482,7 +542,7 @@ describe("RpcWebSocketTransport", () => {
     expect(settled).toBe(false);
     ack(socket, 1);
 
-    expect(mutation).resolves.toMatchObject({ outcome: { case: "success" } });
+    await expect(mutation).resolves.toMatchObject({ outcome: { case: "success" } });
   });
 
   it("installs subscription event listener before subscribe ack can race with first event", async () => {
@@ -974,7 +1034,7 @@ function projectEvent(
 
 function subscribeProject(handler: Partial<WorkflowProjectEventHandler>) {
   const transport = createRpcTransport("ws://127.0.0.1:53082/rpc");
-  const subscription = subscribeWorkflowProject(transport, "project-1", {
+  const subscription = subscribeWorkflowEvents(transport, {
     onEvent() {
       return;
     },

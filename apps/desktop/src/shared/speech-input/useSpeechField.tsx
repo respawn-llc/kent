@@ -91,6 +91,7 @@ type FieldBinding = Readonly<{
   identity?: string;
   value: string;
   onChange(text: string): void;
+  onStart?: () => void;
   readOnly?: boolean;
   editorRef?: RefObject<HTMLTextAreaElement | null>;
   captureDraft?: () => SpeechDraft;
@@ -123,7 +124,7 @@ export function useSpeechField(binding: FieldBinding) {
   const state = useAtomValue(destination.model.state);
   const own = state.origin === field;
   const phase = own ? state.phase : "idle";
-  const actions = useSpeechActions(destination.model, field, () => {
+  const speechActions = useSpeechActions(destination.model, field, () => {
     const captured = owner.current?.captureDraft?.();
     return createSpeechTarget({
       read: () =>
@@ -139,6 +140,13 @@ export function useSpeechField(binding: FieldBinding) {
       editor: () => (captured === undefined ? editorRef.current : captured.editor()),
     });
   });
+  const actions = {
+    ...speechActions,
+    start: () => {
+      owner.current?.onStart?.();
+      speechActions.start();
+    },
+  };
   useLayoutEffect(() => {
     const editor = binding.captureDraft?.().editor() ?? editorRef.current;
     if (editor === null || binding.readOnly === true || state.available === null) return;

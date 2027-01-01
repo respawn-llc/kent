@@ -12,18 +12,17 @@ import (
 	"core/server/sessionstore"
 	servicecontract "core/shared/apicontract"
 	"core/shared/protoapi"
-	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	resourcepb "core/shared/protoapi/gen/kent/api/resource"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
+	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
-
-var _ servicecontract.RuntimeLiveControlService = (*Service)(nil)
 
 func retainLiveTargetFailure(identity runtimeids.SessionIdentity, err *error) {
 	if *err != nil {
@@ -68,43 +67,26 @@ func (s *Service) withLiveExecutionRuntime(ctx context.Context, id runtimeids.Se
 	return s.authority.WithLiveExecutionRuntime(ctx, id, fn)
 }
 
-func (s *Service) LiveSteer(ctx context.Context, req *runtimepb.LiveSteerRequest) (resp *runtimepb.LiveSteerSuccess, err error) {
-	prepared, err := s.PrepareLiveSteer(ctx, req.SessionId, req.CallerSessionId, req.Text)
-	if err != nil {
-		return nil, err
-	}
-	defer retainLiveTargetFailure(prepared.Identity, &err)
-	err = s.withLiveExecutionRuntime(ctx, prepared.Identity.ID, func(callbackCtx context.Context, engine *runtime.Engine) error {
-		item, _, accepted, submitErr := s.SubmitLiveSteer(callbackCtx, req.QueueItemId, prepared, engine, nil)
-		err = submitErr
-		if errors.Is(err, runtime.ErrNoActiveLiveRun) {
-			return serverapi.ErrRuntimeNoActiveRun
-		}
-		if err != nil {
-			return err
-		}
-		if !accepted {
-			return serverapi.ErrRuntimeNoActiveRun
-		}
-		resp = &runtimepb.LiveSteerSuccess{
-			QueueItemId: item.ID,
-		}
-		return nil
-	})
-	return resp, err
-}
-
 type PreparedLiveSteer struct {
 	Identity   runtimeids.SessionIdentity
 	Text       string
 	AgentSteer *runtime.AgentSteer
+	history    func(context.Context) error
 }
 
-func (p PreparedLiveSteer) HistoryText() string {
+func (p PreparedLiveSteer) historyText() string {
 	if p.AgentSteer != nil {
 		return *p.AgentSteer.Message().Content
 	}
 	return p.Text
+}
+
+func (p PreparedLiveSteer) RecordHistory(ctx context.Context) error { return p.history(ctx) }
+
+func (p PreparedLiveSteer) RecordAcceptedHistory(ctx context.Context, report func(string)) {
+	if err := p.RecordHistory(context.WithoutCancel(ctx)); err != nil {
+		report(err.Error())
+	}
 }
 
 func (s *Service) AgentSteerForCaller(ctx context.Context, caller *string, text string) (*runtime.AgentSteer, error) {
@@ -137,27 +119,15 @@ func (s *Service) PrepareSessionSteer(ctx context.Context, identity runtimeids.S
 	if err != nil {
 		return PreparedLiveSteer{}, err
 	}
-	return PreparedLiveSteer{Identity: identity, Text: text, AgentSteer: steer}, nil
-}
-
-// SubmitLiveSteer records the accepted representation once for both live control
-// and Run continuation. The returned handle belongs to the accepting execution.
-func (s *Service) SubmitLiveSteer(ctx context.Context, queueItemID string, prepared PreparedLiveSteer, engine *runtime.Engine, accept runtime.CommandAcceptance) (runtime.QueuedUserMessage, *runtime.LiveRunWaitHandle, bool, error) {
-	var item runtime.QueuedUserMessage
-	var handle *runtime.LiveRunWaitHandle
-	var accepted bool
-	var err error
-	if prepared.AgentSteer != nil {
-		item, handle, accepted, err = engine.QueueAgentSteerForActiveRun(ctx, queueItemID, *prepared.AgentSteer, accept)
-	} else {
-		item, handle, accepted, err = engine.QueueUserMessageForActiveRun(ctx, queueItemID, prepared.Text, accept)
+	prepared := PreparedLiveSteer{Identity: identity, Text: text, AgentSteer: steer}
+	historyText := prepared.historyText()
+	var once sync.Once
+	var historyErr error
+	prepared.history = func(ctx context.Context) error {
+		once.Do(func() { historyErr = s.recordPromptHistory(ctx, identity.ID.String(), historyText) })
+		return historyErr
 	}
-	if accepted {
-		if historyErr := s.recordPromptHistory(context.WithoutCancel(ctx), prepared.Identity.ID.String(), prepared.HistoryText()); historyErr != nil {
-			engine.ReportPromptHistoryPersistError(historyErr.Error())
-		}
-	}
-	return item, handle, accepted, err
+	return prepared, nil
 }
 
 func (s *Service) LiveStop(ctx context.Context, req *runtimepb.LiveStopRequest) (response *runtimepb.LiveStopSuccess, err error) {
@@ -337,9 +307,7 @@ func (s *Service) LiveWatch(ctx context.Context, req *promptpb.LiveWatchRequest)
 			response.ShortId = protoapi.SessionShortIDToProto(identity.ShortID)
 		}
 	}()
-	sub, err := s.attention.SubscribeSessionAttentionNotifications(ctx, &attentionpb.SubscribeRequest{
-		SessionId: id.String(),
-	})
+	sub, err := s.attention.SubscribeAttentionNotifications(ctx, &emptypb.Empty{})
 	if err != nil {
 		return nil, err
 	}
@@ -390,7 +358,7 @@ func (s *Service) observeCapturedLiveRun(
 	identity runtimeids.SessionIdentity,
 	name *string,
 	handle *runtime.LiveRunWaitHandle,
-	sub serverapi.SessionAttentionNotificationSubscription,
+	sub servicecontract.AttentionNotificationSubscription,
 	excludedPromptKinds []promptpb.ObservationPromptKind,
 	register func() (func(), error),
 ) (LiveRunObservation, error) {
@@ -404,9 +372,7 @@ func (s *Service) observeCapturedLiveRun(
 			return LiveRunObservation{}, errors.New("attention notification service is required")
 		}
 		var err error
-		sub, err = s.attention.SubscribeSessionAttentionNotifications(ctx, &attentionpb.SubscribeRequest{
-			SessionId: id.String(),
-		})
+		sub, err = s.attention.SubscribeAttentionNotifications(ctx, &emptypb.Empty{})
 		if err != nil {
 			return LiveRunObservation{}, err
 		}
@@ -462,11 +428,15 @@ func (s *Service) observeCapturedLiveRun(
 	go func() {
 		defer wg.Done()
 		for {
-			if _, err := sub.Next(ctx); err != nil {
+			event, err := sub.Next(ctx)
+			if err != nil {
 				if ctx.Err() == nil {
 					attentionErrCh <- liveWatchAttentionStreamError(err)
 				}
 				return
+			}
+			if !liveWatchAttentionMatches(event, id) {
+				continue
 			}
 			question, _, err := s.pendingWatchQuestion(identity, excludedPromptKinds)
 			if err != nil {
@@ -498,6 +468,33 @@ func (s *Service) observeCapturedLiveRun(
 	case <-ctx.Done():
 		return LiveRunObservation{}, ctx.Err()
 	}
+}
+
+func liveWatchAttentionMatches(event *taskpb.AttentionNotificationEvent, id runtimeids.SessionID) bool {
+	switch payload := event.GetPayload().(type) {
+	case *taskpb.AttentionNotificationEvent_Pending:
+		pending := payload.Pending
+		if !liveWatchAttentionIsPrompt(pending.GetId().GetKind()) {
+			return false
+		}
+		target := pending.GetTarget()
+		return target.GetSessionPrompt().GetSessionId() == id.String() ||
+			target.GetWorkflowTask().GetSessionId() == id.String()
+	case *taskpb.AttentionNotificationEvent_Resolved:
+		resolved := payload.Resolved
+		return liveWatchAttentionIsPrompt(resolved.GetId().GetKind()) && resolved.GetSessionId() == id.String()
+	case *taskpb.AttentionNotificationEvent_SessionNamingFailure:
+		return payload.SessionNamingFailure.GetSessionId() == id.String()
+	case *taskpb.AttentionNotificationEvent_SessionTurnEnd:
+		return payload.SessionTurnEnd.GetSessionId() == id.String()
+	default:
+		return false
+	}
+}
+
+func liveWatchAttentionIsPrompt(kind taskpb.AttentionNotificationKind) bool {
+	return kind == taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION ||
+		kind == taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_APPROVAL
 }
 
 type liveWatchAttentionStreamFailure struct {

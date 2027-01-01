@@ -261,7 +261,7 @@ func (a *Authority) InterruptSession(
 	}
 	engine := resource.engine
 	execution.cancel()
-	interrupted, interruptErr := engine.TryInterruptActiveRun()
+	interrupted, interruptErr := engine.TryInterruptActiveRunForExecution(execution.scope.ID())
 	resource.mu.Unlock()
 	if interruptErr == nil && !interrupted && !alreadyCanceled {
 		interruptErr = engine.PersistInterruption()

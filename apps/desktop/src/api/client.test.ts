@@ -63,7 +63,7 @@ describe("ApiClient", () => {
       { descriptor: taskRead.BoardReadService.method.listNodeCards, result: emptyBoardNodeCardsResponse },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(
+    await expect(
       client.getBoard(
         "project-1",
         undefined,
@@ -86,7 +86,7 @@ describe("ApiClient", () => {
       },
     ]);
     const labelID = "f74ce532-9e6e-4cf6-b3c1-d67d5a3eedcf";
-    expect(
+    await expect(
       client.listBoardNodeCards({
         projectID: "project-1",
         workflowID: "11111111-1111-4111-8111-111111111111",
@@ -142,14 +142,17 @@ describe("ApiClient", () => {
     const transport = new FakeRpcTransport([]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
     const prefixedID = "workflow-11111111-1111-4111-8111-111111111111";
-    expect(client.getWorkflow(prefixedID)).rejects.toThrow();
-    expect(client.previewWorkflowDelete("not-a-workflow-id")).rejects.toThrow();
+    await expect(client.getWorkflow(prefixedID)).rejects.toThrow();
+    await expect(client.previewWorkflowDelete("not-a-workflow-id")).rejects.toThrow();
     expect(() =>
-      client.subscribeWorkflow(prefixedID, {
-        onEvent: () => undefined,
-        onComplete: () => undefined,
-        onError: () => undefined,
-      }),
+      client.subscribeWorkflow(
+        { workflowID: prefixedID, projectID: null },
+        {
+          onEvent: () => undefined,
+          onComplete: () => undefined,
+          onError: () => undefined,
+        },
+      ),
     ).toThrow();
   });
   it("hides workflow join nodes from board columns and groups", async () => {
@@ -159,7 +162,7 @@ describe("ApiClient", () => {
       ]),
       unexpectedProjectOverflow,
     );
-    expect(
+    await expect(
       client.getBoard(
         "project-1",
         "11111111-1111-4111-8111-111111111111",
@@ -177,7 +180,7 @@ describe("ApiClient", () => {
       ]),
       unexpectedProjectOverflow,
     );
-    expect(client.getTask("00000000-0000-4000-8000-000000000001")).resolves.toMatchObject({
+    await expect(client.getTask("00000000-0000-4000-8000-000000000001")).resolves.toMatchObject({
       id: "00000000-0000-4000-8000-000000000001",
       labelIDs: ["f74ce532-9e6e-4cf6-b3c1-d67d5a3eedcf"],
       currentNodes: [],
@@ -213,8 +216,8 @@ describe("ApiClient", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(client.listAttention("cursor-1")).resolves.toMatchObject({ items: [], nextPageToken: null });
-    expect(client.listTaskAttention("00000000-0000-4000-8000-000000000001")).resolves.toMatchObject({
+    await expect(client.listAttention("cursor-1")).resolves.toMatchObject({ items: [], nextPageToken: null });
+    await expect(client.listTaskAttention("00000000-0000-4000-8000-000000000001")).resolves.toMatchObject({
       items: [],
     });
     expect(transport.descriptorCalls).toEqual([
@@ -250,7 +253,7 @@ describe("ApiClient", () => {
       ]),
       unexpectedProjectOverflow,
     );
-    expect(client.getTask("00000000-0000-4000-8000-000000000001")).resolves.toMatchObject({
+    await expect(client.getTask("00000000-0000-4000-8000-000000000001")).resolves.toMatchObject({
       sourceURL: "https://github.com/respawn-llc/kent/issues/1",
     });
   });
@@ -329,7 +332,7 @@ describe("ApiClient", () => {
     });
     const doneNode = definition.nodes.find(({ id }) => id === boundaryGraphIDs.doneNode);
     expect(doneNode).toMatchObject({ groupID: null, name: "Done" });
-    expect(
+    await expect(
       client.validateWorkflow("11111111-1111-4111-8111-111111111111", "execution"),
     ).resolves.toMatchObject({
       valid: false,
@@ -351,7 +354,7 @@ describe("ApiClient", () => {
         },
       ],
     });
-    expect(client.listProjectWorkflowLinks("project-1")).resolves.toEqual([
+    await expect(client.listProjectWorkflowLinks("project-1")).resolves.toEqual([
       {
         id: "link-1",
         projectID: "project-1",
@@ -401,7 +404,7 @@ describe("ApiClient", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(client.getWorkflow("11111111-1111-4111-8111-111111111111")).resolves.toMatchObject({
+    await expect(client.getWorkflow("11111111-1111-4111-8111-111111111111")).resolves.toMatchObject({
       edges: [
         {
           contextSource: { kind: "previous_target_or_new", nodeKey: "" },
@@ -495,7 +498,7 @@ describe("ApiClient", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(
+    await expect(
       client.listWorkflows({ offset: 0n, limit: 10, projectID: "project-1", query: "ship" }),
     ).resolves.toMatchObject({
       nextOffset: 10n,
@@ -509,12 +512,12 @@ describe("ApiClient", () => {
         },
       ],
     });
-    expect(client.createWorkflow({ name: "Ops", description: "" })).resolves.toMatchObject({
+    await expect(client.createWorkflow({ name: "Ops", description: "" })).resolves.toMatchObject({
       id: "22222222-2222-4222-8222-222222222222",
       name: "Ops",
       executionTargetPolicy: { mode: "ask_on_first_execution", customRef: null },
     });
-    expect(
+    await expect(
       client.createAndLinkWorkflowToProject({
         projectID: "project-1",
         name: "Project workflow",
@@ -523,7 +526,7 @@ describe("ApiClient", () => {
     ).resolves.toMatchObject({
       workflow: { id: "33333333-3333-4333-8333-333333333333" },
     });
-    expect(
+    await expect(
       client.linkWorkflowToProject({
         projectID: "project-1",
         workflowID: "11111111-1111-4111-8111-111111111111",
@@ -581,18 +584,20 @@ describe("ApiClient", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(client.previewWorkflowDelete("11111111-1111-4111-8111-111111111111")).resolves.toMatchObject({
-      workflowID: "11111111-1111-4111-8111-111111111111",
-      version: 7,
-      projectCount: 1,
-      linkCount: 1,
-      defaultReplacementProjectCount: 0,
-      taskCount: 2,
-      currentNodeCount: 0,
-      pendingApprovalCount: 1,
-      blockedTaskCount: 1,
-    });
-    expect(
+    await expect(client.previewWorkflowDelete("11111111-1111-4111-8111-111111111111")).resolves.toMatchObject(
+      {
+        workflowID: "11111111-1111-4111-8111-111111111111",
+        version: 7,
+        projectCount: 1,
+        linkCount: 1,
+        defaultReplacementProjectCount: 0,
+        taskCount: 2,
+        currentNodeCount: 0,
+        pendingApprovalCount: 1,
+        blockedTaskCount: 1,
+      },
+    );
+    await expect(
       client.deleteWorkflow({
         workflowID: "11111111-1111-4111-8111-111111111111",
         confirmed: true,
@@ -736,7 +741,7 @@ describe("ApiClient", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(
+    await expect(
       client.validateWorkflowGraphDraft({
         workflowID: "11111111-1111-4111-8111-111111111111",
         metadata: {
@@ -760,7 +765,7 @@ describe("ApiClient", () => {
         ],
       },
     });
-    expect(
+    await expect(
       client.previewWorkflowGraphSave({
         workflowID: "11111111-1111-4111-8111-111111111111",
         expectedVersion: 11,
@@ -776,7 +781,7 @@ describe("ApiClient", () => {
       impact: { removedEdgeCount: 1 },
       blockers: [{ code: "confirmation_required" }],
     });
-    expect(
+    await expect(
       client.saveWorkflowGraph({
         workflowID: "11111111-1111-4111-8111-111111111111",
         expectedVersion: 11,

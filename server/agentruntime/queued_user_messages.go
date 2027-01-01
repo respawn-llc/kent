@@ -1,10 +1,14 @@
 package runtime
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
 	"sync"
+
+	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 )
 
 var errInvalidQueuedUserMessage = errors.New("queued message requires a role and content")
@@ -76,6 +80,70 @@ type queuedUserMessageAssociation struct {
 	run            *liveRunGroup
 	steerAdmission *pendingWorkSteerAdmission
 	autoStart      bool
+	owner          QueueInputOwner
+}
+
+type QueueInputOwner struct {
+	Scope       *runtimeids.ExecutionScopeID
+	Capture     *QueuedInputCapture
+	HeadlessRun bool
+}
+
+type queuedInputBinding struct {
+	handle *LiveRunWaitHandle
+	err    error
+}
+
+type QueuedInputCapture struct {
+	once   sync.Once
+	bound  chan struct{}
+	result queuedInputBinding
+}
+
+func NewQueuedInputCapture() *QueuedInputCapture {
+	return &QueuedInputCapture{bound: make(chan struct{})}
+}
+
+func (c *QueuedInputCapture) resolve(handle *LiveRunWaitHandle, err error) {
+	if c != nil {
+		c.once.Do(func() {
+			c.result = queuedInputBinding{handle: handle, err: err}
+			close(c.bound)
+		})
+	}
+}
+
+// Settled follows the same Live Run completion that Wait hands to observers.
+func (c *QueuedInputCapture) Settled() bool {
+	select {
+	case <-c.bound:
+		if c.result.handle == nil {
+			return true
+		}
+		select {
+		case <-c.result.handle.Done():
+			return true
+		default:
+		}
+	default:
+	}
+	return false
+}
+
+func (c *QueuedInputCapture) Wait(ctx context.Context, executionDone <-chan struct{}) (*LiveRunWaitHandle, error) {
+	select {
+	case <-c.bound:
+		return c.result.handle, c.result.err
+	case <-executionDone:
+		select {
+		case <-c.bound:
+			return c.result.handle, c.result.err
+		default:
+			return nil, ErrNoActiveLiveRun
+		}
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	}
 }
 
 // The admission owner serializes inserts, so a checked identity stays available
@@ -116,6 +184,7 @@ func (s *queuedUserMessageStore) DiscardItem(queueItemID string) (queuedUserMess
 	defer s.mu.Unlock()
 	for index, pending := range s.items {
 		if pending.message.ID == id && pending.canRemoveUnstarted() {
+			pending.owner.Capture.resolve(nil, context.Canceled)
 			s.items = slices.Delete(s.items, index, index+1)
 			return pending.queuedUserMessage, true
 		}
@@ -139,6 +208,7 @@ func (s *queuedUserMessageStore) ClaimQueuedTurn(admitted *queuedUserMessage) *q
 		return nil
 	}
 	selectedQueue := false
+	steerLed := next.steerAdmission != nil && next.message.Disposition == runtimeinput.InputAdmissionStartedTurn
 	return s.claimLocked(func(pending queuedUserMessage) bool {
 		if next.message.Shell != nil {
 			return pending.queuedUserMessageAssociation == next.queuedUserMessageAssociation
@@ -146,7 +216,7 @@ func (s *queuedUserMessageStore) ClaimQueuedTurn(admitted *queuedUserMessage) *q
 		if pending.steerAdmission != nil {
 			return true
 		}
-		if !pending.autoStart || selectedQueue {
+		if steerLed || !pending.autoStart || selectedQueue {
 			return false
 		}
 		selectedQueue = true
@@ -252,32 +322,32 @@ func (s *queuedUserMessageStore) ReleaseClaim(claim *queuedUserMessageClaim) (re
 }
 
 func (s *queuedUserMessageStore) Drain() []queuedUserMessage {
-	return s.drain(nil)
+	return s.drain(nil, nil, false)
 }
 
 func (s *queuedUserMessageStore) DrainStopped(run *liveRunGroup) []queuedUserMessage {
-	if run == nil {
-		return nil
-	}
-	return s.drain(run)
+	return s.drain(run, nil, true)
 }
 
 // A scoped drain also marks its claimed or started entries for Stop settlement.
-func (s *queuedUserMessageStore) drain(run *liveRunGroup) (drained []queuedUserMessage) {
+func (s *queuedUserMessageStore) drain(run *liveRunGroup, scope *runtimeids.ExecutionScopeID, stopped bool) (drained []queuedUserMessage) {
 	if s == nil {
 		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.removeMatching(func(pending *queuedUserMessageEntry) bool {
-		if run != nil && pending.run != run {
+		groupMatch := run != nil && pending.run == run
+		scopeMatch := scope != nil && pending.owner.Scope != nil && *scope == *pending.owner.Scope
+		if stopped && !groupMatch && !scopeMatch {
 			return false
 		}
+		pending.owner.Capture.resolve(nil, context.Canceled)
 		if pending.canRemoveUnstarted() {
 			drained = append(drained, pending.queuedUserMessage)
 			return true
 		}
-		if run != nil {
+		if stopped {
 			pending.removeOnRelease = true
 		}
 		return false
@@ -290,6 +360,9 @@ func (s *queuedUserMessageStore) bindClaim(claim *queuedUserMessageClaim, run *l
 	defer s.mu.Unlock()
 	for _, item := range claim.items {
 		item.run = run
+		item.owner.Scope = nil
+		item.owner.Capture.resolve(run.outcome, nil)
+		item.owner.Capture = nil
 	}
 }
 

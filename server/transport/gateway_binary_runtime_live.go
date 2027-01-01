@@ -17,14 +17,20 @@ func registerRuntimeLiveGatewayBinaryBindings(bindings map[string]gatewayBinaryB
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeLiveControlClient, service, "Steer",
 			apicontract.RuntimeLiveControlService.LiveSteer,
 			func(_ *runtimepb.LiveSteerRequest, err error) proto.Message {
-				if errors.Is(err, serverapi.ErrRuntimeNoActiveRun) {
-					identity, identityErr := protoapi.SessionTargetErrorIdentity(err)
-					if identityErr != nil {
-						return binaryInternalFailure(errors.Join(err, identityErr))
-					}
-					return &runtimepb.LiveSteerError{Code: "no_active_run", Detail: &runtimepb.LiveSteerError_NoActiveRun{NoActiveRun: identity}}
+				var resume *serverapi.WorkflowSteerResumeRequired
+				if !errors.As(err, &resume) && !errors.Is(err, serverapi.ErrWorkflowSteerScopeClosed) {
+					return nil
 				}
-				return nil
+				identity, identityErr := protoapi.SessionTargetErrorIdentity(err)
+				if identityErr != nil {
+					return binaryInternalFailure(errors.Join(err, identityErr))
+				}
+				if resume != nil {
+					return &runtimepb.LiveSteerError{Code: "workflow_resume_required", Detail: &runtimepb.LiveSteerError_WorkflowResumeRequired{
+						WorkflowResumeRequired: &runtimepb.WorkflowSteerResumeRequiredDetails{Session: identity, TaskId: resume.TaskID.String()},
+					}}
+				}
+				return &runtimepb.LiveSteerError{Code: "workflow_scope_closed", Detail: &runtimepb.LiveSteerError_WorkflowScopeClosed{WorkflowScopeClosed: identity}}
 			}),
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeLiveControlClient, service, "Stop",
 			apicontract.RuntimeLiveControlService.LiveStop),

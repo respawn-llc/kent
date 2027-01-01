@@ -143,7 +143,7 @@ func (c uiInputController) handleBackCommand() (tea.Model, tea.Cmd) {
 	if m.finalAnswerOperation != nil {
 		return m, nil
 	}
-	return m, m.startFinalAnswerOperation(uiFinalAnswerOperationBack, *status.NavigationTargetSessionId)
+	return m, m.startFinalAnswerOperation(status.NavigationTargetSessionId)
 }
 
 func (c uiInputController) handleCopyCommand() (tea.Model, tea.Cmd) {
@@ -154,7 +154,7 @@ func (c uiInputController) handleCopyCommand() (tea.Model, tea.Cmd) {
 	if m.finalAnswerOperation != nil {
 		return m, nil
 	}
-	return m, m.startFinalAnswerOperation(uiFinalAnswerOperationCopy, "")
+	return m, m.startFinalAnswerOperation(nil)
 }
 
 func (c uiInputController) handleSessionNameCommand(sessionName string) (tea.Model, tea.Cmd) {
@@ -162,7 +162,7 @@ func (c uiInputController) handleSessionNameCommand(sessionName string) (tea.Mod
 	sessionName = strings.TrimSpace(sessionName)
 	mutation := sessionNameCommandMutation(sessionName)
 	if m.newSessionTarget() == nil {
-		return m, m.runtimeControlCommand(runtimeControlSetSessionName, mutation)
+		return m, m.renameCommand(mutation)
 	}
 	if err := protoapi.Validate(mutation); err != nil {
 		return m, m.sendTransientStatusWithNoticeID(err.Error(), uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, "")

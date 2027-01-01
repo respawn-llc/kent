@@ -353,10 +353,15 @@
 - A blocked model-originated child launch returns attempted depth and configured limit.
 - Model-facing command output for that block says: “You are already a subagent, so you shouldn't spawn more subagents to prevent overloading the machine and infinite recursion. Do not attempt to use subagents anymore and complete the task on your own”.
 - JSON output for that block uses `subagent_max_depth_exceeded` with numeric attempted depth and limit.
-- `kent run steer <session-id> <message...>` sends input to an active Session.
-- Run steer requires a Session ID, rejects attempts by a Session to target itself, and prints `ok` when accepted.
+- `kent run steer <session-id> <message...>` requires a Session ID and rejects attempts by a Session to target itself.
+- Run steer must send the message to the active run if it can accept it. Otherwise, if the Session is eligible for ordinary continuation, Run steer must start a new run in that same Session with the message.
+- If delivering the message requires resuming an interrupted Workflow Task, human Run steer must use the [Workflow Send/Steer reactivation rules](workflow-orchestration.md#node-completion) for the selected Current Node. Agent-issued Run steer must fail without resuming the Task or accepting the message. Its error must direct the caller to `kent task resume` for that Task.
+- For ordinary execution, the server must use the same start/finish-race coordination for Run steer as for `run --continue`. A change in whether the Session is active must not cause a busy or retry error or cause the message to be accepted twice.
+- Run steer to a closing or completed Workflow execution must follow the [Workflow input rejection rules](core-runtime-tools.md#core-tools-and-runtime-integration). It must not pass the message to a successor.
+- When an active run accepts the message, Run steer must print `sent` to standard output. When Run steer starts a run and that run accepts the message, Run steer must print `Resumed <id> and sent` to standard output and explain on standard error that it started a new run because the Session was idle.
+- Run steer must return after acceptance without waiting for a result.
+- Run steer help must explain that `run --continue` sends a message and waits for the run's outcome, while `run watch` can observe a run that is still active. Successful Run steer output must not include a monitoring hint.
 - Headless Run must not echo received Steering text to stdout or stderr. Suppressing this echo must not change Steering delivery, model replies, or pending Question presentation.
-- Run steer never starts or queues work for an idle Session. It fails with a continuation command containing the actual Session selector and the literal placeholder `"prompt"`. The hint must not echo the submitted message.
 - Agent-issued `kent run`, `kent run --continue`, and `kent run steer` must use the shared attribution, formatting, and prompt-history behavior defined in [Core Tools And Runtime Integration](core-runtime-tools.md#core-tools-and-runtime-integration).
 - When invoked by an agent, Run steer must reject malformed invoking-Session identity before submission. An absent or blank invoking-Session identity uses human-steer behavior.
 - `kent run stop <session-id>` interrupts an active Session regardless of client origin.
@@ -627,6 +632,7 @@
 - When a locked original Execution Target is reusable, an explicit replacement must be rejected. Supplying only `--branch-name` must not bypass this restriction or rename the existing branch.
 - Task start, resume, approve, and move never prompt interactively.
 - When the server reports that a Task is already resumed, `kent task resume` must report the no-op and exit successfully without retrying or changing work.
+- If an interrupted execution is still stopping and prevents Resume, `kent task resume` must wait for it to finish and then re-evaluate which Current Nodes can resume.
 - Selection-required output identifies the reason and concrete rerun flags.
 - Task start exposes the same typed outcome in JSON.
 - `kent task start`, `kent task resume`, and `kent task move` must report success only after the server completes preparation and commits the action's atomic cutover. They must not wait for Agent or Script execution to finish. If a command stops waiting or loses its connection, the server operation must continue. The CLI must not replay it and must direct the operator to inspect authoritative Task state.

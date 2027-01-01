@@ -315,7 +315,9 @@ func sessionMetaFromRecordRow(row sqlitegen.GetSessionRecordByIDRow, tools []sql
 	}
 	var assignment *session.ActiveWorkflowAssignmentState
 	if row.AssignmentInitialized != 0 {
-		assignment = &session.ActiveWorkflowAssignmentState{Identity: OptionalString(row.AssignmentIdentity)}
+		assignment = &session.ActiveWorkflowAssignmentState{
+			Identity: session.StoredWorkflowAssignmentIdentity(OptionalString(row.AssignmentIdentity)),
+		}
 	}
 	workspaceRoot := row.WorkspaceRoot.String
 	var workspaceName sql.NullString

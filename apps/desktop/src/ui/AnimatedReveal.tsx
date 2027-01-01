@@ -1,6 +1,7 @@
-import { motion, usePresence } from "motion/react";
-import { useEffect, type CSSProperties, type ReactNode } from "react";
+import { AnimatePresence, motion, useMotionValue, usePresence } from "motion/react";
+import { useEffect, useLayoutEffect, type CSSProperties, type ReactElement, type ReactNode } from "react";
 
+import { AnimatedSize } from "./AnimatedSize";
 import { motionDurationFromCSSVar, useReducedMotion } from "./motion";
 
 const revealStyles = {
@@ -20,6 +21,43 @@ function useRevealPresence(reducedMotion: boolean) {
     if (reducedMotion && !present) safeToRemove();
   }, [present, reducedMotion, safeToRemove]);
   return { present, shouldRender: present || !reducedMotion };
+}
+
+export function AnimatedSwitch({
+  contentKey,
+  children,
+}: Readonly<{ contentKey: string | undefined; children: ReactElement }>) {
+  if (contentKey === undefined) return children;
+  return (
+    <AnimatedSize className="justify-center overflow-visible" contentClassName="relative grid items-center">
+      <AnimatePresence initial={false}>
+        <SwitchPanel key={contentKey}>{children}</SwitchPanel>
+      </AnimatePresence>
+    </AnimatedSize>
+  );
+}
+
+function SwitchPanel({ children }: Readonly<{ children: ReactNode }>) {
+  const reducedMotion = useReducedMotion();
+  const { present, shouldRender } = useRevealPresence(reducedMotion);
+  const opacity = useMotionValue(1);
+  useLayoutEffect(() => {
+    if (reducedMotion) opacity.jump(1);
+  }, [opacity, reducedMotion]);
+  if (!shouldRender) return null;
+  const duration = motionDurationFromCSSVar("--motion-fast", 140, reducedMotion) / 1000;
+  return (
+    <motion.div
+      className={present ? "min-w-0" : "absolute inset-x-0"}
+      inert={!present}
+      style={{ opacity }}
+      initial={reducedMotion ? false : { opacity: 0 }}
+      animate={{ opacity: 1, transition: { duration, delay: duration } }}
+      exit={{ opacity: 0, transition: { duration } }}
+    >
+      {children}
+    </motion.div>
+  );
 }
 
 export function AnimatedReveal({

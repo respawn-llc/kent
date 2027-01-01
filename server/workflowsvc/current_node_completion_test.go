@@ -103,8 +103,8 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 	workflowID := createWorkflowServiceChainedWorkflow(t, ctx, service)
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	started := startWorkflowServiceTask(t, ctx, service, task.Task.Id)
-	source := workflowServiceCurrentNodeReference(t, idfixture.ParseTaskID(task.Task.Id), started.CurrentNodes[0])
+	started := startWorkflowServiceTask(t, ctx, service, task.Summary.Id)
+	source := workflowServiceCurrentNodeReference(t, idfixture.ParseTaskID(task.Summary.Id), started.CurrentNodes[0])
 
 	feed := &approvalCompletionFeed{pending: make(chan struct{}, 1), resolutionStarted: make(chan struct{}, 2), resolutionRelease: make(chan struct{})}
 	t.Cleanup(feed.release)
@@ -188,7 +188,7 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 	completionDone := make(chan approvalCompletionAsync[*taskpb.CompleteSuccess], 1)
 	go func() {
 		response, completeErr := service.CompleteWorkflowTask(ctx, &taskpb.CompleteRequest{
-			ActorKind: taskpb.CompleteActorKind_COMPLETE_ACTOR_KIND_USER, Force: true, TaskId: proto.String(task.Task.Id), TransitionId: proto.String("next"),
+			ActorKind: taskpb.CompleteActorKind_COMPLETE_ACTOR_KIND_USER, Force: true, TaskId: proto.String(task.Summary.Id), TransitionId: proto.String("next"),
 			OutputValues: []*taskpb.NamedValue{{Name: "prior_summary", Value: "planned"}},
 		})
 		completionDone <- approvalCompletionAsync[*taskpb.CompleteSuccess]{value: response, err: completeErr}
@@ -249,7 +249,7 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 	if completion.err != nil {
 		t.Fatalf("CompleteWorkflowTask: %v", completion.err)
 	}
-	if completion.value.GetForcedMove() == nil || completion.value.GetForcedMove().TaskId != task.Task.Id || completion.value.GetForcedMove().TargetNodeId == "" || completion.value.GetForcedMove().Outcome.GetApplied() == nil || completion.value.GetForcedMove().Outcome.GetApplied() == nil || len(completion.value.GetForcedMove().Outcome.GetApplied().CurrentNodes) != 1 {
+	if completion.value.GetForcedMove() == nil || completion.value.GetForcedMove().TaskId != task.Summary.Id || completion.value.GetForcedMove().TargetNodeId == "" || completion.value.GetForcedMove().Outcome.GetApplied() == nil || completion.value.GetForcedMove().Outcome.GetApplied() == nil || len(completion.value.GetForcedMove().Outcome.GetApplied().CurrentNodes) != 1 {
 		t.Fatalf("forced completion response = %+v, want applied move", completion.value.GetForcedMove())
 	}
 	if execution.manualMoveSelections != 1 {
@@ -311,11 +311,11 @@ func TestCompleteWorkflowTaskForceReturnsDependencyConfirmationManualMoveOutcome
 	blocked := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	execution := newManualMoveExecutionStub(service)
 	service.currentNodeExecution = execution
-	startWorkflowServiceTask(t, ctx, service, blocked.Task.Id)
+	startWorkflowServiceTask(t, ctx, service, blocked.Summary.Id)
 	execution.calls = nil
 	if _, err := service.AddWorkflowTaskDependency(ctx, &taskpb.DependencyAddRequest{
-		BlockerTaskId: blocker.Task.Id,
-		BlockedTaskId: blocked.Task.Id,
+		BlockerTaskId: blocker.Summary.Id,
+		BlockedTaskId: blocked.Summary.Id,
 	}); err != nil {
 		t.Fatalf("AddWorkflowTaskDependency: %v", err)
 	}
@@ -323,7 +323,7 @@ func TestCompleteWorkflowTaskForceReturnsDependencyConfirmationManualMoveOutcome
 	response, err := service.CompleteWorkflowTask(ctx, &taskpb.CompleteRequest{
 		ActorKind:    taskpb.CompleteActorKind_COMPLETE_ACTOR_KIND_USER,
 		Force:        true,
-		TaskId:       proto.String(blocked.Task.Id),
+		TaskId:       proto.String(blocked.Summary.Id),
 		TransitionId: proto.String("next"),
 		OutputValues: []*taskpb.NamedValue{{Name: "prior_summary", Value: "planned"}},
 	})
@@ -331,7 +331,7 @@ func TestCompleteWorkflowTaskForceReturnsDependencyConfirmationManualMoveOutcome
 		t.Fatalf("CompleteWorkflowTask: %v", err)
 	}
 	if response.GetForcedMove() == nil ||
-		response.GetForcedMove().TaskId != blocked.Task.Id ||
+		response.GetForcedMove().TaskId != blocked.Summary.Id ||
 		response.GetForcedMove().TargetNodeId == "" ||
 		response.GetForcedMove().Outcome.GetDependencyConfirmationRequired() == nil ||
 		response.GetForcedMove().Outcome.GetDependencyConfirmationRequired().UnsatisfiedDependencyCount != 1 {
@@ -410,6 +410,10 @@ type currentNodeCompletionExecutionStub struct {
 	sessionDiagnostic     error
 	sessionErr            error
 	manualMoveAssignments func(context.Context, []workflowstore.CurrentNodeStartContext) ([]workflowstore.PlannedCurrentNodeSession, error)
+}
+
+func (s *currentNodeCompletionExecutionStub) RunTaskResume(ctx context.Context, _ runtimeids.TaskID, operation func(context.Context) error) error {
+	return operation(ctx)
 }
 
 func (s *currentNodeCompletionExecutionStub) PromoteConcurrencyQueuedTask(

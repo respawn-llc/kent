@@ -48,7 +48,7 @@ func (c uiInputController) startProcessListFlowCmd() tea.Cmd {
 	m := c.model
 	m.openProcessList()
 	initialRefreshCmd := m.requestProcessListRefresh()
-	refreshCmd := tea.Tick(processListRefreshInterval, func(time.Time) tea.Msg { return processListRefreshTickMsg{} })
+	refreshCmd := m.processList.overlay.tick()
 	spinnerCmd := m.reconcileSpinnerTicking(false)
 	if overlayCmd := m.activateSurface(uiSurfaceProcessList); overlayCmd != nil {
 		return tea.Batch(overlayCmd, initialRefreshCmd, refreshCmd, spinnerCmd)

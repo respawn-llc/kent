@@ -35,7 +35,7 @@ describe("ApiClient workflow script path validation", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(
+    await expect(
       client.validateWorkflowScriptPath({
         workflowID: "11111111-1111-4111-8111-111111111111",
         nodeID,

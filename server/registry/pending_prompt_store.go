@@ -86,8 +86,7 @@ func (e *authorityRuntimeEntry) beginPrompt(scopeID runtimeids.ExecutionScopeID,
 			return runtimeview.PendingPromptSnapshot{}, false, false
 		}
 		delete(batch.unmaterialized, toolCallID)
-		if batch.roster.Len() > 1 && !req.Approval &&
-			(req.AttentionTarget == nil || req.AttentionTarget.Kind == clientui.AttentionNotificationTargetSessionPrompt) {
+		if batch.roster.Len() > 1 && !req.Approval && req.AttentionTarget == nil {
 			if batch.notificationID == nil {
 				batch.notificationID = new(uuid.NewString())
 				firstBatchQuestion = true

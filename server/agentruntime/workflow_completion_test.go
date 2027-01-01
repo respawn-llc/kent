@@ -726,6 +726,47 @@ func TestWorkflowModePromptResumedCurrentNodeMessageSkipsTaskAwarenessQueryAndRe
 	}
 }
 
+func TestHistoricalWorkflowAssignmentResume(t *testing.T) {
+	for _, tc := range []struct {
+		node, branch string
+		same         bool
+	}{
+		{"node", "review", true},
+		{"other", "review", false},
+		{"node", "build", false},
+	} {
+		t.Run(tc.node+"/"+tc.branch, func(t *testing.T) {
+			store := mustCreateFileTestSession(t)
+			cfg := testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeTool)
+			cfg.TaskPromptDelivery = workflowruntime.TaskPromptDeliveryResume
+			ref := mustTestCurrentNodeReference(t, "task", "node", new(workflow.TransitionBranchKey("review")))
+			cfg.Instructions.CurrentNode = ref
+			key := "workflow-current-node/task-" + ref.TaskID.String() + "/" + tc.node + "/branch/" + tc.branch
+			if _, _, err := appendTestEvent(t, store, "seed", llm.Message{
+				Role: llm.RoleDeveloper, MessageType: new(llm.MessageTypeWorkflowMode),
+				SourcePath: &key, Content: &key,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			client := &fakeClient{responses: []llm.Response{commentaryResponse("complete",
+				completeNodeCall("call_complete", json.RawMessage(`{"commentary":"complete","summary":"done"}`)),
+			)}}
+			engine := mustNewWorkflowTestEngine(t, store, client, cfg, Config{})
+			if _, err := engine.SubmitWorkflowTurn(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			messages := workflowPromptMessages(requestMessages(client.calls[0]))
+			want := 2
+			if tc.same {
+				want = 1
+			}
+			if len(messages) != want || messageContent(messages[0]) != key {
+				t.Fatalf("got %d assignment messages, want %d with original history", len(messages), want)
+			}
+		})
+	}
+}
+
 func TestWorkflowModePromptResumeRestoresMissingCurrentNodeAssignmentBeforeModelRequest(t *testing.T) {
 	t.Parallel()
 	store := mustCreateFileTestSession(t)

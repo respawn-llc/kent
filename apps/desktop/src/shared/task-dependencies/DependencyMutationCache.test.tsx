@@ -1,46 +1,45 @@
 import { QueryClient } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "bun:test";
 
-import type { TaskDetail } from "@/api";
 import { queryKeys } from "@/app-facade";
 import { TestAppProviders } from "@/test-support/app-services";
+import { deferred } from "@/test-support/chat-runtime";
 import {
   createTaskDetailTestServices,
   taskDetailResponse,
   taskBlockedByFixture,
   taskDependencyAddedRoute,
   taskDependencyRemovedRoute,
-  taskDependencyRemovalFailure,
 } from "@/test-support/task-detail";
 import { useTaskDependencyActions } from "./dependencyActions";
+
+const blockedTaskID = "00000000-0000-4000-8000-000000000001";
+const blockerTaskID = "00000000-0000-4000-8000-000000000002";
+const newBlockerTaskID = "00000000-0000-4000-8000-000000000003";
 
 describe("Task dependency removal", () => {
   it("adds an existing Task and invalidates both Tasks plus project views", async () => {
     const services = createTaskDetailTestServices(taskWithBlocker(), {
       routes: [
         taskDependencyAddedRoute({
-          blockerTaskID: "00000000-0000-4000-8000-000000000003",
+          blockerTaskID: newBlockerTaskID,
           blockerShortID: "T-3",
-          blockedTaskID: "00000000-0000-4000-8000-000000000001",
+          blockedTaskID,
           blockedShortID: "T-1",
         }),
       ],
     });
     const queryClient = new QueryClient();
-    const blockerTaskKey = queryKeys.task("00000000-0000-4000-8000-000000000003");
-    const blockedTaskKey = queryKeys.task("00000000-0000-4000-8000-000000000001");
+    const blockerTaskKey = queryKeys.task(newBlockerTaskID);
+    const blockedTaskKey = queryKeys.task(blockedTaskID);
     const taskListKey = queryKeys.projectTaskListsRoot("project-1");
     queryClient.setQueryData(blockerTaskKey, {});
     queryClient.setQueryData(blockedTaskKey, {});
     queryClient.setQueryData(taskListKey, {});
     const { result } = renderHook(
-      () =>
-        useTaskDependencyActions("project-1", "00000000-0000-4000-8000-000000000001", {
-          blockerTaskID: "00000000-0000-4000-8000-000000000003",
-          blockedTaskID: "00000000-0000-4000-8000-000000000001",
-        }),
+      () => useTaskDependencyActions("project-1", { blockerTaskID: newBlockerTaskID, blockedTaskID }),
       {
         wrapper: testWrapper(services, queryClient),
       },
@@ -55,20 +54,20 @@ describe("Task dependency removal", () => {
     expect(queryClient.getQueryState(taskListKey)?.isInvalidated).toBe(true);
   });
 
-  it("patches the open Task immediately and invalidates both Tasks plus project views", async () => {
+  it("invalidates both Tasks plus project views after successful removal", async () => {
     const services = createTaskDetailTestServices(taskWithBlocker(), {
       routes: [
         taskDependencyRemovedRoute({
-          blockerTaskID: "00000000-0000-4000-8000-000000000002",
+          blockerTaskID,
           blockerShortID: "T-2",
-          blockedTaskID: "00000000-0000-4000-8000-000000000001",
+          blockedTaskID,
           blockedShortID: "T-1",
         }),
       ],
     });
-    const detail = await services.api.getTask("00000000-0000-4000-8000-000000000001");
     const queryClient = new QueryClient();
-    const relatedTaskKey = queryKeys.task("00000000-0000-4000-8000-000000000002");
+    const openTaskKey = queryKeys.task(blockedTaskID);
+    const relatedTaskKey = queryKeys.task(blockerTaskID);
     const boardKey = queryKeys.board("project-1", "workflow-1", { kind: "none" });
     const cardsKey = queryKeys.boardNodeCards({
       filter: { kind: "none" },
@@ -77,17 +76,13 @@ describe("Task dependency removal", () => {
       workflowID: "workflow-1",
     });
     const taskListKey = queryKeys.projectTaskListsRoot("project-1");
-    queryClient.setQueryData(queryKeys.task("00000000-0000-4000-8000-000000000001"), detail);
+    queryClient.setQueryData(openTaskKey, {});
     queryClient.setQueryData(relatedTaskKey, {});
     queryClient.setQueryData(boardKey, {});
     queryClient.setQueryData(cardsKey, {});
     queryClient.setQueryData(taskListKey, {});
     const { result } = renderHook(
-      () =>
-        useTaskDependencyActions("project-1", "00000000-0000-4000-8000-000000000001", {
-          blockerTaskID: "00000000-0000-4000-8000-000000000002",
-          blockedTaskID: "00000000-0000-4000-8000-000000000001",
-        }),
+      () => useTaskDependencyActions("project-1", { blockerTaskID, blockedTaskID }),
       {
         wrapper: testWrapper(services, queryClient),
       },
@@ -97,30 +92,23 @@ describe("Task dependency removal", () => {
       result.current.submit({ kind: "remove" });
     });
 
-    expect(
-      queryClient.getQueryData<TaskDetail>(queryKeys.task("00000000-0000-4000-8000-000000000001"))
-        ?.dependencies.blockerCount,
-    ).toBe(0);
+    expect(queryClient.getQueryState(openTaskKey)?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(relatedTaskKey)?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(boardKey)?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(cardsKey)?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(taskListKey)?.isInvalidated).toBe(true);
   });
 
-  it("restores the dependency after failure without a repair read", async () => {
-    const services = createTaskDetailTestServices(taskWithBlocker(), {
-      routes: [taskDependencyRemovalFailure(new Error("offline"))],
-    });
-    const detail = await services.api.getTask("00000000-0000-4000-8000-000000000001");
+  it("preserves newer Task Detail data when a pending removal fails", async () => {
+    const services = createTaskDetailTestServices(taskWithBlocker());
+    const response = deferred<undefined>();
+    vi.spyOn(services.api, "removeTaskDependency").mockReturnValue(response.promise);
+    const detail = await services.api.getTask(blockedTaskID);
     const queryClient = new QueryClient();
-    queryClient.setQueryData(queryKeys.task("00000000-0000-4000-8000-000000000001"), detail);
-    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const openTaskKey = queryKeys.task(blockedTaskID);
+    queryClient.setQueryData(openTaskKey, detail);
     const { result } = renderHook(
-      () =>
-        useTaskDependencyActions("project-1", "00000000-0000-4000-8000-000000000001", {
-          blockerTaskID: "00000000-0000-4000-8000-000000000002",
-          blockedTaskID: "00000000-0000-4000-8000-000000000001",
-        }),
+      () => useTaskDependencyActions("project-1", { blockerTaskID, blockedTaskID }),
       {
         wrapper: testWrapper(services, queryClient),
       },
@@ -129,12 +117,21 @@ describe("Task dependency removal", () => {
     await act(async () => {
       result.current.submit({ kind: "remove" });
     });
+    await waitFor(() => {
+      expect(result.current.pending).toBe(true);
+    });
+    expect(queryClient.getQueryData(openTaskKey)).toEqual(detail);
 
-    expect(invalidate).not.toHaveBeenCalled();
-    expect(
-      queryClient.getQueryData<TaskDetail>(queryKeys.task("00000000-0000-4000-8000-000000000001"))
-        ?.dependencies.blockerCount,
-    ).toBe(1);
+    const updatedDetail = { ...detail, title: "Updated while removal is pending" };
+    queryClient.setQueryData(openTaskKey, updatedDetail);
+    await act(async () => {
+      response.reject(new Error("offline"));
+    });
+
+    await waitFor(() => {
+      expect(result.current.pending).toBe(false);
+    });
+    expect(queryClient.getQueryData(openTaskKey)).toEqual(updatedDetail);
   });
 });
 

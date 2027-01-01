@@ -130,7 +130,6 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 	}
 	workflowID := workflowRef.WorkflowID
 	request.AttentionTarget = &clientui.AttentionNotificationTarget{
-		Kind:       clientui.AttentionNotificationTargetWorkflowTask,
 		ProjectID:  workflowRef.ProjectID,
 		WorkflowID: &workflowID,
 		TaskID:     workflowRef.CurrentNode.TaskID.String(),

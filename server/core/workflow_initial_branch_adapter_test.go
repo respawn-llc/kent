@@ -23,7 +23,6 @@ import (
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/serverapi"
 	"core/shared/workflowcontract"
-	"core/shared/worktreecontract"
 )
 
 func TestTaskStartReportsExplicitDefaultBranchFailureForNonGitSource(t *testing.T) {
@@ -59,9 +58,8 @@ func TestTaskStartReportsExplicitDefaultBranchFailureForNonGitSource(t *testing.
 	}
 
 	response, startErr := appCore.WorkflowClient().StartWorkflowTask(ctx, &taskpb.StartRequest{
-		TaskId:           taskID.String(),
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
-		ExecutionTarget:  &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_DEFAULT_BRANCH},
+		TaskId:          taskID.String(),
+		ExecutionTarget: &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_DEFAULT_BRANCH},
 	})
 	if response != nil && response.GetApplied() != nil {
 		t.Errorf("StartWorkflowTask response = %+v, want no applied result", response)
