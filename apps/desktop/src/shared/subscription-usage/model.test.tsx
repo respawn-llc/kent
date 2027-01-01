@@ -49,6 +49,25 @@ test("unavailable Session bindings are hidden without quota reads", async () => 
   expect(view.read).not.toHaveBeenCalled();
 });
 
+test("a Session connection whose sign-in method does not supply quota has no usage section", async () => {
+  const view = setup();
+  const response = deferred<SubscriptionUsage | null>();
+  view.read.mockReturnValue(response.promise);
+  act(() => {
+    view.result.current.openChat();
+  });
+  await waitFor(() => {
+    expect(view.result.current.chat.rows).toMatchObject([{ id: "one", pending: true }]);
+  });
+  await act(async () => {
+    response.resolve(null);
+  });
+  await waitFor(() => {
+    expect(view.result.current.chat.hidden).toBe(true);
+  });
+  expect(view.result.current.chat.rows).toEqual([]);
+});
+
 test("two consumers share an in-flight connection read and its cached result", async () => {
   const view = setup();
   const response = deferred<SubscriptionUsage>();
