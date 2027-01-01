@@ -127,7 +127,7 @@ function WorkflowSettingsRoute({ navigator, projectID, workflowID }: WorkflowEdi
   }
   return (
     <>
-      <WorkflowEditorObservationFailures model={model} />
+      <WorkflowEditorObservationFailure model={model} />
       <WorkflowSettingsSurface
         controller={controller}
         navigator={navigator}
@@ -244,7 +244,7 @@ function WorkflowEditorRouteContent({
 
   return (
     <>
-      <WorkflowEditorObservationFailures model={model} />
+      <WorkflowEditorObservationFailure model={model} />
       <WorkflowEditorReadyView
         activeEmbeddedInspectorInitialFocus={activeEmbeddedInspector?.initialFocus}
         activeEmbeddedInspectorSelection={activeEmbeddedInspector?.selection ?? null}
@@ -269,31 +269,18 @@ function WorkflowEditorRouteContent({
   );
 }
 
-function WorkflowEditorObservationFailures({ model }: Readonly<{ model: WorkflowEditorViewModel }>) {
+function WorkflowEditorObservationFailure({ model }: Readonly<{ model: WorkflowEditorViewModel }>) {
   const { t } = useTranslation();
-  const workflowError = useAtomSuspense(model.workflowObservation).value;
-  const projectError = useAtomSuspense(model.projectObservation).value;
-  const retryWorkflow = useAtomRefresh(model.workflowObservation);
-  const retryProject = useAtomRefresh(model.projectObservation);
-  const observations = [
-    { key: "workflow", error: workflowError, retry: retryWorkflow },
-    { key: "project", error: projectError, retry: retryProject },
-  ];
-  return (
-    <>
-      {observations.map((observation) => {
-        return observation.error === null ? null : (
-          <ErrorState
-            key={observation.key}
-            fullPage={false}
-            body={requestFailureMessage(observation.error, t, t("app.requestFailure.generic"))}
-            title={t("workflowEditor.observationFailed")}
-            onRetry={observation.retry}
-            retryLabel={t("app.retry")}
-          />
-        );
-      })}
-    </>
+  const error = useAtomSuspense(model.observation).value;
+  const retry = useAtomRefresh(model.observation);
+  return error === null ? null : (
+    <ErrorState
+      fullPage={false}
+      body={requestFailureMessage(error, t, t("app.requestFailure.generic"))}
+      title={t("workflowEditor.observationFailed")}
+      onRetry={retry}
+      retryLabel={t("app.retry")}
+    />
   );
 }
 

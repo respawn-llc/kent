@@ -16,13 +16,15 @@
 - The Protobuf schema is platform-neutral. No client or server owns it.
 - Applications compile generated contract code into their artifacts and never load `.proto` files at runtime.
 
-### Global Desktop Attention Stream
+### Global Attention and Workflow streams
 
-- The global Desktop attention stream must use the generated Protobuf contract and binary transport.
-- Its Session prompt target must include the owning Project identity and Session identity supplied by the server.
+- Attention and Workflow events must use separate authenticated global streams over the generated Protobuf contracts and binary transport.
+- Each stream must deliver every live event to every subscriber. Consumers must select events for their Project, Workflow, Task or Session.
+- Each subscriber's server queue must target about 3 MB of typical events. If the queue fills, the next event must end only that subscription with a stream gap after delivery of the queued events.
+- The server must include the owning Project and Session identities in Session prompt targets and the owning Session identity in resolutions of Session prompts.
 - The native Desktop attention listener must rely on the server to enforce the Protobuf field and message constraints on responses and notifications for its dedicated connection, including establishment. The listener must enforce the same protocol-version, framing, decoding, and operation-result contracts as other clients.
-- Session-scoped operations, including Session attention, pending Question and Approval reads, batch answers, transcript hydration and events, and attached-Session descriptors, must use only their generated Protobuf contracts.
-- The global Desktop attention stream must not introduce a parallel transport or fallback decoding for any operation.
+- Session-scoped operations, including pending Question and Approval reads, batch answers, transcript hydration and events, and attached-Session descriptors, must use only their generated Protobuf contracts.
+- Clients must use only the contracted transport and decoding for these streams.
 
 ## Operations And Transport
 
@@ -129,7 +131,7 @@
 
 - External request values must be validated once at the earliest server request boundary before downstream server logic consumes them.
 - A shared authority, such as a database constraint used by several writers, must own its validation.
-- Clients must run generated Protobuf constraints on server responses and events except for the [native Desktop attention listener](#global-desktop-attention-stream) and the mobile MVP. The mobile MVP must rely on the server for these field and message constraints without running them again on the device. Mobile must enforce the same transport framing, decoding, and operation-result contracts as other clients.
+- Clients must run generated Protobuf constraints on server responses and events except for the [native Desktop attention listener](#global-attention-and-workflow-streams) and the mobile MVP. The mobile MVP must rely on the server for these field and message constraints without running them again on the device. Mobile must enforce the same transport framing, decoding, and operation-result contracts as other clients.
 - Platforms must centralize generated validation at their transport boundary.
 - Runtime Activity must retain one calculation-time contract check before publishing its read model. Update Status must retain its calculation-time contract check before caching the result, including its existing debug failure and production check-failed outcome.
 - Generated clients must carry unknown Protobuf fields unchanged.

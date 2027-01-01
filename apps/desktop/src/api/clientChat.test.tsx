@@ -154,11 +154,11 @@ describe("Desktop Chat read client", () => {
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
 
-    expect(client.chat.setGoal({ kind: "session", sessionID }, "exact Goal")).resolves.toMatchObject({
+    await expect(client.chat.setGoal({ kind: "session", sessionID }, "exact Goal")).resolves.toMatchObject({
       sessionID,
       outcome: { kind: "mutation", mutation: { kind: "authoritative_goal" } },
     });
-    expect(
+    await expect(
       client.chat.setGoal(
         {
           kind: "new_chat",
@@ -248,9 +248,11 @@ describe("Desktop Chat read client", () => {
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
 
-    expect(client.chat.setGoal({ kind: "session", sessionID }, "ship")).rejects.toBeInstanceOf(ContractError);
-    expect(client.chat.pauseGoal(target)).rejects.toBeInstanceOf(ContractError);
-    expect(client.chat.clearGoal(target)).rejects.toBeInstanceOf(ContractError);
+    await expect(client.chat.setGoal({ kind: "session", sessionID }, "ship")).rejects.toBeInstanceOf(
+      ContractError,
+    );
+    await expect(client.chat.pauseGoal(target)).rejects.toBeInstanceOf(ContractError);
+    await expect(client.chat.clearGoal(target)).rejects.toBeInstanceOf(ContractError);
   });
 
   it("accepts a dormant Main View with authoritative Goal absence", async () => {
@@ -261,7 +263,7 @@ describe("Desktop Chat read client", () => {
       },
     ]);
 
-    expect(
+    await expect(
       new ApiClient(transport, unexpectedProjectOverflow).chat.getMainView(target),
     ).resolves.toMatchObject({
       mainView: { sessionID, activity: { state: "unavailable" } },
@@ -297,7 +299,7 @@ describe("Desktop Chat read client", () => {
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
 
-    expect(client.chat.getMainView(target)).resolves.toMatchObject({
+    await expect(client.chat.getMainView(target)).resolves.toMatchObject({
       mainView: {
         sessionID,
         sessionName: null,
@@ -305,7 +307,7 @@ describe("Desktop Chat read client", () => {
       },
       goal: { goal: null, availability: null },
     });
-    expect(client.chat.getContext(target)).resolves.toMatchObject({
+    await expect(client.chat.getContext(target)).resolves.toMatchObject({
       contextWindowTokens: 100,
       remainingTokens: 96,
     });

@@ -98,7 +98,9 @@ it("keeps a structured access Approval without question copy", async () => {
       },
     },
   });
-  expect(client(question).listTaskAttention("00000000-0000-4000-8000-000000000001")).resolves.toMatchObject({
+  await expect(
+    client(question).listTaskAttention("00000000-0000-4000-8000-000000000001"),
+  ).resolves.toMatchObject({
     items: [
       {
         currentNode: { nodeID: "node-1" },
@@ -132,8 +134,10 @@ it("keeps a structured access Approval without question copy", async () => {
       },
     },
   });
-  expect(client(withoutTargets).listTaskAttention("00000000-0000-4000-8000-000000000001")).rejects.toThrow();
-  expect(
+  await expect(
+    client(withoutTargets).listTaskAttention("00000000-0000-4000-8000-000000000001"),
+  ).rejects.toThrow();
+  await expect(
     client(
       create(pb.QuestionAttentionSchema, {
         ...question,

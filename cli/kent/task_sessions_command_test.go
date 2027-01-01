@@ -154,12 +154,13 @@ func TestTaskLifecycleSessionPresentation(t *testing.T) {
 	id := "33333333-3333-4333-8333-333333333333"
 	shortID := int64(73)
 	task := &taskpb.TaskDetail{
-		Summary:      &taskpb.TaskSummary{ShortId: "KENT-1"},
-		Workflow:     &taskpb.TaskWorkflowSummary{DisplayName: "Review"},
-		LiveSessions: []*taskpb.LiveSession{{SessionId: id, ShortId: &shortID}},
+		Summary:  &taskpb.TaskSummary{ShortId: "KENT-1"},
+		Workflow: &taskpb.TaskWorkflowSummary{DisplayName: "Review"},
 	}
 	var stdout bytes.Buffer
-	writeTaskStartResult(&stdout, task)
+	writeTaskStartResult(&stdout, task, &taskpb.StartApplied{
+		CurrentNodes: []*taskpb.AttentionCurrentNode{{SessionId: &id, ShortId: &shortID}},
+	})
 	if bytes.Contains(stdout.Bytes(), []byte(id)) || !bytes.Contains(stdout.Bytes(), []byte("73")) {
 		t.Fatalf("start identity=%s", &stdout)
 	}

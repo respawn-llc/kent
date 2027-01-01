@@ -12,7 +12,14 @@ import * as Atom from "effect/reactivity/Atom";
 import * as Effect from "effect/Effect";
 
 import type { ProjectLabel, ProjectLabelCatalog } from "@/api";
-import { queryAction, queryKeys, useAppServices, useQueryAction, type AppServices } from "@/app-facade";
+import {
+  keyedQueryAction,
+  queryAction,
+  queryKeys,
+  useAppServices,
+  useQueryAction,
+  type AppServices,
+} from "@/app-facade";
 import { LabelActionScopeContext, useProjectLabelData } from "./projectLabelContext";
 import type { ProjectLabelEffects } from "./labelEventEffects";
 import type { ProjectLabelFilterController } from "./projectLabelFilter";
@@ -189,16 +196,7 @@ function labelAction<A, V>(
     );
     return current();
   });
-  const submit = Atom.fn<V>()(
-    (input) =>
-      Effect.gen(function* () {
-        if (client.isMutating(filters) > 0) return;
-        yield* Effect.tryPromise(async () =>
-          cache.build(client, { ...options, mutationKey }).execute(input),
-        ).pipe(Effect.ignore);
-      }),
-    { concurrent: true },
-  );
+  const { submit } = keyedQueryAction(client, mutationKey, options);
   const reset = Atom.fn(() =>
     Effect.sync(() => {
       if (client.isMutating(filters) > 0) return;

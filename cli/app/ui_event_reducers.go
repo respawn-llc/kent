@@ -3,7 +3,6 @@ package app
 import (
 	"core/cli/tui/ongoing"
 	"runtime/debug"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -41,14 +40,6 @@ func (m *uiModel) reduceAskMessage(msg tea.Msg) uiFeatureUpdateResult {
 
 func (m *uiModel) reducePathReferenceMessage(msg tea.Msg) uiFeatureUpdateResult {
 	switch msg := msg.(type) {
-	case uiPathReferenceCorpusReadyMsg:
-		m.handlePathReferenceCorpusReady(msg)
-		m.layout().syncViewport()
-		return handledUIFeatureUpdate(m, waitPathReferenceSearchEvent(m.pathReferenceEvents))
-	case uiPathReferenceCorpusFailedMsg:
-		m.handlePathReferenceCorpusFailed(msg)
-		m.layout().syncViewport()
-		return handledUIFeatureUpdate(m, waitPathReferenceSearchEvent(m.pathReferenceEvents))
 	case uiPathReferenceMatchResultMsg:
 		m.handlePathReferenceMatchResult(msg)
 		m.layout().syncViewport()
@@ -117,8 +108,12 @@ func (m *uiModel) reduceInputAsyncMessage(msg tea.Msg) uiFeatureUpdateResult {
 		return handledUIFeatureUpdate(m, m.sendTransientStatusWithNoticeID(msg.err.Error(), uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
 	case promptCatalogRefreshDoneMsg:
 		return handledUIFeatureUpdate(m, m.handlePromptCatalogRefreshDone(msg))
-	case runtimeControlDoneMsg:
-		cmd := m.applyRuntimeControlDone(msg)
+	case interruptDoneMsg:
+		cmd := m.applyInterruptDone(msg)
+		m.layout().syncViewport()
+		return handledUIFeatureUpdate(m, cmd)
+	case renameDoneMsg:
+		cmd := m.applyRenameDone(msg)
 		m.layout().syncViewport()
 		return handledUIFeatureUpdate(m, cmd)
 	case chatSettingsDoneMsg:
@@ -174,13 +169,13 @@ func (m *uiModel) reduceInputAsyncMessage(msg tea.Msg) uiFeatureUpdateResult {
 func (m *uiModel) reduceProcessMessage(msg tea.Msg) uiFeatureUpdateResult {
 	switch msg := msg.(type) {
 	case processListRefreshTickMsg:
-		if !m.processList.open {
+		if msg.overlay != m.processList.overlay {
 			m.layout().syncViewport()
 			return handledUIFeatureUpdate(m, nil)
 		}
 		refreshCmd := m.requestProcessListRefresh()
 		m.layout().syncViewport()
-		return handledUIFeatureUpdate(m, tea.Batch(refreshCmd, tea.Tick(processListRefreshInterval, func(time.Time) tea.Msg { return processListRefreshTickMsg{} }), m.reconcileSpinnerTicking(false)))
+		return handledUIFeatureUpdate(m, tea.Batch(refreshCmd, msg.overlay.tick(), m.reconcileSpinnerTicking(false)))
 	case processListRefreshDoneMsg:
 		m.processList.refreshInFlight = false
 		m.processList.loading = false
@@ -190,8 +185,7 @@ func (m *uiModel) reduceProcessMessage(msg tea.Msg) uiFeatureUpdateResult {
 			m.applyProcessEntries(msg.entries)
 		}
 		var refreshCmd tea.Cmd
-		if m.processList.refreshDirty && m.processList.open {
-			m.processList.refreshDirty = false
+		if overlay := m.processList.overlay; overlay != nil && overlay.refreshDirty {
 			refreshCmd = m.requestProcessListRefresh()
 		}
 		m.layout().syncViewport()

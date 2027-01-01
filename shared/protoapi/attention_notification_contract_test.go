@@ -62,6 +62,28 @@ func TestAttentionNotificationKeyMustBeNonblank(t *testing.T) {
 	}
 }
 
+func TestQuestionBatchMembershipRequiresIndividualQuestionAndCanonicalBatchID(t *testing.T) {
+	batchID := idfixture.UUID("batch")
+	for _, test := range []struct {
+		kind    taskpb.AttentionNotificationKind
+		batchID string
+		valid   bool
+	}{
+		{taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION, batchID, true},
+		{taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION, "batch", false},
+		{taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_APPROVAL, batchID, false},
+	} {
+		id := &taskpb.AttentionNotificationID{
+			Kind:                        test.kind,
+			Value:                       &taskpb.AttentionNotificationID_Uuid{Uuid: "ask-1"},
+			QuestionBatchNotificationId: &test.batchID,
+		}
+		if err := protoapi.Validate(id); (err == nil) != test.valid {
+			t.Errorf("membership for %v: %v, want valid=%t", id, err, test.valid)
+		}
+	}
+}
+
 func TestAttentionNotificationStateRequiresMatchingIdentityAndTarget(t *testing.T) {
 	sessionTarget := &taskpb.AttentionNotificationTarget{
 		Target: &taskpb.AttentionNotificationTarget_SessionPrompt{SessionPrompt: &taskpb.SessionPromptAttentionTarget{

@@ -9,7 +9,7 @@ it("dismisses the current standalone Task host and propagates navigation failure
     useExactTaskDetailDeleteDismissal("00000000-0000-4000-8000-000000000001", dismiss),
   );
 
-  expect(result.current()).resolves.toEqual({ kind: "accepted" });
+  await expect(result.current()).resolves.toEqual({ kind: "accepted" });
   expect(dismiss).toHaveBeenCalledTimes(1);
 
   dismiss.mockRejectedValueOnce(new Error("navigation failed"));
@@ -34,14 +34,14 @@ it("returns stale after the native Task host is replaced or released", async () 
   const replacedHostDismissal = result.current;
 
   rerender({ taskID: "00000000-0000-4000-8000-000000000002" });
-  expect(replacedHostDismissal()).resolves.toEqual({ kind: "stale" });
+  await expect(replacedHostDismissal()).resolves.toEqual({ kind: "stale" });
   expect(dismiss).not.toHaveBeenCalled();
 
   const releasedHostDismissal = result.current;
   act(() => {
     unmount();
   });
-  expect(releasedHostDismissal()).resolves.toEqual({ kind: "stale" });
+  await expect(releasedHostDismissal()).resolves.toEqual({ kind: "stale" });
   expect(dismiss).not.toHaveBeenCalled();
 });
 
@@ -70,10 +70,10 @@ it("returns stale when the exact host changes while dismissal is pending", async
   const replacedResult = result.current();
   rerender({ taskID: "00000000-0000-4000-8000-000000000002" });
   resolveDismiss?.();
-  expect(replacedResult).resolves.toEqual({ kind: "stale" });
+  await expect(replacedResult).resolves.toEqual({ kind: "stale" });
 
   const releasedResult = result.current();
   unmount();
   rejectDismiss?.(new Error("navigation failed"));
-  expect(releasedResult).resolves.toEqual({ kind: "stale" });
+  await expect(releasedResult).resolves.toEqual({ kind: "stale" });
 });

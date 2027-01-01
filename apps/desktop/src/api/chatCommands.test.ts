@@ -41,7 +41,7 @@ it("preserves typed catalog failure for the localized Retry surface", async () =
       }),
     },
   ]);
-  expect(
+  await expect(
     new ApiClient(transport, unexpectedProjectOverflow).chat.getCommandCatalog({
       kind: "new_chat",
       projectID: "project-1",

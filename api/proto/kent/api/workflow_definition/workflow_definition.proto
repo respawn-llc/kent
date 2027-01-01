@@ -2221,47 +2221,6 @@ message ProjectLabelReorderResult {
   }
 }
 
-message ProjectSubscribeRequest {
-  optional string project_id = 1 [
-    (buf.validate.field).string.min_len = 1,
-    (buf.validate.field).cel = {
-      id: "kent.workflow_definition.project_subscribe_project_id_trimmed"
-      message: "project_id must not have surrounding whitespace"
-      expression: "this == this.trim()"
-    }
-  ];
-}
-
-message WorkflowSubscribeRequest {
-  string workflow_id = 1 [
-    (buf.validate.field).string.uuid = true,
-    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
-  ];
-}
-
-message WorkflowSubscriptionStartError {
-  string code = 1 [
-    (buf.validate.field).string.min_len = 1,
-    (kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR_CODE
-  ];
-  oneof detail {
-    kent.api.server.ServerNotReadyDetails server_not_ready = 5 [(kent.api.shared.kent_result_field) = {role: RESULT_FIELD_ROLE_ERROR_DETAIL error_code: "server_not_ready"}];
-    kent.api.auth.AuthRequiredDetails auth_required = 6 [(kent.api.shared.kent_result_field) = {role: RESULT_FIELD_ROLE_ERROR_DETAIL error_code: "auth_required"}];
-    RequestValidationDetails invalid_request = 2 [(kent.api.shared.kent_result_field) = {
-      role: RESULT_FIELD_ROLE_ERROR_DETAIL
-      error_code: "invalid_request"
-    }];
-    WorkflowNotFoundDetails workflow_not_found = 3 [(kent.api.shared.kent_result_field) = {
-      role: RESULT_FIELD_ROLE_ERROR_DETAIL
-      error_code: "workflow_not_found"
-    }];
-    kent.api.shared.InternalFailureDetails internal_failure = 4 [(kent.api.shared.kent_result_field) = {
-      role: RESULT_FIELD_ROLE_ERROR_DETAIL
-      error_code: "internal_failure"
-    }];
-  }
-}
-
 message ProjectSubscriptionStartError {
   string code = 1 [
     (buf.validate.field).string.min_len = 1,
@@ -2270,14 +2229,6 @@ message ProjectSubscriptionStartError {
   oneof detail {
     kent.api.server.ServerNotReadyDetails server_not_ready = 5 [(kent.api.shared.kent_result_field) = {role: RESULT_FIELD_ROLE_ERROR_DETAIL error_code: "server_not_ready"}];
     kent.api.auth.AuthRequiredDetails auth_required = 6 [(kent.api.shared.kent_result_field) = {role: RESULT_FIELD_ROLE_ERROR_DETAIL error_code: "auth_required"}];
-    RequestValidationDetails invalid_request = 2 [(kent.api.shared.kent_result_field) = {
-      role: RESULT_FIELD_ROLE_ERROR_DETAIL
-      error_code: "invalid_request"
-    }];
-    WorkflowNotFoundDetails workflow_not_found = 3 [(kent.api.shared.kent_result_field) = {
-      role: RESULT_FIELD_ROLE_ERROR_DETAIL
-      error_code: "workflow_not_found"
-    }];
     kent.api.shared.InternalFailureDetails internal_failure = 4 [(kent.api.shared.kent_result_field) = {
       role: RESULT_FIELD_ROLE_ERROR_DETAIL
       error_code: "internal_failure"
@@ -2290,14 +2241,6 @@ message ProjectSubscriptionStartResult {
     option (buf.validate.oneof).required = true;
     google.protobuf.Empty success = 1 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_SUCCESS];
     ProjectSubscriptionStartError error = 2 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR];
-  }
-}
-
-message WorkflowSubscriptionStartResult {
-  oneof outcome {
-    option (buf.validate.oneof).required = true;
-    google.protobuf.Empty success = 1 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_SUCCESS];
-    WorkflowSubscriptionStartError error = 2 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR];
   }
 }
 
@@ -2576,49 +2519,12 @@ service ProjectLabelService {
   }
 }
 
-service WorkflowSubscriptionService {
-  rpc Subscribe(WorkflowSubscribeRequest) returns (WorkflowSubscriptionStartResult) {
+service ProjectSubscriptionService {
+  rpc Subscribe(google.protobuf.Empty) returns (ProjectSubscriptionStartResult) {
     option (kent.api.shared.kent_method) = {
       kind: OPERATION_KIND_SUBSCRIPTION
       authentication_stage: AUTHENTICATION_STAGE_SERVER
       scope_policy: SCOPE_POLICY_NONE
-      direction: DIRECTION_CLIENT_TO_SERVER
-      event: {
-        package: "kent.api.workflow_definition"
-        service: "WorkflowSubscriptionService"
-        method: "Event"
-      }
-      completion: {
-        package: "kent.api.workflow_definition"
-        service: "WorkflowSubscriptionService"
-        method: "Complete"
-      }
-    };
-  }
-  rpc Event(ProjectEvent) returns (google.protobuf.Empty) {
-    option (kent.api.shared.kent_method) = {
-      kind: OPERATION_KIND_NOTIFICATION
-      authentication_stage: AUTHENTICATION_STAGE_NONE
-      scope_policy: SCOPE_POLICY_NOTIFICATION
-      direction: DIRECTION_SERVER_TO_CLIENT
-    };
-  }
-  rpc Complete(kent.api.shared.StreamCompletion) returns (google.protobuf.Empty) {
-    option (kent.api.shared.kent_method) = {
-      kind: OPERATION_KIND_NOTIFICATION
-      authentication_stage: AUTHENTICATION_STAGE_NONE
-      scope_policy: SCOPE_POLICY_NOTIFICATION
-      direction: DIRECTION_SERVER_TO_CLIENT
-    };
-  }
-}
-
-service ProjectSubscriptionService {
-  rpc Subscribe(ProjectSubscribeRequest) returns (ProjectSubscriptionStartResult) {
-    option (kent.api.shared.kent_method) = {
-      kind: OPERATION_KIND_SUBSCRIPTION
-      authentication_stage: AUTHENTICATION_STAGE_SERVER
-      scope_policy: SCOPE_POLICY_PROJECT_VIEW
       direction: DIRECTION_CLIENT_TO_SERVER
       event: {
         package: "kent.api.workflow_definition"

@@ -58,7 +58,6 @@ export {
   taskDeleteRoute,
   taskDependencyAddedRoute,
   taskDependencyRemovedRoute,
-  taskDependencyRemovalFailure,
 } from "./lifecycle";
 export {
   taskIdentityFixture,

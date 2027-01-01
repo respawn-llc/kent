@@ -6,7 +6,6 @@ import (
 
 	"core/shared/runtimeids"
 	"core/shared/workflowcontract"
-	"core/shared/worktreecontract"
 )
 
 type ExecutionTargetPolicy struct {
@@ -22,7 +21,6 @@ type ExecutionTargetSelection struct {
 type ExecutionTargetRestoreRequest struct {
 	TaskID                 runtimeids.TaskID
 	InitialBranchAssertion *string
-	SetupOperationID       *worktreecontract.SetupOperationID
 }
 
 type ConfiguredExecutionTargetUnavailable struct {

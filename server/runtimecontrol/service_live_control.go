@@ -10,15 +10,17 @@ import (
 
 	"core/server/agentruntime"
 	"core/server/sessionstore"
+	servicecontract "core/shared/apicontract"
 	"core/shared/protoapi"
-	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
+	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func retainLiveTargetFailure(identity runtimeids.SessionIdentity, err *error) {
@@ -254,9 +256,7 @@ func (s *Service) LiveWatch(ctx context.Context, req *promptpb.LiveWatchRequest)
 			response.ShortId = protoapi.SessionShortIDToProto(identity.ShortID)
 		}
 	}()
-	sub, err := s.attention.SubscribeSessionAttentionNotifications(ctx, &attentionpb.SubscribeRequest{
-		SessionId: id.String(),
-	})
+	sub, err := s.attention.SubscribeAttentionNotifications(ctx, &emptypb.Empty{})
 	if err != nil {
 		return nil, err
 	}
@@ -299,7 +299,7 @@ func (s *Service) observeCapturedLiveRun(
 	identity runtimeids.SessionIdentity,
 	name *string,
 	handle *runtime.LiveRunWaitHandle,
-	sub serverapi.SessionAttentionNotificationSubscription,
+	sub servicecontract.AttentionNotificationSubscription,
 	excludedPromptKinds []promptpb.ObservationPromptKind,
 ) (*promptpb.LiveWatchSuccess, error) {
 	id := identity.ID
@@ -312,9 +312,7 @@ func (s *Service) observeCapturedLiveRun(
 			return nil, errors.New("attention notification service is required")
 		}
 		var err error
-		sub, err = s.attention.SubscribeSessionAttentionNotifications(ctx, &attentionpb.SubscribeRequest{
-			SessionId: id.String(),
-		})
+		sub, err = s.attention.SubscribeAttentionNotifications(ctx, &emptypb.Empty{})
 		if err != nil {
 			return nil, err
 		}
@@ -334,11 +332,15 @@ func (s *Service) observeCapturedLiveRun(
 	go func() {
 		defer wg.Done()
 		for {
-			if _, err := sub.Next(ctx); err != nil {
+			event, err := sub.Next(ctx)
+			if err != nil {
 				if ctx.Err() == nil {
 					attentionErrCh <- liveWatchAttentionStreamError(err)
 				}
 				return
+			}
+			if !liveWatchAttentionMatches(event, id) {
+				continue
 			}
 			question, _, err := s.pendingWatchQuestion(identity, excludedPromptKinds)
 			if err != nil {
@@ -382,6 +384,33 @@ func (s *Service) observeCapturedLiveRun(
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+func liveWatchAttentionMatches(event *taskpb.AttentionNotificationEvent, id runtimeids.SessionID) bool {
+	switch payload := event.GetPayload().(type) {
+	case *taskpb.AttentionNotificationEvent_Pending:
+		pending := payload.Pending
+		if !liveWatchAttentionIsPrompt(pending.GetId().GetKind()) {
+			return false
+		}
+		target := pending.GetTarget()
+		return target.GetSessionPrompt().GetSessionId() == id.String() ||
+			target.GetWorkflowTask().GetSessionId() == id.String()
+	case *taskpb.AttentionNotificationEvent_Resolved:
+		resolved := payload.Resolved
+		return liveWatchAttentionIsPrompt(resolved.GetId().GetKind()) && resolved.GetSessionId() == id.String()
+	case *taskpb.AttentionNotificationEvent_SessionNamingFailure:
+		return payload.SessionNamingFailure.GetSessionId() == id.String()
+	case *taskpb.AttentionNotificationEvent_SessionTurnEnd:
+		return payload.SessionTurnEnd.GetSessionId() == id.String()
+	default:
+		return false
+	}
+}
+
+func liveWatchAttentionIsPrompt(kind taskpb.AttentionNotificationKind) bool {
+	return kind == taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION ||
+		kind == taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_APPROVAL
 }
 
 type liveWatchAttentionStreamFailure struct {

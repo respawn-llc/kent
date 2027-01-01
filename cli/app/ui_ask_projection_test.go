@@ -6,19 +6,17 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/google/uuid"
 )
 
 func TestAskProjectionAdmissionInitializesPromptWithoutRenderingOnUpdate(t *testing.T) {
 	model := sizedTestUIModel(newProjectedStaticUIModel(), 64, 20)
-	started := make(chan questionRenderRequest, 1)
+	started := make(chan questionRenderIdentity, 1)
 	release := make(chan struct{})
-	model.questionProjector = func(request questionRenderRequest) questionRenderResultMsg {
-		started <- request
+	model.questionProjector = func(identity questionRenderIdentity) questionRenderResultMsg {
+		started <- identity
 		<-release
 		return questionRenderResultMsg{
-			request: request,
-			rows:    []string{"rendered question"},
+			rows: []string{"rendered question"},
 		}
 	}
 
@@ -40,9 +38,6 @@ func TestAskProjectionAdmissionInitializesPromptWithoutRenderingOnUpdate(t *test
 	}
 	if updated.ask.current == nil {
 		t.Fatal("prompt admission did not establish the current FIFO head")
-	}
-	if updated.ask.currentToken == 0 {
-		t.Fatal("prompt admission did not establish a current token")
 	}
 	if updated.ask.selectedOption != nil {
 		t.Fatal("pending prompt initialized an option selection")
@@ -67,15 +62,9 @@ func TestAskProjectionAdmissionInitializesPromptWithoutRenderingOnUpdate(t *test
 		result <- command()
 	}()
 	select {
-	case request := <-started:
-		if request.currentToken != updated.ask.currentToken {
-			t.Fatalf("projection current token = %d, want %d", request.currentToken, updated.ask.currentToken)
-		}
-		if request.operationToken == uuid.Nil {
-			t.Fatal("projection operation token is absent")
-		}
-		if request.identity.questionSource != "# Choose carefully" {
-			t.Fatalf("projection question source = %q", request.identity.questionSource)
+	case identity := <-started:
+		if identity.questionSource != "# Choose carefully" {
+			t.Fatalf("projection question source = %q", identity.questionSource)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("projection command did not invoke projector")
@@ -90,10 +79,9 @@ func TestAskProjectionAdmissionInitializesPromptWithoutRenderingOnUpdate(t *test
 
 func TestAskProjectionMatchingResultInstallsCompleteProjectionAtomically(t *testing.T) {
 	model := sizedTestUIModel(newProjectedStaticUIModel(), 64, 20)
-	model.questionProjector = func(request questionRenderRequest) questionRenderResultMsg {
+	model.questionProjector = func(identity questionRenderIdentity) questionRenderResultMsg {
 		return questionRenderResultMsg{
-			request: request,
-			rows:    []string{"first rendered row", "second rendered row"},
+			rows: []string{"first rendered row", "second rendered row"},
 		}
 	}
 

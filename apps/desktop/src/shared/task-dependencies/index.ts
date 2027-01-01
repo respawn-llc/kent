@@ -1,6 +1,5 @@
 export {
   dependencyRelatedTaskIDs,
-  optimisticTaskDependencyRemoval,
   requiredTaskDependencyDirection,
   taskDependencyPairForDirection,
   type TaskDependencyPair,

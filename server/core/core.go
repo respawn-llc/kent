@@ -16,7 +16,6 @@ import (
 	"core/shared/apicontract"
 	"core/shared/clientui"
 	"core/shared/config"
-	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	onboardingpb "core/shared/protoapi/gen/kent/api/onboarding"
 	"core/shared/serverapi"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -25,10 +24,6 @@ import (
 type unavailableAttentionNotificationClient struct{}
 
 func (unavailableAttentionNotificationClient) SubscribeAttentionNotifications(context.Context, *emptypb.Empty) (apicontract.AttentionNotificationSubscription, error) {
-	return nil, serverapi.ErrStreamUnavailable
-}
-
-func (unavailableAttentionNotificationClient) SubscribeSessionAttentionNotifications(context.Context, *attentionpb.SubscribeRequest) (serverapi.SessionAttentionNotificationSubscription, error) {
 	return nil, serverapi.ErrStreamUnavailable
 }
 

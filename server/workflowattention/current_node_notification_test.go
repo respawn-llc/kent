@@ -11,8 +11,9 @@ import (
 	"core/server/attentionnotify"
 	"core/server/workflow"
 	"core/server/workflowstore"
-	"core/shared/clientui"
+	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestFinalizerPublishesCurrentNodeApprovalNotification(t *testing.T) {
@@ -31,14 +32,15 @@ func TestFinalizerPublishesCurrentNodeApprovalNotification(t *testing.T) {
 		WorkflowID:       runtimeids.NewWorkflowID(),
 		SourceNodeName:   "Plan",
 		TargetNodeNames:  []string{"Write code", "Add tests"},
+		SessionID:        new(runtimeids.NewSessionID().String()),
 		OccurredAtUnixMs: 1,
 	}
 	broker := attentionnotify.NewBroker()
-	subscription, err := broker.SubscribeDesktop()
+	subscription, err := broker.Subscribe()
 	if err != nil {
-		t.Fatalf("SubscribeDesktop: %v", err)
+		t.Fatalf("Subscribe: %v", err)
 	}
-	finalizer := NewFinalizer(notificationProjectionProvider{approval: projection}, broker)
+	finalizer := NewFinalizer(notificationProjectionProvider{approval: projection}, broker, notificationSessionIdentity)
 
 	finalizer.PublishPendingApproval(context.Background(), approvalID)
 
@@ -48,26 +50,22 @@ func TestFinalizerPublishesCurrentNodeApprovalNotification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Next pending approval: %v", err)
 	}
-	if pendingEvent.Type != clientui.AttentionNotificationEventPending || pendingEvent.Pending == nil {
-		t.Fatalf("pending event = %+v, want pending workflow approval", pendingEvent)
-	}
-	got := *pendingEvent.Pending
-	if got.ID.Kind != clientui.AttentionNotificationKindWorkflowApproval || got.WorkflowApproval == nil {
+	got := pendingEvent.GetPending()
+	if got.GetId().GetKind() != taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_WORKFLOW_APPROVAL || got.GetWorkflowApproval() == nil {
 		t.Fatalf("pending notification = %+v, want workflow approval", got)
 	}
-	if got.WorkflowApproval.SourceNodeName != projection.SourceNodeName ||
-		!slices.Equal(got.WorkflowApproval.TargetNodeNames, projection.TargetNodeNames) {
-		t.Fatalf("pending workflow approval Node names = %+v", got.WorkflowApproval)
+	if state := got.GetWorkflowApproval(); state.SourceNodeName != projection.SourceNodeName ||
+		!slices.Equal(state.TargetNodeNames, projection.TargetNodeNames) {
+		t.Fatalf("pending workflow approval Node names = %+v", state)
 	}
-	if got.ID.UUID != approvalID.String() || got.Target.TaskID != source.TaskID.String() {
+	target := got.GetTarget().GetWorkflowTask()
+	if got.GetId().GetUuid() != approvalID.String() || target.GetTaskId() != source.TaskID.String() {
 		t.Fatalf("approval notification = %+v, want current-node task and approval identity", got)
 	}
-	if got.Target.CurrentNodeID == nil ||
-		*got.Target.CurrentNodeID != string(source.NodeID) ||
-		got.Target.Focus == nil ||
-		got.Target.Focus.Kind != clientui.AttentionNotificationFocusApproval ||
-		got.Target.Focus.ApprovalID != approvalID.String() {
-		t.Fatalf("approval notification target = %+v, want approval focus on current node", got.Target)
+	if target.GetCurrentNodeId() != string(source.NodeID) ||
+		target.GetFocus().GetApproval().GetApprovalId() != approvalID.String() ||
+		target.GetSessionId() != *projection.SessionID || target.GetSessionShortId() != 42 {
+		t.Fatalf("approval notification target = %+v, want approval focus on current node", target)
 	}
 
 	finalizer.FinalizeTaskResolution(workflowstore.TaskAttentionResolution{Approvals: []workflowstore.ApprovalAttentionProjection{projection}})
@@ -76,9 +74,7 @@ func TestFinalizerPublishesCurrentNodeApprovalNotification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Next resolved approval: %v", err)
 	}
-	if resolvedEvent.Type != clientui.AttentionNotificationEventResolved ||
-		resolvedEvent.ID == nil ||
-		*resolvedEvent.ID != got.ID {
+	if resolved := resolvedEvent.GetResolved(); !proto.Equal(resolved.GetId(), got.GetId()) || resolved.SessionId != nil {
 		t.Fatalf("resolved event = %+v, want resolved workflow approval", resolvedEvent)
 	}
 }
@@ -103,9 +99,9 @@ func TestFinalizerOrdersPendingBeforeConcurrentResolution(t *testing.T) {
 		pendingEntered:  make(chan struct{}),
 		releasePending:  make(chan struct{}),
 		resolvedEntered: make(chan struct{}),
-		events:          make(chan clientui.AttentionNotificationEventType, 2),
+		events:          make(chan *taskpb.AttentionNotificationEvent, 2),
 	}
-	finalizer := NewFinalizer(notificationProjectionProvider{approval: projection}, publisher)
+	finalizer := NewFinalizer(notificationProjectionProvider{approval: projection}, publisher, notificationSessionIdentity)
 	pendingDone := make(chan struct{})
 	go func() {
 		finalizer.PublishPendingApproval(context.Background(), approvalID)
@@ -127,8 +123,8 @@ func TestFinalizerOrdersPendingBeforeConcurrentResolution(t *testing.T) {
 	<-pendingDone
 	<-resolvedDone
 
-	if first, second := <-publisher.events, <-publisher.events; first != clientui.AttentionNotificationEventPending || second != clientui.AttentionNotificationEventResolved {
-		t.Fatalf("notification order = %q, %q; want pending then resolved", first, second)
+	if first, second := <-publisher.events, <-publisher.events; first.GetPending() == nil || second.GetResolved() == nil {
+		t.Fatalf("notification order = %v, %v; want pending then resolved", first, second)
 	}
 }
 
@@ -144,13 +140,13 @@ func TestFinalizerPublishesAndResolvesInterruptedCurrentNode(t *testing.T) {
 		WorkflowID:             runtimeids.NewWorkflowID(),
 		TaskShortID:            "WOR-1",
 		TaskTitle:              "Interrupted task",
-		SessionID:              new("session-1"),
+		SessionID:              new(runtimeids.NewSessionID().String()),
 		InterruptionReason:     "server_restart",
-		InterruptionDetailJSON: `{"error":"process stopped"}`,
+		InterruptionDetailJSON: `{"fields":{"error":"process stopped"}}`,
 		OccurredAtUnixMs:       1,
 	}
 	publisher := &notificationPublisher{}
-	finalizer := NewFinalizer(notificationProjectionProvider{interrupted: projection}, publisher)
+	finalizer := NewFinalizer(notificationProjectionProvider{interrupted: projection}, publisher, notificationSessionIdentity)
 
 	finalizer.PublishPendingInterruptedCurrentNode(context.Background(), currentNode)
 
@@ -158,20 +154,16 @@ func TestFinalizerPublishesAndResolvesInterruptedCurrentNode(t *testing.T) {
 		t.Fatalf("pending notification count = %d, want 1", len(publisher.pending))
 	}
 	pending := publisher.pending[0]
-	if pending.ID != (clientui.AttentionNotificationID{
-		Kind: clientui.AttentionNotificationKindInterruptedCurrentNode,
-		UUID: currentNode.TaskID.String() + ":node-1:branch-a",
-	}) ||
-		pending.InterruptedCurrentNode == nil ||
-		pending.InterruptedCurrentNode.Reason != projection.InterruptionReason ||
-		pending.Target.TaskID != currentNode.TaskID.String() ||
-		pending.Target.CurrentNodeID == nil ||
-		*pending.Target.CurrentNodeID != string(currentNode.NodeID) ||
-		pending.Target.CurrentNodeBranchKey == nil ||
-		*pending.Target.CurrentNodeBranchKey != string(branch) ||
-		pending.Target.Focus == nil ||
-		pending.Target.Focus.Kind != clientui.AttentionNotificationFocusInterruptedCurrentNode ||
-		pending.Target.Focus.ApprovalID != "" {
+	target := pending.GetTarget().GetWorkflowTask()
+	if pending.GetId().GetKind() != taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_INTERRUPTED_CURRENT_NODE ||
+		pending.GetId().GetUuid() != currentNode.TaskID.String()+":node-1:branch-a" ||
+		pending.GetInterruptedCurrentNode().GetReason() != projection.InterruptionReason ||
+		len(pending.GetInterruptedCurrentNode().GetDetails().GetFields()) != 1 ||
+		target.GetTaskId() != currentNode.TaskID.String() ||
+		target.GetCurrentNodeId() != string(currentNode.NodeID) ||
+		target.GetCurrentNodeBranchKey() != string(branch) ||
+		target.GetFocus().GetInterruptedCurrentNode() == nil ||
+		target.GetSessionId() != *projection.SessionID || target.GetSessionShortId() != 42 {
 		t.Fatalf("interrupted notification = %+v, want Current Node focus and identity", pending)
 	}
 
@@ -184,9 +176,13 @@ func TestFinalizerPublishesAndResolvesInterruptedCurrentNode(t *testing.T) {
 		t.Fatalf("resolved notifications = %+v, want one", publisher.resolved)
 	}
 	resolved := publisher.resolved[0]
-	if resolved.id != pending.ID || resolved.occurredAt.IsZero() {
+	if !proto.Equal(resolved.id, pending.GetId()) || resolved.sessionID != nil || resolved.occurredAt.IsZero() {
 		t.Fatalf("resolved notification = %+v, want interrupted Current Node identity", resolved)
 	}
+}
+
+func notificationSessionIdentity(_ context.Context, id runtimeids.SessionID) (runtimeids.SessionIdentity, error) {
+	return runtimeids.SessionIdentity{ID: id, ShortID: new(runtimeids.SessionShortIDFromProto(42))}, nil
 }
 
 type notificationProjectionProvider struct {
@@ -203,22 +199,23 @@ func (p notificationProjectionProvider) PendingInterruptedCurrentNodeAttentionPr
 }
 
 type notificationPublisher struct {
-	pending  []clientui.AttentionNotification
+	pending  []*taskpb.AttentionNotification
 	resolved []resolvedNotification
 }
 
 type resolvedNotification struct {
-	id         clientui.AttentionNotificationID
+	id         *taskpb.AttentionNotificationID
+	sessionID  *string
 	occurredAt time.Time
 }
 
-func (p *notificationPublisher) PublishPending(notification clientui.AttentionNotification) error {
+func (p *notificationPublisher) PublishPending(notification *taskpb.AttentionNotification) error {
 	p.pending = append(p.pending, notification)
 	return nil
 }
 
-func (p *notificationPublisher) PublishResolved(_ *string, id clientui.AttentionNotificationID, occurredAt time.Time) error {
-	p.resolved = append(p.resolved, resolvedNotification{id: id, occurredAt: occurredAt})
+func (p *notificationPublisher) PublishResolved(sessionID *string, id *taskpb.AttentionNotificationID, occurredAt time.Time) error {
+	p.resolved = append(p.resolved, resolvedNotification{id: id, sessionID: sessionID, occurredAt: occurredAt})
 	return nil
 }
 
@@ -226,18 +223,18 @@ type blockingPendingPublisher struct {
 	pendingEntered  chan struct{}
 	releasePending  chan struct{}
 	resolvedEntered chan struct{}
-	events          chan clientui.AttentionNotificationEventType
+	events          chan *taskpb.AttentionNotificationEvent
 }
 
-func (p *blockingPendingPublisher) PublishPending(clientui.AttentionNotification) error {
+func (p *blockingPendingPublisher) PublishPending(notification *taskpb.AttentionNotification) error {
 	close(p.pendingEntered)
 	<-p.releasePending
-	p.events <- clientui.AttentionNotificationEventPending
+	p.events <- &taskpb.AttentionNotificationEvent{Payload: &taskpb.AttentionNotificationEvent_Pending{Pending: notification}}
 	return nil
 }
 
-func (p *blockingPendingPublisher) PublishResolved(*string, clientui.AttentionNotificationID, time.Time) error {
+func (p *blockingPendingPublisher) PublishResolved(_ *string, id *taskpb.AttentionNotificationID, _ time.Time) error {
 	close(p.resolvedEntered)
-	p.events <- clientui.AttentionNotificationEventResolved
+	p.events <- &taskpb.AttentionNotificationEvent{Payload: &taskpb.AttentionNotificationEvent_Resolved{Resolved: &taskpb.ResolvedAttentionNotification{Id: id}}}
 	return nil
 }

@@ -445,39 +445,43 @@ func startDetailTranscriptRequestFromInput(t *testing.T, model *uiModel, input t
 }
 
 func runDetailTranscriptCommand(cmd tea.Cmd) <-chan tea.Msg {
+	return runUntilMessage[detailTranscriptLoadMsg](cmd)
+}
+
+func runUntilMessage[T any](cmd tea.Cmd) <-chan tea.Msg {
 	done := make(chan tea.Msg, 1)
 	go func() {
 		program := tea.NewProgram(
-			detailTranscriptCommandHarness{command: cmd, done: done},
+			commandHarness[T]{command: cmd, done: done},
 			tea.WithInput(nil),
 			tea.WithOutput(io.Discard),
 			tea.WithoutRenderer(),
 		)
 		if _, err := program.Run(); err != nil {
-			done <- detailTranscriptLoadMsg{err: err}
+			done <- err
 		}
 	}()
 	return done
 }
 
-type detailTranscriptCommandHarness struct {
+type commandHarness[T any] struct {
 	command tea.Cmd
 	done    chan<- tea.Msg
 }
 
-func (h detailTranscriptCommandHarness) Init() tea.Cmd {
+func (h commandHarness[T]) Init() tea.Cmd {
 	return h.command
 }
 
-func (h detailTranscriptCommandHarness) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if _, ok := msg.(detailTranscriptLoadMsg); !ok {
+func (h commandHarness[T]) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if _, ok := msg.(T); !ok {
 		return h, nil
 	}
 	h.done <- msg
 	return h, tea.Quit
 }
 
-func (detailTranscriptCommandHarness) View() string {
+func (commandHarness[T]) View() string {
 	return ""
 }
 
@@ -496,6 +500,9 @@ func waitForDetailTranscriptCompletion(t *testing.T, done <-chan tea.Msg) tea.Ms
 	t.Helper()
 	select {
 	case msg := <-done:
+		if err, ok := msg.(error); ok {
+			t.Fatal(err)
+		}
 		return msg
 	case <-time.After(time.Second):
 		t.Fatal("adjacent-page request did not finish")

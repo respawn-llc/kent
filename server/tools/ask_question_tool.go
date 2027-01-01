@@ -72,9 +72,6 @@ func (r AskQuestionRequest) IsTaskScopedApprovalQuestion() bool {
 	if !r.Approval || r.AttentionTarget == nil || r.AttentionTarget.Focus == nil {
 		return false
 	}
-	if r.AttentionTarget.Kind != clientui.AttentionNotificationTargetWorkflowTask {
-		return false
-	}
 	return r.AttentionTarget.Focus.Kind == clientui.AttentionNotificationFocusQuestion
 }
 

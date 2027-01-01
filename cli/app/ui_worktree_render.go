@@ -41,6 +41,10 @@ func (l uiViewLayout) renderWorktreeList(width, height int, style uiStyles) []st
 		style.meta.Render(truncateQueuedMessageLine(worktreeOverlaySummary(m.worktrees.target), width)),
 		"",
 	}
+	loading := m.worktrees.isLoading()
+	if loading {
+		header[2] = style.meta.Render(truncateQueuedMessageLine(pendingToolSpinnerFrame(m.spinnerFrame)+" Loading worktrees...", width))
+	}
 	remainingHeight := height - len(header) - worktreeOverlayFooterLines
 	if remainingHeight < 0 {
 		remainingHeight = 0
@@ -48,10 +52,9 @@ func (l uiViewLayout) renderWorktreeList(width, height int, style uiStyles) []st
 	content := make([]string, 0, remainingHeight)
 	if remainingHeight > 0 {
 		switch {
-		case m.worktrees.isLoading():
-			content = append(content, style.meta.Render(pendingToolSpinnerFrame(m.spinnerFrame)+" Loading worktrees..."))
 		case strings.TrimSpace(m.worktrees.errorText) != "":
 			content = append(content, renderWorktreeErrorLines(m.worktrees.errorText, width, lipgloss.NewStyle().Foreground(sharedtheme.DefaultPalette().Status.Error.Adaptive()).Bold(true), worktreeOverlayMaxErrorLines)...)
+		case loading && m.worktrees.entries == nil:
 		case len(m.worktrees.entries) == 0:
 			content = append(content, style.meta.Render("No worktrees."))
 		default:
@@ -273,7 +276,7 @@ func (l uiViewLayout) renderWorktreeCreateDialog(width, height int, style uiStyl
 	addSection(uiWorktreeCreateFieldBaseRef, usesBaseRef, l.renderWorktreeCreateField(width, style, "Base ref", "Used when creating a new branch.", dialog.baseRef, dialog.baseRefErrorText, dialog.focus == uiWorktreeCreateFieldBaseRef, usesBaseRef))
 	addSection(uiWorktreeCreateFieldActions, true, renderWorktreeCreateActionGroup(width, m.theme, dialog, dialog.focus == uiWorktreeCreateFieldActions))
 	footer := make([]string, 0, 3)
-	if dialog.submitting {
+	if dialog.setupProgress != nil {
 		footer = append(footer, style.meta.Render(truncateQueuedMessageLine(pendingToolSpinnerFrame(m.spinnerFrame)+" Creating worktree...", width)))
 		if dialog.setupEvent != nil &&
 			dialog.setupEvent.GetStarted() != nil {
@@ -406,7 +409,7 @@ func (l uiViewLayout) renderWorktreeDeleteDialog(width, height int, style uiStyl
 	}
 	lines = append(lines, "")
 	lines = append(lines, renderWorktreeDeleteButtons(width, l.model.theme, dialog)...)
-	if dialog.submitting {
+	if dialog.deletion != nil {
 		lines = append(lines, "", style.meta.Render(pendingToolSpinnerFrame(m.spinnerFrame)+" Deleting worktree..."))
 	}
 	if trimmed := strings.TrimSpace(dialog.errorText); trimmed != "" {

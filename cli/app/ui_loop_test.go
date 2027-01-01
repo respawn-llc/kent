@@ -128,7 +128,7 @@ func TestRunUIProgramAttemptsBestEffortNativeProgressResetWhenEnabled(t *testing
 
 func TestRunUIProgramCancelsPendingNativeProgressBeforeFinalReset(t *testing.T) {
 	model, progress := nativeProgressTestModel(t, true)
-	model.worktrees.create.submitting = true
+	model.worktrees.create.setupProgress = &uiWorktreeSetupProgressState{}
 	_ = model.reconcileNativeProgress()
 	generation := model.nativeProgress.generation
 	_, showCmd := model.Update(nativeProgressDelayMsg{generation: generation})

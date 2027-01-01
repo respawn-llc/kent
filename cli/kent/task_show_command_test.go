@@ -39,29 +39,29 @@ func TestTaskShowFromWorkspaceSharedByProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	var edited, editErr bytes.Buffer
-	if code := taskEditSubcommand([]string{created.Task.Id, "--source-workspace", f.a.CanonicalRoot}, &edited, &editErr); code != 0 {
+	if code := taskEditSubcommand([]string{created.Summary.Id, "--source-workspace", f.a.CanonicalRoot}, &edited, &editErr); code != 0 {
 		t.Fatalf("task edit with shared source workspace exited %d: %s", code, &editErr)
 	}
-	mixedCaseShortID := "ReView" + strings.TrimPrefix(created.Task.ShortId, f.a.ProjectKey)
+	mixedCaseShortID := "ReView" + strings.TrimPrefix(created.Summary.ShortId, f.a.ProjectKey)
 	if code := taskEditSubcommand([]string{mixedCaseShortID, "--title", "Edited by Short ID"}, &edited, &editErr); code != 0 {
 		t.Fatalf("task edit by mixed-case Short ID exited %d: %s", code, &editErr)
 	}
-	detail, err := f.core.WorkflowClient().GetWorkflowTask(ctx, &taskpb.GetRequest{TaskId: &created.Task.Id})
+	detail, err := f.core.WorkflowClient().GetWorkflowTask(ctx, &taskpb.GetRequest{TaskId: &created.Summary.Id})
 	if err != nil || detail.GetTask().GetSummary().GetTitle() != "Edited by Short ID" {
 		t.Fatalf("Task after mixed-case edit = %v, %v", detail, err)
 	}
 	for _, project := range []string{f.other.ProjectKey, "ZZ", "."} {
-		if code := taskEditSubcommand([]string{created.Task.ShortId, "--project", project, "--title", "Edited by Short ID"}, &edited, &editErr); code != 0 {
+		if code := taskEditSubcommand([]string{created.Summary.ShortId, "--project", project, "--title", "Edited by Short ID"}, &edited, &editErr); code != 0 {
 			t.Fatalf("unique Task edit with --project %s exited %d: %s", project, code, &editErr)
 		}
 	}
-	for _, ref := range []string{created.Task.Id, created.Task.ShortId} {
+	for _, ref := range []string{created.Summary.Id, created.Summary.ShortId} {
 		var out, stderr bytes.Buffer
 		if code := taskShowSubcommand([]string{ref, "--json"}, &out, &stderr); code != 0 {
 			t.Fatalf("task show %s exited %d: %s", ref, code, &stderr)
 		}
 		var detail taskShowOutput
-		if err := json.Unmarshal(out.Bytes(), &detail); err != nil || detail.Summary.ID != created.Task.Id {
+		if err := json.Unmarshal(out.Bytes(), &detail); err != nil || detail.Summary.ID != created.Summary.Id {
 			t.Fatalf("task show %s returned %s (%v)", ref, &out, err)
 		}
 	}
@@ -104,7 +104,7 @@ func TestTaskEditDisambiguatesCollidingShortIDs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return created.Task
+		return created.Summary
 	}
 	first := create(f.a.ProjectID, "First")
 	store := f.core.MetadataStore()
@@ -166,11 +166,11 @@ func TestTaskShowReportsActualProjectFromAnyDirectory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Chdir(tc.root)
 			var out, stderr bytes.Buffer
-			if code := taskShowSubcommand([]string{created.Task.ShortId, "--json"}, &out, &stderr); code != 0 {
+			if code := taskShowSubcommand([]string{created.Summary.ShortId, "--json"}, &out, &stderr); code != 0 {
 				t.Fatalf("task show exited %d: %s", code, &stderr)
 			}
 			var detail taskShowOutput
-			if err := json.Unmarshal(out.Bytes(), &detail); err != nil || detail.Summary.ID != created.Task.Id || detail.Project.GetProjectKey() != f.other.ProjectKey {
+			if err := json.Unmarshal(out.Bytes(), &detail); err != nil || detail.Summary.ID != created.Summary.Id || detail.Project.GetProjectKey() != f.other.ProjectKey {
 				t.Fatalf("task show returned %s (%v)", &out, err)
 			}
 			if stderr.Len() != 0 {

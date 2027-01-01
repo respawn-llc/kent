@@ -157,7 +157,7 @@ func newTaskRecoveryFixtureWithRetirementGate(t *testing.T, retirement *testsetu
 	}
 	f.moveTarget = addCoreRecoveryMoveTarget(t, store, taskID, *agent)
 	_, err = app.WorkflowClient().StartWorkflowTask(ctx, &taskpb.StartRequest{
-		TaskId: taskID.String(), SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+		TaskId:          taskID.String(),
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD},
 	})
 	if err != nil {
@@ -237,7 +237,7 @@ func TestWorkflowResumeWaitsForInterruptedExecutionToRetire(t *testing.T) {
 					return
 				}
 				response, err := remote.ResumeWorkflowTask(t.Context(), &taskpb.ResumeRequest{
-					TaskId: f.task.ID.String(), SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+					TaskId: f.task.ID.String(),
 				})
 				if err == nil && response.GetApplied() == nil {
 					err = fmt.Errorf("expected applied Resume, got %+v", response)
@@ -290,7 +290,7 @@ func (f *taskRecoveryFixture) interrupt(t *testing.T) workflow.CurrentNode {
 func (f *taskRecoveryFixture) resume(t *testing.T, selection *taskpb.ExecutionTargetSelection, branch *string) *taskpb.ResumeSuccess {
 	t.Helper()
 	response, err := f.app.WorkflowClient().ResumeWorkflowTask(context.Background(), &taskpb.ResumeRequest{
-		TaskId: f.task.ID.String(), SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+		TaskId:          f.task.ID.String(),
 		ExecutionTarget: selection, BranchName: branch,
 	})
 	if err != nil {
@@ -302,7 +302,7 @@ func (f *taskRecoveryFixture) resume(t *testing.T, selection *taskpb.ExecutionTa
 func (f *taskRecoveryFixture) resumeSetupFailure(t *testing.T, selection *taskpb.ExecutionTargetSelection, branch *string) *worktreepb.SetupRetainedDetails {
 	t.Helper()
 	response, err := f.app.WorkflowClient().ResumeWorkflowTask(context.Background(), &taskpb.ResumeRequest{
-		TaskId: f.task.ID.String(), SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+		TaskId:          f.task.ID.String(),
 		ExecutionTarget: selection, BranchName: branch,
 	})
 	var retained *worktreecontract.SetupRetainedError
@@ -513,7 +513,7 @@ func TestWorkflowUnavailableTargetReplacementCreatesFreshBranch(t *testing.T) {
 	ref := strings.TrimSpace(testsetup.RunGit(t, f.binding.CanonicalRoot, "symbolic-ref", "HEAD"))
 	selection := &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_CUSTOM_REF, CustomRef: &ref}
 	_, err := f.app.WorkflowClient().ResumeWorkflowTask(context.Background(), &taskpb.ResumeRequest{
-		TaskId: f.task.ID.String(), SetupOperationId: worktreecontract.NewSetupOperationID().String(), ExecutionTarget: selection,
+		TaskId: f.task.ID.String(), ExecutionTarget: selection,
 	})
 	var collision *serverapi.WorkflowTaskInitialBranchError
 	if !errors.As(err, &collision) || collision.Reason != serverapi.WorkflowTaskInitialBranchErrorReasonLocalCollision {

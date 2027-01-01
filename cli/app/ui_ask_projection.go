@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
-	"strconv"
 
 	"core/cli/internal/pathdisplay"
 	"core/cli/tui"
@@ -13,7 +12,6 @@ import (
 	"core/shared/protoapi"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/google/uuid"
 )
 
 type questionRenderIdentity struct {
@@ -24,14 +22,12 @@ type questionRenderIdentity struct {
 }
 
 type questionRenderRequest struct {
-	currentToken   uint64
-	operationToken uuid.UUID
-	identity       questionRenderIdentity
-	questionSource string
+	ask      *askEvent
+	identity questionRenderIdentity
 }
 
 type questionRenderResultMsg struct {
-	request             questionRenderRequest
+	request             *questionRenderRequest
 	rows                []string
 	notificationPreview string
 	err                 error
@@ -44,21 +40,15 @@ type activeQuestionProjection struct {
 	pendingActivationPreview *string
 }
 
-type desiredQuestionProjection struct {
-	candidate askEvent
-	identity  questionRenderIdentity
-}
+type questionProjector func(questionRenderIdentity) questionRenderResultMsg
 
-type questionProjector func(questionRenderRequest) questionRenderResultMsg
-
-func projectAskQuestionMarkdown(request questionRenderRequest) questionRenderResultMsg {
+func projectAskQuestionMarkdown(identity questionRenderIdentity) questionRenderResultMsg {
 	return questionRenderResultMsg{
-		request: request,
 		rows: tui.RenderAskQuestionMarkdownLines(
-			request.questionSource,
-			request.identity.theme,
-			request.identity.terminalWidth,
-			request.identity.linkPresentation,
+			identity.questionSource,
+			identity.theme,
+			identity.terminalWidth,
+			identity.linkPresentation,
 		),
 	}
 }
@@ -98,14 +88,7 @@ func (m *uiModel) scheduleCurrentQuestionProjection() tea.Cmd {
 		m.ask.latestDesiredProjection = nil
 		return nil
 	}
-	candidate := cloneAskEventForProjection(*m.ask.current)
-	m.ask.latestDesiredProjection = &desiredQuestionProjection{
-		candidate: candidate,
-		identity:  identity,
-	}
-	if m.ask.inFlightProjection != nil {
-		return nil
-	}
+	m.ask.latestDesiredProjection = &identity
 	return m.startLatestDesiredQuestionProjection()
 }
 
@@ -114,13 +97,11 @@ func (m *uiModel) startLatestDesiredQuestionProjection() tea.Cmd {
 	if desired == nil || m.ask.inFlightProjection != nil {
 		return nil
 	}
-	request := questionRenderRequest{
-		currentToken:   m.ask.currentToken,
-		operationToken: uuid.New(),
-		identity:       desired.identity,
-		questionSource: desired.identity.questionSource,
+	request := &questionRenderRequest{
+		ask:      m.ask.current,
+		identity: *desired,
 	}
-	m.ask.inFlightProjection = &request
+	m.ask.inFlightProjection = request
 	projector := m.questionProjector
 	return func() tea.Msg {
 		if projector == nil {
@@ -130,7 +111,8 @@ func (m *uiModel) startLatestDesiredQuestionProjection() tea.Cmd {
 				stack:   debug.Stack(),
 			}
 		}
-		result := projector(request)
+		result := projector(request.identity)
+		result.request = request
 		if result.err == nil {
 			result.notificationPreview = projectedQuestionNotificationPreview(result.rows)
 		}
@@ -143,31 +125,29 @@ func (m *uiModel) startLatestDesiredQuestionProjection() tea.Cmd {
 
 func (m *uiModel) applyQuestionRenderResult(result questionRenderResultMsg) (tea.Cmd, bool) {
 	inFlight := m.ask.inFlightProjection
-	if inFlight == nil || result.request != *inFlight {
+	if inFlight == nil || result.request != inFlight {
 		return nil, false
 	}
 	m.ask.inFlightProjection = nil
 	desired := m.ask.latestDesiredProjection
-	if result.request.currentToken != m.ask.currentToken ||
+	if inFlight.ask != m.ask.current ||
 		desired == nil ||
-		result.request.identity != desired.identity {
+		inFlight.identity != *desired {
 		return m.startLatestDesiredQuestionProjection(), false
 	}
 	if result.err != nil {
 		return m.handleQuestionProjectionError(result), false
 	}
 	initialActivation := m.ask.activeProjection == nil
-	activationPending := desired.candidate.origin == promptDeliveryLive &&
-		(initialActivation || m.ask.activeProjection != nil && m.ask.activeProjection.pendingActivationPreview != nil)
-	candidate := cloneAskEventForProjection(desired.candidate)
-	m.ask.current = &candidate
+	activationPending := m.ask.current.origin == promptDeliveryLive &&
+		(initialActivation || m.ask.activeProjection.pendingActivationPreview != nil)
 	var pendingActivationPreview *string
 	if activationPending {
 		preview := result.notificationPreview
 		pendingActivationPreview = &preview
 	}
 	m.ask.activeProjection = &activeQuestionProjection{
-		renderedAt:               result.request.identity,
+		renderedAt:               inFlight.identity,
 		rows:                     append([]string(nil), result.rows...),
 		pendingActivationPreview: pendingActivationPreview,
 	}
@@ -176,24 +156,17 @@ func (m *uiModel) applyQuestionRenderResult(result questionRenderResultMsg) (tea
 	return nil, true
 }
 
-func cloneAskEventForProjection(event askEvent) askEvent {
-	event.prompt = cloneTranscriptPromptForAsk(event.prompt)
-	return event
-}
-
 func (m *uiModel) handleQuestionProjectionError(result questionRenderResultMsg) tea.Cmd {
 	toolCallID := ""
 	if m.ask.current != nil {
 		toolCallID = transcriptPromptToolCallID(m.ask.current.prompt)
 	}
 	m.logf(
-		"ask.question_projection.error tool_call_id=%q current_token=%d operation_token=%s rendered_at=%+v desired=%+v delivery_generation=%s err=%q stack=%s",
+		"ask.question_projection.error tool_call_id=%q rendered_at=%+v desired=%+v delivering=%t err=%q stack=%s",
 		toolCallID,
-		m.ask.currentToken,
-		result.request.operationToken,
 		questionRenderIdentityDiagnosticsFor(m.ask.activeProjection),
 		questionRenderIdentityDiagnostics(result.request.identity),
-		activePromptDeliveryGeneration(m.ask.activeDelivery),
+		m.ask.activeDelivery != nil,
 		result.err.Error(),
 		result.stack,
 	)
@@ -225,21 +198,4 @@ func questionRenderIdentityDiagnosticsFor(projection *activeQuestionProjection) 
 	}
 	diagnostic := questionRenderIdentityDiagnostics(projection.renderedAt)
 	return &diagnostic
-}
-
-type promptDeliveryGenerationDiagnostic uint64
-
-func (g *promptDeliveryGenerationDiagnostic) String() string {
-	if g == nil {
-		return "<none>"
-	}
-	return strconv.FormatUint(uint64(*g), 10)
-}
-
-func activePromptDeliveryGeneration(delivery *activePromptAnswerDelivery) *promptDeliveryGenerationDiagnostic {
-	if delivery == nil {
-		return nil
-	}
-	generation := promptDeliveryGenerationDiagnostic(delivery.generation)
-	return &generation
 }

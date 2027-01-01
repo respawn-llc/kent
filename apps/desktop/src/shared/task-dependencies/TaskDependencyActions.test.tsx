@@ -14,15 +14,15 @@ it.each(["add", "remove"] as const)(
       .mockReturnValue(response.promise);
     const view = renderHook(
       () => ({
-        first: useTaskDependencyActions("project-1", "00000000-0000-4000-8000-000000000001", {
+        first: useTaskDependencyActions("project-1", {
           blockerTaskID: "00000000-0000-4000-8000-000000000002",
           blockedTaskID: "00000000-0000-4000-8000-000000000001",
         }),
-        same: useTaskDependencyActions("project-1", "00000000-0000-4000-8000-000000000001", {
+        same: useTaskDependencyActions("project-1", {
           blockerTaskID: "00000000-0000-4000-8000-000000000002",
           blockedTaskID: "00000000-0000-4000-8000-000000000001",
         }),
-        second: useTaskDependencyActions("project-1", "00000000-0000-4000-8000-000000000001", {
+        second: useTaskDependencyActions("project-1", {
           blockerTaskID: "00000000-0000-4000-8000-000000000003",
           blockedTaskID: "00000000-0000-4000-8000-000000000001",
         }),
