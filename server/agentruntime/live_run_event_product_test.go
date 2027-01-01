@@ -172,11 +172,16 @@ func TestUserStepDuringStoppedGoalHandoff(t *testing.T) {
 }
 
 func TestHeadlessPauseAtCommitPreservesExplicitContinuation(t *testing.T) {
-	t.Run("before warning", func(t *testing.T) { testPauseAtCommit(t, 1) })
-	t.Run("after warning", func(t *testing.T) { testPauseAtCommit(t, 2) })
+	t.Run("before warning", func(t *testing.T) { testGoalAtCommit(t, 1, session.GoalStatusPaused) })
+	t.Run("after warning", func(t *testing.T) { testGoalAtCommit(t, 2, session.GoalStatusPaused) })
 }
 
-func testPauseAtCommit(t *testing.T, continuingCall int) {
+func TestHeadlessGoalSetAtCommitPreservesExplicitContinuation(t *testing.T) {
+	t.Run("before warning", func(t *testing.T) { testGoalAtCommit(t, 1, session.GoalStatusActive) })
+	t.Run("after warning", func(t *testing.T) { testGoalAtCommit(t, 2, session.GoalStatusActive) })
+}
+
+func testGoalAtCommit(t *testing.T, continuingCall int, status session.GoalStatus) {
 	store := mustCreateTestSession(t)
 	owner := leases.New()
 	t.Cleanup(owner.Close)
@@ -188,12 +193,23 @@ func testPauseAtCommit(t *testing.T, continuingCall int) {
 	events := &liveRunEventCollector{}
 	var engine *Engine
 	var progress []string
+	setGoal := func() {
+		if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "work", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
+			t.Error(err)
+		}
+	}
+	enabled := []toolspec.ID{toolspec.ToolAskQuestion}
+	if status == session.GoalStatusActive {
+		enabled = []toolspec.ID{toolspec.ToolExecCommand}
+	}
 	engine = mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{
-		Model: "gpt-6-sol", Leases: owner, EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
+		Model: "gpt-6-sol", Leases: owner, EnabledTools: enabled,
 		OnEvent: func(event Event) {
 			events.accept(event)
 			if event.Kind == EventAssistantMessage && client.callCount() == continuingCall {
-				if _, err := engine.ApplyGoal(t.Context(), CurrentGoalStatus{Status: session.GoalStatusPaused, Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
+				if status == session.GoalStatusActive {
+					setGoal()
+				} else if _, err := engine.ApplyGoal(t.Context(), CurrentGoalStatus{Status: status, Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 					t.Error(err)
 				}
 			}
@@ -208,10 +224,11 @@ func testPauseAtCommit(t *testing.T, continuingCall int) {
 		}
 		switch call {
 		case continuingCall:
-			if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "work", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
-				t.Error(err)
+			response := commentaryResponse("continuing")
+			if status == session.GoalStatusPaused {
+				setGoal()
+				response = finalTextResponse("continuing")
 			}
-			response := finalTextResponse("continuing")
 			response.EndTurn = new(false)
 			return response
 		case 3:
@@ -220,7 +237,16 @@ func testPauseAtCommit(t *testing.T, continuingCall int) {
 			return finalTextResponse("first finish")
 		}
 	}
-	if err := engine.SubmitHeadlessPrompt(t.Context(), "continue", nil, nil); err != nil {
+	err := engine.SubmitHeadlessPrompt(t.Context(), "continue", nil, nil)
+	if status == session.GoalStatusActive {
+		// The next model request must validate the newly active Goal.
+		if !errors.Is(err, ErrGoalRequiresAskQuestion) || events.single(t).Status != RunStatusFailed ||
+			client.callCount() != continuingCall || len(progress) != 1 || progress[0] != "continuing" {
+			t.Fatalf("calls=%d progress=%v lease=%v err=%v", client.callCount(), progress, owner.Inspect("held"), err)
+		}
+		return
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	result := events.single(t)
@@ -272,10 +298,11 @@ func TestStopBeforeHeadlessStepPublicationDiscardsGoalContinuation(t *testing.T)
 	t.Run("after decision", func(t *testing.T) { testStopAtResponse(t, EventRunResponseAccepted, finalTextResponse("answer")) })
 }
 
-func TestHeadlessStopKeepsCommittedCommentary(t *testing.T) {
-	response := commentaryResponse("checking")
-	response.EndTurn = new(false)
-	testStopAtResponse(t, EventAssistantMessage, response)
+func TestHeadlessStopKeepsCommittedProgress(t *testing.T) {
+	for _, response := range []llm.Response{commentaryResponse("checking"), finalTextResponse("checking")} {
+		response.EndTurn = new(false)
+		testStopAtResponse(t, EventAssistantMessage, response)
+	}
 }
 
 func testStopAtResponse(t *testing.T, stopAt EventKind, response llm.Response) {
@@ -286,7 +313,7 @@ func testStopAtResponse(t *testing.T, stopAt EventKind, response llm.Response) {
 	client := newScriptedGoalLoopClient()
 	client.releaseCall(1)
 	client.response = func(int, llm.Request) llm.Response { return response }
-	commentary := messagePhaseIs(response.Assistant, llm.MessagePhaseCommentary)
+	continuing := response.EndTurn != nil && !*response.EndTurn
 	var progress int
 	var engine *Engine
 	stopDone := make(chan bool, 1)
@@ -298,7 +325,7 @@ func testStopAtResponse(t *testing.T, stopAt EventKind, response llm.Response) {
 				terminal = event.RunState.Status
 			}
 			if event.Kind == stopAt {
-				if !event.RunProgressDeferred && messagePhaseIs(event.Message, llm.MessagePhaseCommentary) {
+				if !event.RunProgressDeferred && messageContent(event.Message) == messageContent(response.Assistant) {
 					progress++
 				}
 				handle, err := engine.CaptureActiveRunResult()
@@ -316,7 +343,7 @@ func testStopAtResponse(t *testing.T, stopAt EventKind, response llm.Response) {
 			}
 		},
 	})
-	if !commentary {
+	if !continuing {
 		if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "work", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 			t.Fatal(err)
 		}
@@ -327,8 +354,8 @@ func testStopAtResponse(t *testing.T, stopAt EventKind, response llm.Response) {
 	}
 	stopped := <-stopDone
 	waitEngineLifecycleTasks(t, engine)
-	if commentary && progress != 1 {
-		t.Fatalf("committed commentary delivered %d times", progress)
+	if continuing && progress != 1 {
+		t.Fatalf("committed progress delivered %d times", progress)
 	}
 	if terminal != RunStatusInterrupted {
 		t.Fatalf("Step status after Stop = %v", terminal)

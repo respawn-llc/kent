@@ -29,7 +29,7 @@ const (
 )
 
 type preparedCompletedResponse struct {
-	runProgressDeferred     bool
+	admission               responseAdmission
 	next                    completedResponseNext
 	phaseTurn               phaseProtocolTurn
 	assistant               llm.Message
@@ -349,20 +349,30 @@ func continuesAfterTools(phase phaseProtocolTurn, calls acceptedResponseCalls, e
 	return calls.hasCalls() && (phase.Assistant.NativeResponse == nil || !responseCompletesAfterTools(phase.Assistant, phase, calls))
 }
 
-// Publish known commentary at commit, before a tool or boundary can block.
-// A possible finish needs the live Step decision for its progress phase.
-func (e *Engine) deferRunProgress(stepID string, resp llm.Response, phase phaseProtocolTurn, calls acceptedResponseCalls) bool {
+type responseAdmission uint8
+
+const (
+	publishAtCommit responseAdmission = iota
+	explicitContinuation
+	awaitStepDisposition
+)
+
+// Once admitted, an explicit continuation survives a Goal starting during
+// commit. A Pause can still admit continuation after tool execution.
+func (e *Engine) admitResponse(stepID string, resp llm.Response, phase phaseProtocolTurn, calls acceptedResponseCalls) responseAdmission {
 	if !e.liveRun.headless(stepID) {
-		return false
+		return publishAtCommit
+	}
+	if endTurn := e.ordinaryEndTurn(resp); endTurn != nil && !*endTurn {
+		return explicitContinuation
 	}
 	if continuesAfterTools(phase, calls, false) && (resp.EndTurn == nil || !*resp.EndTurn || continuesAfterTools(phase, calls, true)) {
-		return false
+		return publishAtCommit
 	}
-	if !messagePhaseIs(phase.Assistant, llm.MessagePhaseCommentary) {
-		return true
+	if phase.EnforcePhaseProtocol && messagePhaseIs(phase.Assistant, llm.MessagePhaseCommentary) {
+		return publishAtCommit
 	}
-	endTurn := e.ordinaryEndTurn(resp)
-	return !phase.EnforcePhaseProtocol && (endTurn == nil || *endTurn)
+	return awaitStepDisposition
 }
 
 func (e *Engine) applyCompletedResponse(
@@ -412,7 +422,7 @@ func (e *Engine) executeCompletedResponse(
 		return responseContinue, nil
 	}
 	e.submitSessionNaming(resp)
-	if endTurn != nil && !*endTurn ||
+	if prepared.admission == explicitContinuation || endTurn != nil && !*endTurn ||
 		!ended && assistant.Content == nil && responseContainsProgress(resp) {
 		return responseContinue, e.stepLifecycle.CompleteAgentStepBoundary(ctx)
 	}
@@ -654,12 +664,12 @@ func (e *Engine) prepareCompletedResponse(ctx context.Context, stepID string, re
 			return preparedCompletedResponse{}, err
 		}
 	}
-	deferProgress := e.deferRunProgress(stepID, resp, phaseTurn, acceptedCalls)
+	admission := e.admitResponse(stepID, resp, phaseTurn, acceptedCalls)
 	assistantCommitResult := steeringAssistantCommitResult{}
 	if err := e.steer(
 		stepID,
 		steering.AssistantCommit[*outputReducer](steering.AssistantResponse{
-			RunProgressDeferred: deferProgress,
+			RunProgressDeferred: admission == awaitStepDisposition,
 			NativeResponse:      assistantMsg.NativeResponse, Content: assistantMsg.Content,
 			Phase: assistantMsg.Phase, ToolCalls: assistantMsg.ToolCalls, ReasoningItems: assistantMsg.ReasoningItems,
 		}, &assistantCommitResult),
@@ -676,7 +686,7 @@ func (e *Engine) prepareCompletedResponse(ctx context.Context, stepID string, re
 		e.markAgentStepBoundary(stepID)
 	}
 	return preparedCompletedResponse{
-		runProgressDeferred:     deferProgress,
+		admission:               admission,
 		next:                    completedResponseNextAccepted,
 		assistantEventPublished: assistantCommitResult.assistantEventPublished,
 		phaseTurn:               phaseTurn,
