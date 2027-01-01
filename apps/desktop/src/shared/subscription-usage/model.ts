@@ -77,21 +77,19 @@ export function createSubscriptionUsageModel({
       binding !== null &&
       prerequisite.error instanceof SubscriptionReadError &&
       prerequisite.error.binding !== null;
+    const rows = ids.flatMap((id, index) => {
+      const result = results[index];
+      const error = knownFailure ? prerequisite.error : (result?.error ?? null);
+      const data = result?.data;
+      if (data === null && error === null) return [];
+      return [{ id, data, error, pending: data === undefined && error === null }];
+    });
     return {
-      rows: ids.map((id, index) => {
-        const result = results[index];
-        const error = knownFailure ? prerequisite.error : (result?.error ?? null);
-        return {
-          id,
-          data: result?.data,
-          error,
-          pending: result?.data === undefined && error === null,
-        };
-      }),
+      rows,
       error: knownFailure ? null : prerequisite.error,
       loading: prerequisite.isFetching || results.some((result) => result.isFetching),
       failed: prerequisite.isError || results.some((result) => result.isError),
-      hidden: prerequisite.isSuccess && ids.length === 0,
+      hidden: prerequisite.isSuccess && rows.length === 0,
     };
   });
   const refresh = Effect.fnUntraced(function* (failedOnly: boolean) {
