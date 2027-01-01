@@ -37,7 +37,7 @@ func TestCurrentNodeControllerResumeEligibilityRejectsTaskWithoutInterruptedExec
 
 func TestCurrentNodeControllerResumeEligibilityReturnsAllInvalidClassificationErrors(t *testing.T) {
 	taskID := idfixture.TaskID("task-resume-eligibility-invalid")
-	reference := currentNodeReferenceForControllerTest(t, taskID.String(), "node-review")
+	reference := currentNodeReferenceForControllerTaskID(t, taskID, "node-review")
 	node := workflow.CurrentNode{Reference: reference, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingInterrupted}}
 	store := &currentNodeControllerStore{
 		interrupted: []workflow.CurrentNode{node},
@@ -73,8 +73,8 @@ func TestCurrentNodeControllerResumeEligibilityReturnsAllInvalidClassificationEr
 
 func TestCurrentNodeControllerResumeEligibilityAcceptsMixedValidAndInvalidClassifications(t *testing.T) {
 	taskID := idfixture.TaskID("task-resume-eligibility-mixed")
-	invalidReference := currentNodeReferenceForControllerTest(t, taskID.String(), "node-invalid")
-	validReference := currentNodeReferenceForControllerTest(t, taskID.String(), "node-valid")
+	invalidReference := currentNodeReferenceForControllerTaskID(t, taskID, "node-invalid")
+	validReference := currentNodeReferenceForControllerTaskID(t, taskID, "node-valid")
 	invalid := workflow.CurrentNode{Reference: invalidReference, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingInterrupted}}
 	valid := workflow.CurrentNode{Reference: validReference, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingInterrupted}}
 	store := &currentNodeControllerStore{
@@ -117,7 +117,7 @@ func TestCurrentNodeControllerResumeEligibilityAcceptsMixedValidAndInvalidClassi
 
 func TestCurrentNodeControllerResumeEligibilityRejectsUnavailableTaskBeforeStorePreflight(t *testing.T) {
 	taskID := idfixture.TaskID("task-resume-eligibility-unavailable")
-	reference := currentNodeReferenceForControllerTest(t, taskID.String(), "node-review")
+	reference := currentNodeReferenceForControllerTaskID(t, taskID, "node-review")
 	key, err := reference.Key()
 	if err != nil {
 		t.Fatalf("Current Node key: %v", err)

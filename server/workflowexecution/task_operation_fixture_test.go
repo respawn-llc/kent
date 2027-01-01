@@ -42,6 +42,33 @@ func newControllerTaskFixture(t *testing.T, branches int) controllerTaskFixture 
 	return controllerTaskFixtureInStore(t, testsetup.OpenStore(t, t.TempDir()), t.TempDir(), branches)
 }
 
+func prepareManualMoveToTerminal(
+	t *testing.T,
+	store *workflowstore.Store,
+	taskID runtimeids.TaskID,
+	workflowID runtimeids.WorkflowID,
+) (workflowstore.ManualMovePreparation, workflow.NodeID) {
+	t.Helper()
+	definition, _, err := store.GetDefinition(t.Context(), workflowID)
+	if err != nil {
+		t.Fatalf("GetDefinition: %v", err)
+	}
+	for _, node := range definition.Nodes {
+		if node.Kind() == workflow.NodeKindTerminal {
+			terminal := workflow.NodeIDOf(node)
+			prepared, err := store.PrepareManualMove(t.Context(), workflowstore.ManualMoveRequest{
+				TaskID: taskID, TargetNodeID: terminal,
+			})
+			if err != nil {
+				t.Fatalf("PrepareManualMove: %v", err)
+			}
+			return prepared, terminal
+		}
+	}
+	t.Fatal("Workflow has no Terminal Node")
+	panic("unreachable after Fatal")
+}
+
 func newControllerTaskStartFanoutFixture(t *testing.T, branches int) controllerTaskFixture {
 	t.Helper()
 	return controllerTaskFixtureInStoreWithGraph(

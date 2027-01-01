@@ -68,19 +68,19 @@ Some workflow transitions wait for approval before target runs start. If the use
 - If the user did not ask you to move, approve, or start tasks, never do it proactively.
 - Interrupting and resuming tasks is generally safe and can be done without consequence, but a task that was interrupted for more than 30-60 minutes can incur additional costs when resumed.
 
-To move Tasks between Workflows, use `kent task move <task> <target-node-id>` with a Start or Terminal Node in another Workflow linked to the same Project. The Task must be in Backlog or a terminal state. After moving every Task out, you can unlink or delete the old Workflow.
+To move a Task, pass an exact Node key from its Workflow, such as `done`.
 
 Task start and executable Task move check task dependencies before starting. Rerun with `--ignore-dependencies` to run the task despite them only if the user explicitly said to ignore deps:
 
 ```bash
 kent task start <short-id-or-task-id> --ignore-dependencies
-kent task move <short-id-or-task-id> <target-node-id> --ignore-dependencies
+kent task move <short-id-or-task-id> check --ignore-dependencies
 ```
 
 When a Manual Move requires a Git execution target, rerun it with the same concrete selector:
 
 ```bash
-kent task move <task> <target-node-id> --execution-target none|head|default-branch|ref:<revision>
+kent task move <task> <target-node-key> --execution-target none|head|default-branch|ref:<revision>
 ```
 
 ## Supervising tasks

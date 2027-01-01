@@ -405,7 +405,7 @@ func TestEnsureSessionExecutionReturnsAlreadyPublishedWorkflowExecution(t *testi
 func TestEnsureSessionExecutionRejectsLiveExecutionForAnotherCurrentNode(t *testing.T) {
 	fixture := newCurrentNodeQuestionFixture(t)
 	expected := currentNodeReferenceForControllerTest(t, "task-binding-mismatch", "expected")
-	other := currentNodeReferenceForControllerTest(t, expected.TaskID.String(), "other")
+	other := currentNodeReferenceForControllerTaskID(t, expected.TaskID, "other")
 	handle, sessionID := fixture.startQuestionExecution(t, other,
 		func(ctx context.Context, _ sessionruntime.ExecutionScope, _ sessionruntime.AgentRuntimeBridge) error {
 			<-ctx.Done()

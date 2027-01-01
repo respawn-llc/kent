@@ -630,6 +630,9 @@
 - If impact changes or deletion has blockers, Kent deletes nothing and reports the blockers.
 - Human and JSON `kent task show` expose effective Assignee and thinking for Agent Current Nodes and omit them for non-Agent Current Nodes.
 - `kent task move <task> <target-node-key>` must resolve the destination in the Task's Workflow unless `--workflow <path>` selects another Workflow linked to the same Project.
+- If the selected Workflow has no exact match for the Node key, Kent must leave the Task unchanged and report the rejected key and Workflow. The error must include a ready-to-run `kent workflow inspect <uuid>` command with that Workflow's UUID.
+- Until `kent task move` supports `--workflow <path>`, it must also accept a Node UUID for moves within a Workflow or between linked Workflows. Once path selection is available, it must accept only Node keys as destinations.
+- Task move help and usage must show Node keys, not Node UUIDs. Only `--json` output may show destination Node UUIDs.
 - `kent task move` accepts an optional Transition Key plus structured values keyed by Node Key and output name through inline JSON or a JSON file.
 - Task move selects the Transition automatically when exactly one is usable.
 - Flat `name=value` Task move input is unavailable because it cannot distinguish same-named outputs from different Nodes.

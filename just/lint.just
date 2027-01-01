@@ -71,21 +71,6 @@ tui mode="":
     fi
     go vet ./cli/tui/...
 
-# Frozen Rust is explicit-only while tui-rs/ remains frozen.
-rust mode="":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if [ "{{mode}}" = "--dry-run" ]; then
-        cargo fmt --manifest-path tui-rs/Cargo.toml --all -- --check
-    elif [ -z "{{mode}}" ]; then
-        cargo fmt --manifest-path tui-rs/Cargo.toml --all
-    else
-        echo "Usage: just lint rust [--dry-run]" >&2
-        exit 2
-    fi
-    cargo clippy --manifest-path tui-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings
-    cargo run --manifest-path tui-rs/Cargo.toml --locked -p manifest-check -- check --repo-root .
-
 docs mode="":
     #!/usr/bin/env bash
     set -euo pipefail

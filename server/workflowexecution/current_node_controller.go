@@ -94,6 +94,7 @@ type currentNodeStore interface {
 	CommitTaskStart(context.Context, workflowstore.TaskStartPlan, []workflowstore.PlannedCurrentNodeSession) (workflowstore.StartTaskResult, error)
 	PlanTaskResume(context.Context, runtimeids.TaskID, []workflow.CurrentNodeReference, *workflowstore.ExecutionTargetCandidate) (workflowstore.TaskResumePlan, error)
 	CommitTaskResume(context.Context, workflowstore.TaskResumePlan, []workflowstore.PlannedCurrentNodeSession) (workflowstore.TaskResumeCommitResult, error)
+	PrepareManualMove(context.Context, workflowstore.ManualMoveRequest) (workflowstore.ManualMovePreparation, error)
 	PlanManualMove(context.Context, workflowstore.ManualMovePreparation, *workflowstore.ExecutionTargetCandidate) (workflowstore.ManualMovePlan, error)
 	CommitManualMove(context.Context, workflowstore.ManualMovePlan, []workflowstore.PlannedCurrentNodeSession) (workflowstore.ManualMoveResult, error)
 	ListCurrentNodes(context.Context, runtimeids.TaskID, ...workflow.CurrentNodeReference) ([]workflow.CurrentNode, error)

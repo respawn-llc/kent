@@ -31,7 +31,7 @@ func TestServiceManualMoveNoOpRejectsExplicitBranchWithoutPendingMutation(t *tes
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	taskID := idfixture.ParseTaskID(task.Summary.Id)
-	service.currentNodeExecution = newManualMoveExecutionStub(service)
+	service.currentNodeExecution = newRealManualMoveController(t, service, nil)
 	currentNodes, err := service.store.ListCurrentNodes(ctx, taskID)
 	if err != nil {
 		t.Fatalf("ListCurrentNodes: %v", err)
@@ -72,8 +72,7 @@ func TestServiceManualMoveNonExecutableRejectsExplicitBranchWithoutPendingMutati
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	taskID := idfixture.ParseTaskID(task.Summary.Id)
-	execution := newManualMoveExecutionStub(service)
-	service.currentNodeExecution = execution
+	service.currentNodeExecution = newRealManualMoveController(t, service, nil)
 	definition, err := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
 	if err != nil {
 		t.Fatalf("GetWorkflow: %v", err)
@@ -112,9 +111,6 @@ func TestServiceManualMoveNonExecutableRejectsExplicitBranchWithoutPendingMutati
 	if len(after) != len(before) || len(after) != 1 || after[0].Reference != before[0].Reference {
 		t.Fatalf("Current Nodes after rejected move = %+v, want unchanged %+v", after, before)
 	}
-	if len(execution.interruptTaskIDs) != 0 || len(execution.started) != 0 {
-		t.Fatalf("execution mutations after rejected move: interrupts=%v starts=%v", execution.interruptTaskIDs, execution.started)
-	}
 }
 
 func TestServiceManualMoveCarriesBranchAssertionAndDoesNotApplyOnMismatch(t *testing.T) {
@@ -129,8 +125,11 @@ func TestServiceManualMoveCarriesBranchAssertionAndDoesNotApplyOnMismatch(t *tes
 	if err != nil {
 		t.Fatalf("GetWorkflow: %v", err)
 	}
-	execution := newManualMoveExecutionStub(service)
-	service.currentNodeExecution = execution
+	beforeNodes, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(task.Summary.Id))
+	if err != nil {
+		t.Fatalf("ListCurrentNodes before move: %v", err)
+	}
+	service.currentNodeExecution = newRealManualMoveController(t, service, nil)
 	requestedRef := "HEAD"
 	commitOID := strings.Repeat("d", 40)
 	branchName := "feature/assertion-b"
@@ -161,8 +160,14 @@ func TestServiceManualMoveCarriesBranchAssertionAndDoesNotApplyOnMismatch(t *tes
 		*targets.materializeRequest.BranchName != branchName {
 		t.Fatalf("materialization assertion = %v, want %q", targets.materializeRequest.BranchName, branchName)
 	}
-	if len(execution.started) != 0 {
-		t.Fatalf("move started execution after branch mismatch: %v", execution.started)
+	afterNodes, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(task.Summary.Id))
+	if err != nil || len(afterNodes) != len(beforeNodes) {
+		t.Fatalf("Current Nodes after branch mismatch = %+v, want unchanged %+v: %v", afterNodes, beforeNodes, err)
+	}
+	for index := range beforeNodes {
+		if !beforeNodes[index].Reference.Equal(afterNodes[index].Reference) {
+			t.Fatalf("Current Nodes after branch mismatch = %+v, want unchanged %+v", afterNodes, beforeNodes)
+		}
 	}
 }
 
@@ -183,6 +188,7 @@ func TestServiceManualMoveAcceptedBranchReturnsConflictWhenFinalRevalidationBeco
 	execution := newManualMoveExecutionStub(service)
 	execution.manualMoveAssignments = workflowServiceTestManualMoveAssignments(t, metadataStore)
 	service.currentNodeExecution = execution
+	useRealManualMoveController(t, service, execution)
 	requestedRef := "HEAD"
 	commitOID := strings.Repeat("e", 40)
 	branchName := "feature/stale-manual-move"
@@ -253,7 +259,9 @@ func TestServiceManualMoveAcceptedBranchReturnsConflictWhenFinalRevalidationBeco
 				},
 			},
 		}
-		moved, err := execution.ApplyManualMove(ctx, prepared, candidate)
+		moved, err := execution.controller.ManualMove(ctx, prepared, func(context.Context) (*workflowstore.ExecutionTargetCandidate, error) {
+			return candidate, nil
+		})
 		if err != nil {
 			t.Errorf("apply concurrent Manual Move: %v", err)
 			return
@@ -286,9 +294,6 @@ func TestServiceManualMoveAcceptedBranchReturnsConflictWhenFinalRevalidationBeco
 		*targetContext.Task.ManagedWorktreeID != worktreeID ||
 		targetContext.Task.ExecutionTarget == nil {
 		t.Fatalf("target context after concurrent move = %+v, want accepted branch lifecycle consumed by applied move", targetContext.Task)
-	}
-	if len(execution.interruptTaskIDs) != 0 {
-		t.Fatalf("stale Manual Move interruptions = %v, want none", execution.interruptTaskIDs)
 	}
 }
 
