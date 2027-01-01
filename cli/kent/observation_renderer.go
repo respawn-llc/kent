@@ -86,6 +86,18 @@ func observationQuestionHint(targetArgs []string, question serverapi.Observation
 	return commandString(append(args, "--commentary", "<answer>"))
 }
 
+func writeRunObservationError(stderr io.Writer, err error, continueHint string) int {
+	fmt.Fprintln(stderr, runObservationErrorMessage(err))
+	if continueHint != "" {
+		fmt.Fprintln(stderr)
+		fmt.Fprintln(stderr, continueHint)
+	}
+	if runErrorCode(err) == "interrupted" {
+		return 130
+	}
+	return 1
+}
+
 func writeRunWatchResponse(
 	w io.Writer,
 	stderr io.Writer,
@@ -114,7 +126,7 @@ func writeRunWatchResponse(
 	case *promptpb.LiveWatchOutcome_FinalAnswer:
 		emitRunFinalText(w, nil, outcome.FinalAnswer.GetResult(), continueHint)
 	case *promptpb.LiveWatchOutcome_NoFinalResult:
-		failure = outcome.NoFinalResult
+		return writeRunObservationError(stderr, serverapi.ErrRuntimeNoFinalAnswer, continueHint)
 	case *promptpb.LiveWatchOutcome_ExecutionError:
 		failure = outcome.ExecutionError
 	case *promptpb.LiveWatchOutcome_Interrupted:

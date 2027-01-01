@@ -81,15 +81,7 @@ func runLiveWaitSubcommand(args []string) int {
 		if outputMode == runOutputModeJSON {
 			return emitRunWaitJSON(os.Stdout, sessionID.String(), result, runErr, ctx, closeFn, warnings...)
 		}
-		fmt.Fprintln(os.Stderr, runObservationErrorMessage(runErr))
-		if continueHint != "" {
-			fmt.Fprintln(os.Stderr)
-			fmt.Fprintln(os.Stderr, continueHint)
-		}
-		if runErrorCode(runErr) == "interrupted" {
-			return 130
-		}
-		return 1
+		return writeRunObservationError(os.Stderr, runErr, continueHint)
 	}
 	if outputMode == runOutputModeJSON {
 		return emitRunWaitJSON(os.Stdout, sessionID.String(), result, nil, ctx, closeFn, warnings...)
