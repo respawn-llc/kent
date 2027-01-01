@@ -1,6 +1,6 @@
 import { Circle, CornerDownRight, Square } from "lucide-react";
 import { useMemo, type ReactElement } from "react";
-import { useAtomMount, useAtomValue, useAtomSet } from "@effect/atom-react";
+import { useAtomValue, useAtomSet } from "@effect/atom-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -123,9 +123,8 @@ function ProcessRow({
       }),
     [api, client, processID, push, t],
   );
-  useAtomMount(model.request);
   const pending = useAtomValue(model.pending);
-  const terminate = useAtomSet(model.terminate);
+  const terminate = useAtomSet(model.submit);
   const presentation = projectProcessPresentation(process, observationTime);
   return (
     <ActionableListRow

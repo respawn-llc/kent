@@ -3,20 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
-	"core/internal/testharness/idfixture"
-	"net"
-	"net/http/httptest"
-	"os"
 	"testing"
 
-	"core/server/transport"
+	"core/internal/testharness/idfixture"
 	"core/shared/apicontract"
 	"core/shared/config"
 	"core/shared/protoapi"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
-	"core/shared/protocol"
 	"core/shared/runtimeids"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
@@ -58,21 +53,7 @@ func TestWorkflowCommandsSubmitNormalizedSessionSelectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	capture := &taskSelectorCapture{WorkflowService: service}
-	gateway, err := transport.NewGateway(resumeNoOpGateway{GatewayDependencies: fixture.core, workflows: capture}, protocol.ServerIdentity{
-		ProtocolVersion: protocol.Version, ServerID: "selector-test", PID: os.Getpid(),
-		PersistenceRootID: config.PersistenceRootHash(fixture.core.Config().PersistenceRoot),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewServer(gateway.Handler())
-	t.Cleanup(server.Close)
-	host, port, err := net.SplitHostPort(server.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("KENT_SERVER_HOST", host)
-	t.Setenv("KENT_SERVER_PORT", port)
+	useTaskLifecycleCommandGateway(t, fixture, capture, nil)
 	for _, input := range []string{fixture.sessionID, record.ShortID.String(), "000" + record.ShortID.String(), "9007199254740991"} {
 		for _, command := range []string{"interrupt", "complete"} {
 			t.Run(command+"/"+input, func(t *testing.T) {
@@ -80,7 +61,7 @@ func TestWorkflowCommandsSubmitNormalizedSessionSelectors(t *testing.T) {
 				var stdout, stderr bytes.Buffer
 				var code int
 				if command == "interrupt" {
-					code = taskInterruptSubcommand([]string{task.Task.Id, "--session", input}, &stdout, &stderr)
+					code = taskInterruptSubcommand([]string{task.Summary.Id, "--session", input}, &stdout, &stderr)
 				} else {
 					code = taskCompleteSubcommand([]string{"--force", "--session", input}, &stdout, &stderr)
 				}
@@ -101,7 +82,7 @@ func TestWorkflowCommandsSubmitNormalizedSessionSelectors(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"--force"},
-		{"--force", "--session", record.ShortID.String(), "--task", task.Task.Id},
+		{"--force", "--session", record.ShortID.String(), "--task", task.Summary.Id},
 	} {
 		capture.target = nil
 		var stdout, stderr bytes.Buffer
@@ -110,14 +91,15 @@ func TestWorkflowCommandsSubmitNormalizedSessionSelectors(t *testing.T) {
 		}
 	}
 	agentID, _ := saveTaskMoveTestGraph(t, service, created.Workflow.Id, "agent")
-	if _, err := fixture.core.MetadataStore().DB().ExecContext(t.Context(), "UPDATE sessions SET task_id = ? WHERE id = ?", idfixture.ParseTaskID(task.Task.Id), fixture.sessionID); err != nil {
+	taskID := idfixture.ParseTaskID(task.Summary.Id)
+	if _, err := fixture.core.MetadataStore().DB().ExecContext(t.Context(), "UPDATE sessions SET task_id = ? WHERE id = ?", taskID, fixture.sessionID); err != nil {
 		t.Fatal(err)
 	}
 	agentBlob, err := runtimeids.GraphEntityIDBlob(agentID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fixture.core.MetadataStore().DB().ExecContext(t.Context(), "UPDATE task_current_nodes SET node_id = ?, effective_assignee = ?, assignee_origin = 'configured_fallback' WHERE task_id = ?", agentBlob, config.DefaultSubagentRole, idfixture.ParseTaskID(task.Task.Id)); err != nil {
+	if _, err := fixture.core.MetadataStore().DB().ExecContext(t.Context(), "UPDATE task_current_nodes SET node_id = ?, effective_assignee = ?, assignee_origin = 'configured_fallback' WHERE task_id = ?", agentBlob, config.DefaultSubagentRole, taskID); err != nil {
 		t.Fatal(err)
 	}
 	for _, selectorArgs := range [][]string{

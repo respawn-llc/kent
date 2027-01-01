@@ -126,14 +126,12 @@ func transcriptBackgroundState(lifecycle transcriptpb.BackgroundLifecycle) strin
 }
 
 func (m *uiModel) openProcessList() {
-	m.processList.open = true
-	m.processList.surfaceGeneration++
+	m.processList.overlay = &uiProcessOverlay{}
 	m.setInputMode(uiInputModeProcessList)
 }
 
 func (m *uiModel) closeProcessList() {
-	m.processList.open = false
-	m.processList.surfaceGeneration++
+	m.processList.overlay = nil
 	m.restorePrimaryInputMode()
 }
 
@@ -191,8 +189,12 @@ func (m *uiModel) selectedProcess() (*processpb.BackgroundProcess, bool) {
 	return m.processList.entries[m.processList.selection], true
 }
 
+func (overlay *uiProcessOverlay) tick() tea.Cmd {
+	return tea.Tick(processListRefreshInterval, func(time.Time) tea.Msg { return processListRefreshTickMsg{overlay} })
+}
+
 func (m *uiModel) requestProcessListRefresh() tea.Cmd {
-	if m == nil || !m.processList.open {
+	if m == nil || m.processList.overlay == nil {
 		return nil
 	}
 	if m.processClient == nil {
@@ -203,11 +205,11 @@ func (m *uiModel) requestProcessListRefresh() tea.Cmd {
 		return nil
 	}
 	if m.processList.refreshInFlight {
-		m.processList.refreshDirty = true
+		m.processList.overlay.refreshDirty = true
 		return nil
 	}
 	m.processList.refreshInFlight = true
-	m.processList.refreshDirty = false
+	m.processList.overlay.refreshDirty = false
 	m.processList.loading = true
 	client := m.processClient
 	return func() tea.Msg {
@@ -218,55 +220,53 @@ func (m *uiModel) requestProcessListRefresh() tea.Cmd {
 	}
 }
 
-func (m *uiModel) processActionCmd(action, id, logPath string, inputDraftToken uint64) tea.Cmd {
-	if m == nil || m.processClient == nil {
-		return nil
-	}
-	if m.processList.actionInFlight {
-		return nil
-	}
-	surfaceGeneration := m.processList.surfaceGeneration
+func (m *uiModel) processActionCmd(action, id string) tea.Cmd {
+	overlay := m.processList.overlay
 	client := m.processClient
-	action = strings.ToLower(strings.TrimSpace(action))
-	id = strings.TrimSpace(id)
-	logPath = strings.TrimSpace(logPath)
+	inputDraftToken := m.mainInputDraftToken
+	var cached *processpb.BackgroundProcess
+	if action == "logs" {
+		cached = processByID(m.processList.entries, id)
+	}
 	m.processList.actionInFlight = true
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), uiProcessOperationTimeout)
 		defer cancel()
 		msg := processActionDoneMsg{
-			surfaceGeneration: surfaceGeneration,
-			inputDraftToken:   inputDraftToken,
-			action:            action,
-			id:                id,
-			logPath:           logPath,
+			overlay:         overlay,
+			inputDraftToken: inputDraftToken,
+			action:          action,
+			id:              id,
 		}
 		switch action {
 		case "kill":
 			msg.err = client.KillProcess(ctx, id)
 		case "inline":
-			msg.output, msg.logPath, msg.err = client.InlineOutput(ctx, id, uiProcessInlineMaxChars)
+			msg.output, _, msg.err = client.InlineOutput(ctx, id, uiProcessInlineMaxChars)
 		case "logs":
-			if msg.logPath == "" {
+			entry := cached
+			if strings.TrimSpace(entry.GetLogPath()) == "" {
 				entries, err := client.ListProcesses(ctx)
 				if err != nil {
 					msg.err = err
 					return msg
 				}
-				msg.logPath, msg.err = processLogPath(entries, id)
+				entry = processByID(entries, id)
 			}
-			if msg.err == nil {
-				msg.editorCmd, msg.err = openProcessLogPath(msg.logPath)
+			if entry == nil {
+				msg.err = fmt.Errorf("unknown session_id %s", id)
+			} else if strings.TrimSpace(entry.LogPath) == "" {
+				msg.err = fmt.Errorf("process %s has no log file", id)
+			} else {
+				msg.editorCmd, msg.err = openProcessLogPath(entry.LogPath)
 			}
-		default:
-			msg.err = fmt.Errorf("unknown /ps action %q", action)
 		}
 		return msg
 	}
 }
 
 func (m *uiModel) processListHasRunningEntries() bool {
-	if m == nil || !m.processList.open {
+	if m == nil || m.processList.overlay == nil {
 		return false
 	}
 	for _, entry := range m.processList.entries {
@@ -287,16 +287,17 @@ func (m *uiModel) applyProcessActionDone(msg processActionDoneMsg) tea.Cmd {
 		return statusCmd
 	}
 	c := uiInputController{model: m}
+	ownsOverlay := msg.overlay != nil && msg.overlay == m.processList.overlay
 	switch msg.action {
 	case "kill":
 		status := fmt.Sprintf("sent terminate signal to %s", msg.id)
 		var refreshCmd tea.Cmd
-		if m.processList.open && msg.surfaceGeneration == m.processList.surfaceGeneration {
+		if ownsOverlay {
 			refreshCmd = m.requestProcessListRefresh()
 		}
 		return tea.Batch(m.sendTransientStatusWithNoticeID(status, uiStatusNoticeInfo, transientStatusDuration, uiStatusNoticeReplace, ""), refreshCmd)
 	case "inline":
-		if msg.inputDraftToken != 0 && msg.inputDraftToken != m.mainInputDraftToken {
+		if msg.inputDraftToken != m.mainInputDraftToken {
 			return nil
 		}
 		preview := strings.TrimSpace(msg.output)
@@ -304,7 +305,7 @@ func (m *uiModel) applyProcessActionDone(msg processActionDoneMsg) tea.Cmd {
 			preview = "<no output yet>"
 		}
 		m.appendProcessOutputToInput(msg.id, preview)
-		if m.processList.open && msg.surfaceGeneration == m.processList.surfaceGeneration {
+		if ownsOverlay {
 			return tea.Batch(c.stopProcessListFlowCmd(), c.model.sendTransientStatusWithNoticeID("Pasted shell transcript", uiStatusNoticeInfo, transientStatusDuration, uiStatusNoticeReplace, ""))
 		}
 		return c.model.sendTransientStatusWithNoticeID("Pasted shell transcript", uiStatusNoticeInfo, transientStatusDuration, uiStatusNoticeReplace, "")
@@ -312,7 +313,7 @@ func (m *uiModel) applyProcessActionDone(msg processActionDoneMsg) tea.Cmd {
 		statusCmd := c.model.sendTransientStatusWithNoticeID("Opened logs", uiStatusNoticeInfo, transientStatusDuration, uiStatusNoticeReplace, "")
 		if msg.editorCmd != nil {
 			editorCmd := terminalEditorCommand(m.keyboardReporting, msg.editorCmd)
-			if m.processList.open && msg.surfaceGeneration == m.processList.surfaceGeneration {
+			if ownsOverlay {
 				surfaceCmd, incidentalCmd := c.stopProcessListFlow()
 				return tea.Batch(
 					sequenceCmds(surfaceCmd, statusCmd, editorCmd),
@@ -321,7 +322,7 @@ func (m *uiModel) applyProcessActionDone(msg processActionDoneMsg) tea.Cmd {
 			}
 			return sequenceCmds(statusCmd, editorCmd)
 		}
-		if m.processList.open && msg.surfaceGeneration == m.processList.surfaceGeneration {
+		if ownsOverlay {
 			return tea.Batch(c.stopProcessListFlowCmd(), statusCmd)
 		}
 		return statusCmd
@@ -444,19 +445,8 @@ func (c uiInputController) runProcessAction(action, id string) (tea.Model, tea.C
 		return m, c.startProcessListFlowCmd()
 	}
 	switch action {
-	case "kill":
-		return m, m.processActionCmd(action, id, "", 0)
-	case "inline":
-		return m, m.processActionCmd(action, id, "", m.mainInputDraftToken)
-	case "logs":
-		path := ""
-		for _, entry := range m.processList.entries {
-			if entry.Id == id {
-				path = entry.LogPath
-				break
-			}
-		}
-		return m, m.processActionCmd(action, id, path, 0)
+	case "kill", "inline", "logs":
+		return m, m.processActionCmd(action, id)
 	default:
 		return m, c.model.sendTransientStatusWithNoticeID(fmt.Sprintf("unknown /ps action %q", action), uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, "")
 	}
@@ -476,16 +466,13 @@ func (m *uiModel) appendProcessOutputToInput(id, output string) {
 	m.insertInputRunes([]rune(prefix + payload))
 }
 
-func processLogPath(entries []*processpb.BackgroundProcess, id string) (string, error) {
+func processByID(entries []*processpb.BackgroundProcess, id string) *processpb.BackgroundProcess {
 	for _, entry := range entries {
 		if entry.Id == id {
-			if strings.TrimSpace(entry.LogPath) == "" {
-				return "", fmt.Errorf("process %s has no log file", id)
-			}
-			return entry.LogPath, nil
+			return entry
 		}
 	}
-	return "", fmt.Errorf("unknown session_id %s", id)
+	return nil
 }
 
 var openDefault = func(path string) error {

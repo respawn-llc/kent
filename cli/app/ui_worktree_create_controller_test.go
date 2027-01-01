@@ -112,8 +112,8 @@ func TestWorktreeCreateControllerSubmitStartsResolution(t *testing.T) {
 	if !ok {
 		t.Fatalf("command message type = %T, want worktreeCreateTargetResolveDoneMsg", result)
 	}
-	if msg.token != updated.worktrees.create.resolveToken || msg.query != "feature/new" || msg.err != nil {
-		t.Fatalf("resolve message = %+v, state token=%d", msg, updated.worktrees.create.resolveToken)
+	if msg.query != "feature/new" || msg.err != nil {
+		t.Fatalf("resolve message = %+v", msg)
 	}
 	if len(client.resolveRequests) != 1 || client.resolveRequests[0].Target != "feature/new" {
 		t.Fatalf("resolve requests = %+v, want feature/new", client.resolveRequests)
@@ -122,8 +122,8 @@ func TestWorktreeCreateControllerSubmitStartsResolution(t *testing.T) {
 
 func TestWorktreeCreateSetupEventUpdatesPendingOperationState(t *testing.T) {
 	model := newWorktreeCreateControllerTestModel(t, &worktreeCommandTestClient{workspaceResp: workspaceListFixture(testMainWorktreeListResponse())})
-	model.worktrees.mutationToken = 7
-	model.worktrees.create.submitting = true
+	setup := &uiWorktreeSetupProgressState{}
+	model.worktrees.create.setupProgress = setup
 	event := &worktreepb.SetupEvent{
 		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
 		Phase: &worktreepb.SetupEvent_Started{
@@ -135,7 +135,7 @@ func TestWorktreeCreateSetupEventUpdatesPendingOperationState(t *testing.T) {
 		},
 	}
 
-	updated := model.reduceWorktreeMessage(worktreeSetupEventMsg{token: 7, event: event}).model
+	updated := model.reduceWorktreeMessage(worktreeSetupEventMsg{setup: setup, event: event}).model
 
 	if updated.worktrees.create.setupEvent == nil {
 		t.Fatal("setup event was not reduced into create state")
@@ -145,7 +145,7 @@ func TestWorktreeCreateSetupEventUpdatesPendingOperationState(t *testing.T) {
 		updated.worktrees.create.setupEvent.GetStarted().WorktreeRoot != event.GetStarted().WorktreeRoot {
 		t.Fatalf("setup event state = %+v, want script/worktree paths", updated.worktrees.create.setupEvent)
 	}
-	if !updated.worktrees.create.submitting {
+	if updated.worktrees.create.setupProgress == nil {
 		t.Fatal("create operation stopped submitting before create response")
 	}
 }
@@ -153,7 +153,6 @@ func TestWorktreeCreateSetupEventUpdatesPendingOperationState(t *testing.T) {
 func TestWorktreeCreateCompletionSwitchesByStableWorktreeID(t *testing.T) {
 	client := &worktreeCommandTestClient{workspaceResp: workspaceListFixture(testMainWorktreeListResponse())}
 	model := newWorktreeCreateControllerTestModel(t, client)
-	model.worktrees.mutationToken = 7
 	created := testRegisteredWorktreeListEntry(
 		"wt-created",
 		"created",
@@ -165,10 +164,8 @@ func TestWorktreeCreateCompletionSwitchesByStableWorktreeID(t *testing.T) {
 		true,
 	)
 
-	next, cmd := model.Update(worktreeCreateDoneMsg{
-		token: 7,
-		resp:  &worktreepb.CreateSuccess{Worktree: created},
-	})
+	client.createResp = &worktreepb.CreateSuccess{Worktree: created}
+	next, cmd := model.Update(runWorktreeCreate(t, model))
 	_ = next.(*uiModel)
 	_ = collectCmdMessages(t, cmd)
 
@@ -177,21 +174,34 @@ func TestWorktreeCreateCompletionSwitchesByStableWorktreeID(t *testing.T) {
 	}
 }
 
+func runWorktreeCreate(t *testing.T, model *uiModel) worktreeCreateDoneMsg {
+	t.Helper()
+	req, err := worktreeui.Request("feature/entered", "HEAD", worktreepb.CreateTargetResolutionKind_WORKTREE_CREATE_TARGET_RESOLUTION_KIND_NEW_BRANCH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range collectCmdMessages(t, model.worktreeCreateCmd(req)) {
+		if done, ok := msg.(worktreeCreateDoneMsg); ok {
+			return done
+		}
+	}
+	t.Fatal("create did not complete")
+	return worktreeCreateDoneMsg{}
+}
+
 func TestWorktreeCreateErrorOwnershipStopsSpinnerAndPreservesForm(t *testing.T) {
-	model := newWorktreeCreateControllerTestModel(t, nil)
-	model.worktrees.create.resolution = &worktreepb.CreateTargetResolution{Kind: worktreepb.CreateTargetResolutionKind_WORKTREE_CREATE_TARGET_RESOLUTION_KIND_NEW_BRANCH}
-	model.worktrees.create.branchTarget.Replace(strings.NewReplacer("\r", "", "\n", "").Replace("feature/entered"))
-	model.worktrees.create.baseRef.Replace(strings.NewReplacer("\r", "", "\n", "").Replace("HEAD"))
-	model.worktrees.create.submitting = true
-	model.worktrees.mutationToken = 7
 	baseError := &worktreecontract.CreateError{
 		Owner:      worktreecontract.CreateErrorOwnerBaseRef,
 		Diagnostic: "base ref diagnostic",
 	}
+	model := newWorktreeCreateControllerTestModel(t, &worktreeCommandTestClient{createErr: baseError})
+	model.worktrees.create.resolution = &worktreepb.CreateTargetResolution{Kind: worktreepb.CreateTargetResolutionKind_WORKTREE_CREATE_TARGET_RESOLUTION_KIND_NEW_BRANCH}
+	model.worktrees.create.branchTarget.Replace("feature/entered")
+	model.worktrees.create.baseRef.Replace("HEAD")
 
-	updated := model.reduceWorktreeMessage(worktreeCreateDoneMsg{token: 7, err: baseError}).model
+	updated := model.reduceWorktreeMessage(runWorktreeCreate(t, model)).model
 
-	if updated.worktrees.create.submitting {
+	if updated.worktrees.create.setupProgress != nil {
 		t.Fatal("create spinner remained active after failure")
 	}
 	if updated.worktrees.create.baseRefErrorText != baseError.Diagnostic {
@@ -206,17 +216,15 @@ func TestWorktreeCreateErrorOwnershipStopsSpinnerAndPreservesForm(t *testing.T) 
 }
 
 func TestWorktreeCreateFormErrorsUseDialogErrorRegion(t *testing.T) {
-	model := newWorktreeCreateControllerTestModel(t, nil)
-	model.worktrees.create.submitting = true
-	model.worktrees.mutationToken = 7
 	formError := &worktreecontract.CreateError{
 		Owner:      worktreecontract.CreateErrorOwnerForm,
 		Diagnostic: "form diagnostic",
 	}
+	model := newWorktreeCreateControllerTestModel(t, &worktreeCommandTestClient{createErr: formError})
 
-	updated := model.reduceWorktreeMessage(worktreeCreateDoneMsg{token: 7, err: formError}).model
+	updated := model.reduceWorktreeMessage(runWorktreeCreate(t, model)).model
 
-	if updated.worktrees.create.submitting {
+	if updated.worktrees.create.setupProgress != nil {
 		t.Fatal("create spinner remained active after failure")
 	}
 	if updated.worktrees.create.errorText != formError.Diagnostic {
@@ -233,13 +241,11 @@ func TestWorktreeCreateNonTypedAndSetupRetainedErrorsUseFormRegion(t *testing.T)
 		&worktreecontract.SetupRetainedError{Details: &worktreepb.SetupRetainedDetails{Diagnostic: "setup retained"}},
 		&worktreecontract.CreateContractError{Cause: errors.New("invalid contract")},
 	} {
-		model := newWorktreeCreateControllerTestModel(t, nil)
-		model.worktrees.create.submitting = true
-		model.worktrees.mutationToken = 7
+		model := newWorktreeCreateControllerTestModel(t, &worktreeCommandTestClient{createErr: source})
 
-		updated := model.reduceWorktreeMessage(worktreeCreateDoneMsg{token: 7, err: source}).model
+		updated := model.reduceWorktreeMessage(runWorktreeCreate(t, model)).model
 
-		if updated.worktrees.create.submitting || updated.worktrees.create.errorText == "" || updated.worktrees.create.baseRefErrorText != "" {
+		if updated.worktrees.create.setupProgress != nil || updated.worktrees.create.errorText == "" || updated.worktrees.create.baseRefErrorText != "" {
 			t.Fatalf("source %T placed incorrectly: state=%+v", source, updated.worktrees.create)
 		}
 	}

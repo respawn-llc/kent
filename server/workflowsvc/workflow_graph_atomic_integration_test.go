@@ -139,7 +139,7 @@ func TestServiceWorkflowGraphSaveCurrentNodeDeletionIsBlocked(t *testing.T) {
 	task := createWorkflowServiceTask(t, ctx, service, &taskpb.CreateRequest{
 		ProjectId: binding.ProjectID, WorkflowId: proto.String(workflowID.String()), Title: "Active graph reference", LabelIds: []string{},
 	})
-	started := startWorkflowServiceTask(t, ctx, service, task.Task.Id)
+	started := startWorkflowServiceTask(t, ctx, service, task.Summary.Id)
 	before := getWorkflowGraphAtomicDefinition(t, ctx, service, workflowID)
 	removedNodeID := started.CurrentNodes[0].NodeId
 	graph := workflowGraphDraftWithoutNode(before, removedNodeID, workflowServiceNodeIDByKind(t, before, "terminal"))
@@ -165,8 +165,8 @@ func TestServiceWorkflowGraphSaveRetargetsPendingApprovalAfterTargetDeletion(t *
 	task := createWorkflowServiceTask(t, ctx, service, &taskpb.CreateRequest{
 		ProjectId: binding.ProjectID, WorkflowId: proto.String(workflowID.String()), Title: "Pending Approval reference", LabelIds: []string{},
 	})
-	started := startWorkflowServiceTask(t, ctx, service, task.Task.Id)
-	source := workflowServiceCurrentNodeReference(t, idfixture.ParseTaskID(task.Task.Id), started.CurrentNodes[0])
+	started := startWorkflowServiceTask(t, ctx, service, task.Summary.Id)
+	source := workflowServiceCurrentNodeReference(t, idfixture.ParseTaskID(task.Summary.Id), started.CurrentNodes[0])
 	completed, err := workflowfixture.CompleteCurrentNode(t, ctx, metadataStore, service.store, workflowstore.CurrentNodeCompletionRequest{
 		Source: source, TransitionID: "next", OutputValues: map[string]string{"prior_summary": "approved"},
 	})
@@ -200,15 +200,15 @@ func TestServiceWorkflowGraphSaveAllowsCompletedSessionProvenanceDeletion(t *tes
 	task := createWorkflowServiceTask(t, ctx, service, &taskpb.CreateRequest{
 		ProjectId: binding.ProjectID, WorkflowId: proto.String(workflowID.String()), Title: "Retained Session provenance", LabelIds: []string{},
 	})
-	started := startWorkflowServiceTask(t, ctx, service, task.Task.Id)
+	started := startWorkflowServiceTask(t, ctx, service, task.Summary.Id)
 	beforeCompletion := getWorkflowGraphAtomicDefinition(t, ctx, service, workflowID)
 	removedNodeID := started.CurrentNodes[0].NodeId
-	taskID := idfixture.ParseTaskID(task.Task.Id)
+	taskID := idfixture.ParseTaskID(task.Summary.Id)
 	reference := workflowServiceCurrentNodeReference(t, taskID, started.CurrentNodes[0])
 	sessionID := bindWorkflowServiceSessionToTask(t, service, metadataStore, binding, taskID, started.CurrentNodes[0])
 	service.currentNodeExecution = newRealManualMoveController(t, service, nil)
 	completed, err := service.CompleteWorkflowTask(ctx, &taskpb.CompleteRequest{
-		ActorKind: taskpb.CompleteActorKind_COMPLETE_ACTOR_KIND_USER, TaskId: proto.String(task.Task.Id), TransitionId: proto.String("next"),
+		ActorKind: taskpb.CompleteActorKind_COMPLETE_ACTOR_KIND_USER, TaskId: proto.String(task.Summary.Id), TransitionId: proto.String("next"),
 		OutputValues: []*taskpb.NamedValue{{Name: "prior_summary", Value: "completed"}}, Force: true,
 	})
 	implementNodeID := workflowServiceNodeIDByKey(t, beforeCompletion, "implement")
@@ -218,7 +218,7 @@ func TestServiceWorkflowGraphSaveAllowsCompletedSessionProvenanceDeletion(t *tes
 		t.Fatalf("CompleteWorkflowTask = %+v, err = %v", completed, err)
 	}
 	completed, err = service.CompleteWorkflowTask(ctx, &taskpb.CompleteRequest{
-		ActorKind: taskpb.CompleteActorKind_COMPLETE_ACTOR_KIND_USER, TaskId: proto.String(task.Task.Id), TransitionId: proto.String("done"), Force: true,
+		ActorKind: taskpb.CompleteActorKind_COMPLETE_ACTOR_KIND_USER, TaskId: proto.String(task.Summary.Id), TransitionId: proto.String("done"), Force: true,
 	})
 	if err != nil || completed.GetForcedMove() == nil || completed.GetForcedMove().Outcome.GetApplied() == nil ||
 		len(completed.GetForcedMove().Outcome.GetApplied().CurrentNodes) != 1 ||

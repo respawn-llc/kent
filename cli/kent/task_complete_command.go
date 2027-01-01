@@ -82,7 +82,7 @@ func taskCompleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 		if moved := resp.GetForcedMove(); moved != nil {
 			jsonOut := parsed.JSONPayloadSet || parsed.JSONFileSet
 			recoveryArgs := func() ([]string, error) {
-				task, err := getWorkflowTaskByID(context.Background(), remote, moved.TaskId)
+				task, err := getWorkflowTask(context.Background(), remote, &taskpb.GetRequest{TaskId: &moved.TaskId})
 				if err != nil {
 					return nil, err
 				}
@@ -102,7 +102,6 @@ func taskCompleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 			return writeTaskMoveOutcome(
 				stdout,
 				stderr,
-				remote,
 				moved.TaskId,
 				taskShortID,
 				moved.Outcome,

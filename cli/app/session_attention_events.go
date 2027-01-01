@@ -7,6 +7,7 @@ import (
 
 	"core/shared/apicontract"
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 type sessionAttentionEvent struct {
@@ -28,7 +29,7 @@ func startSessionAttentionEvents(parent context.Context, id string, client apico
 			case <-ctx.Done():
 			}
 		}
-		subscription, err := client.SubscribeSessionAttentionNotifications(ctx, &attentionpb.SubscribeRequest{SessionId: id})
+		subscription, err := client.SubscribeAttentionNotifications(ctx, &emptypb.Empty{})
 		if err != nil {
 			if ctx.Err() == nil {
 				publish(sessionAttentionEvent{err: err})
@@ -44,10 +45,10 @@ func startSessionAttentionEvents(parent context.Context, id string, client apico
 				}
 				return
 			}
-			if failure := event.GetSessionNamingFailure(); failure != nil {
+			if failure := event.GetSessionNamingFailure(); failure != nil && failure.SessionId == id {
 				publish(sessionAttentionEvent{failure: failure})
 			}
-			if turnEnd := event.GetSessionTurnEnd(); turnEnd != nil {
+			if turnEnd := event.GetSessionTurnEnd(); turnEnd != nil && turnEnd.SessionId == id {
 				publish(sessionAttentionEvent{turnEnd: turnEnd})
 			}
 		}

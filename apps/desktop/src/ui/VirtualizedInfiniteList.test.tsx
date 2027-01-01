@@ -62,8 +62,7 @@ function List({
   items = ["a", "b", "c"],
   ready = true,
   request,
-  initialScrollKey,
-  initialScrollRequestKey,
+  initialScroll,
   layoutChangeScrollBehavior,
   onScrollElementChange,
   orientation,
@@ -81,8 +80,7 @@ function List({
   items?: readonly string[];
   ready?: boolean;
   request?: VirtualizedPixelOffsetRequest | undefined;
-  initialScrollKey?: string | undefined;
-  initialScrollRequestKey?: string | undefined;
+  initialScroll?: Readonly<{ key: string }> | undefined;
   layoutChangeScrollBehavior?: "preserve-leading-item" | "natural";
   onScrollElementChange?: (element: HTMLDivElement | null) => void;
   orientation?: "vertical" | "horizontal";
@@ -97,8 +95,7 @@ function List({
       header={header}
       isFetchingNextPage={false}
       isFetchingPreviousPage={false}
-      initialScrollKey={initialScrollKey}
-      initialScrollRequestKey={initialScrollRequestKey}
+      initialScroll={initialScroll}
       items={items}
       layoutChangeScrollBehavior={layoutChangeScrollBehavior}
       nextBoundary={nextBoundary}
@@ -319,20 +316,22 @@ describe("VirtualizedInfiniteList pixel restoration", () => {
     virtualizer.scrollToOffset.mockClear();
   });
 
-  it("keeps explicit initial navigation when layout-change preservation is disabled", () => {
-    render(
-      <List
-        initialScrollKey="dependencies"
-        initialScrollRequestKey="task-1:dependencies"
-        items={["header", "body", "dependencies"]}
-        layoutChangeScrollBehavior="natural"
-      />,
-    );
-
+  it("waits for the requested row and repeats navigation only on an explicit jump", () => {
+    const request = { key: "dependencies" };
+    const view = render(<List initialScroll={request} items={[]} />);
+    expect(virtualizer.scrollToIndex).not.toHaveBeenCalled();
+    const items = ["header", "body", "dependencies"];
+    view.rerender(<List initialScroll={request} items={items} layoutChangeScrollBehavior="natural" />);
     expect(virtualizer.scrollToIndex).toHaveBeenCalledWith(2, {
       align: "start",
       behavior: "auto",
     });
+    view.rerender(<List initialScroll={request} items={[...items]} layoutChangeScrollBehavior="natural" />);
+    expect(virtualizer.scrollToIndex).toHaveBeenCalledTimes(1);
+    view.rerender(
+      <List initialScroll={{ key: "dependencies" }} items={items} layoutChangeScrollBehavior="natural" />,
+    );
+    expect(virtualizer.scrollToIndex).toHaveBeenCalledTimes(2);
   });
 
   it("leaves the viewport untouched when layout-change preservation is disabled", () => {

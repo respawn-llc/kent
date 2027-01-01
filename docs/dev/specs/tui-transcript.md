@@ -369,8 +369,8 @@
 - For ordinary Session Questions, the TUI must notify when the first Question of a [batch](core-runtime-tools.md#questions-and-approvals) is shown, not when later Questions in that batch are shown.
 - The TUI must notify each time a new Workflow Task Question is shown.
 - When the terminal is focused, the TUI must ring the bell for these Question notifications.
-- The TUI must consume Session-scoped server turn-end attention events under the [Runtime Steering And Model Loop](runtime-steering-loop.md#turn-end-attention) contract.
-- Each received turn-end event must request an unfocused terminal notification without waiting for queued work.
+- The TUI must consume server turn-end events from the global attention stream under the [Runtime Steering And Model Loop](runtime-steering-loop.md#turn-end-attention) contract.
+- Each turn-end event for the open Session must request an unfocused terminal notification without waiting for queued work.
 - Notifications never delay queued model work.
 - Manual compaction completion notifies unfocused TUIs only when the compacted Session is open at the moment the notification arrives, regardless of which client initiated it.
 - Reviewer activity must not defer or otherwise change turn-end notification eligibility or preview selection.

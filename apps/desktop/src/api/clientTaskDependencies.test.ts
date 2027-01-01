@@ -114,7 +114,7 @@ describe("task dependency client contract", () => {
         ],
       }),
     );
-    expect(client.getTask("00000000-0000-4000-8000-000000000001")).resolves.toMatchObject({
+    await expect(client.getTask("00000000-0000-4000-8000-000000000001")).resolves.toMatchObject({
       dependencies: {
         blockerCount: 1,
         unsatisfiedBlockerCount: 1,
@@ -152,7 +152,7 @@ describe("task dependency client contract", () => {
         create(read.DependencyDirectionProjectionSchema, { direction: read.DependencyDirection.BLOCKS }),
       ],
     ]) {
-      expect(
+      await expect(
         detailClient(create(read.TaskDependenciesSchema, { directions })).getTask(
           "00000000-0000-4000-8000-000000000001",
         ),

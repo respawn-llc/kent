@@ -83,7 +83,7 @@ describe("ApiClient prompt answer batches", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(client.answerPromptBatch(batchRequest)).rejects.toThrow();
+    await expect(client.answerPromptBatch(batchRequest)).rejects.toThrow();
     expect(transport.attachedSessionCalls).toHaveLength(1);
   });
 });

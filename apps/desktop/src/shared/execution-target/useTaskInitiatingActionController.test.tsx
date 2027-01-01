@@ -100,7 +100,6 @@ describe("task initiating action controller", () => {
       kind: "execution_target",
       action: {
         proceedDespiteDependencies: true,
-        setupOperationID: action.setupOperationID,
       },
     });
 

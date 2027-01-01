@@ -457,11 +457,11 @@ func createAdmittedCurrentNodeForRecovery(t *testing.T, server *ServeServer) (ru
 	if err != nil {
 		t.Fatalf("workflowstore.New: %v", err)
 	}
-	target, err := store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Task.Id))
+	target, err := store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Summary.Id))
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := store.PlanTaskStart(ctx, idfixture.ParseTaskID(task.Task.Id), &workflowstore.ExecutionTargetCandidate{
+	plan, err := store.PlanTaskStart(ctx, idfixture.ParseTaskID(task.Summary.Id), &workflowstore.ExecutionTargetCandidate{
 		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: target.SourceWorkspaceID, SourceWorkspaceRoot: target.SourceWorkspaceRoot},
 	})
@@ -476,7 +476,7 @@ func createAdmittedCurrentNodeForRecovery(t *testing.T, server *ServeServer) (ru
 		t.Fatalf("StartTask created current nodes = %+v, want one", started.Mutation.Created)
 	}
 	currentNode := started.Mutation.Created[0].Reference
-	return idfixture.ParseTaskID(task.Task.Id), currentNode
+	return idfixture.ParseTaskID(task.Summary.Id), currentNode
 }
 
 func TestServeRequiresContext(t *testing.T) {

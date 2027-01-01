@@ -30,7 +30,7 @@ func TestServiceManualMoveNoOpRejectsExplicitBranchWithoutPendingMutation(t *tes
 	workflowID := createWorkflowServiceChainedWorkflow(t, ctx, service)
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	taskID := idfixture.ParseTaskID(task.Task.Id)
+	taskID := idfixture.ParseTaskID(task.Summary.Id)
 	service.currentNodeExecution = newRealManualMoveController(t, service, nil)
 	currentNodes, err := service.store.ListCurrentNodes(ctx, taskID)
 	if err != nil {
@@ -39,7 +39,7 @@ func TestServiceManualMoveNoOpRejectsExplicitBranchWithoutPendingMutation(t *tes
 	branchName := "feature/no-op-move"
 
 	_, err = service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
-		TaskId:       task.Task.Id,
+		TaskId:       task.Summary.Id,
 		TargetNodeId: string(currentNodes[0].Reference.NodeID),
 		BranchName:   &branchName,
 	})
@@ -54,8 +54,8 @@ func TestServiceManualMoveNoOpRejectsExplicitBranchWithoutPendingMutation(t *tes
 		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
 	}
 	if targetContext.Task.PendingInitialManagedBranchName == nil ||
-		*targetContext.Task.PendingInitialManagedBranchName != task.Task.ShortId {
-		t.Fatalf("pending branch = %v, want unchanged %q", targetContext.Task.PendingInitialManagedBranchName, task.Task.ShortId)
+		*targetContext.Task.PendingInitialManagedBranchName != task.Summary.ShortId {
+		t.Fatalf("pending branch = %v, want unchanged %q", targetContext.Task.PendingInitialManagedBranchName, task.Summary.ShortId)
 	}
 	after, err := service.store.ListCurrentNodes(ctx, taskID)
 	if err != nil {
@@ -71,7 +71,7 @@ func TestServiceManualMoveNonExecutableRejectsExplicitBranchWithoutPendingMutati
 	workflowID := createWorkflowServiceChainedWorkflow(t, ctx, service)
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	taskID := idfixture.ParseTaskID(task.Task.Id)
+	taskID := idfixture.ParseTaskID(task.Summary.Id)
 	service.currentNodeExecution = newRealManualMoveController(t, service, nil)
 	definition, err := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
 	if err != nil {
@@ -85,7 +85,7 @@ func TestServiceManualMoveNonExecutableRejectsExplicitBranchWithoutPendingMutati
 	branchName := "feature/non-executable-move"
 
 	_, err = service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
-		TaskId:       task.Task.Id,
+		TaskId:       task.Summary.Id,
 		TargetNodeId: targetNodeID,
 		BranchName:   &branchName,
 	})
@@ -101,8 +101,8 @@ func TestServiceManualMoveNonExecutableRejectsExplicitBranchWithoutPendingMutati
 		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
 	}
 	if targetContext.Task.PendingInitialManagedBranchName == nil ||
-		*targetContext.Task.PendingInitialManagedBranchName != task.Task.ShortId {
-		t.Fatalf("pending branch = %v, want unchanged %q", targetContext.Task.PendingInitialManagedBranchName, task.Task.ShortId)
+		*targetContext.Task.PendingInitialManagedBranchName != task.Summary.ShortId {
+		t.Fatalf("pending branch = %v, want unchanged %q", targetContext.Task.PendingInitialManagedBranchName, task.Summary.ShortId)
 	}
 	after, err := service.store.ListCurrentNodes(ctx, taskID)
 	if err != nil {
@@ -125,7 +125,7 @@ func TestServiceManualMoveCarriesBranchAssertionAndDoesNotApplyOnMismatch(t *tes
 	if err != nil {
 		t.Fatalf("GetWorkflow: %v", err)
 	}
-	beforeNodes, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(task.Task.Id))
+	beforeNodes, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(task.Summary.Id))
 	if err != nil {
 		t.Fatalf("ListCurrentNodes before move: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestServiceManualMoveCarriesBranchAssertionAndDoesNotApplyOnMismatch(t *tes
 	service.executionTargets = targets
 
 	_, err = service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
-		TaskId: task.Task.Id, TargetNodeId: workflowServiceNodeIDByKey(t, definition.Definition, "plan"),
+		TaskId: task.Summary.Id, TargetNodeId: workflowServiceNodeIDByKey(t, definition.Definition, "plan"),
 		BranchName: &branchName,
 	})
 	var mismatch *serverapi.WorkflowTaskInitialBranchError
@@ -160,7 +160,7 @@ func TestServiceManualMoveCarriesBranchAssertionAndDoesNotApplyOnMismatch(t *tes
 		*targets.materializeRequest.BranchName != branchName {
 		t.Fatalf("materialization assertion = %v, want %q", targets.materializeRequest.BranchName, branchName)
 	}
-	afterNodes, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(task.Task.Id))
+	afterNodes, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(task.Summary.Id))
 	if err != nil || len(afterNodes) != len(beforeNodes) {
 		t.Fatalf("Current Nodes after branch mismatch = %+v, want unchanged %+v: %v", afterNodes, beforeNodes, err)
 	}
@@ -179,7 +179,7 @@ func TestServiceManualMoveAcceptedBranchReturnsConflictWhenFinalRevalidationBeco
 	})
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	taskID := idfixture.ParseTaskID(task.Task.Id)
+	taskID := idfixture.ParseTaskID(task.Summary.Id)
 	definition, err := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
 	if err != nil {
 		t.Fatalf("GetWorkflow: %v", err)
@@ -192,7 +192,7 @@ func TestServiceManualMoveAcceptedBranchReturnsConflictWhenFinalRevalidationBeco
 	requestedRef := "HEAD"
 	commitOID := strings.Repeat("e", 40)
 	branchName := "feature/stale-manual-move"
-	worktreeID := "worktree-" + task.Task.Id
+	worktreeID := "worktree-" + task.Summary.Id
 	worktreeRoot := filepath.Join(t.TempDir(), "task-worktree")
 	materializedBranch := ""
 	targets := &recordingExecutionTargetInfrastructure{
@@ -272,7 +272,7 @@ func TestServiceManualMoveAcceptedBranchReturnsConflictWhenFinalRevalidationBeco
 	}
 
 	response, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
-		TaskId: task.Task.Id, TargetNodeId: string(targetNodeID),
+		TaskId: task.Summary.Id, TargetNodeId: string(targetNodeID),
 		BranchName: &branchName,
 	})
 

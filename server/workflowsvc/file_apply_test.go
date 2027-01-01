@@ -19,6 +19,7 @@ import (
 	"core/shared/config"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/runtimeids"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 type pausedFileApplyOperation struct {
@@ -61,7 +62,7 @@ transitions:
 	defer unblock()
 	s.currentNodeExecution = pausedFileApplyOperation{s.currentNodeExecution, entered, release}
 	settings := chatcontext.NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{}, config.Load)
-	sub, err := s.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{})
+	sub, err := s.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -523,6 +523,17 @@ func receiveRemoteGeneratedCall(
 	request proto.Message,
 ) *sharedpb.Call {
 	t.Helper()
+	method := bootstrapMethod(request.ProtoReflect().Descriptor().ParentFile(), protoreflect.Name(serviceName), protoreflect.Name(methodName))
+	return receiveRemoteGeneratedCallForMethod(t, ws, method, request)
+}
+
+func receiveRemoteGeneratedCallForMethod(
+	t *testing.T,
+	ws *websocket.Conn,
+	method protoreflect.MethodDescriptor,
+	request proto.Message,
+) *sharedpb.Call {
+	t.Helper()
 	var encoded []byte
 	if err := websocket.Message.Receive(ws, &encoded); err != nil {
 		t.Fatalf("receive generated call: %v", err)
@@ -535,10 +546,9 @@ func receiveRemoteGeneratedCall(
 	if call == nil {
 		t.Fatal("generated frame is not a call")
 	}
-	method := bootstrapMethod(request.ProtoReflect().Descriptor().ParentFile(), protoreflect.Name(serviceName), protoreflect.Name(methodName))
 	operation, err := protoapi.OperationFromDescriptor(method)
 	if err != nil {
-		t.Fatalf("%s.%s operation: %v", serviceName, methodName, err)
+		t.Fatalf("%s operation: %v", method.FullName(), err)
 	}
 	if call.Operation != operation.Name {
 		t.Fatalf("operation = %q, want %q", call.Operation, operation.Name)
@@ -572,11 +582,16 @@ func sendRemoteGeneratedResult(t *testing.T, ws *websocket.Conn, call *sharedpb.
 
 func sendRemoteGeneratedNotification(t *testing.T, ws *websocket.Conn, method protoreflect.MethodDescriptor, event proto.Message) {
 	t.Helper()
-	operation, err := protoapi.OperationFromDescriptor(method)
+	payload, err := protoapi.Encode(event)
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload, err := protoapi.Encode(event)
+	sendRemoteGeneratedNotificationPayload(t, ws, method, payload)
+}
+
+func sendRemoteGeneratedNotificationPayload(t *testing.T, ws *websocket.Conn, method protoreflect.MethodDescriptor, payload []byte) {
+	t.Helper()
+	operation, err := protoapi.OperationFromDescriptor(method)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -786,27 +801,15 @@ func newRemoteWorkflowProjectSubscriptionServer(t *testing.T, event *workflowpb.
 			}
 			return
 		}
-		call := receiveRemoteGeneratedCall(t, ws, "ProjectSubscriptionService", "Subscribe", &workflowpb.ProjectSubscribeRequest{})
+		call := receiveRemoteGeneratedCallForMethod(t, ws, workflowMethod("ProjectSubscriptionService", "Subscribe"), &emptypb.Empty{})
 		sendRemoteGeneratedResult(t, ws, call, &workflowpb.ProjectSubscriptionStartResult{
 			Outcome: &workflowpb.ProjectSubscriptionStartResult_Success{Success: &emptypb.Empty{}},
 		})
-		operation, err := protoapi.OperationFromDescriptor(workflowMethod("ProjectSubscriptionService", "Event"))
-		if err != nil {
-			t.Fatal(err)
-		}
 		payload, err := protoapi.Marshal(event)
 		if err != nil {
 			t.Fatal(err)
 		}
-		frame, err := protoapi.EncodeEnvelope(&sharedpb.Envelope{Frame: &sharedpb.Envelope_NotificationEvent{
-			NotificationEvent: &sharedpb.NotificationEvent{Operation: operation.Name, Payload: payload},
-		}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := websocket.Message.Send(ws, frame); err != nil {
-			t.Fatal(err)
-		}
+		sendRemoteGeneratedNotificationPayload(t, ws, workflowMethod("ProjectSubscriptionService", "Event"), payload)
 	})
 }
 
@@ -823,7 +826,7 @@ func TestRemoteWorkflowProjectSubscriptionDecodesTypedEvent(t *testing.T) {
 		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
-	sub, err := remote.SubscribeWorkflowProject(context.Background(), &workflowpb.ProjectSubscribeRequest{ProjectId: proto.String("project-1")})
+	sub, err := remote.SubscribeWorkflowProject(context.Background(), &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}
@@ -854,7 +857,7 @@ func TestRemoteWorkflowProjectSubscriptionRejectsInvalidResourceActionCombinatio
 		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
-	sub, err := remote.SubscribeWorkflowProject(context.Background(), &workflowpb.ProjectSubscribeRequest{ProjectId: proto.String("project-1")})
+	sub, err := remote.SubscribeWorkflowProject(context.Background(), &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}

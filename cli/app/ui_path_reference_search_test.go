@@ -66,30 +66,31 @@ func TestPathReferenceSearchServiceRunsOnlyOneMatcherAtATime(t *testing.T) {
 		service := newTestUIPathReferenceSearchService(&stubUIPathReferenceCommandRunner{output: nulJoinPathReferenceOutput("cli/app/ui.go")}, matcher)
 		t.Cleanup(service.Stop)
 
-		service.Search(uiPathReferenceSearchRequest{WorkspaceRoot: "/tmp/workspace", DraftToken: 1, QueryToken: 1, NormalizedQuery: "ab"})
-		waitForPathReferenceEventType[uiPathReferenceCorpusReadyMsg](t, service.Events())
-		if got := <-matcher.started; got != "ab" {
-			t.Fatalf("first started query = %q, want ab", got)
-		}
+		first := pathReferenceTestSearch("ab")
+		ctx, cancel := context.WithCancel(first.Context)
+		defer cancel()
+		first.Context = ctx
+		service.Search(first)
+		<-matcher.started
 
-		service.Search(uiPathReferenceSearchRequest{WorkspaceRoot: "/tmp/workspace", DraftToken: 2, QueryToken: 2, NormalizedQuery: "abc"})
+		cancel()
+		service.Search(pathReferenceTestSearch("ab"))
 		synctest.Wait()
 		if matcher.callCount() != 1 {
 			t.Fatalf("matcher call count = %d, want 1 while first search is still running", matcher.callCount())
 		}
 
 		matcher.releaseOne()
-		first := waitForPathReferenceEventType[uiPathReferenceMatchResultMsg](t, service.Events())
-		if first.NormalizedQuery != "ab" {
-			t.Fatalf("first result query = %q, want ab", first.NormalizedQuery)
-		}
-		if got := <-matcher.started; got != "abc" {
-			t.Fatalf("second started query = %q, want abc", got)
+		<-matcher.started
+		select {
+		case result := <-service.Events():
+			t.Fatalf("superseded query produced a picker event: %+v", result)
+		default:
 		}
 		matcher.releaseOne()
-		second := waitForPathReferenceEventType[uiPathReferenceMatchResultMsg](t, service.Events())
-		if second.NormalizedQuery != "abc" {
-			t.Fatalf("second result query = %q, want abc", second.NormalizedQuery)
+		result := waitForPathReferenceEventType[uiPathReferenceMatchResultMsg](t, service.Events())
+		if len(result.Matches) != 1 || result.Matches[0].Path != "ab" {
+			t.Fatalf("replacement query did not complete: %+v", result)
 		}
 	})
 }
@@ -108,8 +109,7 @@ func TestPathReferenceSearchFiltersUnsafeCandidatesBeforeMatchLimit(t *testing.T
 			unsafeFirstUIPathReferenceMatcher{},
 		)
 		t.Cleanup(service.Stop)
-		service.Search(uiPathReferenceSearchRequest{WorkspaceRoot: "/tmp/workspace", DraftToken: 1, QueryToken: 1, NormalizedQuery: "match"})
-		waitForPathReferenceEventType[uiPathReferenceCorpusReadyMsg](t, service.Events())
+		service.Search(pathReferenceTestSearch("match"))
 		result := waitForPathReferenceEventType[uiPathReferenceMatchResultMsg](t, service.Events())
 
 		foundSafePath := false
@@ -134,13 +134,12 @@ func TestPathReferenceSearchServiceEmitsLoadingDelayForPendingQuery(t *testing.T
 		t.Cleanup(service.Stop)
 		service.loadingDelay = 10 * time.Millisecond
 
-		service.Search(uiPathReferenceSearchRequest{WorkspaceRoot: "/tmp/workspace", DraftToken: 7, QueryToken: 9, NormalizedQuery: "abc"})
-		waitForPathReferenceEventType[uiPathReferenceCorpusReadyMsg](t, service.Events())
+		service.Search(pathReferenceTestSearch("abc"))
 		if got := <-matcher.started; got != "abc" {
 			t.Fatalf("started query = %q, want abc", got)
 		}
 		loading := waitForPathReferenceEventType[uiPathReferenceLoadingDelayMsg](t, service.Events())
-		if loading.DraftToken != 7 || loading.QueryToken != 9 || loading.NormalizedQuery != "abc" {
+		if loading.Request.NormalizedQuery != "abc" {
 			t.Fatalf("unexpected loading event: %+v", loading)
 		}
 		matcher.releaseOne()
@@ -160,27 +159,58 @@ func TestPathReferenceSearchServiceRetriesAfterCorpusBuildFailure(t *testing.T) 
 		service := newTestUIPathReferenceSearchService(runner, matcher)
 		t.Cleanup(service.Stop)
 
-		service.Search(uiPathReferenceSearchRequest{WorkspaceRoot: "/tmp/workspace", DraftToken: 1, QueryToken: 1, NormalizedQuery: "ab"})
-		failed := waitForPathReferenceEventType[uiPathReferenceCorpusFailedMsg](t, service.Events())
+		service.Search(pathReferenceTestSearch("ab"))
+		failed := waitForPathReferenceEventType[uiPathReferenceMatchResultMsg](t, service.Events())
 		if failed.Err == nil || failed.Err.Error() != "boom" {
 			t.Fatalf("unexpected failure event: %+v", failed)
 		}
 
-		service.Search(uiPathReferenceSearchRequest{WorkspaceRoot: "/tmp/workspace", DraftToken: 2, QueryToken: 2, NormalizedQuery: "abc"})
-		ready := waitForPathReferenceEventType[uiPathReferenceCorpusReadyMsg](t, service.Events())
-		if ready.WorkspaceRoot != "/tmp/workspace" {
-			t.Fatalf("unexpected ready event: %+v", ready)
-		}
+		service.Search(pathReferenceTestSearch("abc"))
 		if got := <-matcher.started; got != "abc" {
 			t.Fatalf("started query = %q, want abc", got)
 		}
 		matcher.releaseOne()
 		result := waitForPathReferenceEventType[uiPathReferenceMatchResultMsg](t, service.Events())
-		if result.NormalizedQuery != "abc" {
-			t.Fatalf("result query = %q, want abc", result.NormalizedQuery)
+		if result.Err != nil || len(result.Matches) != 1 || result.Matches[0].Path != "abc" {
+			t.Fatalf("unexpected retry results: %+v", result)
 		}
 		if runner.callCount() != 2 {
 			t.Fatalf("runner call count = %d, want 2", runner.callCount())
+		}
+	})
+}
+
+func TestPathReferenceSearchUsesCurrentIndexAfterReturningToWorkspace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		runner := make(blockingUIPathReferenceRunner, 3)
+		service := newTestUIPathReferenceSearchService(runner, fuzzyUIPathReferenceMatcher{})
+		t.Cleanup(service.Stop)
+
+		a := pathReferenceTestSearch("report")
+		b := a
+		b.WorkspaceRoot = "/tmp/workspace-b"
+		service.StartPrewarm(a.WorkspaceRoot)
+		firstA := <-runner
+		service.Search(b)
+		currentB := <-runner
+		service.Search(a)
+		currentA := <-runner
+
+		// A canceled scan may still finish and report results after the workspace is re-opened.
+		firstA <- "old-report.go"
+		currentB <- "other-report.go"
+		synctest.Wait()
+		select {
+		case msg := <-service.Events():
+			t.Fatalf("abandoned index produced picker results: %+v", msg)
+		default:
+		}
+
+		currentA <- "current-report.go"
+		result := waitForPathReferenceEventType[uiPathReferenceMatchResultMsg](t, service.Events())
+		want := []uiPathReferenceCandidate{{Path: "current-report.go"}}
+		if result.Err != nil || !reflect.DeepEqual(result.Matches, want) {
+			t.Fatalf("results after returning to workspace = %+v, want %v", result, want)
 		}
 	})
 }
@@ -196,8 +226,7 @@ func TestPathReferenceSearchServiceStopUnblocksAndPreventsFurtherRequests(t *tes
 			matcher,
 		)
 		t.Cleanup(service.Stop)
-		service.Search(uiPathReferenceSearchRequest{WorkspaceRoot: "/tmp/workspace", DraftToken: 1, QueryToken: 1, NormalizedQuery: "ab"})
-		waitForPathReferenceEventType[uiPathReferenceCorpusReadyMsg](t, service.Events())
+		service.Search(pathReferenceTestSearch("ab"))
 		if got := <-matcher.started; got != "ab" {
 			t.Fatalf("started query = %q, want ab", got)
 		}
@@ -214,15 +243,45 @@ func TestPathReferenceSearchServiceStopUnblocksAndPreventsFurtherRequests(t *tes
 		}
 
 		service.StartPrewarm("/tmp/workspace")
-		service.Search(uiPathReferenceSearchRequest{WorkspaceRoot: "/tmp/workspace", DraftToken: 1, QueryToken: 1, NormalizedQuery: "ab"})
+		service.Search(pathReferenceTestSearch("ab"))
 
 		synctest.Wait()
 		select {
-		case msg := <-service.Events():
-			t.Fatalf("did not expect events after stop, got %T", msg)
+		case msg, ok := <-service.Events():
+			if ok {
+				t.Fatalf("did not expect events after stop, got %T", msg)
+			}
 		default:
+			t.Fatal("expected the event stream to close")
 		}
 	})
+}
+
+func TestPathReferenceEventWaitReturnsOnServiceStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service := newUIPathReferenceSearch()
+		finished := make(chan any, 1)
+		go func() { finished <- waitPathReferenceSearchEvent(service.Events())() }()
+		synctest.Wait()
+		service.Stop()
+		synctest.Wait()
+		select {
+		case event := <-finished:
+			if event != nil {
+				t.Fatalf("event after service shutdown = %T", event)
+			}
+		default:
+			t.Error("event listener is still waiting after service shutdown")
+		}
+	})
+}
+
+func pathReferenceTestSearch(query string) uiPathReferenceSearchRequest {
+	return uiPathReferenceSearchRequest{
+		Context:         context.Background(),
+		WorkspaceRoot:   "/tmp/workspace",
+		NormalizedQuery: query,
+	}
 }
 
 func TestLoadPathReferenceCorpusSnapshotUsesListedFilesAndExcludesEmptyDirs(t *testing.T) {
@@ -265,6 +324,14 @@ type stubUIPathReferenceCommandRunner struct {
 type sequenceUIPathReferenceCommandResult struct {
 	output []byte
 	err    error
+}
+
+type blockingUIPathReferenceRunner chan chan string
+
+func (r blockingUIPathReferenceRunner) Output(_ context.Context, _, _ string, _ ...string) ([]byte, error) {
+	path := make(chan string, 1)
+	r <- path
+	return nulJoinPathReferenceOutput(<-path), nil
 }
 
 type sequenceUIPathReferenceCommandRunner struct {

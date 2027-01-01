@@ -1,4 +1,4 @@
-import { MutationObserver, QueryObserver, type QueryClient } from "@tanstack/react-query";
+import { QueryObserver, type QueryClient } from "@tanstack/react-query";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -8,7 +8,7 @@ import * as Atom from "effect/reactivity/Atom";
 
 import type { ApiService, ProcessScope, DesktopProcess } from "@/api";
 import {
-  mutationPendingAtom,
+  keyedQueryAction,
   queryAtom,
   queryKeys,
   recoverOrThrowDebugFailure,
@@ -92,24 +92,10 @@ export function createProcessTermination({
   processID,
   onError,
 }: Readonly<{ api: ApiService; client: QueryClient; processID: string; onError(error: Error): void }>) {
-  const mutationKey = ["process-terminate", processID];
-  const observer = new MutationObserver(client, {
-    mutationKey,
+  return keyedQueryAction(client, ["process-terminate", processID], {
     mutationFn: async () => api.killProcess(processID),
     retry: false,
     networkMode: "always",
     onError,
   });
-  const request = queryAtom(observer);
-  const pending = mutationPendingAtom(client, { mutationKey });
-  const terminate = Atom.fn<undefined>()(
-    () =>
-      Effect.promise(async () => {
-        if (client.isMutating({ mutationKey }) > 0) return;
-        // Query's callback owns error feedback, including after the row is disposed.
-        await observer.mutate().catch(() => undefined);
-      }),
-    { concurrent: true },
-  );
-  return { request, pending, terminate } as const;
 }

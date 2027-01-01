@@ -20,7 +20,7 @@ type runtimeWiring struct {
 	eventDispatcher        *uiEventDispatcher
 	requestTranscriptOpen  func(ongoing.RehydrateReason)
 	promptAnswers          *transcriptPromptAnswerer
-	promptAttention        promptAttentionSink
+	promptAttention        *bellHooks
 	runtimeClient          clientui.RuntimeClient
 	worktrees              apicontract.WorktreeService
 	processControls        apicontract.ProcessControlService

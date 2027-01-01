@@ -461,7 +461,7 @@ describe("Goal browser fixture", () => {
     await screen.findByRole("textbox", { name: "Goal" });
     vi.useFakeTimers();
     try {
-      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
       const goalChip = () =>
         within(screen.getByTestId("goal-browser-fixture")).getByRole("button", { name: "Goal" });
       await user.click(goalChip());

@@ -260,7 +260,7 @@ describe("Chat Settings descriptor adapter", () => {
         }),
       },
     ]);
-    expect(
+    await expect(
       new ApiClient(transport, unexpectedProjectOverflow).chat.getSettings(sessionTarget),
     ).resolves.toMatchObject({
       kind: "session",
@@ -356,7 +356,7 @@ describe("Chat Settings descriptor adapter", () => {
       const transport = new FakeRpcTransport([
         { descriptor: ChatSettingsService.method.mutate, result: response },
       ]);
-      expect(
+      await expect(
         new ApiClient(transport, unexpectedProjectOverflow).chat.mutateSettings(sessionTarget, {
           kind: "agent",
           role: "reviewer",
@@ -431,7 +431,7 @@ describe("Chat Settings descriptor adapter", () => {
         }),
       },
     ]);
-    expect(
+    await expect(
       new ApiClient(transport, unexpectedProjectOverflow).chat.getSettings(newChatTarget),
     ).rejects.toBeInstanceOf(Error);
   });
@@ -454,7 +454,7 @@ describe("Chat Settings descriptor adapter", () => {
         }),
       },
     ]);
-    expect(
+    await expect(
       new ApiClient(transport, unexpectedProjectOverflow).chat.getSettings(newChatTarget),
     ).rejects.toBeInstanceOf(Error);
   });
@@ -479,7 +479,7 @@ describe("Chat Settings descriptor adapter", () => {
         }),
       },
     ]);
-    expect(
+    await expect(
       new ApiClient(transport, unexpectedProjectOverflow).chat.getSettings(sessionTarget),
     ).rejects.toBeInstanceOf(Error);
   });
@@ -514,7 +514,7 @@ describe("Chat Settings descriptor adapter", () => {
         }),
       },
     ]);
-    expect(
+    await expect(
       new ApiClient(transport, unexpectedProjectOverflow).chat.getSettings(sessionTarget),
     ).resolves.toMatchObject({
       kind: "session",
@@ -564,7 +564,7 @@ describe("Chat Settings descriptor adapter", () => {
     const transport = new FakeRpcTransport([
       { descriptor: ChatSettingsService.method.mutate, result: response },
     ]);
-    expect(
+    await expect(
       new ApiClient(transport, unexpectedProjectOverflow).chat.mutateSettings(sessionTarget, {
         kind: "thinking",
         value: "precise custom effort",
@@ -611,8 +611,8 @@ describe("Chat Settings descriptor adapter", () => {
       { descriptor: ChatSettingsService.method.mutate, result: mutation },
     ]);
     const chat = new ApiClient(transport, unexpectedProjectOverflow).chat;
-    expect(chat.getSettings(sessionTarget)).rejects.toBeInstanceOf(ContractError);
-    expect(chat.mutateSettings(sessionTarget, { kind: "fast", enabled: true })).rejects.toBeInstanceOf(
+    await expect(chat.getSettings(sessionTarget)).rejects.toBeInstanceOf(ContractError);
+    await expect(chat.mutateSettings(sessionTarget, { kind: "fast", enabled: true })).rejects.toBeInstanceOf(
       ContractError,
     );
   });
@@ -637,8 +637,8 @@ describe("Chat Settings descriptor adapter", () => {
       },
     ]);
     const chat = new ApiClient(transport, unexpectedProjectOverflow).chat;
-    expect(chat.getSettings(newChatTarget)).rejects.toBeInstanceOf(ContractError);
-    expect(chat.getSettings(sessionTarget)).rejects.toBeInstanceOf(ContractError);
+    await expect(chat.getSettings(newChatTarget)).rejects.toBeInstanceOf(ContractError);
+    await expect(chat.getSettings(sessionTarget)).rejects.toBeInstanceOf(ContractError);
   });
 
   it("rejects unpaired Task facts without manufacturing a navigation target", async () => {
@@ -662,7 +662,7 @@ describe("Chat Settings descriptor adapter", () => {
           }),
         },
       ]);
-      expect(
+      await expect(
         new ApiClient(transport, unexpectedProjectOverflow).chat.getSettings(sessionTarget),
       ).rejects.toBeInstanceOf(Error);
     }
@@ -691,7 +691,7 @@ describe("Chat Settings descriptor adapter", () => {
         }),
       },
     ]);
-    expect(
+    await expect(
       new ApiClient(transport, unexpectedProjectOverflow).chat.getSettings(sessionTarget),
     ).rejects.toBeInstanceOf(Error);
   });
@@ -731,7 +731,7 @@ describe("Chat Settings descriptor adapter", () => {
           }),
         },
       ]);
-      expect(
+      await expect(
         new ApiClient(transport, unexpectedProjectOverflow).chat.getSettings(sessionTarget),
       ).rejects.toBeInstanceOf(Error);
     }
@@ -792,7 +792,7 @@ describe("Chat Settings descriptor adapter", () => {
       const transport = new FakeRpcTransport([
         { descriptor: ChatSettingsService.method.mutate, result: invalid },
       ]);
-      expect(
+      await expect(
         new ApiClient(transport, unexpectedProjectOverflow).chat.mutateSettings(sessionTarget, {
           kind: "fast",
           enabled: true,
@@ -838,7 +838,7 @@ describe("Chat Settings descriptor adapter", () => {
           }),
         },
       ]);
-      expect(
+      await expect(
         new ApiClient(transport, unexpectedProjectOverflow).chat.getSettings(newChatTarget),
       ).rejects.toBeInstanceOf(Error);
     }
@@ -923,7 +923,7 @@ describe("Chat Settings descriptor adapter", () => {
     const transport = new FakeRpcTransport([
       { descriptor: ChatSettingsService.method.mutate, result: response },
     ]);
-    expect(
+    await expect(
       new ApiClient(transport, unexpectedProjectOverflow).chat.mutateSettings(sessionTarget, {
         kind: "questions",
         enabled: false,

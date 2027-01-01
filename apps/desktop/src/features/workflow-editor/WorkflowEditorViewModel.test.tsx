@@ -1,4 +1,4 @@
-import { RegistryProvider, useAtomValue, useAtomSuspense } from "@effect/atom-react";
+import { RegistryProvider, useAtomRefresh, useAtomValue, useAtomSuspense } from "@effect/atom-react";
 import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "bun:test";
@@ -83,7 +83,8 @@ function setup(beforeMount?: Parameters<typeof fixture>[0]) {
       data: useAtomValue(model.data),
       graph: useAtomValue(model.graph),
       saveState: useAtomValue(model.saveState),
-      observation: useAtomSuspense(model.workflowObservation).value,
+      observation: useAtomSuspense(model.observation).value,
+      retryObservation: useAtomRefresh(model.observation),
       ...useWorkflowGraphEditorActions(model),
     }),
     { wrapper: ({ children }: { children: ReactNode }) => <RegistryProvider>{children}</RegistryProvider> },
@@ -515,7 +516,7 @@ it("exposes observation failure without restarting and retries only on request",
   });
   expect(view.subscribe).toHaveBeenCalledTimes(1);
   act(() => {
-    view.result.current.retryWorkflowObservation();
+    view.result.current.retryObservation();
   });
   await waitFor(() => {
     expect(view.subscribe).toHaveBeenCalledTimes(2);

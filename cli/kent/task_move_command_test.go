@@ -99,10 +99,10 @@ func newTaskMoveCommandFixture(t *testing.T) taskMoveCommandFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if task.Task.WorkflowId != taskWorkflow.Workflow.Id {
-		t.Fatalf("created Task Workflow = %q, want %q", task.Task.WorkflowId, taskWorkflow.Workflow.Id)
+	if task.Summary.WorkflowId != taskWorkflow.Workflow.Id {
+		t.Fatalf("created Task Workflow = %q, want %q", task.Summary.WorkflowId, taskWorkflow.Workflow.Id)
 	}
 	return taskMoveCommandFixture{
-		service: service, taskID: task.Task.Id, workflowID: taskWorkflow.Workflow.Id, terminalID: taskTerminalID,
+		service: service, taskID: task.Summary.Id, workflowID: taskWorkflow.Workflow.Id, terminalID: taskTerminalID,
 	}
 }

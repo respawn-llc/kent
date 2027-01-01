@@ -19,30 +19,20 @@ type transcriptPromptAnswerer struct {
 	ctx                   context.Context
 	control               promptBatchAnswerer
 	connectionOutcomeSink func(error)
-	nextGeneration        uint64
 }
 
 type promptBatchAnswerer interface {
 	AnswerPromptBatch(context.Context, *promptpb.AnswerBatchRequest) (*promptpb.AnswerBatchSuccess, error)
 }
 
-type transcriptPromptKey struct {
-	sessionID  runtimeids.SessionID
-	stepID     runtimeids.StepID
-	toolCallID runtimeids.ToolCallID
-}
-
 type activePromptAnswerDelivery struct {
-	key        transcriptPromptKey
-	generation uint64
-	cancel     context.CancelFunc
+	cancel context.CancelFunc
 }
 
 type promptAnswerDeliveryResultMsg struct {
-	key        transcriptPromptKey
-	generation uint64
-	outcome    promptpb.AnswerBatchOutcome
-	err        error
+	delivery *activePromptAnswerDelivery
+	outcome  promptpb.AnswerBatchOutcome
+	err      error
 }
 
 func newTranscriptPromptAnswerer(ctx context.Context, control promptBatchAnswerer) *transcriptPromptAnswerer {
@@ -75,28 +65,14 @@ func (a *transcriptPromptAnswerer) delivery(
 	if a == nil || a.ctx == nil || a.control == nil {
 		return nil, nil, errors.New("prompt answer delivery is unavailable")
 	}
-	key, err := newTranscriptPromptKey(prompt)
+	submit, err := a.submitter(prompt, answer, answerErr)
 	if err != nil {
 		return nil, nil, err
 	}
-	a.nextGeneration++
-	if a.nextGeneration == 0 {
-		a.nextGeneration++
-	}
-	generation := a.nextGeneration
 	deliveryCtx, cancel := context.WithCancel(a.ctx)
-	active, err := newActivePromptAnswerDelivery(key, generation, cancel)
-	if err != nil {
-		cancel()
-		return nil, nil, err
-	}
-	submit, err := a.submitter(prompt, clonePromptAnswer(answer), answerErr)
-	if err != nil {
-		cancel()
-		return nil, nil, err
-	}
+	active := &activePromptAnswerDelivery{cancel: cancel}
 	return active, func() tea.Msg {
-		result := promptAnswerDeliveryResultMsg{key: key, generation: generation, err: context.Cause(deliveryCtx)}
+		result := promptAnswerDeliveryResultMsg{delivery: active, err: context.Cause(deliveryCtx)}
 		if result.err == nil {
 			result.outcome, result.err = submit(deliveryCtx)
 			if a.connectionOutcomeSink != nil {
@@ -112,7 +88,18 @@ func (a *transcriptPromptAnswerer) submitter(
 	answer clientui.PromptAnswer,
 	answerErr error,
 ) (func(context.Context) (promptpb.AnswerBatchOutcome, error), error) {
+	sessionID, err := runtimeids.ParseSessionID(transcriptPromptSessionID(prompt))
+	if err != nil {
+		return nil, errors.New("prompt answer session id is required")
+	}
+	stepID := transcriptPromptStepID(prompt)
+	if _, err := runtimeids.StepIDFromProto(stepID); err != nil {
+		return nil, errors.New("prompt answer step id is required")
+	}
 	entry := &promptpb.AnswerBatchEntry{ToolCallId: transcriptPromptToolCallID(prompt)}
+	if entry.ToolCallId == "" {
+		return nil, errors.New("prompt answer tool call id is required")
+	}
 	switch {
 	case answerErr != nil:
 		entry.Answer = &promptpb.AnswerBatchEntry_Declined{Declined: &promptpb.Declined{}}
@@ -140,10 +127,9 @@ func (a *transcriptPromptAnswerer) submitter(
 		}
 		entry.Answer = &promptpb.AnswerBatchEntry_QuestionAnswer{QuestionAnswer: question}
 	}
-	sessionID := runtimeids.SessionIDFromProto(transcriptPromptSessionID(prompt))
 	request := &promptpb.AnswerBatchRequest{
 		SessionId: protoapi.SessionSelectorToProto(sessionID),
-		StepId:    transcriptPromptStepID(prompt),
+		StepId:    stepID,
 		Entries:   []*promptpb.AnswerBatchEntry{entry},
 	}
 	return func(ctx context.Context) (promptpb.AnswerBatchOutcome, error) {
@@ -155,60 +141,10 @@ func (a *transcriptPromptAnswerer) submitter(
 	}, nil
 }
 
-func newTranscriptPromptKey(prompt *transcriptpb.Prompt) (transcriptPromptKey, error) {
-	sessionID, err := runtimeids.ParseSessionID(transcriptPromptSessionID(prompt))
-	if err != nil {
-		return transcriptPromptKey{}, errors.New("prompt answer session id is required")
-	}
-	stepID, err := runtimeids.StepIDFromProto(transcriptPromptStepID(prompt))
-	if err != nil {
-		return transcriptPromptKey{}, errors.New("prompt answer step id is required")
-	}
-	rawToolCallID := transcriptPromptToolCallID(prompt)
-	if rawToolCallID == "" {
-		return transcriptPromptKey{}, errors.New("prompt answer tool call id is required")
-	}
-	return transcriptPromptKey{
-		sessionID:  sessionID,
-		stepID:     stepID,
-		toolCallID: runtimeids.ToolCallID(rawToolCallID),
-	}, nil
-}
-
-func newActivePromptAnswerDelivery(
-	key transcriptPromptKey,
-	generation uint64,
-	cancel context.CancelFunc,
-) (*activePromptAnswerDelivery, error) {
-	if generation == 0 {
-		return nil, errors.New("prompt answer delivery generation is required")
-	}
-	if cancel == nil {
-		return nil, errors.New("prompt answer delivery cancellation is required")
-	}
-	return &activePromptAnswerDelivery{key: key, generation: generation, cancel: cancel}, nil
-}
-
 func (d *activePromptAnswerDelivery) cancelPending() {
 	if d != nil {
 		d.cancel()
 	}
-}
-
-func (d *activePromptAnswerDelivery) matches(key transcriptPromptKey, generation uint64) bool {
-	return d != nil && d.key == key && d.generation == generation
-}
-
-func clonePromptAnswer(answer clientui.PromptAnswer) clientui.PromptAnswer {
-	if answer.SelectedOptionNumber != nil {
-		selected := *answer.SelectedOptionNumber
-		answer.SelectedOptionNumber = &selected
-	}
-	if answer.Approval != nil {
-		approval := *answer.Approval
-		answer.Approval = &approval
-	}
-	return answer
 }
 
 func cloneTranscriptPromptForAsk(prompt *transcriptpb.Prompt) *transcriptpb.Prompt {

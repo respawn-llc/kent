@@ -15,13 +15,6 @@ import (
 
 const finalAnswerLookupTimeout = time.Second
 
-type uiFinalAnswerOperationPurpose uint8
-
-const (
-	uiFinalAnswerOperationCopy uiFinalAnswerOperationPurpose = iota
-	uiFinalAnswerOperationBack
-)
-
 type uiFinalAnswerOperationPhase uint8
 
 const (
@@ -30,27 +23,22 @@ const (
 )
 
 type uiFinalAnswerOperation struct {
-	token           uint64
-	purpose         uiFinalAnswerOperationPurpose
 	sessionID       string
-	parentSessionID string
+	parentSessionID *string
 	phase           uiFinalAnswerOperationPhase
 }
 
 type latestFinalAnswerDoneMsg struct {
-	token           uint64
-	purpose         uiFinalAnswerOperationPurpose
-	sessionID       string
-	parentSessionID string
-	answer          *string
-	err             error
+	operation *uiFinalAnswerOperation
+	answer    *string
+	err       error
 }
 
 type latestFinalAnswerTimeoutMsg struct {
-	token uint64
+	operation *uiFinalAnswerOperation
 }
 
-func (m *uiModel) startFinalAnswerOperation(purpose uiFinalAnswerOperationPurpose, parentSessionID string) tea.Cmd {
+func (m *uiModel) startFinalAnswerOperation(parentSessionID *string) tea.Cmd {
 	if m == nil || m.finalAnswerOperation != nil {
 		return nil
 	}
@@ -58,62 +46,56 @@ func (m *uiModel) startFinalAnswerOperation(purpose uiFinalAnswerOperationPurpos
 	if sessionID == "" {
 		return m.sendTransientStatusWithNoticeID("session id is required", uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, "")
 	}
-	m.finalAnswerOperationToken = nextNonZeroToken(m.finalAnswerOperationToken)
 	op := &uiFinalAnswerOperation{
-		token:           m.finalAnswerOperationToken,
-		purpose:         purpose,
 		sessionID:       sessionID,
-		parentSessionID: strings.TrimSpace(parentSessionID),
+		parentSessionID: parentSessionID,
 		phase:           uiFinalAnswerOperationLookup,
 	}
 	m.finalAnswerOperation = op
 	reads := m.statusConfig.SessionViews
 	lookup := func() tea.Msg {
 		if reads == nil {
-			return latestFinalAnswerDoneMsg{token: op.token, purpose: op.purpose, sessionID: op.sessionID, parentSessionID: op.parentSessionID, err: errors.New("session view client is unavailable")}
+			return latestFinalAnswerDoneMsg{operation: op, err: errors.New("session view client is unavailable")}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), finalAnswerLookupTimeout)
 		defer cancel()
 		resp, err := reads.GetLatestCommittedAssistantFinalAnswer(ctx, &transcriptpb.LatestFinalAnswerRequest{SessionId: &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: op.sessionID}}})
 		if err != nil {
-			return latestFinalAnswerDoneMsg{token: op.token, purpose: op.purpose, sessionID: op.sessionID, parentSessionID: op.parentSessionID, err: err}
+			return latestFinalAnswerDoneMsg{operation: op, err: err}
 		}
-		return latestFinalAnswerDoneMsg{token: op.token, purpose: op.purpose, sessionID: op.sessionID, parentSessionID: op.parentSessionID, answer: resp.Answer, err: nil}
+		return latestFinalAnswerDoneMsg{operation: op, answer: resp.Answer}
 	}
-	timeout := tea.Tick(finalAnswerLookupTimeout, func(time.Time) tea.Msg { return latestFinalAnswerTimeoutMsg{token: op.token} })
+	timeout := tea.Tick(finalAnswerLookupTimeout, func(time.Time) tea.Msg { return latestFinalAnswerTimeoutMsg{operation: op} })
 	return tea.Batch(lookup, timeout)
 }
 
-func (m *uiModel) finalAnswerOperationMatches(token uint64, purpose uiFinalAnswerOperationPurpose, sessionID, parentSessionID string, phase uiFinalAnswerOperationPhase) bool {
-	op := m.finalAnswerOperation
-	return op != nil && op.token == token && op.purpose == purpose && op.sessionID == sessionID && op.parentSessionID == parentSessionID && op.phase == phase && m.exitAction == UIActionNone && m.currentRuntimeSessionID() == sessionID
+func (m *uiModel) ownsFinalAnswerOperation(op *uiFinalAnswerOperation, phase uiFinalAnswerOperationPhase) bool {
+	return op != nil && m.finalAnswerOperation == op && op.phase == phase &&
+		m.exitAction == UIActionNone && m.currentRuntimeSessionID() == op.sessionID
 }
 
 func (m *uiModel) handleLatestFinalAnswerDone(msg latestFinalAnswerDoneMsg) tea.Cmd {
-	if !m.finalAnswerOperationMatches(msg.token, msg.purpose, msg.sessionID, msg.parentSessionID, uiFinalAnswerOperationLookup) {
+	op := msg.operation
+	if !m.ownsFinalAnswerOperation(op, uiFinalAnswerOperationLookup) {
 		return nil
 	}
 	if msg.err != nil {
 		m.finalAnswerOperation = nil
 		return m.sendTransientStatusWithNoticeID(msg.err.Error(), uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, "")
 	}
-	switch msg.purpose {
-	case uiFinalAnswerOperationBack:
+	if op.parentSessionID != nil {
 		m.finalAnswerOperation = nil
 		m.nextSessionInitialInput = textutil.Pointer(msg.answer)
-		m.nextSessionID = msg.parentSessionID
+		m.nextSessionID = *op.parentSessionID
 		m.exitAction = UIActionOpenSession
 		return tea.Quit
-	case uiFinalAnswerOperationCopy:
-		if msg.answer == nil {
-			m.finalAnswerOperation = nil
-			return m.noFinalAnswerToCopyCmd()
-		}
-		m.finalAnswerOperation.phase = uiFinalAnswerOperationClipboard
-		return m.copyClipboardTextCmdForOperation(msg.token, *msg.answer)
-	default:
-		return nil
 	}
+	if msg.answer == nil {
+		m.finalAnswerOperation = nil
+		return m.noFinalAnswerToCopyCmd()
+	}
+	op.phase = uiFinalAnswerOperationClipboard
+	return m.copyClipboardTextCmdForOperation(op, *msg.answer)
 }
 
 func (m *uiModel) noFinalAnswerToCopyCmd() tea.Cmd {
@@ -121,7 +103,7 @@ func (m *uiModel) noFinalAnswerToCopyCmd() tea.Cmd {
 }
 
 func (m *uiModel) handleLatestFinalAnswerTimeout(msg latestFinalAnswerTimeoutMsg) tea.Cmd {
-	if m.finalAnswerOperation == nil || m.finalAnswerOperation.token != msg.token || m.finalAnswerOperation.phase != uiFinalAnswerOperationLookup {
+	if !m.ownsFinalAnswerOperation(msg.operation, uiFinalAnswerOperationLookup) {
 		return nil
 	}
 	m.finalAnswerOperation = nil
