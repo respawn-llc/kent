@@ -2,7 +2,7 @@
 
 To configure a Decision Model, the operator must select a model and a Provider Connection in `[decision]` through the normal configuration layers. Protocol, endpoint, credentials, and operation eligibility follow [Provider Connections](provider-connections.md#ownership-and-selection).
 
-`decision.concurrency` must limit simultaneous Decision Model requests across all Sessions and workspaces on one server. The limit must default to eight. Kent must reject workspace overrides and values other than positive integers. Setting the limit alone must not enable a Decision Model.
+`decision.concurrency` must limit simultaneous Decision Model requests across all Sessions and workspaces on one server. The limit must default to eight. Kent must read this setting from global configuration only. Shared workspace and private Main Workspace settings must not override it. Kent must reject values other than positive integers. Task concurrency must not count against the limit. Setting the limit alone must not enable a Decision Model.
 
 For every Decision Model feature, Kent must dispatch independent batches in parallel as soon as their inputs and capacity are available. This rule must also apply to each further split after provider overflow. Kent must send one request per batch rather than one per question. Kent must match answers to their original questions and combine results in input order regardless of completion order.
 
