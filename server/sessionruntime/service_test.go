@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -740,7 +741,7 @@ func TestServicePassesRuntimeClientFactoryIntoInteractiveRuntime(t *testing.T) {
 
 func TestDecisionProviderWiringAcrossSessionsOnOneAuthority(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)
-	requests := make(chan struct{}, 4)
+	var requests atomic.Int32
 	native := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/systemone" {
 			http.Error(w, "unexpected provider request path", http.StatusBadRequest)
@@ -753,7 +754,7 @@ func TestDecisionProviderWiringAcrossSessionsOnOneAuthority(t *testing.T) {
 			http.Error(w, "invalid provider request", http.StatusBadRequest)
 			return
 		}
-		requests <- struct{}{}
+		requests.Add(1)
 		type answer struct {
 			Type string  `json:"type"`
 			Noul float64 `json:"noul"`
@@ -895,7 +896,7 @@ func TestDecisionProviderWiringAcrossSessionsOnOneAuthority(t *testing.T) {
 			t.Fatal("timed out waiting for both compactions to complete")
 		}
 	}
-	if got := len(requests); got != len(stores) {
+	if got := int(requests.Load()); got != len(stores) {
 		t.Fatalf("Decision provider requests = %d, want one from each Session", got)
 	}
 }
