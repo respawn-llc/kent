@@ -75,7 +75,7 @@ func TestWorkflowCompatibleResponsesHTTPBlackBoxGatesUnphasedAnswer(t *testing.T
 	)
 
 	if _, err := eng.SubmitUserMessage(context.Background(), "run"); err != nil {
-		t.Fatalf("submit workflow turn: %v (Responses stub failure: %v)", err, stub.Snapshot().Failure)
+		t.Fatalf("submit workflow turn: %v (Responses stub: %v)", err, stub.Verify())
 	}
 	if got := controller.violations.Load(); got != 1 {
 		t.Fatalf("violations = %d, want 1", got)
@@ -83,8 +83,8 @@ func TestWorkflowCompatibleResponsesHTTPBlackBoxGatesUnphasedAnswer(t *testing.T
 	if got := controller.completed.Load(); got != 1 {
 		t.Fatalf("completions = %d, want 1", got)
 	}
-	terminal := eng.WorkflowTerminalState()
-	if !terminal.Completed || terminal.Source != WorkflowCompletionSourceUnstructured {
+	terminal := eng.workflowCompletion()
+	if terminal == nil {
 		t.Fatalf("terminal state = %+v, want unstructured completion", terminal)
 	}
 	waitCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)

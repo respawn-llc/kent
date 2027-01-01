@@ -8,7 +8,6 @@ import (
 
 	"core/shared/apicontract"
 	"core/shared/protoapi"
-	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
@@ -43,11 +42,6 @@ func registerSessionStreamsGatewayBinaryBindings(bindings map[string]gatewayBina
 			promptpb.File_kent_api_prompt_prompt_proto.Services().ByName("FollowUpService"), "Watch",
 			func(g *Gateway, ctx context.Context, request *promptpb.FollowUpWatchRequest) (serverapi.PromptFollowUpSubscription, error) {
 				return g.deps.PromptControlClient().SubscribeFollowUp(ctx, request)
-			}),
-		registerSessionBinarySubscription(bindings,
-			attentionpb.File_kent_api_attention_attention_proto.Services().ByName("SessionService"), "Subscribe",
-			func(g *Gateway, ctx context.Context, request *attentionpb.SubscribeRequest) (serverapi.SessionAttentionNotificationSubscription, error) {
-				return g.deps.AttentionNotificationClient().SubscribeSessionAttentionNotifications(ctx, request)
 			}),
 		registerSessionBinarySubscription(bindings,
 			runtimepb.File_kent_api_runtime_runtime_proto.Services().ByName("GoalService"), "Observe",
@@ -111,8 +105,7 @@ func registerGatewayBinarySubscription[
 		}
 		return gatewayBinaryStreamSubscriber[Event]{sub}, nil
 	}
-	bindings[associated.Subscribe.Name] = binding
-	return nil
+	return gatewayRegistration(bindings).register(binding)
 }
 
 type gatewayBinaryStreamSubscriber[Event proto.Message] struct {

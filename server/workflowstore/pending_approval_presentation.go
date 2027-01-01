@@ -4,18 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 
 	"core/server/metadata/sqlitegen"
 	"core/server/workflow"
 	"core/shared/runtimeids"
 )
 
-func (s *Store) ListPendingApprovals(ctx context.Context, taskID workflow.TaskID) ([]workflow.PendingApproval, error) {
-	if strings.TrimSpace(string(taskID)) == "" {
+func (s *Store) ListPendingApprovals(ctx context.Context, taskID runtimeids.TaskID) ([]workflow.PendingApproval, error) {
+	if taskID.IsZero() {
 		return nil, errors.New("task id is required")
 	}
-	return s.pendingApprovalPresentations(ctx, sql.NullString{String: string(taskID), Valid: true}, nil)
+	return s.pendingApprovalPresentations(ctx, &taskID, nil)
 }
 
 func (s *Store) PendingApproval(ctx context.Context, approvalID workflow.ApprovalID) (workflow.PendingApproval, error) {
@@ -36,7 +35,7 @@ func (s *Store) PendingApprovalsByID(ctx context.Context, ids []workflow.Approva
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := s.pendingApprovalPresentations(ctx, sql.NullString{}, ids)
+	rows, err := s.pendingApprovalPresentations(ctx, nil, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +45,7 @@ func (s *Store) PendingApprovalsByID(ctx context.Context, ids []workflow.Approva
 	return out, nil
 }
 
-func (s *Store) pendingApprovalPresentations(ctx context.Context, taskID sql.NullString, ids []workflow.ApprovalID) ([]workflow.PendingApproval, error) {
+func (s *Store) pendingApprovalPresentations(ctx context.Context, taskID *runtimeids.TaskID, ids []workflow.ApprovalID) ([]workflow.PendingApproval, error) {
 	encodedIDs, err := workflow.MarshalString(ids)
 	if err != nil {
 		return nil, err

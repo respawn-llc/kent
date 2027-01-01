@@ -51,7 +51,7 @@ func TestToolCompletionDeletionMismatchPanicsBeforePersistenceInDebug(t *testing
 				t.Fatalf("debug mismatch persisted a completion or fallback entry: %+v", record)
 			}
 		}
-		if _, ok := engine.transcriptRuntimeState().liveTools.Lookup(result.CallID); !ok {
+		if _, ok := engine.transcriptState.liveTools.Lookup(result.CallID); !ok {
 			t.Fatal("debug mismatch removed the live tool before persistence")
 		}
 	}()
@@ -101,7 +101,7 @@ func TestToolCompletionDeletionMismatchDoesNotApplyUncommittedFallback(t *testin
 	if fatal, ok := resultGroupFatalFromError(err); !ok || fatal.Committed || !errors.Is(err, appendErr) {
 		t.Fatalf("uncommitted fallback error = %v, want uncommitted result group failure", err)
 	}
-	for _, message := range engine.transcriptRuntimeState().SnapshotMessages() {
+	for _, message := range engine.transcriptState.SnapshotMessages() {
 		if message.Role == llm.RoleTool {
 			t.Fatalf("uncommitted tool output reached provider history: %+v", message)
 		}
@@ -120,7 +120,7 @@ func TestToolCompletionDeletionMismatchDoesNotApplyUncommittedFallback(t *testin
 			t.Fatalf("uncommitted fallback persisted recovery data: %+v", record)
 		}
 	}
-	if _, ok := engine.transcriptRuntimeState().liveTools.Lookup(result.CallID); !ok {
+	if _, ok := engine.transcriptState.liveTools.Lookup(result.CallID); !ok {
 		t.Fatal("uncommitted fallback removed the live tool")
 	}
 	if len(emitted) != 0 {
@@ -149,7 +149,7 @@ func TestToolCompletionDeletionMismatchAppliesCommittedFallbackAfterObserverErro
 		t.Fatalf("committed fallback error = %v, want committed result group observer failure", err)
 	}
 	assertDeletionMismatchFallback(t, engine, store, result)
-	if _, ok := engine.transcriptRuntimeState().liveTools.Lookup(result.CallID); ok {
+	if _, ok := engine.transcriptState.liveTools.Lookup(result.CallID); ok {
 		t.Fatal("committed fallback retained the live tool")
 	}
 	if len(emitted) != 2 ||
@@ -212,7 +212,10 @@ func prepareMismatchedDeletionCompletion(t *testing.T, engine *Engine, stepID st
 		Custom:      true,
 		CustomInput: textutil.Value("*** Begin Patch\n*** Delete File: target.txt\n*** End Patch\n"),
 	}
-	normalized := normalizeToolCallForTranscript(call, engine.transcriptWorkingDir())
+	normalized, err := normalizeToolCallForTranscriptChecked(call, engine.transcriptWorkingDir(), nil)
+	if err != nil {
+		t.Fatalf("normalize deletion call: %v", err)
+	}
 	if err := seedMessages(engine, &stepID, steeringMessageEventNone, llm.Message{
 		Role:      llm.RoleAssistant,
 		ToolCalls: []llm.ToolCall{normalized},
@@ -258,10 +261,7 @@ func assertDeletionMismatchFallback(t *testing.T, engine *Engine, store *session
 				completion = &value
 			}
 		case session.LocalEntryRecord:
-			value, restoreErr := storedLocalEntryFromSessionRecord(payload)
-			if restoreErr != nil {
-				t.Fatalf("restore local entry: %v", restoreErr)
-			}
+			value := storedLocalEntryFromSessionRecord(payload)
 			if value.AfterToolCallID != nil && *value.AfterToolCallID == result.CallID {
 				feedback = &value
 			}
@@ -284,7 +284,7 @@ func assertDeletionMismatchFallback(t *testing.T, engine *Engine, store *session
 	}
 
 	outputCount := 0
-	for _, item := range engine.transcriptRuntimeState().SnapshotItems() {
+	for _, item := range engine.transcriptState.SnapshotItems() {
 		if item.Role != nil && *item.Role == llm.RoleDeveloper {
 			t.Fatalf("operator feedback leaked into provider items: %+v", item)
 		}

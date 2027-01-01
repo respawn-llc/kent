@@ -207,7 +207,7 @@ export async function createTask(
       workflowID: detail.workflowId ?? null,
     });
   }
-  const { task } = requireUnarySuccess(method, result);
+  const { summary: task } = requireUnarySuccess(method, result);
   return { id: task.id, shortID: task.shortId, title: task.title, workflowID: task.workflowId };
 }
 

@@ -27,10 +27,6 @@ type TargetResolutionService interface {
 	SelectPlacement(context.Context, ResolvedTarget, promptcommands.Placement) (ResolvedTarget, error)
 }
 
-type RuntimeOpeningService interface {
-	Open(context.Context, runtimeids.SessionID, *serverapi.RunPromptOverrides) error
-}
-
 type RuntimeAdmissionService interface {
 	AdmitChatShellInput(context.Context, runtimeids.SessionID, runtimeids.QueueItemID, runtimeinput.ShellCommand, runtimeinput.PendingWorkLane) (serverapi.ChatInputAdmissionResult, error)
 	PrepareUserTurn(context.Context, string, runtimeinput.Input) (runtimecontrol.PreparedUserTurn, error)
@@ -53,7 +49,7 @@ type ResolvedGoalSetInvoker interface {
 type Service struct {
 	operations *operation.OperationOwner
 	targets    TargetResolutionService
-	runtimes   RuntimeOpeningService
+	runtimes   runtimecontrol.RuntimeOpeningService
 	admissions RuntimeAdmissionService
 	goals      ResolvedGoalSetInvoker
 }
@@ -61,7 +57,7 @@ type Service struct {
 func NewService(
 	operations *operation.OperationOwner,
 	targets TargetResolutionService,
-	runtimes RuntimeOpeningService,
+	runtimes runtimecontrol.RuntimeOpeningService,
 	admissions RuntimeAdmissionService,
 	goals ResolvedGoalSetInvoker,
 ) *Service {

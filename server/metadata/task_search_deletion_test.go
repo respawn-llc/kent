@@ -15,7 +15,7 @@ func TestTaskSearchWorkflowDeletionRemovesOnlyDeletedSources(t *testing.T) {
 	insertTaskSearchTestTaskForLink(t, store.db, "task-workflow-survives", "link-2", 2, "KNT-2", "workflow survive title tiger", "workflow survive body urchin", now)
 	if _, err := store.db.Exec(`
 INSERT INTO task_comments (id, task_id, body, author_kind, author_id, created_at_unix_ms, updated_at_unix_ms)
-VALUES ('comment-workflow-deleted', 'task-workflow-deleted', 'workflow delete comment viper', 'user', 'operator', ?, ?)`, now, now); err != nil {
+VALUES ('comment-workflow-deleted', X'6093f063887a4f2897ef538b18abdc3e', 'workflow delete comment viper', 'user', 'operator', ?, ?)`, now, now); err != nil {
 		t.Fatalf("create workflow deletion comment: %v", err)
 	}
 	assertTaskSearchInvariants(t, store.db)
@@ -95,7 +95,7 @@ func TestTaskSearchProjectDeletionCascadesOnlyDeletedSources(t *testing.T) {
 	insertTaskSearchTestTask(t, store.db, "task-project-deleted", 1, "KNT-1", "project delete title walrus", "project delete body xerus", now)
 	if _, err := store.db.Exec(`
 INSERT INTO task_comments (id, task_id, body, author_kind, author_id, created_at_unix_ms, updated_at_unix_ms)
-VALUES ('comment-project-deleted', 'task-project-deleted', 'project delete comment yak', 'user', 'operator', ?, ?)`, now, now); err != nil {
+VALUES ('comment-project-deleted', X'78be5b68841940858f64fcbc8f6e2002', 'project delete comment yak', 'user', 'operator', ?, ?)`, now, now); err != nil {
 		t.Fatalf("create project deletion comment: %v", err)
 	}
 	other, err := store.CreateProjectForWorkspaceWithKey(t.Context(), t.TempDir(), "Task search survivor", "")

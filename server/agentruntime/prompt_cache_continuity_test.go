@@ -36,13 +36,13 @@ func (r *mutablePromptFacingSnapshotReloader) ReloadPromptFacingSnapshotConfig(c
 func TestBuildRequest_ReopenPreservesPromptCachePrefix(t *testing.T) {
 	fixture := newPromptCacheContinuityFixture(t)
 	fixture.assertPersistedProjectionParity(t)
-	originalReq, err := fixture.engine.buildRequest(context.Background(), "", true)
+	originalReq, err := fixture.engine.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("build original request: %v", err)
 	}
 	reloaded, reopenedStore := fixture.reopen(t)
 	assertPersistedProjectionMatchesRuntime(t, capturePersistedProjectionFromStore(t, reopenedStore), captureRuntimeProjection(t, reloaded))
-	reloadedReq, err := reloaded.buildRequest(context.Background(), "", true)
+	reloadedReq, err := reloaded.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("build reloaded request: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestSkillsPolicyChangesOnlyAtMainContextReconstruction(t *testing.T) {
 		t.Fatalf("policy-only reopen changed cache key: got %q want %q", reopenedRequest.PromptCacheKey, firstRequest.PromptCacheKey)
 	}
 
-	mainBeforeReviewer := disabled.transcriptRuntimeState().SnapshotMessages()
+	mainBeforeReviewer := disabled.transcriptState.SnapshotMessages()
 	reviewerRequest, err := disabled.buildReviewerRequest(context.Background())
 	if err != nil {
 		t.Fatalf("build reviewer request: %v", err)
@@ -223,7 +223,7 @@ func TestSkillsPolicyChangesOnlyAtMainContextReconstruction(t *testing.T) {
 	if _, found := skillMessageContent(requestMessages(reviewerRequest)); !found {
 		t.Fatalf("reviewer must retain generation-snapshotted skills context: %+v", requestMessages(reviewerRequest))
 	}
-	if !reflect.DeepEqual(disabled.transcriptRuntimeState().SnapshotMessages(), mainBeforeReviewer) {
+	if !reflect.DeepEqual(disabled.transcriptState.SnapshotMessages(), mainBeforeReviewer) {
 		t.Fatal("reviewer reconstruction mutated the main transcript")
 	}
 
@@ -277,14 +277,14 @@ func TestLiveReloadedSkillsPolicyAppliesOnlyAtCompaction(t *testing.T) {
 	if _, err := eng.SubmitUserMessage(context.Background(), "first"); err != nil {
 		t.Fatalf("enabled submit: %v", err)
 	}
-	generationSkills, found := skillMessageContent(eng.transcriptRuntimeState().SnapshotMessages())
+	generationSkills, found := skillMessageContent(eng.transcriptState.SnapshotMessages())
 	if !found {
 		t.Fatal("fresh enabled transcript omitted skills")
 	}
 
-	mainBeforeReload := eng.transcriptRuntimeState().SnapshotMessages()
+	mainBeforeReload := eng.transcriptState.SnapshotMessages()
 	reloader.settings = brand.Settings{SkillToggles: map[string]bool{"blocked": false}}
-	if !reflect.DeepEqual(eng.transcriptRuntimeState().SnapshotMessages(), mainBeforeReload) {
+	if !reflect.DeepEqual(eng.transcriptState.SnapshotMessages(), mainBeforeReload) {
 		t.Fatal("changing reloaded settings mutated the active main transcript")
 	}
 
@@ -296,15 +296,15 @@ func TestLiveReloadedSkillsPolicyAppliesOnlyAtCompaction(t *testing.T) {
 	if !found || reviewerSkills != generationSkills {
 		t.Fatalf("reviewer changed generation-snapshotted skills context: %+v", requestMessages(reviewerDisabled))
 	}
-	if !reflect.DeepEqual(eng.transcriptRuntimeState().SnapshotMessages(), mainBeforeReload) {
+	if !reflect.DeepEqual(eng.transcriptState.SnapshotMessages(), mainBeforeReload) {
 		t.Fatal("disabled reviewer reconstruction mutated the main transcript")
 	}
 
 	scheduleManualCompactionAndWait(t, eng)
 	buildActiveTurnRequestForTest(t, eng, nil, true)
-	postCompactionSkills, found := skillMessageContent(eng.transcriptRuntimeState().SnapshotMessages())
+	postCompactionSkills, found := skillMessageContent(eng.transcriptState.SnapshotMessages())
 	if !found || postCompactionSkills == generationSkills {
-		t.Fatalf("post-compaction active transcript did not apply live-reloaded per-skill policy: %+v", eng.transcriptRuntimeState().SnapshotMessages())
+		t.Fatalf("post-compaction active transcript did not apply live-reloaded per-skill policy: %+v", eng.transcriptState.SnapshotMessages())
 	}
 	reviewerAfterCompaction, err := eng.buildReviewerRequest(context.Background())
 	if err != nil {
@@ -349,7 +349,7 @@ func TestBuildRequest_ReopenPreservesShellStringToolOutputPayload(t *testing.T) 
 		EnabledTools:  []toolspec.ID{toolspec.ToolExecCommand},
 		ToolPreambles: false,
 	})
-	reopenedFollowup, err := reopened.buildRequest(context.Background(), "", true)
+	reopenedFollowup, err := reopened.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("build reopened request: %v", err)
 	}

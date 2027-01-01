@@ -9,7 +9,7 @@ it.each(["/worktree", "/wt", "/wt StAtUs"])("opens the ordinary list for %s", as
   const command = resolveComposerCommand(text, [createWorktreeCommand({ execute, push, t: appI18n.t })]);
   expect(command.kind).toBe("direct");
   if (command.kind !== "direct") throw new Error("Expected direct command");
-  expect(
+  await expect(
     command.execution.send(
       {
         kind: "session",
@@ -41,7 +41,7 @@ it.each([
     createWorktreeCommand({ execute, push, t: appI18n.t }),
   ]);
   if (command.kind !== "direct") throw new Error("Expected direct command");
-  expect(
+  await expect(
     command.execution.send(
       {
         kind: "session",

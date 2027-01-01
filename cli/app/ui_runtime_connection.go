@@ -73,7 +73,7 @@ func (m *uiModel) setRuntimeDisconnected(disconnected bool) {
 		return
 	}
 	if flight := m.runtimeMainViewInFlight; flight != nil {
-		flight.Store(nil)
+		flight.observation.Store(nil)
 	}
 	m.runtimeConnection = clientui.NewRuntimeConnectionLifecycle(disconnected)
 }

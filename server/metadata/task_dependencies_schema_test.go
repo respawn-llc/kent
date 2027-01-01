@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"core/internal/testharness/idfixture"
 	"database/sql"
 	"slices"
 	"strings"
@@ -40,23 +41,23 @@ func TestOpenCreatesTaskDependencySchema(t *testing.T) {
 	seedProjectAndTasksForDependencySchema(t, store.db)
 	if _, err := store.db.Exec(`
 		INSERT INTO task_dependencies (blocker_task_id, blocked_task_id)
-		VALUES ('task-a', 'task-b'), ('task-a', 'task-c')
+		VALUES (X'37bbbbed5fd84cbc8c1b2084b1c48b52', X'b977da3c7aa3491289718c37e6bc5830'), (X'37bbbbed5fd84cbc8c1b2084b1c48b52', X'853d57cfb6b441d5b46efd37e86ade01')
 	`); err != nil {
 		t.Fatalf("insert dependency rows: %v", err)
 	}
 	if _, err := store.db.Exec(`
 		INSERT INTO task_dependencies (blocker_task_id, blocked_task_id)
-		VALUES ('task-a', 'task-b')
+		VALUES (X'37bbbbed5fd84cbc8c1b2084b1c48b52', X'b977da3c7aa3491289718c37e6bc5830')
 	`); err == nil {
 		t.Fatal("duplicate ordered dependency pair unexpectedly succeeded")
 	}
 	if _, err := store.db.Exec(`
 		INSERT INTO task_dependencies (blocker_task_id, blocked_task_id)
-		VALUES ('task-b', 'task-a'), ('task-c', 'task-c')
+		VALUES (X'b977da3c7aa3491289718c37e6bc5830', X'37bbbbed5fd84cbc8c1b2084b1c48b52'), (X'853d57cfb6b441d5b46efd37e86ade01', X'853d57cfb6b441d5b46efd37e86ade01')
 	`); err != nil {
 		t.Fatalf("schema enforced dependency business invariants: %v", err)
 	}
-	if _, err := store.db.Exec(`DELETE FROM tasks WHERE id = 'task-a'`); err != nil {
+	if _, err := store.db.Exec(`DELETE FROM tasks WHERE id = X'37bbbbed5fd84cbc8c1b2084b1c48b52'`); err != nil {
 		t.Fatalf("delete blocker task: %v", err)
 	}
 	var remaining int
@@ -221,6 +222,6 @@ func seedProjectAndTasksForDependencySchema(t *testing.T, db *sql.DB) {
 VALUES ('project-dependencies', 'Project', ?, ?)`, now, now)
 	seedWorkflowGraph(t, db, "project-dependencies", now)
 	for index, taskID := range []string{"task-a", "task-b", "task-c"} {
-		execSeed(t, db, "task", workflowSeedTaskSQL, taskID, "link-1", index+1, taskID, now, now)
+		execSeed(t, db, "task", workflowSeedTaskSQL, idfixture.TaskID(taskID), "link-1", index+1, taskID, now, now)
 	}
 }

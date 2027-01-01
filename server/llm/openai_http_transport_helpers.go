@@ -19,7 +19,7 @@ func (t *HTTPTransport) serviceBaseURL() string {
 	return *t.registration.Variant.BaseURL
 }
 
-func (t *HTTPTransport) buildRequestOptions(request ResponsesRequest, preparation responsesDispatchPreparation) []option.RequestOption {
+func (t *HTTPTransport) buildRequestOptions(request Request, preparation responsesDispatchPreparation) []option.RequestOption {
 	headers := t.buildRequestHeaders(request, preparation)
 	options := make([]option.RequestOption, 0, len(headers))
 	for name, values := range headers {
@@ -34,7 +34,7 @@ func (t *HTTPTransport) buildRequestOptions(request ResponsesRequest, preparatio
 	return options
 }
 
-func (t *HTTPTransport) buildRequestHeaders(request ResponsesRequest, preparation responsesDispatchPreparation) http.Header {
+func (t *HTTPTransport) buildRequestHeaders(request Request, preparation responsesDispatchPreparation) http.Header {
 	headers := preparation.variant.ResponsesPolicy.requestHeaders(t.ProviderIdentifier, request, preparation)
 	headers.Set("User-Agent", t.providerUserAgent())
 	if strings.TrimSpace(preparation.authHeader) != "" {

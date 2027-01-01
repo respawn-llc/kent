@@ -37,26 +37,15 @@ func (c *completeNodeBarrierController) CompleteAgentCurrentNode(
 	}
 	return applyWorkflowCompletionForTest(c.engine, req, workflowruntime.CompletionResult{
 		TransitionID: "done",
-		State:        workflowruntime.CompletionStateApplied,
 	})
 }
 
-func (c *completeNodeBarrierController) CompleteScriptCurrentNode(
-	context.Context,
-	workflowruntime.ScriptCompletionRequest,
-) (workflowruntime.CompletionResult, error) {
-	err := errors.New("unexpected Script completion")
-	return workflowruntime.CompletionResult{}, err
-}
-
-func completeNodeBarrierAcceptedCalls(input json.RawMessage) acceptedResponseCalls {
-	calls := questionBarrierAcceptedCalls()
-	calls.local[0] = llm.ToolCall{
+func completeNodeBarrierAcceptedCalls(t *testing.T, engine *Engine, input json.RawMessage) acceptedResponseCalls {
+	return barrierAcceptedCalls(t, engine, llm.ToolCall{
 		ID:    "complete-node",
 		Name:  string(toolspec.ToolCompleteNode),
 		Input: input,
-	}
-	return calls
+	})
 }
 
 func TestCompleteNodeBarrierCommitsReadySiblingBeforeWorkflowMutation(t *testing.T) {
@@ -67,7 +56,7 @@ func TestCompleteNodeBarrierCommitsReadySiblingBeforeWorkflowMutation(t *testing
 		mutatedBeforeDurability atomic.Bool
 	)
 	controller.beforeComplete = func() {
-		if _, found := engine.transcriptRuntimeState().ToolCompletionSnapshot("hosted"); !found {
+		if _, found := engine.transcriptState.ToolCompletionSnapshot("hosted"); !found {
 			mutatedBeforeDurability.Store(true)
 		}
 	}
@@ -88,7 +77,7 @@ func TestCompleteNodeBarrierCommitsReadySiblingBeforeWorkflowMutation(t *testing
 	results, err := engine.executeAcceptedToolCalls(
 		context.Background(),
 		stepID,
-		completeNodeBarrierAcceptedCalls(
+		completeNodeBarrierAcceptedCalls(t, engine,
 			json.RawMessage(`{"summary":"done"}`),
 		),
 	)
@@ -107,7 +96,7 @@ func TestCompleteNodeBarrierCommitsReadySiblingBeforeWorkflowMutation(t *testing
 		!results[0].Terminal {
 		t.Fatalf("complete_node results = %+v, want one terminal success", results)
 	}
-	if _, found := engine.transcriptRuntimeState().ToolCompletionSnapshot("complete-node"); !found {
+	if _, found := engine.transcriptState.ToolCompletionSnapshot("complete-node"); !found {
 		t.Fatal("complete_node result did not commit at Step Boundary")
 	}
 }
@@ -136,7 +125,7 @@ func TestCompleteNodeValidatesBeforeEffectBarrier(t *testing.T) {
 	results, err := engine.executeAcceptedToolCalls(
 		context.Background(),
 		stepID,
-		completeNodeBarrierAcceptedCalls(
+		completeNodeBarrierAcceptedCalls(t, engine,
 			json.RawMessage(`{"summary":""}`),
 		),
 	)
@@ -155,7 +144,7 @@ func TestCompleteNodeValidatesBeforeEffectBarrier(t *testing.T) {
 		t.Fatalf("invalid complete_node results = %+v, want one semantic error", results)
 	}
 	for _, callID := range []string{"hosted", "complete-node"} {
-		if _, found := engine.transcriptRuntimeState().ToolCompletionSnapshot(runtimeids.ToolCallID(callID)); !found {
+		if _, found := engine.transcriptState.ToolCompletionSnapshot(runtimeids.ToolCallID(callID)); !found {
 			t.Fatalf("%s result did not commit at Step Boundary", callID)
 		}
 	}

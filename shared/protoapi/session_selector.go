@@ -21,9 +21,7 @@ func SessionTargetErrorContext(err error) *sharedpb.SessionTargetContext {
 	case serverapi.CanonicalSessionTarget:
 		return &sharedpb.SessionTargetContext{Stage: &sharedpb.SessionTargetContext_CanonicalSessionId{CanonicalSessionId: target.ID.String()}}
 	case serverapi.ProjectedSessionTarget:
-		return &sharedpb.SessionTargetContext{Stage: &sharedpb.SessionTargetContext_Projected{Projected: &sharedpb.SessionIdentity{
-			SessionId: target.Identity.ID.String(), ShortId: SessionShortIDToProto(target.Identity.ShortID),
-		}}}
+		return &sharedpb.SessionTargetContext{Stage: &sharedpb.SessionTargetContext_Projected{Projected: SessionIdentityToProto(target.Identity)}}
 	default:
 		panic("Session failure requires target context")
 	}
@@ -52,7 +50,7 @@ func SessionTargetErrorIdentity(err error) (*sharedpb.SessionIdentity, error) {
 	if identity == nil {
 		return nil, errors.New("Session operation failure omitted its display projection")
 	}
-	return &sharedpb.SessionIdentity{SessionId: identity.ID.String(), ShortId: SessionShortIDToProto(identity.ShortID)}, nil
+	return SessionIdentityToProto(*identity), nil
 }
 
 func SessionTargetErrorFromProto(value *sharedpb.SessionIdentity, cause error) error {
@@ -62,6 +60,10 @@ func SessionTargetErrorFromProto(value *sharedpb.SessionIdentity, cause error) e
 
 func SessionIdentityFromProto(id string, short *int64) runtimeids.SessionIdentity {
 	return runtimeids.SessionIdentity{ID: runtimeids.SessionIDFromProto(id), ShortID: SessionShortIDFromProto(short)}
+}
+
+func SessionIdentityToProto(identity runtimeids.SessionIdentity) *sharedpb.SessionIdentity {
+	return &sharedpb.SessionIdentity{SessionId: identity.ID.String(), ShortId: SessionShortIDToProto(identity.ShortID)}
 }
 
 func SessionShortIDToProto(value *runtimeids.SessionShortID) *int64 {

@@ -1,6 +1,7 @@
 import type { TFunction } from "i18next";
 import type { WorkflowGraphSavePreview, WorkflowGraphValidationResults } from "@/api";
 import type { AppServices } from "@/app-facade";
+import { requestFailureMessage } from "@/app-facade";
 import {
   workflowEditorDirtyState,
   workflowEditorDraftGraph,
@@ -8,6 +9,36 @@ import {
   type WorkflowEditorDraftState,
 } from "./workflowEditorDraft";
 import { confirmationFromImpact } from "./workflowEditorGraphMutationPlanning";
+
+class WorkflowSaveRequestError extends Error {
+  constructor(
+    readonly stage: "validation" | "preview" | "save",
+    cause: unknown,
+  ) {
+    super("Workflow request failed", { cause });
+  }
+}
+
+async function workflowSaveRequest<T>(
+  stage: WorkflowSaveRequestError["stage"],
+  request: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await request();
+  } catch (error) {
+    throw new WorkflowSaveRequestError(stage, error);
+  }
+}
+
+export function workflowSaveErrorMessage(error: unknown, t: TFunction): string {
+  const request = error instanceof WorkflowSaveRequestError ? error : null;
+  const stage = t(`workflowEditor.request.${request?.stage ?? "save"}`);
+  const body = requestFailureMessage(request?.cause ?? error, t, t("app.requestFailure.generic"), {
+    surface: "full",
+    replyDeadline: request?.stage === "save" ? t("workflowEditor.saveReplyDeadline") : undefined,
+  });
+  return `${stage}: ${body}`;
+}
 
 type WorkflowSaveOutcome =
   | Readonly<{
@@ -66,27 +97,33 @@ export async function runWorkflowSave({
   const graph = workflowEditorDraftGraph(draftState);
   const metadata = latestDirty.metadataDirty ? workflowEditorDraftMetadata(draftState) : undefined;
   if (latestDirty.graphDirty) {
-    const draftInvalid = await validateDraftBeforeSave({ api, draftState, graph, t, workflowID });
+    const draftInvalid = await workflowSaveRequest("validation", async () =>
+      validateDraftBeforeSave({ api, draftState, graph, t, workflowID }),
+    );
     if (draftInvalid !== null) return draftInvalid;
   }
   const preview =
     confirmedPreview ??
-    (await api.previewWorkflowGraphSave({
+    (await workflowSaveRequest("preview", async () =>
+      api.previewWorkflowGraphSave({
+        expectedVersion: draftState.source.workflow.version,
+        graph,
+        metadata,
+        workflowID,
+      }),
+    ));
+  const previewOutcome = previewSaveOutcome(preview, confirmedPreview);
+  if (previewOutcome !== null) return previewOutcome;
+  const saved = await workflowSaveRequest("save", async () =>
+    api.saveWorkflowGraph({
       expectedVersion: draftState.source.workflow.version,
       graph,
       metadata,
       workflowID,
-    }));
-  const previewOutcome = previewSaveOutcome(preview, confirmedPreview);
-  if (previewOutcome !== null) return previewOutcome;
-  const saved = await api.saveWorkflowGraph({
-    expectedVersion: draftState.source.workflow.version,
-    graph,
-    metadata,
-    workflowID,
-    confirmation:
-      confirmedPreview === undefined ? undefined : confirmationFromImpact(confirmedPreview.impact),
-  });
+      confirmation:
+        confirmedPreview === undefined ? undefined : confirmationFromImpact(confirmedPreview.impact),
+    }),
+  );
   if (!saved.saved || saved.definition === null) {
     return {
       kind: "savedBlocked",

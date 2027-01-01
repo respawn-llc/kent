@@ -72,12 +72,12 @@ func TestThinkingInputCommitFailureBoundaries(t *testing.T) {
 				} else {
 					_, err = engine.SubmitUserMessage(t.Context(), "next")
 				}
-				_, streamingError := engine.transcriptRuntimeState().StreamingSnapshot()
+				_, streamingError := engine.transcriptState.StreamingSnapshot()
 				if err == nil && streamingError == "" {
 					t.Fatal("failure was not surfaced")
 				}
 				updates, next := 0, 0
-				for _, item := range engine.transcriptRuntimeState().SnapshotItems() {
+				for _, item := range engine.transcriptState.SnapshotItems() {
 					if item.Type == llm.ResponseItemTypeConfigurationUpdate {
 						updates++
 					}
@@ -142,7 +142,7 @@ func TestStopAfterInputCommitPreservesSubmittedInput(t *testing.T) {
 		t.Fatalf("execution outcome = %v", err)
 	}
 	count := 0
-	for _, message := range engine.transcriptRuntimeState().SnapshotMessages() {
+	for _, message := range engine.transcriptState.SnapshotMessages() {
 		if message.Role == llm.RoleUser && message.Content != nil && *message.Content == "saved input" {
 			count++
 		}

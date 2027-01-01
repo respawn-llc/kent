@@ -73,6 +73,7 @@ func normalizeCacheWarningMode(mode config.CacheWarningMode) (config.CacheWarnin
 }
 
 type Config struct {
+	Decision                        *CompactionDecision
 	InitialConnection               *PreparedConnection
 	ConnectionID                    *config.ConnectionID
 	ResolveConnection               ConnectionResolver
@@ -113,7 +114,6 @@ type Config struct {
 	WorkflowPrompt                  *workflowruntime.PromptContract
 	ProjectWorkspaceContextReader   ProjectWorkspaceContextReader
 	BackgroundShellManager          *shelltool.Manager
-	AskQuestionBatchSkipped         func(tools.AskQuestionBatchMetadata)
 	TranscriptWorkingDir            string
 	// GlobalConfigDir is the absolute persistence root that owns model-visible
 	// global context (global AGENTS.md, system prompt file, skills, generated
@@ -123,7 +123,7 @@ type Config struct {
 	StepLifecycle         StepLifecycle
 	LifecycleTaskFinished func()
 	RuntimeWriteAccepted  func()
-	LifecycleRuntimeAbort func() error
+	LifecycleRuntimeAbort func(error) error
 	SubmitAgentSteer      func(context.Context, AgentSteer) error
 }
 
@@ -150,12 +150,10 @@ type ContextUsage struct {
 }
 
 type Engine struct {
-	sessionNaming    *pendingSessionNaming
-	mu               sync.Mutex
-	workflowTerminal WorkflowTerminalState
+	sessionNaming *pendingSessionNaming
+	mu            sync.Mutex
 
 	lifecycleMu             sync.Mutex
-	lifecycleOnce           sync.Once
 	lifecycleCtx            context.Context
 	lifecycleCancel         context.CancelFunc
 	lifecycleWG             sync.WaitGroup
@@ -168,11 +166,10 @@ type Engine struct {
 
 	store                       *session.Store
 	eventLog                    session.MaterializedEventLog
-	connection                  *connectionBundle
+	connection                  *PreparedConnection
 	registry                    *tools.Registry
 	cfg                         Config
 	reviewerSuggestionsContract jsoncontract.Structured
-	workflowPromptContract      *workflowruntime.CompletionContract
 	// outputMutationMu keeps durable transcript writes, runtime projections, and
 	// event emission in one order for concurrent steering producers.
 	outputMutationMu sync.Mutex
@@ -186,22 +183,19 @@ type Engine struct {
 	goalMutationMu sync.Mutex
 	diagnostics    *diagnosticDedupeStore
 
-	usageState           *usageTrackingState
+	usageState           atomic.Pointer[session.UsageState]
 	goalLoop             *goalLoopState
 	compaction           compactionRuntimeState
 	phaseState           *phaseProtocolState
 	reviewerState        *reviewerRuntimeState
 	transcriptState      *transcriptRuntimeState
-	lockedState          *lockedContractState
-	modelRequestsState   *modelRequestRuntimeState
+	requestCache         *requestCacheTracker
 	currentNodeExecution *currentNodeExecutionState
 	contextPolicy        chatcontext.Policy
 
 	stepLifecycle  *defaultExclusiveStepLifecycle
 	backgroundFlow *defaultBackgroundNoticeScheduler
 	messageFlow    *defaultMessageLifecycle
-	stepFlow       *defaultStepExecutor
-	toolFlow       *defaultToolExecutor
 
 	generationContext generationContext
 }
@@ -252,13 +246,12 @@ func New(
 	}
 	cfg.SupportedThinkingValues = slices.Clone(cfg.SupportedThinkingValues)
 	cfg.ModelCapabilities = textutil.Pointer(cfg.ModelCapabilities)
-	var workflowPromptContract *workflowruntime.CompletionContract
 	if cfg.WorkflowPrompt != nil {
-		prepared, err := newWorkflowPromptCompletionContract(cfg.WorkflowPrompt)
-		if err != nil {
+		prompt := cloneWorkflowPrompt(*cfg.WorkflowPrompt)
+		if _, err := workflowruntime.CompletionJSONSchema(prompt.Contract); err != nil {
 			return nil, fmt.Errorf("prepare runtime workflow prompt completion contract: %w", err)
 		}
-		workflowPromptContract = &prepared
+		cfg.WorkflowPrompt = &prompt
 	}
 	reviewerSuggestionsContract, err := prepareReviewerSuggestionsContract(
 		jsoncontract.NewPreparer(cfg.Debug),
@@ -271,7 +264,7 @@ func New(
 	cfg.Reviewer.ClientFactory = nil
 	prepared := cfg.InitialConnection
 	if prepared == nil {
-		transportCapabilities, err := newObservedModelClient(client).capabilities(context.Background())
+		transportCapabilities, err := modelCapabilities(context.Background(), client)
 		if err != nil {
 			return nil, fmt.Errorf("resolve destination provider capabilities: %w", err)
 		}
@@ -288,7 +281,7 @@ func New(
 			TransportCapabilities: transportCapabilities, RawImageOriginalDetail: cfg.RawImageOriginalDetail,
 		}
 	}
-	connection := newConnectionBundle(*prepared)
+	connection := prepared.snapshot()
 	cfg.InitialConnection = nil
 	if cfg.Reviewer.InheritsConnection && reviewerState.client != nil {
 		reviewerState.connection = connection
@@ -305,15 +298,12 @@ func New(
 		registry:                    registry,
 		cfg:                         cfg,
 		reviewerSuggestionsContract: reviewerSuggestionsContract,
-		workflowPromptContract:      workflowPromptContract,
 		diagnostics:                 newDiagnosticDedupeStore(),
-		usageState:                  newUsageTrackingState(),
 		goalLoop:                    newGoalLoopState(),
 		phaseState:                  newPhaseProtocolState(),
 		reviewerState:               reviewerState,
 		transcriptState:             newTranscriptRuntimeState(transcriptWorkingDir(cfg.TranscriptWorkingDir, store.Meta().WorkspaceRoot)),
-		lockedState:                 newLockedContractState(),
-		modelRequestsState:          newModelRequestRuntimeState(),
+		requestCache:                newRequestCacheTracker(),
 		currentNodeExecution:        newCurrentNodeExecutionState(),
 	}
 	if cfg.SessionNaming != nil {
@@ -323,8 +313,8 @@ func New(
 		eng.sessionNaming = &pendingSessionNaming{config: *cfg.SessionNaming}
 		eng.cfg.SessionNaming = nil
 	}
-	eng.transcriptState.bindTokenEstimator(connection.estimator)
-	providerCapabilities := connection.requestCapabilities
+	eng.transcriptState.bindTokenEstimator(connection.TokenEstimator)
+	providerCapabilities := connection.RequestCapabilities
 	if eng.cfg.ModelCapabilities == nil {
 		capabilities := llm.LockedModelCapabilitiesForModel(cfg.Model, providerCapabilities)
 		eng.cfg.ModelCapabilities = &capabilities
@@ -335,13 +325,11 @@ func New(
 		CompactionMode:                   config.CompactionMode(eng.cfg.CompactionMode),
 	}
 	eng.contextPolicy = chatcontext.ResolvePolicy(policySettings, providerCapabilities, store.Meta().Locked)
-	eng.ensureLifecycle()
+	eng.lifecycleCtx, eng.lifecycleCancel = context.WithCancel(context.Background())
 	eng.stepLifecycle = &defaultExclusiveStepLifecycle{engine: eng}
 	eng.backgroundFlow = &defaultBackgroundNoticeScheduler{engine: eng}
 	eng.messageFlow = newDefaultMessageLifecycle(eng)
 	eng.liveRun = newLiveRunCoordinator(eng.messageFlow.queue, eng.publishLiveRunFinished)
-	eng.toolFlow = &defaultToolExecutor{engine: eng}
-	eng.stepFlow = &defaultStepExecutor{engine: eng}
 
 	reviewerFrequency, ok := NormalizeReviewerFrequency(eng.cfg.Reviewer.Frequency)
 	if !ok {
@@ -354,20 +342,14 @@ func New(
 		}
 	}
 
-	meta := store.Meta()
-	if meta.Locked != nil {
-		if strings.TrimSpace(meta.Locked.ProviderContract.ProviderID) == "" {
-			caps, err := eng.providerCapabilities(context.Background())
-			if err != nil {
-				return nil, fmt.Errorf("resolve provider capabilities for locked contract: %w", err)
-			}
-			if err := store.BackfillLockedProviderContract(llm.LockedProviderCapabilitiesFromContract(caps)); err != nil {
-				return nil, err
-			}
-			meta = store.Meta()
+	if locked := store.LockedContract(); locked != nil && strings.TrimSpace(locked.ProviderContract.ProviderID) == "" {
+		caps, err := eng.providerCapabilities(context.Background())
+		if err != nil {
+			return nil, fmt.Errorf("resolve provider capabilities for locked contract: %w", err)
 		}
-		copyLocked := *meta.Locked
-		eng.lockedContractState().Set(copyLocked)
+		if err := store.BackfillLockedProviderContract(llm.LockedProviderCapabilitiesFromContract(caps)); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := eng.restoreMessages(); err != nil {
@@ -376,7 +358,7 @@ func New(
 	// Restoring messages is the runtime's first event-use boundary. Existing
 	// stores reconcile event-derived metadata there, so subsequent metadata
 	// reads must use the refreshed authoritative snapshot.
-	meta = store.Meta()
+	meta := store.Meta()
 	_, err = eng.repairMissingToolOutputsByAppending(
 		nil,
 		missingToolOutputRepairFreshResource,
@@ -387,14 +369,14 @@ func New(
 	if dangling := eng.pendingRecoveryDanglingToolCallIDs(); len(dangling) > 0 {
 		return nil, fmt.Errorf("runtime construction retained %d dangling tool call(s) after repair", len(dangling))
 	}
-	eng.restorePersistedUsageState(meta.UsageState)
+	eng.usageState.Store(meta.UsageState.Normalized())
 	eng.runtimeFIFO = eiq.New(runtimeReducer{eng})
 	return eng, nil
 }
 
 func (e *Engine) pendingRecoveryDanglingToolCallIDs() map[runtimeids.ToolCallID]struct{} {
 	out := map[runtimeids.ToolCallID]struct{}{}
-	for _, call := range e.transcriptRuntimeState().danglingToolCalls() {
+	for _, call := range e.transcriptState.danglingToolCalls() {
 		callID := call.callID
 		if callID != "" {
 			out[callID] = struct{}{}
@@ -407,7 +389,6 @@ func (e *Engine) Close() error {
 	if e == nil {
 		return nil
 	}
-	e.ensureLifecycle()
 	e.runtimeFIFO.BeginClose()
 	interruptErr := e.Interrupt()
 	e.lifecycleMu.Lock()
@@ -417,19 +398,16 @@ func (e *Engine) Close() error {
 	}
 	e.lifecycleClosed = true
 	e.closed.Store(true)
-	cancel := e.lifecycleCancel
 	e.lifecycleMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	e.lifecycleCancel()
 	e.lifecycleWG.Wait()
 	e.runtimeFIFO.Close()
 	abortErr := e.steerLifecycleClose(steering.LiveToolAbort[*outputReducer]("canceled"))
-	var main *observedModelClient
+	var main llm.Client
 	if connection := e.connectionSnapshot(); connection != nil {
-		main = connection.client
+		main = connection.Client
 	}
-	return errors.Join(interruptErr, abortErr, main.Close(), e.reviewerState.Client().Close())
+	return errors.Join(interruptErr, abortErr, closeModelClient(main), closeModelClient(e.reviewerState.Client()))
 }
 
 func (e *Engine) BeginRetirement() bool {
@@ -438,7 +416,7 @@ func (e *Engine) BeginRetirement() bool {
 	}
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
-	if e.lifecycleClosed || e.closed.Load() {
+	if e.closed.Load() {
 		return true
 	}
 	if e.hasRetirementBlockers() || !e.runtimeFIFO.BeginCloseIfIdle() {
@@ -457,7 +435,7 @@ func (e *Engine) HasRetirementBlockers() bool {
 	}
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
-	if e.lifecycleClosed || e.closed.Load() {
+	if e.closed.Load() {
 		return false
 	}
 	return e.hasRetirementBlockers() || e.runtimeFIFO.Pending()
@@ -475,17 +453,9 @@ func (e *Engine) closeAdmissionAfterRuntimeAbort() {
 	if e == nil {
 		return
 	}
-	e.closed.Store(true)
-	e.runtimeFIFO.BeginClose()
-}
-
-func (e *Engine) ensureLifecycle() {
-	if e == nil {
-		return
-	}
-	e.lifecycleOnce.Do(func() {
-		e.lifecycleCtx, e.lifecycleCancel = context.WithCancel(context.Background())
-	})
+	e.outputMutationMu.Lock()
+	defer e.outputMutationMu.Unlock()
+	e.stepLifecycle.closeAdmissionAfterRuntimeAbort()
 }
 
 func (e *Engine) launchLifecycleTask(task func(context.Context) *resultGroupFatal) bool {
@@ -499,12 +469,8 @@ func (e *Engine) launchLifecycleTaskWithCompletion(
 	if e == nil || task == nil {
 		return false
 	}
-	if e.closed.Load() {
-		return false
-	}
-	e.ensureLifecycle()
 	e.lifecycleMu.Lock()
-	if e.lifecycleClosed || e.closed.Load() {
+	if e.closed.Load() {
 		e.lifecycleMu.Unlock()
 		return false
 	}
@@ -514,22 +480,69 @@ func (e *Engine) launchLifecycleTaskWithCompletion(
 	go func(ctx context.Context) {
 		var runtimeAbort *resultGroupFatal
 		defer func() {
-			// Retirement may synchronously close this Engine and wait for lifecycle
-			// tasks, so this task must leave the wait group before callbacks run.
-			e.lifecycleWG.Done()
-			if e.cfg.LifecycleTaskFinished != nil {
-				e.cfg.LifecycleTaskFinished()
-			}
-			if runtimeAbort != nil && e.cfg.LifecycleRuntimeAbort != nil {
-				e.surfaceRunError(e.cfg.LifecycleRuntimeAbort())
-			}
-			if completed != nil {
-				completed()
-			}
+			e.finishLifecycleTask(runtimeAbort, completed)
 		}()
 		runtimeAbort = task(ctx)
 	}(ctx)
 	return true
+}
+
+func (e *Engine) finishLifecycleTask(runtimeAbort *resultGroupFatal, completed func()) {
+	// Retirement may synchronously close this Engine and wait for lifecycle
+	// tasks, so each task leaves the wait group before callbacks run.
+	e.lifecycleWG.Done()
+	if e.cfg.LifecycleTaskFinished != nil {
+		e.cfg.LifecycleTaskFinished()
+	}
+	if runtimeAbort != nil && e.cfg.LifecycleRuntimeAbort != nil {
+		e.surfaceRunErrorRaw(e.cfg.LifecycleRuntimeAbort(runtimeAbort))
+	}
+	if completed != nil {
+		completed()
+	}
+}
+
+func (e *Engine) reportRuntimeAbortDiagnostic(fatal *resultGroupFatal) error {
+	message := runtimeAbortFeedbackMessage(fatal)
+	if message == "" {
+		return nil
+	}
+	return e.steerLifecycleClose(steering.StreamingErrorUpdated[*outputReducer](&message))
+}
+
+func (e *Engine) handleRuntimeAbort(err error) {
+	if e == nil || err == nil {
+		return
+	}
+	fatal, isFatal := resultGroupFatalFromError(err)
+	if !isFatal {
+		e.surfaceRunErrorRaw(err)
+		return
+	}
+	if fatal.Committed {
+		if diagnosticErr := e.reportRuntimeAbortDiagnostic(fatal); diagnosticErr != nil {
+			e.surfaceRunErrorRaw(diagnosticErr)
+		}
+		return
+	}
+	e.stepLifecycle.requestRuntimeAbort(fatal)
+}
+
+func (e *Engine) finishRuntimeAbortWithoutStep(fatal *resultGroupFatal) {
+	if fatal == nil {
+		return
+	}
+	e.lifecycleMu.Lock()
+	if e.lifecycleClosed {
+		e.lifecycleMu.Unlock()
+		return
+	}
+	e.lifecycleWG.Add(1)
+	e.lifecycleMu.Unlock()
+	if err := e.reportRuntimeAbortDiagnostic(fatal); err != nil {
+		e.surfaceRunErrorRaw(err)
+	}
+	go e.finishLifecycleTask(fatal, nil)
 }
 
 type QueuedUserMessage struct {
@@ -573,6 +586,25 @@ func (e *Engine) AdmitUserInput(
 	return e.queueUserInput(ctx, lane, input, true, accept)
 }
 
+func (e *Engine) AdmitExecutionInput(ctx context.Context, lane runtimeinput.PendingWorkLane, input QueuedUserInput, steer *AgentSteer, owner QueueInputOwner, accept CommandAcceptance) (QueuedUserMessage, error) {
+	return e.queueInput(ctx, lane, input, steer, true, owner, accept)
+}
+
+func queuedMessage(input QueuedUserInput, steer *AgentSteer) (QueuedUserMessage, *string, error) {
+	if steer != nil {
+		message := steer.Message()
+		if message.Content == nil || strings.TrimSpace(*message.Content) == "" {
+			return QueuedUserMessage{}, nil, errInvalidQueuedUserMessage
+		}
+		return QueuedUserMessage{ID: input.ID, Message: &message, CanonicalPresentation: *message.Content}, steer.initialPrompt, nil
+	}
+	if err := input.Validate(); err != nil {
+		return QueuedUserMessage{}, nil, err
+	}
+	content := textutil.Value(input.ExecutionText)
+	return QueuedUserMessage{ID: input.ID, Message: &llm.Message{Role: llm.RoleUser, Content: content}, CanonicalPresentation: input.CanonicalPresentation}, content, nil
+}
+
 func (e *Engine) queueUserInput(
 	ctx context.Context,
 	lane runtimeinput.PendingWorkLane,
@@ -580,13 +612,20 @@ func (e *Engine) queueUserInput(
 	autoStart bool,
 	accept CommandAcceptance,
 ) (QueuedUserMessage, error) {
-	if err := input.Validate(); err != nil {
+	return e.queueInput(ctx, lane, input, nil, autoStart, QueueInputOwner{}, accept)
+}
+
+func (e *Engine) queueInput(ctx context.Context, lane runtimeinput.PendingWorkLane, input QueuedUserInput, steer *AgentSteer, autoStart bool, owner QueueInputOwner, accept CommandAcceptance) (QueuedUserMessage, error) {
+	item, naming, err := queuedMessage(input, steer)
+	if err != nil {
 		return QueuedUserMessage{}, err
 	}
-	return e.queueAction(ctx, lane, QueuedUserMessage{
-		ID: input.ID, Message: &llm.Message{Role: llm.RoleUser, Content: textutil.Value(input.ExecutionText)},
-		CanonicalPresentation: input.CanonicalPresentation,
-	}, textutil.Value(input.ExecutionText), autoStart, accept)
+	if !autoStart && steer != nil && naming != nil {
+		if _, err := e.store.CaptureInitialPromptPreview(*naming); err != nil {
+			return QueuedUserMessage{}, err
+		}
+	}
+	return e.queueAction(ctx, lane, item, naming, autoStart, owner, accept)
 }
 
 func (e *Engine) QueueAgentSteer(ctx context.Context, steer AgentSteer, accept CommandAcceptance) (QueuedUserMessage, error) {
@@ -594,32 +633,21 @@ func (e *Engine) QueueAgentSteer(ctx context.Context, steer AgentSteer, accept C
 }
 
 func (e *Engine) queueAgentSteer(ctx context.Context, steer AgentSteer, autoStart bool, accept CommandAcceptance) (QueuedUserMessage, error) {
-	message := steer.Message()
-	if message.Content == nil {
-		return QueuedUserMessage{}, errInvalidQueuedUserMessage
-	}
-	if !autoStart && steer.initialPrompt != nil {
-		if _, err := e.store.CaptureInitialPromptPreview(*steer.initialPrompt); err != nil {
-			return QueuedUserMessage{}, err
-		}
-	}
-	return e.queueAction(ctx, runtimeinput.PendingWorkLaneSteer, QueuedUserMessage{
-		ID: runtimeids.NewQueueItemID().String(), Message: &message, CanonicalPresentation: *message.Content,
-	}, steer.initialPrompt, autoStart, accept)
+	return e.queueInput(ctx, runtimeinput.PendingWorkLaneSteer, QueuedUserInput{ID: runtimeids.NewQueueItemID().String()}, &steer, autoStart, QueueInputOwner{}, accept)
 }
 
 // QueueShellInput accepts executable work in the ordinary Steer/Queue owner.
 // Completion is delivered by the Runtime, independently of the admission caller.
-func (e *Engine) QueueShellInput(ctx context.Context, id runtimeids.QueueItemID, command runtimeinput.ShellCommand, lane runtimeinput.PendingWorkLane, accept CommandAcceptance) (QueuedUserMessage, error) {
+func (e *Engine) QueueShellInput(ctx context.Context, id runtimeids.QueueItemID, command runtimeinput.ShellCommand, lane runtimeinput.PendingWorkLane, scope runtimeids.ExecutionScopeID, accept CommandAcceptance) (QueuedUserMessage, error) {
 	if id.IsZero() || strings.TrimSpace(command.Command) == "" {
 		return QueuedUserMessage{}, errors.New("Shell requires a Queue Item identity and command")
 	}
 	return e.queueAction(ctx, lane, QueuedUserMessage{
 		ID: id.String(), Shell: &command, CanonicalPresentation: command.CanonicalInput(),
-	}, nil, true, accept)
+	}, nil, true, QueueInputOwner{Scope: &scope}, accept)
 }
 
-func (e *Engine) queueAction(ctx context.Context, lane runtimeinput.PendingWorkLane, liveItem QueuedUserMessage, namingTask *string, autoStart bool, accept CommandAcceptance) (QueuedUserMessage, error) {
+func (e *Engine) queueAction(ctx context.Context, lane runtimeinput.PendingWorkLane, liveItem QueuedUserMessage, namingTask *string, autoStart bool, owner QueueInputOwner, accept CommandAcceptance) (QueuedUserMessage, error) {
 	if e == nil || e.closed.Load() {
 		return QueuedUserMessage{}, ErrEngineClosed
 	}
@@ -644,7 +672,7 @@ func (e *Engine) queueAction(ctx context.Context, lane runtimeinput.PendingWorkL
 			return false, nil
 		}
 		var err error
-		item, err = e.acceptPendingMessage(ctx, liveItem, lane, namingTask, autoStart, nil)
+		item, err = e.acceptPendingMessage(ctx, liveItem, lane, namingTask, queuedUserMessageAssociation{autoStart: autoStart, owner: owner})
 		return err == nil, err
 	})
 	if err != nil {
@@ -670,7 +698,7 @@ func (e *Engine) queueAction(ctx context.Context, lane runtimeinput.PendingWorkL
 	}
 	committed, err = runCommandAcceptance(accept, func() (bool, error) {
 		var queueErr error
-		item, queueErr = e.acceptPendingMessage(ctx, liveItem, lane, namingTask, autoStart, nil)
+		item, queueErr = e.acceptPendingMessage(ctx, liveItem, lane, namingTask, queuedUserMessageAssociation{autoStart: autoStart, owner: owner})
 		return queueErr == nil, queueErr
 	})
 	if err := commandAcceptanceResult(committed, err); err != nil {
@@ -682,14 +710,13 @@ func (e *Engine) queueAction(ctx context.Context, lane runtimeinput.PendingWorkL
 	return item, nil
 }
 
-func (e *Engine) acceptPendingMessage(ctx context.Context, item QueuedUserMessage, lane runtimeinput.PendingWorkLane, namingTask *string, autoStart bool, reserved *liveRunGroup) (QueuedUserMessage, error) {
+func (e *Engine) acceptPendingMessage(ctx context.Context, item QueuedUserMessage, lane runtimeinput.PendingWorkLane, namingTask *string, association queuedUserMessageAssociation) (QueuedUserMessage, error) {
 	e.lifecycleMu.Lock()
-	if e.closed.Load() || e.lifecycleClosed {
+	if e.closed.Load() {
 		e.lifecycleMu.Unlock()
 		return QueuedUserMessage{}, ErrEngineClosed
 	}
 	e.outputMutationMu.Lock()
-	association := queuedUserMessageAssociation{autoStart: autoStart, run: reserved}
 	disposition := runtimeinput.InputAdmissionPendingQueue
 	switch lane {
 	case runtimeinput.PendingWorkLaneQueue:
@@ -702,7 +729,7 @@ func (e *Engine) acceptPendingMessage(ctx context.Context, item QueuedUserMessag
 		e.lifecycleMu.Unlock()
 		return QueuedUserMessage{}, fmt.Errorf("invalid pending message lane %q", lane)
 	}
-	if autoStart && !e.stepLifecycle.IsBusy() && !e.HasScheduledQueuedUserWork() {
+	if association.autoStart && !e.stepLifecycle.IsBusy() && !e.HasScheduledQueuedUserWork() {
 		disposition = runtimeinput.InputAdmissionStartedTurn
 		if item.Shell != nil {
 			disposition = runtimeinput.InputAdmissionStartedShell
@@ -764,21 +791,21 @@ func (e *Engine) Interrupt() error {
 	goalLoopInterruptPending := false
 	interrupted, err := e.stepLifecycle.InterruptCurrent(func(snapshot *RunSnapshot) {
 		if e.goalActive() && snapshot != nil && snapshot.ActiveKind == ActiveKindGoalLoop {
-			e.goalLoopState().MarkInterruptPending()
+			e.goalLoop.MarkInterruptPending()
 			goalLoopInterruptPending = true
 		}
 	})
 	if err != nil {
 		if goalLoopInterruptPending {
-			e.goalLoopState().ClearInterruptPending()
+			e.goalLoop.ClearInterruptPending()
 		}
 		return err
 	}
 	if goalLoopInterruptPending {
 		if e.goalActive() && interrupted != nil && interrupted.ActiveKind == ActiveKindGoalLoop {
-			e.goalLoopState().CommitInterrupt()
+			e.goalLoop.CommitInterrupt()
 		} else {
-			e.goalLoopState().ClearInterruptPending()
+			e.goalLoop.ClearInterruptPending()
 		}
 	}
 	return nil
@@ -805,27 +832,12 @@ func (e *Engine) SubmitUserMessageWithOutcomeWithHooks(ctx context.Context, text
 }
 
 func (e *Engine) SubmitAgentSteerWithHooks(ctx context.Context, steer AgentSteer, onActive func(), onFlushed func()) (assistant llm.Message, err error) {
-	if e.closed.Load() {
-		return llm.Message{}, ErrEngineClosed
-	}
-	err = e.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindUserTurn}, func(stepCtx context.Context, stepID string) error {
-		if onActive != nil {
-			onActive()
-		}
-		if err := e.ensureMetaContextForRequest(stepCtx, stepID); err != nil {
-			return err
-		}
-		item, err := e.queueAgentSteer(stepCtx, steer, false, nil)
-		if err != nil {
-			return err
-		}
-		result, runErr := e.runAgentTurn(stepCtx, stepID, ownedInputFlushObserver(item.ID, onFlushed), nil)
-		if result.FinalAnswer != nil {
-			assistant = *result.FinalAnswer
-		}
-		return runErr
+	result, err := e.runInitialInput(ctx, initialInputHooks{onActive: onActive, onFlushed: onFlushed}, func(ctx context.Context, accept CommandAcceptance) (QueuedUserMessage, error) {
+		return e.queueAgentSteer(ctx, steer, false, accept)
 	})
-	e.surfaceRunError(err)
+	if result.FinalAnswer != nil {
+		assistant = *result.FinalAnswer
+	}
 	return assistant, err
 }
 
@@ -837,31 +849,44 @@ func (e *Engine) submitUserMessage(ctx context.Context, text string, onActive fu
 	return assistant, err
 }
 
-func (e *Engine) submitUserMessageWithOutcome(ctx context.Context, text string, onActive func(), onFlushed func(), accept CommandAcceptance) (outcome UserTurnResult, err error) {
+func (e *Engine) submitUserMessageWithOutcome(ctx context.Context, text string, onActive func(), onFlushed func(), accept CommandAcceptance) (UserTurnResult, error) {
 	if text == "" {
 		return UserTurnResult{}, errors.New("empty message")
 	}
-	if e.closed.Load() {
-		return UserTurnResult{}, ErrEngineClosed
-	}
+	hooks := initialInputHooks{onActive: onActive, onFlushed: onFlushed, accept: accept}
+	result, err := e.runInitialInput(ctx, hooks, func(ctx context.Context, accept CommandAcceptance) (QueuedUserMessage, error) {
+		return e.queueUserInput(ctx, runtimeinput.PendingWorkLaneSteer, plainQueuedUserInput(text), false, accept)
+	})
+	return userTurnResultFromStepLoop(result), err
+}
 
+type initialInputHooks struct {
+	onActive  func()
+	onFlushed func()
+	accept    CommandAcceptance
+}
+
+func (e *Engine) runInitialInput(ctx context.Context, hooks initialInputHooks, queue func(context.Context, CommandAcceptance) (QueuedUserMessage, error)) (result stepLoopResult, err error) {
+	if e.closed.Load() {
+		return result, ErrEngineClosed
+	}
 	err = e.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindUserTurn}, func(stepCtx context.Context, stepID string) error {
-		if onActive != nil {
-			onActive()
+		if hooks.onActive != nil {
+			hooks.onActive()
 		}
 		if err := e.ensureMetaContextForRequest(stepCtx, stepID); err != nil {
 			return err
 		}
-		item, err := e.queueUserInput(stepCtx, runtimeinput.PendingWorkLaneSteer, plainQueuedUserInput(text), false, accept)
+		item, err := queue(stepCtx, hooks.accept)
 		if err != nil {
 			return err
 		}
-		result, runErr := e.runAgentTurn(stepCtx, stepID, ownedInputFlushObserver(item.ID, onFlushed), nil)
-		outcome = userTurnResultFromStepLoop(result)
+		var runErr error
+		result, runErr = e.runAgentTurn(stepCtx, stepID, ownedInputFlushObserver(item.ID, hooks.onFlushed), nil)
 		return runErr
 	})
 	e.surfaceRunError(err)
-	return outcome, err
+	return result, err
 }
 
 func (e *Engine) SubmitWorkflowTurn(ctx context.Context) (result WorkflowTurnResult, err error) {
@@ -880,8 +905,8 @@ func (e *Engine) SubmitWorkflowTurn(ctx context.Context) (result WorkflowTurnRes
 		result.Assistant = msg
 		return runErr
 	})
-	if terminal := e.WorkflowTerminalState(); terminal.Completed {
-		completion := terminal.Completion
+	if terminal := e.workflowCompletion(); terminal != nil {
+		completion := *terminal
 		result.Completion = &completion
 	}
 	e.surfaceRunError(err)
@@ -900,7 +925,9 @@ func (e *Engine) executeUserShell(ctx context.Context, stepID string, command ru
 		Input: mustJSON(map[string]string{"cmd": command.Command}),
 	}
 	_, registered := e.registry.Get(toolspec.ToolExecCommand)
-	result, completed, execErr := e.executePreparedToolCall(ctx, stepID, call, toolspec.ToolExecCommand, true, nil, nil)
+	result, completed, execErr := e.executePreparedToolCall(ctx, stepID, executorToolCall{
+		call: call, toolID: toolspec.ToolExecCommand, knownTool: true,
+	}, nil)
 	if !completed {
 		if execErr == nil {
 			execErr = errors.New("shell tool execution returned no result")
@@ -928,7 +955,7 @@ func (e *Engine) runStepLoop(ctx context.Context, stepID string) (llm.Message, e
 }
 
 func (e *Engine) runAgentTurn(ctx context.Context, stepID string, onQueuedUserFlushCommitted func(userInjectionCommitResult), queued *queuedUserMessage) (stepLoopResult, error) {
-	result, err := e.stepFlow.RunStepLoopWithOptions(ctx, stepID, stepLoopOptions{
+	result, err := e.runStepLoopWithOptions(ctx, stepID, stepLoopOptions{
 		OnQueuedUserFlushCommitted: onQueuedUserFlushCommitted,
 		QueuedInput:                queued,
 	})
@@ -948,10 +975,10 @@ func ownedInputFlushObserver(id string, onFlushed func()) func(userInjectionComm
 }
 
 func (e *Engine) ensureLocked() (session.LockedContract, error) {
-	if locked, ok := e.lockedContractState().Snapshot(); ok {
-		return locked, nil
+	if locked := e.store.LockedContract(); locked != nil {
+		return *locked, nil
 	}
-	providerContract := e.connectionSnapshot().requestCapabilities
+	providerContract := e.connectionSnapshot().RequestCapabilities
 
 	lock := session.LockedContract{
 		Model:             e.cfg.Model,
@@ -994,7 +1021,6 @@ func (e *Engine) ensureLocked() (session.LockedContract, error) {
 	if err := e.store.MarkModelDispatchLocked(lock); err != nil {
 		return session.LockedContract{}, err
 	}
-	e.lockedContractState().Set(lock)
 	return lock, nil
 }
 
@@ -1006,15 +1032,15 @@ func (e *Engine) ensureLocked() (session.LockedContract, error) {
 // returned unchanged.
 func (e *Engine) generateWithMissingToolOutputRepair(ctx context.Context, stepID string, rebuild func() (llm.Request, error), callbacks llm.StreamCallbacks, onAttemptReset func()) (successfulRequestCandidate, error) {
 	return withConnectionFallback(ctx,
-		func(ctx context.Context, selection ConnectionSelectionRequest) (*connectionBundle, error) {
+		func(ctx context.Context, selection ConnectionSelectionRequest) (*PreparedConnection, error) {
 			return e.selectConnection(ctx, stepID, selection)
 		},
-		func(connection *connectionBundle) (successfulRequestCandidate, error) {
+		func(connection *PreparedConnection) (successfulRequestCandidate, error) {
 			return e.generateRepairAttempt(ctx, stepID, connection, rebuild, callbacks, onAttemptReset)
 		})
 }
 
-func (e *Engine) generateRepairAttempt(ctx context.Context, stepID string, connection *connectionBundle, rebuild func() (llm.Request, error), callbacks llm.StreamCallbacks, onAttemptReset func()) (successfulRequestCandidate, error) {
+func (e *Engine) generateRepairAttempt(ctx context.Context, stepID string, connection *PreparedConnection, rebuild func() (llm.Request, error), callbacks llm.StreamCallbacks, onAttemptReset func()) (successfulRequestCandidate, error) {
 	for {
 		req, err := rebuild()
 		if err != nil {
@@ -1027,45 +1053,14 @@ func (e *Engine) generateRepairAttempt(ctx context.Context, stepID string, conne
 				return successfulRequestCandidate{}, err
 			}
 		}
-		var emitted atomic.Bool
-		wrapped := callbacks
-		if callbacks.OnAssistantSourceComplete != nil {
-			wrapped.OnAssistantSourceComplete = func(source llm.AssistantSource) {
-				emitted.Store(true)
-				callbacks.OnAssistantSourceComplete(source)
-			}
-		}
-		if callbacks.OnAssistantDelta != nil {
-			wrapped.OnAssistantDelta = func(delta llm.AssistantDelta) {
-				if delta.Text != "" {
-					emitted.Store(true)
-				}
-				callbacks.OnAssistantDelta(delta)
-			}
-		}
-		if callbacks.OnReasoningSummaryDelta != nil {
-			wrapped.OnReasoningSummaryDelta = func(delta llm.ReasoningSummaryDelta) {
-				if strings.TrimSpace(delta.Text) != "" {
-					emitted.Store(true)
-				}
-				callbacks.OnReasoningSummaryDelta(delta)
-			}
-		}
-		if callbacks.OnOutputItem != nil {
-			wrapped.OnOutputItem = func(item llm.ResponseItem) {
-				emitted.Store(true)
-				callbacks.OnOutputItem(item)
-			}
-		}
-		candidate, err := e.generateWithRetryClient(ctx, stepID, connection.client, req, wrapped, onAttemptReset)
+		candidate, err := e.generateWithRetryClient(ctx, stepID, connection.Client, req, callbacks, onAttemptReset)
 		if err == nil {
 			return candidate, nil
 		}
-		if !llm.HasHTTPStatus(err, 400) || llm.IsUsageExhaustionError(err) {
+		if !llm.HasHTTPStatus(err, 400) ||
+			llm.IsUsageExhaustionError(err) ||
+			llm.IsLongRetryError(err) {
 			return successfulRequestCandidate{}, err
-		}
-		if emitted.Load() && onAttemptReset != nil {
-			onAttemptReset()
 		}
 		repaired, repairErr := e.repairMissingToolOutputsByAppending(
 			textutil.OptionalTrimmedString(stepID),
@@ -1080,97 +1075,36 @@ func (e *Engine) generateRepairAttempt(ctx context.Context, stepID string, conne
 	}
 }
 
-func (e *Engine) generateWithRetryClient(ctx context.Context, stepID string, client *observedModelClient, req llm.Request, callbacks llm.StreamCallbacks, onAttemptReset func()) (successfulRequestCandidate, error) {
-	return e.generateWithRetryPolicy(ctx, stepID, client, req, modelRequestRetriesAllowed, callbacks, onAttemptReset)
-}
-
-func (e *Engine) generateWithRetryPolicy(ctx context.Context, stepID string, client *observedModelClient, req llm.Request, retryPolicy modelRequestRetryPolicy, callbacks llm.StreamCallbacks, onAttemptReset func()) (successfulRequestCandidate, error) {
-	estimator := e.connectionSnapshot().estimator
+func (e *Engine) generateWithRetryClient(ctx context.Context, stepID string, client llm.Client, req llm.Request, callbacks llm.StreamCallbacks, onAttemptReset func()) (successfulRequestCandidate, error) {
+	estimator := e.connectionSnapshot().TokenEstimator
 	observed, err := e.prepareCacheObservedRequest(
 		ctx,
 		stepID,
 		client,
 		req,
 		modelcontract.ProviderOperationPurposeGeneration,
-		cacheResponseObservationExactStep,
 	)
 	if err != nil {
 		return successfulRequestCandidate{}, err
 	}
-	resp, err := e.generateObservedWithRetry(ctx, stepID, client, observed, retryPolicy, callbacks, onAttemptReset)
+	resp, err := e.generateObservedWithRetry(ctx, stepID, observed, llm.RetryAgentStep, callbacks, onAttemptReset)
 	if err != nil {
 		return successfulRequestCandidate{}, err
 	}
 	return newSuccessfulRequestCandidate(estimator, observed.request, resp), nil
 }
 
-func (e *Engine) generateObservedWithRetry(ctx context.Context, stepID string, client *observedModelClient, observed cacheObservedRequest, retryPolicy modelRequestRetryPolicy, callbacks llm.StreamCallbacks, onAttemptReset func()) (llm.Response, error) {
-	publishedProviderDiagnostics := make(map[llm.CodexTurnStateDiagnosticCategory]struct{}, 2)
-	response, err := generateWithRetryClient(
-		ctx,
-		client,
-		observed,
-		retryPolicy,
-		callbacks,
-		onAttemptReset,
-		func() {
-			e.publishProviderTurnStateDiagnostics(stepID, observed.request.CodexDispatch, publishedProviderDiagnostics)
-		},
-	)
+func (e *Engine) generateObservedWithRetry(ctx context.Context, stepID string, observed cacheObservedRequest, retryPolicy llm.GenerationRetryPolicy, callbacks llm.StreamCallbacks, onAttemptReset func()) (llm.Response, error) {
+	response, err := llm.GenerateWithRetry(ctx, observed.generate, llm.GenerationRetryOptions{
+		Schedule:       generationRetrySchedule,
+		Policy:         retryPolicy,
+		Callbacks:      callbacks,
+		OnAttemptReset: onAttemptReset,
+	})
 	if err == nil && ctx.Err() == nil {
-		e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
+		e.recordAgentActivity(stepID, e.transcriptState.now())
 	}
 	return response, err
-}
-
-func generateWithRetryClient(
-	ctx context.Context,
-	client *observedModelClient,
-	observed cacheObservedRequest,
-	retryPolicy modelRequestRetryPolicy,
-	callbacks llm.StreamCallbacks,
-	onAttemptReset func(),
-	onAttemptFinished func(),
-) (llm.Response, error) {
-	return llm.GenerateWithRetry(ctx,
-		func(ctx context.Context, callbacks llm.StreamCallbacks, finished func()) (llm.Response, error) {
-			return client.generateObserved(ctx, observed, callbacks, finished)
-		},
-		llm.GenerationRetryOptions{
-			Schedule: llm.GenerationRetrySchedule{
-				Failures: retryPolicy.delays(generateRetryDelays), StreamStalls: retryPolicy.delays(idleStallRetryDelays),
-			},
-			SingleAttempt: retryPolicy == modelRequestSingleAttempt,
-			NonRetryable: func(err error) bool {
-				var observationErr *cacheObservationDispatchError
-				return errors.As(err, &observationErr)
-			},
-			Callbacks:      callbacks,
-			OnAttemptReset: onAttemptReset, OnAttemptFinished: onAttemptFinished,
-		})
-}
-
-func (e *Engine) executeToolCalls(ctx context.Context, stepID string, calls []llm.ToolCall) ([]tools.Result, error) {
-	accepted := acceptedResponseCalls{
-		local: append([]llm.ToolCall(nil), calls...),
-		order: make([]acceptedResponseCallRef, len(calls)),
-	}
-	for index := range calls {
-		accepted.order[index] = acceptedResponseCallRef{
-			source: acceptedResponseCallLocal,
-			index:  index,
-		}
-	}
-	return e.executeAcceptedToolCalls(ctx, stepID, accepted)
-}
-
-func (e *Engine) executeAcceptedToolCalls(
-	ctx context.Context,
-	stepID string,
-	calls acceptedResponseCalls,
-) ([]tools.Result, error) {
-	results, _, err := e.executeAcceptedToolCallsCoordinated(ctx, stepID, calls)
-	return results, err
 }
 
 func (e *Engine) executeAcceptedToolCallsCoordinated(
@@ -1178,46 +1112,20 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 	stepID string,
 	calls acceptedResponseCalls,
 ) ([]tools.Result, bool, error) {
-	prepared, err := prepareExecutorToolCalls(
-		e,
-		stepID,
-		e.currentNodeExecutionActive(),
-		calls.local,
-	)
+	prepared := calls.local
+	batch, err := prepareQuestionBatch(e, prepared)
 	if err != nil {
 		return nil, false, err
 	}
-	executionCalls := calls
-	executionCalls.local = make([]llm.ToolCall, len(prepared))
-	for index := range prepared {
-		executionCalls.local[index] = prepared[index].call
-	}
-	collector, err := newResultGroupCollector(resultGroupRosterFromAcceptedCalls(executionCalls))
-	if err != nil {
-		return nil, false, err
-	}
+	collector := calls.collector
 	abortBeforeLocalExecution := func(cause error) ([]tools.Result, bool, error) {
-		fatal := e.abortResultGroupForOperationalFailure(
-			stepID,
-			collector,
-			cause,
-		)
-		postJoin, coordinateErr := e.coordinateAcceptedResponsePostJoin(
-			stepID,
-			prepared,
-			collector,
-			fatal,
-		)
-		return postJoin.results, false, coordinateErr
+		return nil, false, e.abortResultGroupForOperationalFailure(stepID, collector, cause)
 	}
-	for _, ref := range executionCalls.order {
-		if ref.source != acceptedResponseCallHosted {
-			continue
-		}
-		hosted := executionCalls.hosted[ref.index]
+	for _, hosted := range calls.hosted {
 		normalized, normalizeErr := normalizeToolCallForTranscriptChecked(
 			hosted.Call,
 			e.transcriptWorkingDir(),
+			nil,
 		)
 		if normalizeErr != nil {
 			return abortBeforeLocalExecution(fmt.Errorf(
@@ -1237,13 +1145,10 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 				),
 			)
 		}
-		var outcome *resultGroupReportOutcome
-		e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
+		e.recordAgentActivity(stepID, e.transcriptState.now())
 		if err := e.steer(stepID, steerResultGroupReportIntent(
 			collector,
-			hosted.Call.ID,
-			resultGroupUnit{result: hosted.Result},
-			&outcome,
+			hosted.Result,
 		)); err != nil {
 			return abortBeforeLocalExecution(
 				fmt.Errorf(
@@ -1257,17 +1162,8 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 		if fatal := collector.fatalSnapshot(); fatal != nil {
 			return abortBeforeLocalExecution(fatal)
 		}
-		if outcome == nil || *outcome != resultGroupReportAccepted {
-			return abortBeforeLocalExecution(
-				fmt.Errorf(
-					"result group ignored hosted result without fatal (call_id=%s tool=%s)",
-					hosted.Call.ID,
-					hosted.Call.Name,
-				),
-			)
-		}
 	}
-	executeErr := e.toolFlow.ExecuteToolCalls(ctx, stepID, prepared, collector)
+	executeErr := e.executePreparedToolCalls(ctx, stepID, prepared, collector, batch)
 	postJoin, err := e.coordinateAcceptedResponsePostJoinForOwner(
 		ctx,
 		stepID,
@@ -1278,7 +1174,7 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 	if err != nil {
 		return postJoin.results, false, err
 	}
-	return postJoin.results, e.WorkflowTerminalState().Completed, postJoin.semanticErr
+	return postJoin.results, e.WorkflowCompleted(), postJoin.semanticErr
 }
 
 func (e *Engine) coordinateAcceptedResponsePostJoinForOwner(
@@ -1328,44 +1224,30 @@ func (e *Engine) coordinateAcceptedResponsePostJoin(
 	executeErr error,
 ) (acceptedResponsePostJoinOutcome, error) {
 	if collector.fatalSnapshot() == nil {
+		if fatal, ok := resultGroupFatalFromError(executeErr); ok {
+			return acceptedResponsePostJoinOutcome{}, fatal
+		}
 		for _, preparedCall := range prepared {
 			call := preparedCall.call
-			if _, completed, resultErr := collector.result(call.ID); resultErr != nil {
-				e.abortResultGroupForOperationalFailure(stepID, collector, resultErr)
-				break
-			} else if completed {
+			if result, resultErr := collector.result(call.ID); resultErr != nil {
+				return acceptedResponsePostJoinOutcome{}, e.abortResultGroupForOperationalFailure(stepID, collector, resultErr)
+			} else if result != nil {
 				continue
 			}
 			interrupted := missingToolOutputInterruptedResult(
 				call.ID,
 				toolspec.ID(call.Name),
 			)
-			var outcome *resultGroupReportOutcome
 			if err := e.steer(stepID, steerResultGroupReportIntent(
 				collector,
-				call.ID,
-				resultGroupUnit{result: interrupted},
-				&outcome,
+				interrupted,
 			)); err != nil {
-				if fatal := collector.fatalSnapshot(); fatal != nil {
-					break
-				}
-				e.abortResultGroupForOperationalFailure(stepID, collector, fmt.Errorf(
+				return acceptedResponsePostJoinOutcome{}, e.abortResultGroupForOperationalFailure(stepID, collector, fmt.Errorf(
 					"semantic close failed to report interrupted tool result (call_id=%s tool=%s): %w",
 					call.ID,
 					call.Name,
 					err,
 				))
-				break
-			}
-			if outcome == nil || *outcome != resultGroupReportAccepted {
-				e.abortResultGroupForOperationalFailure(stepID, collector, fmt.Errorf(
-					"semantic close result group ignored interrupted tool result without fatal (call_id=%s tool=%s outcome=%v)",
-					call.ID,
-					call.Name,
-					outcome,
-				))
-				break
 			}
 		}
 	}
@@ -1394,17 +1276,17 @@ func resultGroupResultsForPreparedCalls(
 ) ([]tools.Result, error) {
 	results := make([]tools.Result, len(prepared))
 	for index, preparedCall := range prepared {
-		result, found, err := collector.result(preparedCall.call.ID)
+		result, err := collector.result(preparedCall.call.ID)
 		if err != nil {
 			return nil, err
 		}
-		if !found {
+		if result == nil {
 			return nil, fmt.Errorf(
 				"result group call %q has no completed result after close",
 				preparedCall.call.ID,
 			)
 		}
-		results[index] = result
+		results[index] = cloneToolResult(*result)
 	}
 	return results, nil
 }

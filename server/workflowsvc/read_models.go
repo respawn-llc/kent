@@ -29,15 +29,15 @@ type WorkflowTaskSearchReadModel interface {
 }
 
 type WorkflowTaskDetailReadModel interface {
-	GetTask(context.Context, string) (*taskpb.TaskDetail, error)
+	GetTask(context.Context, runtimeids.TaskID) (*taskpb.TaskDetail, error)
 	GetTaskByProjectShortID(context.Context, string, string) (*taskpb.TaskDetail, error)
 	GetTaskByShortID(context.Context, string) (*taskpb.TaskDetail, error)
-	ListCurrentNodes(context.Context, string) ([]workflow.CurrentNode, error)
+	ListCurrentNodes(context.Context, runtimeids.TaskID) ([]workflow.CurrentNode, error)
 }
 
 type WorkflowTaskDependencyReadModel interface {
-	CountUnsatisfiedBlockers(context.Context, string) (int, error)
-	ListTaskDependencies(context.Context, string, *taskpb.DependencyDirection) (*taskpb.DependencyListSuccess, error)
+	CountUnsatisfiedBlockers(context.Context, runtimeids.TaskID) (int, error)
+	ListTaskDependencies(context.Context, runtimeids.TaskID, *taskpb.DependencyDirection) (*taskpb.DependencyListSuccess, error)
 }
 
 type WorkflowActivityReadModel interface {
@@ -50,10 +50,10 @@ type WorkflowTaskSessionReadModel interface {
 
 type WorkflowAttentionReadModel interface {
 	List(context.Context, *taskpb.AttentionListRequest) (*taskpb.AttentionListSuccess, error)
-	ListTask(context.Context, *taskpb.TaskAttentionListRequest) (*taskpb.TaskAttentionListSuccess, error)
+	ListTask(context.Context, runtimeids.TaskID) (*taskpb.TaskAttentionListSuccess, error)
 	ListTaskForObservation(
 		context.Context,
-		string,
+		runtimeids.TaskID,
 		[]workflow.PendingApproval,
 		bool,
 	) ([]*taskpb.AttentionItem, error)

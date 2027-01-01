@@ -5,10 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,61 +30,26 @@ const (
 	sessionEventCacheWarning          = "cache_warning"
 	sessionEventHistoryReplaced       = "history_replaced"
 	cacheWarningTranscriptRole        = string(transcript.EntryRoleCacheWarning)
-	requestCacheDigestVersion         = 1
 )
 
-type persistedCacheRequestObserved struct {
-	DigestVersion int                          `json:"digest_version,omitempty"`
-	CacheKey      string                       `json:"cache_key"`
-	Scope         transcript.CacheWarningScope `json:"scope,omitempty"`
-	ChunkCount    int                          `json:"chunk_count"`
-	TerminalHash  string                       `json:"terminal_hash"`
-	MetadataHash  *string                      `json:"metadata_hash,omitempty"`
-}
-
-type persistedCacheResponseObserved struct {
-	DigestVersion     int                                     `json:"digest_version,omitempty"`
-	CacheKey          string                                  `json:"cache_key"`
-	Scope             transcript.CacheWarningScope            `json:"scope,omitempty"`
-	ChunkCount        int                                     `json:"chunk_count"`
-	TerminalHash      string                                  `json:"terminal_hash"`
-	MetadataHash      *string                                 `json:"metadata_hash,omitempty"`
-	CachedInputTokens *int                                    `json:"cached_input_tokens,omitempty"`
-	OperationID       *string                                 `json:"operation_id,omitempty"`
-	SessionID         *string                                 `json:"session_id,omitempty"`
-	Purpose           *modelcontract.ProviderOperationPurpose `json:"purpose,omitempty"`
-	ObservedAt        *time.Time                              `json:"observed_at,omitempty"`
-	ProviderUsage     *modelcontract.ProviderUsageEvidence    `json:"provider_usage,omitempty"`
-}
-
 type requestCacheLineage struct {
-	request                persistedCacheRequestObserved
-	lastResponseHadReuse   bool
-	lastCachedInputTokens  int
-	hasResponse            bool
-	pendingCause           transcript.CacheWarningReason
+	request                session.CacheRequestObservationRecord
+	lastCachedInputTokens  *int
 	suppressNextNonPostfix bool
 }
 
 type preparedCacheRequestObservation struct {
-	request                   persistedCacheRequestObserved
+	request                   session.CacheRequestObservationRecord
 	exactWarning              *transcript.CacheWarning
-	previousHadReuse          bool
-	previousCachedInputTokens int
-	hasPreviousResponse       bool
+	previousCachedInputTokens *int
 	historyReplaced           bool
 }
 
-type cacheResponseObservationMode uint8
-
-const (
-	cacheResponseObservationExactStep cacheResponseObservationMode = iota
-	cacheResponseObservationRuntime
-)
-
 type cacheObservedRequest struct {
-	request         llm.Request
-	observeResponse func(modelcontract.ProviderUsageEvidence, llm.Usage) error
+	engine        *Engine
+	client        llm.Client
+	request       llm.Request
+	finishAttempt func(func(), error, modelcontract.ProviderUsageEvidence, llm.Usage) error
 }
 
 type requestCacheTracker struct {
@@ -96,22 +61,22 @@ func newRequestCacheTracker() *requestCacheTracker {
 	return &requestCacheTracker{lineage: make(map[string]requestCacheLineage)}
 }
 
-func (t *requestCacheTracker) Prepare(req llm.Request, purpose modelcontract.ProviderOperationPurpose) (preparedCacheRequestObservation, error) {
+func (t *requestCacheTracker) Prepare(req llm.Request, purpose modelcontract.ProviderOperationPurpose, source *chatStore) (preparedCacheRequestObservation, error) {
 	cacheKey := strings.TrimSpace(req.PromptCacheKey)
 	if cacheKey == "" {
 		return preparedCacheRequestObservation{}, nil
 	}
-	shape, err := summarizePromptCacheRequest(req)
+	shape, err := source.summarizePromptCacheRequest(req)
 	if err != nil {
 		return preparedCacheRequestObservation{}, err
 	}
-	request := persistedCacheRequestObserved{
-		DigestVersion: requestCacheDigestVersion,
-		CacheKey:      cacheKey,
-		Scope:         req.PromptCacheScope,
+	request := session.CacheRequestObservationRecord{
+		DigestVersion: session.CacheDigestV1,
+		CacheKey:      &cacheKey,
+		Scope:         textutil.Value(session.CacheScope(req.PromptCacheScope)),
 		ChunkCount:    shape.chunkCount,
 		TerminalHash:  shape.terminalHash,
-		MetadataHash:  textutil.Value(shape.prefixHashes[1]),
+		MetadataHash:  textutil.Value(shape.hashAt(1)),
 	}
 	observation := preparedCacheRequestObservation{request: request}
 
@@ -121,16 +86,7 @@ func (t *requestCacheTracker) Prepare(req llm.Request, purpose modelcontract.Pro
 	if !ok {
 		return observation, nil
 	}
-	previousRequestDigestVersion := previous.request.DigestVersion
-	if previousRequestDigestVersion <= 0 {
-		previousRequestDigestVersion = requestCacheDigestVersion
-	}
-	if previousRequestDigestVersion != requestCacheDigestVersion {
-		return observation, nil
-	}
-	observation.previousHadReuse = previous.lastResponseHadReuse
 	observation.previousCachedInputTokens = previous.lastCachedInputTokens
-	observation.hasPreviousResponse = previous.hasResponse
 	observation.historyReplaced = previous.suppressNextNonPostfix
 	metadataChanged := previous.request.MetadataHash != nil && *previous.request.MetadataHash != *request.MetadataHash
 	// Summary requests may temporarily omit generation-only controls. Their
@@ -139,64 +95,13 @@ func (t *requestCacheTracker) Prepare(req llm.Request, purpose modelcontract.Pro
 		return observation, nil
 	}
 	if metadataChanged || (!previous.suppressNextNonPostfix && !shape.HasPrefix(previous.request.ChunkCount, previous.request.TerminalHash)) {
-		reason := transcript.CacheWarningReasonNonPostfix
-		if strings.TrimSpace(string(previous.pendingCause)) != "" {
-			reason = previous.pendingCause
-		}
 		warning := transcript.CacheWarning{
-			Scope: request.Scope, Reason: reason,
+			Scope: req.PromptCacheScope, Reason: transcript.CacheWarningReasonNonPostfix,
 			CacheKey: textutil.Value(cacheKey),
 		}
 		observation.exactWarning = &warning
 	}
 	return observation, nil
-}
-
-func (t *requestCacheTracker) RecordInvalidation(cacheKey string, reason transcript.CacheWarningReason) {
-	cacheKey = strings.TrimSpace(cacheKey)
-	if cacheKey == "" || strings.TrimSpace(string(reason)) == "" {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	state, ok := t.lineage[cacheKey]
-	if !ok {
-		return
-	}
-	state.pendingCause = reason
-	t.lineage[cacheKey] = state
-}
-
-func (t *requestCacheTracker) Clear(cacheKey string) {
-	cacheKey = strings.TrimSpace(cacheKey)
-	if cacheKey == "" {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	delete(t.lineage, cacheKey)
-}
-
-func (t *requestCacheTracker) ResetAfterHistoryReplacement(cacheKey string) {
-	cacheKey = strings.TrimSpace(cacheKey)
-	if cacheKey == "" {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	state, ok := t.lineage[cacheKey]
-	if !ok {
-		return
-	}
-	state.request = persistedCacheRequestObserved{
-		DigestVersion: requestCacheDigestVersion,
-		CacheKey:      cacheKey,
-		Scope:         state.request.Scope,
-		MetadataHash:  state.request.MetadataHash,
-	}
-	state.pendingCause = ""
-	state.suppressNextNonPostfix = true
-	t.lineage[cacheKey] = state
 }
 
 func (t *requestCacheTracker) SnapshotMetadata(cacheKeys ...string) []session.CacheMetadataObservation {
@@ -211,88 +116,66 @@ func (t *requestCacheTracker) SnapshotMetadata(cacheKeys ...string) []session.Ca
 		observations = append(observations, session.CacheMetadataObservation{
 			DigestVersion: state.request.DigestVersion,
 			CacheKey:      cacheKey,
-			Scope:         session.CacheScope(state.request.Scope),
+			Scope:         *state.request.Scope,
 			MetadataHash:  *state.request.MetadataHash,
 		})
 	}
 	return observations
 }
 
-func (t *requestCacheTracker) RestoreMetadata(observations []session.CacheMetadataObservation) {
+func (t *requestCacheTracker) ReplaceHistory(observations []session.CacheMetadataObservation, cacheKeys ...string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	for _, key := range cacheKeys {
+		if state, ok := t.lineage[key]; ok {
+			state.suppressNextNonPostfix = true
+			t.lineage[key] = state
+		}
+	}
 	for _, observation := range observations {
 		state := t.lineage[observation.CacheKey]
-		state.request = persistedCacheRequestObserved{
+		state.request = session.CacheRequestObservationRecord{
 			DigestVersion: observation.DigestVersion,
-			CacheKey:      observation.CacheKey,
-			Scope:         transcript.CacheWarningScope(observation.Scope),
+			CacheKey:      &observation.CacheKey,
+			Scope:         &observation.Scope,
 			MetadataHash:  textutil.Value(observation.MetadataHash),
 		}
-		state.pendingCause = ""
 		state.suppressNextNonPostfix = true
 		t.lineage[observation.CacheKey] = state
 	}
 }
 
-func (e *Engine) resetPromptCacheObservationBaselines() {
-	if e == nil {
-		return
-	}
-	cache := e.modelRequests().RequestCache()
-	if cache == nil {
-		return
-	}
-	cache.ResetAfterHistoryReplacement(e.conversationPromptCacheKey(e.SessionID()))
-	cache.ResetAfterHistoryReplacement(e.conversationPromptCacheKey(reviewerSessionID(e.SessionID())))
+func (e *Engine) promptCacheKeys() []string {
+	id := e.SessionID()
+	return []string{e.conversationPromptCacheKey(id), e.conversationPromptCacheKey(reviewerSessionID(id))}
 }
-func (t *requestCacheTracker) RecordResponse(response persistedCacheResponseObserved) {
-	cacheKey := strings.TrimSpace(response.CacheKey)
-	if cacheKey == "" {
+
+func (t *requestCacheTracker) RecordResponse(response session.CacheResponseObservationRecord) {
+	request := response.CacheRequest()
+	if request == nil {
 		return
 	}
-	hadReuse := response.CachedInputTokens != nil && *response.CachedInputTokens > 0
-	cachedInputTokens := 0
-	if hadReuse {
-		cachedInputTokens = *response.CachedInputTokens
-	}
+	cacheKey := *request.CacheKey
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if response.DigestVersion <= 0 {
-		response.DigestVersion = requestCacheDigestVersion
-	}
 	state, exists := t.lineage[cacheKey]
 	if response.Purpose != nil && *response.Purpose == modelcontract.ProviderOperationPurposeCompaction {
 		if !exists {
 			return
 		}
 	} else {
-		state.request = persistedCacheRequestObserved{
-			DigestVersion: response.DigestVersion,
-			CacheKey:      response.CacheKey,
-			Scope:         response.Scope,
-			ChunkCount:    response.ChunkCount,
-			TerminalHash:  response.TerminalHash,
-			MetadataHash:  textutil.Pointer(response.MetadataHash),
-		}
-		state.pendingCause = ""
+		state.request = *request
 		state.suppressNextNonPostfix = false
 	}
-	state.lastResponseHadReuse = hadReuse
-	state.lastCachedInputTokens = cachedInputTokens
-	state.hasResponse = true
+	state.lastCachedInputTokens = textutil.Pointer(response.CachedInputTokens)
 	t.lineage[cacheKey] = state
 }
 
 func (e *Engine) observePromptCacheRequest(stepID string, prepared preparedCacheRequestObservation) error {
-	if e == nil || e.modelRequests().RequestCache() == nil || strings.TrimSpace(prepared.request.CacheKey) == "" {
+	if e == nil || e.requestCache == nil || prepared.request.CacheKey == nil {
 		return nil
 	}
-	record, err := sessionCacheRequestRecordFromRuntime(prepared.request)
-	if err != nil {
-		return fmt.Errorf("adapt cache request record: %w", err)
-	}
-	return e.steer(stepID, steering.CacheRequest[*outputReducer](record))
+	return e.steer(stepID, steering.CacheRequest[*outputReducer](prepared.request))
 }
 
 func (out *outputReducer) CacheRequest(record session.CacheRequestObservationRecord) error {
@@ -307,21 +190,35 @@ func (out *outputReducer) CacheRequest(record session.CacheRequestObservationRec
 func (e *Engine) prepareCacheObservedRequest(
 	ctx context.Context,
 	stepID string,
-	client *observedModelClient,
+	client llm.Client,
 	request llm.Request,
 	purpose modelcontract.ProviderOperationPurpose,
-	responseMode cacheResponseObservationMode,
+) (cacheObservedRequest, error) {
+	provenance, err := exactSteeringProvenance(stepID)
+	if err != nil {
+		return cacheObservedRequest{}, err
+	}
+	destination, err := modelCapabilities(ctx, client)
+	if err != nil {
+		return cacheObservedRequest{}, err
+	}
+	return e.prepareObservedDispatch(stepID, provenance, client, destination, request, purpose)
+}
+
+func (e *Engine) prepareObservedDispatch(
+	stepID string,
+	provenance steeringProvenance,
+	client llm.Client,
+	destination llm.ProviderCapabilities,
+	request llm.Request,
+	purpose modelcontract.ProviderOperationPurpose,
 ) (cacheObservedRequest, error) {
 	request.Purpose = textutil.Value(purpose)
-	destination, err := client.capabilities(ctx)
+	items, omitted, err := prepareRetainedContext(llm.CloneResponseItems(request.Items), destination)
 	if err != nil {
 		return cacheObservedRequest{}, err
 	}
-	var omitted int
-	request.Items, omitted, err = prepareRetainedContext(llm.CloneResponseItems(request.Items), destination)
-	if err != nil {
-		return cacheObservedRequest{}, err
-	}
+	request.Items = items
 	if omitted > 0 {
 		receipt, err := e.steerWithCommitReceipt(stepID, steering.ReasoningOmission[*outputReducer](omitted))
 		if err != nil {
@@ -331,34 +228,33 @@ func (e *Engine) prepareCacheObservedRequest(
 			return cacheObservedRequest{}, errors.New("reasoning omission warning persistence returned without a durable commit")
 		}
 	}
-	prepared, err := e.modelRequests().RequestCache().Prepare(request, purpose)
+	var source *chatStore
+	if purpose == modelcontract.ProviderOperationPurposeGeneration {
+		source = e.transcriptState.chatStore
+	}
+	prepared, err := e.requestCache.Prepare(request, purpose, source)
 	if err != nil {
 		return cacheObservedRequest{}, err
 	}
 	if err := e.observePromptCacheRequest(stepID, prepared); err != nil {
 		return cacheObservedRequest{}, err
 	}
-	observeResponse := func(evidence modelcontract.ProviderUsageEvidence, usage llm.Usage) error {
-		switch responseMode {
-		case cacheResponseObservationExactStep:
-			return e.observeProviderResponse(stepID, request, purpose, prepared, evidence, usage)
-		case cacheResponseObservationRuntime:
-			return e.observeProviderResponseRuntime(request, purpose, prepared, evidence, usage)
-		default:
-			panic(fmt.Sprintf("unsupported cache response observation mode %d", responseMode))
-		}
-	}
+	reportTurnState := e.turnStateReporter(stepID, request.CodexDispatch)
 	return cacheObservedRequest{
-		request:         request,
-		observeResponse: observeResponse,
+		engine:  e,
+		client:  client,
+		request: request,
+		finishAttempt: func(onProviderReturn func(), err error, evidence modelcontract.ProviderUsageEvidence, usage llm.Usage) error {
+			if onProviderReturn != nil {
+				onProviderReturn()
+			}
+			reportTurnState()
+			if err != nil {
+				return err
+			}
+			return observationFailure(e.observeProviderResponse(provenance, request, purpose, prepared, evidence, usage))
+		},
 	}, nil
-}
-
-func (r cacheObservedRequest) complete(evidence modelcontract.ProviderUsageEvidence, usage llm.Usage) error {
-	if r.observeResponse == nil {
-		panic("cache-observed request has no response observer")
-	}
-	return r.observeResponse(evidence, usage)
 }
 
 func cacheWarningEntryVisibility(mode config.CacheWarningMode) transcript.EntryVisibility {
@@ -369,45 +265,6 @@ func cacheWarningEntryVisibility(mode config.CacheWarningMode) transcript.EntryV
 }
 
 func (e *Engine) observeProviderResponse(
-	stepID string,
-	request llm.Request,
-	purpose modelcontract.ProviderOperationPurpose,
-	prepared preparedCacheRequestObservation,
-	evidence modelcontract.ProviderUsageEvidence,
-	usage llm.Usage,
-) error {
-	provenance, err := exactSteeringProvenance(stepID)
-	if err != nil {
-		return err
-	}
-	return e.observeProviderResponseWithProvenance(
-		provenance,
-		request,
-		purpose,
-		prepared,
-		evidence,
-		usage,
-	)
-}
-
-func (e *Engine) observeProviderResponseRuntime(
-	request llm.Request,
-	purpose modelcontract.ProviderOperationPurpose,
-	prepared preparedCacheRequestObservation,
-	evidence modelcontract.ProviderUsageEvidence,
-	usage llm.Usage,
-) error {
-	return e.observeProviderResponseWithProvenance(
-		sessionSteeringProvenance(),
-		request,
-		purpose,
-		prepared,
-		evidence,
-		usage,
-	)
-}
-
-func (e *Engine) observeProviderResponseWithProvenance(
 	provenance steeringProvenance,
 	request llm.Request,
 	purpose modelcontract.ProviderOperationPurpose,
@@ -426,21 +283,23 @@ func (e *Engine) observeProviderResponseWithProvenance(
 	sessionID := e.SessionID()
 	observedPurpose := purpose
 	observedAt := time.Now().UTC()
-	response := persistedCacheResponseObserved{
-		DigestVersion:     prepared.request.DigestVersion,
-		CacheKey:          prepared.request.CacheKey,
-		Scope:             prepared.request.Scope,
-		ChunkCount:        prepared.request.ChunkCount,
-		TerminalHash:      prepared.request.TerminalHash,
-		MetadataHash:      textutil.Pointer(prepared.request.MetadataHash),
-		CachedInputTokens: textutil.Pointer(usage.CachedInputTokens),
-		OperationID:       &operationID,
-		SessionID:         &sessionID,
-		Purpose:           &observedPurpose,
-		ObservedAt:        &observedAt,
-		ProviderUsage:     &evidence,
+	response := session.CacheResponseObservationRecord{
+		OperationID:   &operationID,
+		SessionID:     &sessionID,
+		Purpose:       &observedPurpose,
+		ObservedAt:    &observedAt,
+		ProviderUsage: &evidence,
 	}
-	hasCacheFacts := strings.TrimSpace(prepared.request.CacheKey) != ""
+	hasCacheFacts := prepared.request.CacheKey != nil
+	if hasCacheFacts {
+		response.DigestVersion = &prepared.request.DigestVersion
+		response.CacheKey = prepared.request.CacheKey
+		response.Scope = prepared.request.Scope
+		response.ChunkCount = &prepared.request.ChunkCount
+		response.TerminalHash = &prepared.request.TerminalHash
+		response.MetadataHash = prepared.request.MetadataHash
+		response.CachedInputTokens = textutil.Pointer(usage.CachedInputTokens)
+	}
 	var warning *transcript.CacheWarning
 	if hasCacheFacts && prepared.exactWarning != nil && e.cfg.CacheWarningMode != config.CacheWarningModeOff {
 		warning = copyCacheWarning(prepared.exactWarning)
@@ -455,8 +314,8 @@ func (e *Engine) observeProviderResponseWithProvenance(
 		lostInputTokens := lostCachedInputTokens(prepared, usage)
 		if lostInputTokens > 0 {
 			warning = &transcript.CacheWarning{
-				Scope: prepared.request.Scope, Reason: transcript.CacheWarningReasonReuseDropped,
-				CacheKey:        textutil.Value(prepared.request.CacheKey),
+				Scope: transcript.CacheWarningScope(*prepared.request.Scope), Reason: transcript.CacheWarningReasonReuseDropped,
+				CacheKey:        prepared.request.CacheKey,
 				LostInputTokens: textutil.Value(lostInputTokens),
 			}
 		}
@@ -465,20 +324,12 @@ func (e *Engine) observeProviderResponseWithProvenance(
 	return err
 }
 
-func (out *outputReducer) ProviderObservation(response persistedCacheResponseObserved, warning *transcript.CacheWarning) error {
+func (out *outputReducer) ProviderObservation(response session.CacheResponseObservationRecord, warning *transcript.CacheWarning) error {
 	records := make([]session.EventRecordPayload, 0, 2)
 	if warning != nil {
-		record, recordErr := sessionCacheWarningRecordFromRuntime(*warning)
-		if recordErr != nil {
-			return fmt.Errorf("adapt cache warning record: %w", recordErr)
-		}
-		records = append(records, record)
+		records = append(records, sessionCacheWarningRecordFromRuntime(*warning))
 	}
-	responseRecord, responseErr := sessionCacheResponseRecordFromRuntime(response)
-	if responseErr != nil {
-		return fmt.Errorf("adapt cache response record: %w", responseErr)
-	}
-	records = append(records, responseRecord)
+	records = append(records, response)
 	visibility := cacheWarningEntryVisibility(out.cfg.CacheWarningMode)
 	stepID := out.stepID()
 	appended, receipt, appendErr := out.writer.AppendRecordsAtomic(stepID, records)
@@ -486,18 +337,24 @@ func (out *outputReducer) ProviderObservation(response persistedCacheResponseObs
 	if !receipt.Committed {
 		return appendErr
 	}
-	out.modelRequests().RequestCache().RecordResponse(response)
-	if warning == nil {
-		return appendErr
-	}
 	if len(appended) != len(records) {
 		return errors.Join(appendErr, fmt.Errorf("provider observation appended %d records, want %d", len(appended), len(records)))
+	}
+	if response.CacheKey != nil {
+		payload, err := appended[len(appended)-1].Payload()
+		if err != nil {
+			return errors.Join(appendErr, err)
+		}
+		out.requestCache.RecordResponse(payload.(session.CacheResponseObservationRecord))
+	}
+	if warning == nil {
+		return appendErr
 	}
 	warningProvenance, provenanceErr := transcriptProvenanceFromRecord(appended[0])
 	if provenanceErr != nil {
 		return errors.Join(appendErr, provenanceErr)
 	}
-	out.transcriptRuntimeState().CountCacheWarning(*warning)
+	out.transcriptState.CountCacheWarning(*warning)
 	return errors.Join(appendErr, out.emitRaw(Event{
 		Kind:                       EventCacheWarning,
 		StepID:                     stepID,
@@ -512,28 +369,17 @@ func shouldWarnOnCacheReuseDrop(mode config.CacheWarningMode, prepared preparedC
 	if mode == config.CacheWarningModeOff {
 		return false
 	}
-	if prepared.exactWarning != nil || !prepared.hasPreviousResponse || !prepared.previousHadReuse {
+	if prepared.exactWarning != nil || prepared.previousCachedInputTokens == nil || *prepared.previousCachedInputTokens <= 0 {
 		return false
 	}
 	return usage.CachedInputTokens != nil && *usage.CachedInputTokens <= 0
 }
 
 func lostCachedInputTokens(prepared preparedCacheRequestObservation, usage llm.Usage) int {
-	if !prepared.hasPreviousResponse || usage.CachedInputTokens == nil {
+	if prepared.previousCachedInputTokens == nil || usage.CachedInputTokens == nil {
 		return 0
 	}
-	previous := prepared.previousCachedInputTokens
-	if previous < 0 {
-		previous = 0
-	}
-	current := 0
-	if usage.CachedInputTokens != nil && *usage.CachedInputTokens > 0 {
-		current = *usage.CachedInputTokens
-	}
-	if previous <= current {
-		return 0
-	}
-	return previous - current
+	return max(0, *prepared.previousCachedInputTokens-max(0, *usage.CachedInputTokens))
 }
 
 func copyCacheWarning(in *transcript.CacheWarning) *transcript.CacheWarning {
@@ -544,39 +390,7 @@ func copyCacheWarning(in *transcript.CacheWarning) *transcript.CacheWarning {
 	return &copyWarning
 }
 
-type promptCacheRequestSummary struct {
-	chunkCount   int
-	terminalHash string
-	prefixHashes []string
-}
-
-func (s promptCacheRequestSummary) HasPrefix(chunkCount int, terminalHash string) bool {
-	if chunkCount < 0 || chunkCount >= len(s.prefixHashes) {
-		return false
-	}
-	return s.prefixHashes[chunkCount] == strings.TrimSpace(terminalHash)
-}
-
-func summarizePromptCacheRequest(req llm.Request) (promptCacheRequestSummary, error) {
-	chunks, err := promptCacheChunks(req)
-	if err != nil {
-		return promptCacheRequestSummary{}, err
-	}
-	prefixHashes := make([]string, 1, len(chunks)+1)
-	state := make([]byte, sha256.Size)
-	prefixHashes[0] = hex.EncodeToString(state)
-	for _, chunk := range chunks {
-		state = extendPromptCacheDigest(state, chunk)
-		prefixHashes = append(prefixHashes, hex.EncodeToString(state))
-	}
-	return promptCacheRequestSummary{
-		chunkCount:   len(chunks),
-		terminalHash: prefixHashes[len(prefixHashes)-1],
-		prefixHashes: prefixHashes,
-	}, nil
-}
-
-func promptCacheChunks(req llm.Request) ([][]byte, error) {
+func promptCacheMetadataChunk(req llm.Request) ([]byte, error) {
 	var structuredOutput *promptCacheStructuredOutput
 	if req.StructuredOutput != nil {
 		structuredOutput = &promptCacheStructuredOutput{
@@ -595,16 +409,16 @@ func promptCacheChunks(req llm.Request) ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("marshal prompt cache metadata: %w", err)
 	}
-	chunks := make([][]byte, 0, len(req.Items)+1)
-	chunks = append(chunks, metadata)
-	for _, item := range req.Items {
-		encoded, err := json.Marshal(promptCacheItemFromResponse(item))
-		if err != nil {
-			return nil, fmt.Errorf("marshal prompt cache item: %w", err)
-		}
-		chunks = append(chunks, encoded)
+	return metadata, nil
+}
+
+func promptCacheItemChunk(item llm.ResponseItem) ([]byte, error) {
+	projected, _ := promptCacheItemFromResponse(&item, nil)
+	encoded, err := json.Marshal(projected)
+	if err != nil {
+		return nil, fmt.Errorf("marshal prompt cache item: %w", err)
 	}
-	return chunks, nil
+	return encoded, nil
 }
 
 type promptCacheMetadata struct {
@@ -661,25 +475,54 @@ func promptCacheTools(tools []llm.Tool) []promptCacheTool {
 	return out
 }
 
-func promptCacheItemFromResponse(item llm.ResponseItem) promptCacheItem {
-	return promptCacheItem{
-		Type:             item.Type,
-		Role:             textutil.Pointer(item.Role),
-		MessageType:      textutil.Pointer(item.MessageType),
-		SourcePath:       textutil.Pointer(item.SourcePath),
-		Phase:            textutil.Pointer(item.Phase),
-		ID:               textutil.Pointer(item.ID),
-		Name:             textutil.Pointer(item.Name),
-		CallID:           textutil.Pointer(item.CallID),
-		Content:          textutil.Pointer(item.Content),
-		CompactContent:   textutil.Pointer(item.CompactContent),
-		ToolPresentation: compactJSONRaw(item.ToolPresentation),
-		Arguments:        compactJSONRaw(item.Arguments),
-		Output:           compactJSONRaw(item.Output),
-		ReasoningSummary: append([]llm.ReasoningEntry(nil), item.ReasoningSummary...),
-		EncryptedContent: textutil.Pointer(item.EncryptedContent),
-		Raw:              compactJSONRaw(item.Raw),
+func cacheOptional[T comparable](equal *bool, value, peer *T) *T {
+	*equal = *equal && textutil.EqualOptional(value, peer)
+	return value
+}
+
+// A nil peer requests the v1 JSON projection. With a peer, compare the same
+// borrowed fields and skip JSON compaction. Different raw formatting can cost
+// a cache miss, but only the compacted digest determines warnings.
+func promptCacheItemFromResponse(item, peer *llm.ResponseItem) (promptCacheItem, bool) {
+	compare := peer != nil
+	if !compare {
+		peer = item
 	}
+	equal := item.Type == peer.Type
+	raw := func(value, other json.RawMessage) string {
+		if !compare {
+			return compactJSONRaw(value)
+		}
+		equal = equal && bytes.Equal(value, other)
+		return ""
+	}
+	summary := func(value, other []llm.ReasoningEntry) []llm.ReasoningEntry {
+		if compare {
+			equal = equal && slices.EqualFunc(value, other, func(x, y llm.ReasoningEntry) bool {
+				return x.Text == y.Text && textutil.EqualOptional(x.Role, y.Role)
+			})
+		}
+		return value
+	}
+	projected := promptCacheItem{
+		Type:             item.Type,
+		Role:             cacheOptional(&equal, item.Role, peer.Role),
+		MessageType:      cacheOptional(&equal, item.MessageType, peer.MessageType),
+		SourcePath:       cacheOptional(&equal, item.SourcePath, peer.SourcePath),
+		Phase:            cacheOptional(&equal, item.Phase, peer.Phase),
+		ID:               cacheOptional(&equal, item.ID, peer.ID),
+		Name:             cacheOptional(&equal, item.Name, peer.Name),
+		CallID:           cacheOptional(&equal, item.CallID, peer.CallID),
+		Content:          cacheOptional(&equal, item.Content, peer.Content),
+		CompactContent:   cacheOptional(&equal, item.CompactContent, peer.CompactContent),
+		ToolPresentation: raw(item.ToolPresentation, peer.ToolPresentation),
+		Arguments:        raw(item.Arguments, peer.Arguments),
+		Output:           raw(item.Output, peer.Output),
+		ReasoningSummary: summary(item.ReasoningSummary, peer.ReasoningSummary),
+		EncryptedContent: cacheOptional(&equal, item.EncryptedContent, peer.EncryptedContent),
+		Raw:              raw(item.Raw, peer.Raw),
+	}
+	return projected, equal
 }
 
 func compactJSONRaw(raw json.RawMessage) string {
@@ -708,7 +551,7 @@ func compactPreparedSchema(schema preparedSchema) string {
 
 func extendPromptCacheDigest(previous []byte, chunk []byte) []byte {
 	hash := sha256.New()
-	_, _ = hash.Write([]byte{requestCacheDigestVersion})
+	_, _ = hash.Write([]byte{session.CacheDigestV1})
 	_, _ = hash.Write(previous)
 	length := make([]byte, 8)
 	binary.BigEndian.PutUint64(length, uint64(len(chunk)))

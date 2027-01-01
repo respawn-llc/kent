@@ -86,7 +86,7 @@ func (m *uiModel) applyPreparedTranscriptState(
 		// status line and goal flow.
 	case *transcriptpb.Event_BackgroundActivity:
 		m.applyTranscriptBackgroundActivity(message.Event.GetBackgroundActivity())
-		if m.processList.open {
+		if m.processList.overlay != nil {
 			return m.requestProcessListRefresh()
 		}
 	case *transcriptpb.Event_Prompt:
@@ -161,7 +161,7 @@ func (m *uiModel) applyPreparedTranscriptHydration(
 	} else {
 		m.applyTranscriptContextUsage(hydration.ContextUsage)
 	}
-	if m.processList.open {
+	if m.processList.overlay != nil {
 		cmds = append(cmds, m.requestProcessListRefresh())
 	}
 	return batchCmds(cmds...)

@@ -195,20 +195,11 @@ func TestPersistedSessionCrashWithBlockedPrefixRepairsWholeUncommittedGroup(t *t
 			CustomInput: &customInput,
 		},
 	}
-	accepted := acceptedResponseCalls{
-		local: calls,
-		order: []acceptedResponseCallRef{
-			{source: acceptedResponseCallLocal, index: 0},
-			{source: acceptedResponseCallLocal, index: 1},
-		},
-	}
+	accepted := acceptedResponseCalls{ordered: calls}
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	persistAcceptedToolCallIntents(t, engine, stepID, accepted)
-	collector, err := newResultGroupCollector([]resultGroupCallIdentity{
-		resultGroupIdentityFromToolCall(calls[0]),
-		resultGroupIdentityFromToolCall(calls[1]),
-	})
+	collector, err := newResultGroupCollector(calls)
 	if err != nil {
 		t.Fatalf("new crash collector: %v", err)
 	}
@@ -217,15 +208,12 @@ func TestPersistedSessionCrashWithBlockedPrefixRepairsWholeUncommittedGroup(t *t
 		Name:   toolspec.ToolPatch,
 		Output: json.RawMessage(`{"ok":"completed only in memory"}`),
 	}
-	var outcome *resultGroupReportOutcome
 	if err := engine.steer(runtimeTestStepID(stepID), steerResultGroupReportIntent(
 		collector,
-		calls[1].ID,
-		resultGroupUnit{result: laterResult},
-		&outcome,
+		laterResult,
 	),
-	); err != nil || outcome == nil || *outcome != resultGroupReportAccepted {
-		t.Fatalf("report later crash result = outcome:%v error:%v", outcome, err)
+	); err != nil {
+		t.Fatalf("report later crash result: %v", err)
 	}
 	if collector.cursor != 0 || len(collector.readyPrefix()) != 0 {
 		t.Fatalf(
@@ -234,7 +222,7 @@ func TestPersistedSessionCrashWithBlockedPrefixRepairsWholeUncommittedGroup(t *t
 			len(collector.readyPrefix()),
 		)
 	}
-	if _, found := engine.transcriptRuntimeState().ToolCompletionSnapshot(calls[1].ID); found {
+	if _, found := engine.transcriptState.ToolCompletionSnapshot(calls[1].ID); found {
 		t.Fatal("later in-memory result projected before the blocked prefix")
 	}
 	if _, _, found := completionRecordCount(t, store, string(calls[1].ID)); found {
@@ -450,8 +438,7 @@ func runPersistedEffectRecoveryCase(
 	)
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	calls := questionBarrierAcceptedCalls()
-	calls.local[0] = fixture.call
+	calls := barrierAcceptedCalls(t, engine, fixture.call)
 	persistAcceptedToolCallIntents(t, engine, stepID, calls)
 	cause := errors.New("persisted effect barrier failure")
 	switch failure {
@@ -459,7 +446,7 @@ func runPersistedEffectRecoveryCase(
 		gate.FailAfterCommit(cause)
 	case persistedEffectProjectionFailure:
 		callbackObserver.Arm(func() {
-			engine.transcriptRuntimeState().CompleteLiveTool("hosted")
+			engine.transcriptState.CompleteLiveTool("hosted")
 		})
 	}
 
@@ -482,7 +469,7 @@ func runPersistedEffectRecoveryCase(
 		t.Fatalf("%s approval handler calls = %d, want none", toolID, brokerCalls)
 	}
 	assertPersistedEffectContents(t, fixture)
-	if _, found := engine.transcriptRuntimeState().ToolCompletionSnapshot(fixture.call.ID); found {
+	if _, found := engine.transcriptState.ToolCompletionSnapshot(fixture.call.ID); found {
 		t.Fatalf("%s blocked effect projected a semantic completion", toolID)
 	}
 
@@ -528,7 +515,7 @@ func newPersistedEffectFixture(
 ) persistedEffectFixture {
 	t.Helper()
 	approver := runtimewirefixture.FileAccessApprover(func(ctx context.Context,
-		_ tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
+		_ []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
 		identity, err := tools.ExecutionIdentityFromContext(ctx)
 		if err != nil {
 			return tools.FileAccessApproval{Kind: tools.FileAccessApprovalDeny}, err
@@ -559,10 +546,7 @@ func newPersistedEffectFixture(
 		if err := os.WriteFile(path, contents, 0o644); err != nil {
 			t.Fatalf("write patch fixture: %v", err)
 		}
-		handler, err := patchtool.New(
-			filesystemContext,
-			patchtool.WithOutsideWorkspaceApprover(approver),
-		)
+		handler, err := patchtool.New(tools.FileAccessPolicyConfig{Context: filesystemContext, Approver: approver})
 		if err != nil {
 			t.Fatalf("new patch tool: %v", err)
 		}
@@ -586,10 +570,7 @@ func newPersistedEffectFixture(
 		if err := os.WriteFile(path, contents, 0o644); err != nil {
 			t.Fatalf("write edit fixture: %v", err)
 		}
-		handler, err := edittool.New(
-			filesystemContext,
-			edittool.WithOutsideWorkspaceApprover(approver),
-		)
+		handler, err := edittool.New(tools.FileAccessPolicyConfig{Context: filesystemContext, Approver: approver})
 		if err != nil {
 			t.Fatalf("new edit tool: %v", err)
 		}
@@ -618,11 +599,10 @@ func newPersistedEffectFixture(
 		if err := os.WriteFile(path, contents, 0o644); err != nil {
 			t.Fatalf("write view-image fixture: %v", err)
 		}
-		handler, err := readimagetool.New(
-			filesystemContext,
-			func() bool { return true },
-			readimagetool.WithOutsideWorkspaceApprover(approver),
-		)
+		handler, err := readimagetool.New(readimagetool.Config{
+			Access:    tools.FileAccessPolicyConfig{Context: filesystemContext, Approver: approver},
+			Supported: func() bool { return true },
+		})
 		if err != nil {
 			t.Fatalf("new view-image tool: %v", err)
 		}

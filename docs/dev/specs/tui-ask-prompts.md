@@ -17,7 +17,7 @@
 - A prompt resolved from another attached client disappears from the active view or pending list.
 - An update to the active prompt refreshes it in place without replacing the user's selection or draft. On the dedicated surface, reading/answer focus and scroll position must stay unchanged where possible, with scroll clamped to the refreshed content. Refresh must not ring the bell or add a banner.
 - A prompt received behind another full-screen destination must stay deferred until the user returns to Ongoing Mode. Admission, queued activation, and resolution must leave that destination's visible state, input mode, and key routing unchanged.
-- The terminal bell rings when a new prompt appears.
+- The terminal bell rings when a new Approval appears. Questions follow the [TUI notification rules](tui-transcript.md#notifications).
 - Submitting an answer fixes the submitted content for that attempt. The editor accepts edits while Kent delivers it. Further edits affect only a later retry if delivery fails.
 - The dedicated surface must stay active during delivery and reconciliation and close only when no active or queued prompt exists.
 - Allow commentary is part of the server-owned Approval action. The TUI sends no preceding Queue or Steer request and applies no Approval-specific input freeze.

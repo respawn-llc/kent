@@ -24,12 +24,6 @@ tui mode="":
     just test tui
     just build tui
 
-# Frozen Rust is explicit-only while tui-rs/ remains frozen.
-rust mode="":
-    just _lint rust {{mode}}
-    just test rust
-    just build rust
-
 docs mode="":
     just _lint docs {{mode}}
     just test docs

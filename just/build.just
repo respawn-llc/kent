@@ -33,13 +33,9 @@ _mobile variant:
         ios)
             exec xcodebuild -project iosApp/Kent.xcodeproj -scheme Kent -configuration Debug \
                 -destination 'generic/platform=iOS Simulator' -derivedDataPath build/ios \
-                ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build ;;
+                ARCHS=arm64 build ;;
         *) echo "Usage: just build mobile [debug|release|ios]" >&2; exit 2 ;;
     esac
-
-# Frozen Rust is explicit-only while tui-rs/ remains frozen.
-rust *args:
-    @bash scripts/quiet-on-success.sh --success done cargo build --manifest-path tui-rs/Cargo.toml --workspace --locked {{ args }}
 
 # Build the native Desktop application.
 desktop *args:

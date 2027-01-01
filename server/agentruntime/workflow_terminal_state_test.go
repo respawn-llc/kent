@@ -1,6 +1,8 @@
 package runtime
 
 import (
+	"core/internal/testharness/idfixture"
+
 	"testing"
 
 	"core/server/workflow"
@@ -12,24 +14,26 @@ func TestWorkflowSessionStateRequiresValidTaskAndWorkflowIdentity(t *testing.T) 
 	validWorkflowID := runtimeids.NewWorkflowID()
 	for _, testCase := range []struct {
 		name       string
-		taskID     workflow.TaskID
+		taskID     runtimeids.TaskID
 		nodeID     workflow.NodeID
 		workflowID runtimeids.WorkflowID
 		wantState  bool
 	}{
 		{name: "missing task", workflowID: validWorkflowID},
-		{name: "blank task", taskID: " \t", workflowID: validWorkflowID},
-		{name: "missing node", taskID: "task-1", workflowID: validWorkflowID},
-		{name: "missing workflow", taskID: "task-1", nodeID: "node-1"},
-		{name: "valid identity", taskID: "task-1", nodeID: "node-1", workflowID: validWorkflowID, wantState: true},
+		{name: "blank task", taskID: runtimeids.TaskID{}, workflowID: validWorkflowID},
+		{name: "missing node", taskID: idfixture.TaskID("task-1"), workflowID: validWorkflowID},
+		{name: "missing workflow", taskID: idfixture.TaskID("task-1"), nodeID: "node-1"},
+		{name: "valid identity", taskID: idfixture.TaskID("task-1"), nodeID: "node-1", workflowID: validWorkflowID, wantState: true},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			execution := &workflowruntime.CurrentNodeExecutionConfig{
-				ScopeID: runtimeids.NewExecutionScopeID(),
-				Instructions: workflowruntime.TaskInstructions{
-					CurrentNode: workflow.CurrentNodeReference{TaskID: testCase.taskID, NodeID: testCase.nodeID},
-					WorkflowID:  testCase.workflowID,
+				PromptContract: workflowruntime.PromptContract{
+					Instructions: workflowruntime.TaskInstructions{
+						CurrentNode: workflow.CurrentNodeReference{TaskID: testCase.taskID, NodeID: testCase.nodeID},
+						WorkflowID:  testCase.workflowID,
+					},
 				},
+				ScopeID: runtimeids.NewExecutionScopeID(),
 			}
 			engine := &Engine{
 				currentNodeExecution: newCurrentNodeExecutionState(),

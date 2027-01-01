@@ -1,44 +1,28 @@
 package workflowfile
 
 import (
-	"core/server/workflow"
-	"crypto/sha256"
+	"bytes"
 	"fmt"
 	"maps"
+	"slices"
+
+	"core/server/workflow"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 )
 
-type Renames struct {
-	Nodes, Groups, Transitions map[Key]Key
-	Branches                   map[BranchRef]BranchRef
-	ParameterLists             []ParameterListEdit
-	JoinInputs                 []JoinInputEdits
-	Fields                     []FieldEdit
+type Edit struct {
+	Retained       workflow.KeyPairs
+	ParameterLists []ParameterListEdit
+	JoinLists      []JoinListEdit
 }
 
-// Keep caller order across Nodes that share a provider through an alias.
-type JoinInputEdits struct {
-	Original Key
-	Changes  []JoinInputEdit
-}
-
-type JoinInputEdit struct {
-	Position int
-	FieldEdit
-}
-
-// FieldEdit addresses an existing containing entry after the graph renames.
-// Edit retained collections by child field or tracked row. Nil removes the occurrence.
-type FieldEdit struct {
-	Parent []string
-	Field  string
-	Value  any
-}
+type JoinListEdit = ListEdit[workflow.ModelKey]
+type ParameterListEdit = ListEdit[workflow.BranchKey]
 
 // Positions maps retained original row positions to edited positions.
-type ParameterListEdit struct {
-	Original, Edited BranchRef
-	Positions        map[int]int
+type ListEdit[K comparable] struct {
+	Original  K
+	Positions map[int]int
 }
 
 func (d Definition) GraphKeys() (out workflow.GraphKeys) {
@@ -56,31 +40,32 @@ func (d Definition) GraphKeys() (out workflow.GraphKeys) {
 	}
 	return
 }
-func (r Renames) domainPairs() workflow.KeyPairs {
-	keys := func(in map[Key]Key) map[workflow.ModelKey]workflow.ModelKey {
-		out := map[workflow.ModelKey]workflow.ModelKey{}
-		for a, b := range in {
-			out[workflow.ModelKey(a)] = workflow.ModelKey(b)
+func changedKeys(retained workflow.KeyPairs) workflow.KeyPairs {
+	keys := func(in map[workflow.ModelKey]workflow.ModelKey) map[workflow.ModelKey]workflow.ModelKey {
+		out := make(map[workflow.ModelKey]workflow.ModelKey)
+		for from, to := range in {
+			if from != to {
+				out[from] = to
+			}
 		}
 		return out
 	}
-	ref := func(b BranchRef) workflow.BranchKey {
-		return workflow.BranchKey{Transition: workflow.ModelKey(b.Transition), Branch: workflow.ModelKey(b.Branch)}
-	}
-	out := workflow.KeyPairs{Nodes: keys(r.Nodes), Groups: keys(r.Groups), Transitions: keys(r.Transitions), Branches: map[workflow.BranchKey]workflow.BranchKey{}}
-	for a, b := range r.Branches {
-		out.Branches[ref(a)] = ref(b)
+	out := workflow.KeyPairs{Nodes: keys(retained.Nodes), Groups: keys(retained.Groups), Transitions: keys(retained.Transitions), Branches: make(map[workflow.BranchKey]workflow.BranchKey)}
+	for from, to := range retained.Branches {
+		// A retained Branch follows a renamed Transition without its own rename.
+		if from.Branch != to.Branch {
+			out.Branches[from] = to
+		}
 	}
 	return out
 }
 
 type SavedEdit struct {
-	hash  [sha256.Size]byte
 	pairs workflow.KeyPairs
 }
 
-func (e *SavedEdit) PairsFor(hash [sha256.Size]byte) workflow.KeyPairs {
-	if e == nil || e.hash != hash {
+func (e *SavedEdit) Pairs() workflow.KeyPairs {
+	if e == nil {
 		return workflow.KeyPairs{}
 	}
 	return e.pairs
@@ -93,126 +78,88 @@ func resolved(n *yaml.RNode) *yaml.RNode {
 	return n
 }
 
-// Typed decoding skips null rows, shifting all subsequent editor positions.
-func indexedRows(list *yaml.RNode, count int) ([]*yaml.RNode, error) {
-	items, err := list.Elements()
-	if err != nil {
-		return nil, err
-	}
-	if len(items) != count {
-		return nil, fmt.Errorf("cannot match %d authored entries to %d decoded rows", len(items), count)
-	}
-	return items, nil
-}
-
-func entry(parent *yaml.RNode, path ...string) (*yaml.RNode, error) {
-	for _, part := range path {
-		child, err := parent.Pipe(yaml.Get(part))
-		if err != nil {
-			return nil, err
-		}
-		if child == nil {
-			return nil, fmt.Errorf("missing entry %q", part)
-		}
-		parent = resolved(child)
-	}
-	return parent, nil
-}
-
-func (change FieldEdit) apply(root *yaml.RNode) error {
-	parent, err := entry(root, change.Parent...)
-	if err != nil {
-		return err
-	}
-	if change.Value != nil {
-		current, err := effectiveField(parent, change.Field)
-		if err != nil {
-			return err
-		}
-		if current != nil && current.YNode().Kind != yaml.ScalarNode {
-			return fmt.Errorf("edit individual fields or rows of %q to preserve extensions", change.Field)
-		}
-	}
-	return setField(parent, change.Field, change.Value)
-}
-
-func (d Document) Render(edit Renames) ([]byte, *SavedEdit, error) {
+func (d Definition) Encode() ([]byte, *Document, error) {
 	d.SchemaVersion = SchemaVersion
-	var saved *SavedEdit
-	var raw []byte
+	raw, err := yaml.Marshal(d)
+	if err != nil {
+		return nil, nil, err
+	}
+	doc, err := Decode(raw)
+	return raw, doc, err
+}
+
+// Render consumes the opened tree. Live and opened can share the same document.
+func (d *Document) Render(next Definition, edit Edit, live *Document) ([]byte, *Document, *SavedEdit, error) {
+	var normalized []byte
 	var err error
-	var original Definition
-	var match workflow.KeyMatch
-	if d.source == nil {
-		raw, err = yaml.Marshal(d.Definition)
-	} else {
-		var tree yaml.Node
-		if err = yaml.Unmarshal(d.source, &tree); err != nil {
+	if live != nil {
+		normalized, err = yaml.Marshal(live.tree)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	tree := d.tree
+	d.tree = nil
+	if tree == nil {
+		return nil, nil, nil, fmt.Errorf("expected an unedited Workflow document")
+	}
+	original := d.Definition
+	match, err := workflow.MatchDraftGraphKeys(original.GraphKeys(), next.GraphKeys(), edit.Retained)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	root := yaml.NewRNode(tree)
+	if err := editValues(root, original, next, match.Retained, edit); err != nil {
+		return nil, nil, nil, err
+	}
+	if err := editGraph(root, original, next, match); err != nil {
+		return nil, nil, nil, err
+	}
+	raw, check, err := finalize(tree, original, next, live, normalized)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if !sameKeys(next.Nodes, check.Nodes) || !sameKeys(next.Groups, check.Groups) || !sameKeys(next.Transitions, check.Transitions) {
+		return nil, nil, nil, fmt.Errorf("saved Workflow has different Node, Group or Transition keys")
+	}
+	// An edit through a shared Transition can also change its other uses.
+	for from, to := range match.Retained.Transitions {
+		want := next.Transitions[Key(to)].Branches
+		if !sameKeys(original.Transitions[Key(from)].Branches, want) && !sameKeys(want, check.Transitions[Key(to)].Branches) {
+			return nil, nil, nil, fmt.Errorf("saved Transition %q has different branch keys", to)
+		}
+	}
+	return raw, check, &SavedEdit{pairs: changedKeys(match.Retained)}, nil
+}
+
+// finalize installs the requested header unless the prepared graph is
+// YAML-equivalent to live at its current revision.
+func finalize(tree *yaml.Node, old, next Definition, live *Document, normalized []byte) ([]byte, *Document, error) {
+	root := yaml.NewRNode(tree)
+	if next.ID != old.ID {
+		if err := setField(root, "id", next.ID); err != nil {
 			return nil, nil, err
 		}
-		if err = tree.Decode(&original); err != nil {
-			return nil, nil, err
+	}
+	writeRevision := func(at int64) ([]byte, error) {
+		if at != old.Revision {
+			if err := setField(root, "revision", at); err != nil {
+				return nil, err
+			}
+			old.Revision = at
 		}
-		saved = &SavedEdit{pairs: edit.domainPairs()}
-		match, err = workflow.BindGraphKeys(original.GraphKeys(), d.GraphKeys(), saved.pairs, false)
+		return yaml.Marshal(tree)
+	}
+	if live != nil {
+		raw, err := writeRevision(live.Revision)
 		if err != nil {
 			return nil, nil, err
 		}
-		root := yaml.NewRNode(&tree)
-		if original.Revision != d.Revision {
-			if err = setField(root, "revision", d.Revision); err != nil {
-				return nil, nil, err
-			}
+		if bytes.Equal(normalized, raw) {
+			return bytes.Clone(live.source), live, nil
 		}
-		if err = editGraph(root, original, d.Definition, match); err != nil {
-			return nil, nil, err
-		}
-		writes := parameterWrites{lists: map[*yaml.Node]bool{}, values: map[*yaml.Node]string{}}
-		for _, rows := range edit.ParameterLists {
-			a, b := rows.Original, rows.Edited
-			oldKey := workflow.BranchKey{Transition: workflow.ModelKey(a.Transition), Branch: workflow.ModelKey(a.Branch)}
-			dest, ok := match.Retained.Branches[oldKey]
-			if !ok || Key(dest.Branch) != b.Branch || Key(dest.Transition) != b.Transition {
-				return nil, nil, fmt.Errorf("invalid Parameter list correspondence for %v", a)
-			}
-			parent, err := entry(root, "transitions", string(b.Transition), "branches", string(b.Branch))
-			if err != nil {
-				return nil, nil, err
-			}
-			if err := rows.move(parent, original.Transitions[a.Transition].Branches[a.Branch].Parameters, d.Transitions[b.Transition].Branches[b.Branch].Parameters, writes); err != nil {
-				return nil, nil, err
-			}
-		}
-		for _, group := range edit.JoinInputs {
-			from := group.Original
-			to, ok := match.Retained.Nodes[workflow.ModelKey(from)]
-			if !ok {
-				return nil, nil, fmt.Errorf("missing retained Join %q", from)
-			}
-			list, err := entry(root, "nodes", string(to), "join_inputs")
-			if err != nil {
-				return nil, nil, err
-			}
-			rows, err := indexedRows(list, len(original.Nodes[from].JoinInputProviders))
-			if err != nil {
-				return nil, nil, err
-			}
-			for _, change := range group.Changes {
-				if change.Position < 0 || change.Position >= len(rows) {
-					return nil, nil, fmt.Errorf("invalid Join %q input position %d", from, change.Position)
-				}
-				if err := change.apply(resolved(rows[change.Position])); err != nil {
-					return nil, nil, err
-				}
-			}
-		}
-		for _, change := range edit.Fields {
-			if err := change.apply(root); err != nil {
-				return nil, nil, err
-			}
-		}
-		raw, err = yaml.Marshal(&tree)
 	}
+	raw, err := writeRevision(next.Revision)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -220,114 +167,20 @@ func (d Document) Render(edit Renames) ([]byte, *SavedEdit, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if check.Revision != d.Revision {
-		return nil, nil, fmt.Errorf("revision edit was not applied")
+	if check.Revision != next.Revision || check.ID != next.ID {
+		return nil, nil, fmt.Errorf("Workflow identity or revision edit was not applied")
 	}
-	if !sameKeys(d.Nodes, check.Nodes) || !sameKeys(d.Groups, check.Groups) || !sameKeys(d.Transitions, check.Transitions) {
-		return nil, nil, fmt.Errorf("saved Workflow has different Node, Group or Transition keys")
-	}
-	// An edit through a shared Transition can also change its other uses.
-	for from, to := range match.Retained.Transitions {
-		want := d.Transitions[Key(to)].Branches
-		if !sameKeys(original.Transitions[Key(from)].Branches, want) && !sameKeys(want, check.Transitions[Key(to)].Branches) {
-			return nil, nil, fmt.Errorf("saved Transition %q has different branch keys", to)
-		}
-	}
-	if saved != nil {
-		saved.hash = sha256.Sum256(raw)
-	}
-	return raw, saved, nil
+	return raw, check, nil
 }
 
 func sameKeys[V any](a, b Keyed[V]) bool {
 	return maps.EqualFunc(a, b, func(V, V) bool { return true })
 }
 
-// Positions have no write order. All edits of a shared scalar must agree.
-type parameterWrites struct {
-	lists  map[*yaml.Node]bool
-	values map[*yaml.Node]string
-}
-
-func (writes parameterWrites) set(row *yaml.RNode, field, value string) error {
-	if f := row.Field(field); f != nil {
-		target := resolved(f.Value).YNode()
-		if prior, ok := writes.values[target]; ok {
-			if prior != value {
-				return fmt.Errorf("conflicting edits to shared Parameter %q", field)
-			}
-			return nil
-		}
-	}
-	if err := setField(row, field, value); err != nil {
-		return err
-	}
-	target, err := entry(row, field)
-	if err != nil {
-		return err
-	}
-	writes.values[target.YNode()] = value
-	return nil
-}
-
-func (edit ParameterListEdit) move(parent *yaml.RNode, old, next []Parameter, writes parameterWrites) error {
-	field, err := parent.Pipe(yaml.LookupCreate(yaml.SequenceNode, "parameters"))
-	if err != nil {
-		return err
-	}
-	list := resolved(field)
-	if writes.lists[list.YNode()] {
-		return fmt.Errorf("repeated edit of shared Parameter list at %v", edit.Edited)
-	}
-	writes.lists[list.YNode()] = true
-	if list.IsTaggedNull() && len(old) == 0 && len(edit.Positions) == 0 {
-		return setField(parent, "parameters", next)
-	}
-	items, err := indexedRows(list, len(old))
-	if err != nil {
-		return err
-	}
-	ordered := make([]*yaml.Node, len(next))
-	for i, j := range edit.Positions {
-		if i < 0 || i >= len(old) || j < 0 || j >= len(next) || ordered[j] != nil {
-			return fmt.Errorf("invalid Parameter move %d to %d", i, j)
-		}
-		row := resolved(items[i])
-		a, b := old[i], next[j]
-		if (a.Key == nil) != (b.Key == nil) || a.Key != nil && *a.Key != *b.Key {
-			if b.Key == nil {
-				if err := setField(row, "key", nil); err != nil {
-					return err
-				}
-			} else if err := writes.set(row, "key", *b.Key); err != nil {
-				return err
-			}
-		}
-		if a.Description != b.Description {
-			if err := writes.set(row, "description", b.Description); err != nil {
-				return err
-			}
-		}
-		if a.Purpose != b.Purpose && !(a.Purpose == "" && b.Purpose == defaultParameterPurpose) {
-			if err := writes.set(row, "purpose", string(b.Purpose)); err != nil {
-				return err
-			}
-		}
-		ordered[j] = items[i].YNode()
-	}
-	for j, p := range next {
-		if ordered[j] == nil {
-			ordered[j] = new(yaml.Node)
-			if err := ordered[j].Encode(p); err != nil {
-				return err
-			}
-		}
-	}
-	list.YNode().Content = ordered
-	return nil
-}
-
 func effectiveField(parent *yaml.RNode, key string) (*yaml.RNode, error) {
+	if field := parent.Field(key); field != nil {
+		return resolved(field.Value), nil
+	}
 	var fields map[string]yaml.Node
 	if err := parent.YNode().Decode(&fields); err != nil {
 		return nil, err
@@ -358,13 +211,278 @@ func setField(parent *yaml.RNode, key string, v any) error {
 	if err := next.Encode(v); err != nil {
 		return err
 	}
-	if f := parent.Field(key); f != nil {
-		target := resolved(f.Value)
-		next.Anchor = target.YNode().Anchor
-		target.SetYNode(&next)
+	target := graphEntry(parent, key)
+	if !target.IsNil() && next.ShortTag() == "!!str" && target.YNode().Kind == yaml.ScalarNode {
+		target.YNode().SetString(next.Value)
 		return nil
 	}
-	return parent.PipeE(yaml.SetField(key, yaml.NewRNode(&next)))
+	return replaceField(parent, key, target, yaml.NewRNode(&next))
+}
+
+func replaceField(parent *yaml.RNode, key string, target, replacement *yaml.RNode) error {
+	if target.IsNil() {
+		return parent.PipeE(yaml.SetField(key, replacement))
+	}
+	replacement.YNode().Anchor = target.YNode().Anchor
+	target.SetYNode(replacement.YNode())
+	return nil
+}
+
+type fieldEdit struct {
+	key       string
+	old, next any
+}
+
+func optional[T any](value *T) any {
+	if value != nil {
+		return *value
+	}
+	return nil
+}
+
+func keyValue(key Key) any {
+	if key == "" {
+		return nil
+	}
+	return key
+}
+
+type fieldTarget struct {
+	value   *yaml.Node
+	mapping *yaml.Node
+	key     string
+}
+
+type valueEdits struct {
+	values         map[fieldTarget]any
+	editedSequence map[*yaml.Node]struct{}
+	apply          []func() error
+	err            error
+}
+
+func (w *valueEdits) claim(target fieldTarget, f fieldEdit) bool {
+	prior, ok := w.values[target]
+	if !ok {
+		w.values[target] = f.next
+		return true
+	}
+	before, err := yaml.Marshal(prior)
+	if err != nil {
+		w.err = err
+		return false
+	}
+	after, err := yaml.Marshal(f.next)
+	if err != nil {
+		w.err = err
+	} else if !bytes.Equal(before, after) {
+		w.err = fmt.Errorf("conflicting edits to shared YAML field %q", f.key)
+	}
+	return false
+}
+
+func (w *valueEdits) fields(parent *yaml.RNode, fields ...fieldEdit) {
+	for _, f := range fields {
+		if w.err != nil || f.old == f.next {
+			continue
+		}
+		if parent.IsNil() {
+			w.err = fmt.Errorf("missing containing mapping for %q", f.key)
+			return
+		}
+		if !w.claim(fieldTarget{mapping: parent.YNode(), key: f.key}, f) {
+			continue
+		}
+		if field := parent.Field(f.key); field != nil && f.next != nil {
+			if !w.claim(fieldTarget{value: resolved(field.Value).YNode()}, f) {
+				continue
+			}
+		}
+		w.apply = append(w.apply, func() error { return setField(parent, f.key, f.next) })
+	}
+}
+
+func graphEntry(parent *yaml.RNode, path ...string) *yaml.RNode {
+	for _, part := range path {
+		field := parent.Field(part)
+		if field == nil {
+			return nil
+		}
+		parent = resolved(field.Value)
+	}
+	return parent
+}
+
+func branchEntry(root *yaml.RNode, key workflow.BranchKey) *yaml.RNode {
+	return graphEntry(root, "transitions", string(key.Transition), "branches", string(key.Branch))
+}
+
+func branchKey(ref BranchRef) workflow.BranchKey {
+	return workflow.BranchKey{Transition: workflow.ModelKey(ref.Transition), Branch: workflow.ModelKey(ref.Branch)}
+}
+
+func editValues(root *yaml.RNode, old, next Definition, kept workflow.KeyPairs, edit Edit) error {
+	w := &valueEdits{values: map[fieldTarget]any{}, editedSequence: map[*yaml.Node]struct{}{}}
+	w.fields(root, fieldEdit{"name", old.Name, next.Name}, fieldEdit{"description", old.Description, next.Description})
+	editObject(w, root, "execution_target_policy", old.ExecutionTargetPolicy, next.ExecutionTargetPolicy, func(a, b ExecutionTarget) []fieldEdit {
+		return []fieldEdit{{"mode", a.Mode, b.Mode}, {"custom_ref", optional(a.CustomRef), optional(b.CustomRef)}}
+	})
+	joins, err := rowPositions(edit.JoinLists, kept.Nodes)
+	if err != nil {
+		return err
+	}
+	params, err := rowPositions(edit.ParameterLists, kept.Branches)
+	if err != nil {
+		return err
+	}
+	for from, to := range kept.Groups {
+		w.fields(graphEntry(root, "groups", string(from)), fieldEdit{"name", optional(old.Groups[Key(from)].Name), optional(next.Groups[Key(to)].Name)})
+	}
+	for from, to := range kept.Nodes {
+		a, b := old.Nodes[Key(from)], next.Nodes[Key(to)]
+		parent := graphEntry(root, "nodes", string(from))
+		w.fields(parent, fieldEdit{"kind", a.Kind, b.Kind}, fieldEdit{"name", optional(a.Name), optional(b.Name)}, fieldEdit{"group", optional(a.Group), optional(b.Group)},
+			fieldEdit{"subagent_role", optional(a.Assignee), optional(b.Assignee)}, fieldEdit{"completion_mode", optional(a.CompletionMode), optional(b.CompletionMode)}, fieldEdit{"script_path", optional(a.ScriptPath), optional(b.ScriptPath)})
+		if err := editRows(w, parent, graphEntry(parent, "join_inputs"), "join_inputs", a.JoinInputProviders, b.JoinInputProviders, joins[from], func(row *yaml.RNode, a, b JoinProvider) {
+			w.fields(row, fieldEdit{"input_name", a.InputName, b.InputName})
+			if provider := graphEntry(row, "provider"); !yaml.IsMissingOrNull(provider) {
+				w.fields(provider, fieldEdit{"transition", keyValue(a.Provider.Transition), keyValue(b.Provider.Transition)}, fieldEdit{"branch", keyValue(a.Provider.Branch), keyValue(b.Provider.Branch)})
+			} else {
+				w.fields(row, fieldEdit{"provider", a.Provider, b.Provider})
+			}
+		}); err != nil {
+			return err
+		}
+	}
+	for from, to := range kept.Transitions {
+		a, b := old.Transitions[Key(from)], next.Transitions[Key(to)]
+		w.fields(graphEntry(root, "transitions", string(from)), fieldEdit{"from", keyValue(a.Source), keyValue(b.Source)},
+			fieldEdit{"name", optional(a.Name), optional(b.Name)}, fieldEdit{"description", optional(a.Description), optional(b.Description)})
+	}
+	for from, to := range kept.Branches {
+		if err := editBranch(w, branchEntry(root, from), old.Transitions[Key(from.Transition)].Branches[Key(from.Branch)],
+			next.Transitions[Key(to.Transition)].Branches[Key(to.Branch)], params[from]); err != nil {
+			return err
+		}
+	}
+	if w.err != nil {
+		return w.err
+	}
+	for _, apply := range w.apply {
+		if err := apply(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func editObject[T comparable](w *valueEdits, parent *yaml.RNode, key string, a, b *T, fields func(T, T) []fieldEdit) {
+	if a != nil && b != nil {
+		w.fields(graphEntry(parent, key), fields(*a, *b)...)
+	} else {
+		w.fields(parent, fieldEdit{key, optional(a), optional(b)})
+	}
+}
+
+func editBranch(w *valueEdits, parent *yaml.RNode, a, b Branch, positions map[int]int) error {
+	a, b = a.Effective(), b.Effective()
+	w.fields(parent, fieldEdit{"to", keyValue(a.Target), keyValue(b.Target)}, fieldEdit{"assignee_selection", a.AssigneeSelection, b.AssigneeSelection},
+		fieldEdit{"thinking_selection", a.ThinkingSelection, b.ThinkingSelection}, fieldEdit{"context_mode", a.ContextMode, b.ContextMode}, fieldEdit{"requires_approval", a.RequiresApproval, b.RequiresApproval})
+	editObject(w, parent, "context_source", a.ContextSource, b.ContextSource, func(a, b ContextSource) []fieldEdit {
+		return []fieldEdit{{"kind", a.Kind, b.Kind}, {"node_key", optional(a.NodeKey), optional(b.NodeKey)}}
+	})
+	editObject(w, parent, "prompt", a.Prompt, b.Prompt, func(a, b InlinePrompt) []fieldEdit {
+		return []fieldEdit{{"text", a.Text, b.Text}}
+	})
+	return editRows(w, parent, graphEntry(parent, "parameters"), "parameters", a.Parameters, b.Parameters, positions, func(row *yaml.RNode, a, b Parameter) {
+		w.fields(row, fieldEdit{"key", optional(a.Key), optional(b.Key)}, fieldEdit{"description", a.Description, b.Description}, fieldEdit{"purpose", a.Purpose, b.Purpose})
+	})
+}
+
+func rowPositions[K comparable](edits []ListEdit[K], kept map[K]K) (map[K]map[int]int, error) {
+	out := make(map[K]map[int]int, len(edits))
+	for _, edit := range edits {
+		from, positions := edit.Original, edit.Positions
+		if _, ok := kept[from]; !ok || out[from] != nil {
+			return nil, fmt.Errorf("invalid row correspondence for %v", from)
+		}
+		if positions == nil {
+			positions = map[int]int{}
+		}
+		out[from] = positions
+	}
+	return out, nil
+}
+
+func editRows[T any](w *valueEdits, parent, list *yaml.RNode, key string, old, next []T, positions map[int]int, edit func(*yaml.RNode, T, T)) error {
+	var rows, items []*yaml.RNode
+	if !yaml.IsMissingOrNull(list) {
+		var err error
+		rows, err = list.Elements()
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if !resolved(row).IsTaggedNull() {
+				items = append(items, row)
+			}
+		}
+	}
+	if positions == nil && len(old) == len(next) {
+		for i := range old {
+			var row *yaml.RNode
+			if i < len(items) {
+				row = resolved(items[i])
+			}
+			edit(row, old[i], next[i])
+		}
+		return w.err
+	}
+	if positions == nil && len(old) > 0 {
+		return fmt.Errorf("changed %s row count requires correspondence", key)
+	}
+	if len(items) != len(old) {
+		return fmt.Errorf("cannot match authored %s to decoded rows", key)
+	}
+	ordered := make([]*yaml.Node, len(next))
+	for i, j := range positions {
+		if i < 0 || i >= len(old) || j < 0 || j >= len(next) || ordered[j] != nil {
+			return fmt.Errorf("invalid %s row move %d to %d", key, i, j)
+		}
+		ordered[j] = items[i].YNode()
+		edit(resolved(items[i]), old[i], next[j])
+	}
+	if slices.EqualFunc(items, ordered, func(row *yaml.RNode, node *yaml.Node) bool { return row.YNode() == node }) {
+		return nil
+	}
+	for j, item := range next {
+		if ordered[j] == nil {
+			ordered[j] = new(yaml.Node)
+			if err := ordered[j].Encode(item); err != nil {
+				return err
+			}
+		}
+	}
+	for i, row := range rows {
+		if resolved(row).IsTaggedNull() {
+			ordered = slices.Insert(ordered, min(i, len(ordered)), row.YNode())
+		}
+	}
+	sequence := yaml.NewListRNode()
+	if err := sequence.PipeE(yaml.Append(ordered...)); err != nil {
+		return err
+	}
+	if parent.IsNil() {
+		return fmt.Errorf("missing containing mapping for %q", key)
+	}
+	node := list.YNode()
+	if _, edited := w.editedSequence[node]; edited {
+		return fmt.Errorf("repeated edit of shared %s sequence", key)
+	}
+	if node != nil {
+		w.editedSequence[node] = struct{}{}
+	}
+	w.apply = append(w.apply, func() error { return replaceField(parent, key, list, sequence) })
+	return nil
 }
 
 func editGraph(root *yaml.RNode, old, next Definition, match workflow.KeyMatch) error {
@@ -431,9 +549,9 @@ func editGraph(root *yaml.RNode, old, next Definition, match workflow.KeyMatch) 
 		if len(before)+len(added) == 0 {
 			continue
 		}
-		parent, err := entry(root, "transitions", string(from))
-		if err != nil {
-			return err
+		parent := graphEntry(root, "transitions", string(from))
+		if parent.IsNil() {
+			return fmt.Errorf("cannot edit inherited branches of Transition %q", from)
 		}
 		if err := collection(parent, "branches", before, kept, added, func(k Key) any { return next.Transitions[Key(to)].Branches[k] }); err != nil {
 			return err

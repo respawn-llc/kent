@@ -1,12 +1,14 @@
 package workflowview
 
 import (
+	"core/internal/testharness/idfixture"
+	"core/shared/runtimeids"
 	"database/sql"
 	"errors"
 	"testing"
 
 	"core/internal/testharness/testsetup"
-	"core/server/workflow"
+
 	"core/server/workflowexecution"
 	"core/server/workflowstore"
 )
@@ -15,15 +17,15 @@ func TestTaskDetailLookupByIDPreservesMissingResult(t *testing.T) {
 	fixture := newCurrentNodeViewFixture(t, false)
 	task := fixture.createBacklogTask(t, "Task detail identity")
 
-	detail, err := fixture.detail.GetTask(fixture.ctx, string(task.ID))
+	detail, err := fixture.detail.GetTask(fixture.ctx, task.ID)
 	if err != nil {
 		t.Fatalf("GetTask: %v", err)
 	}
-	if detail.Summary.Id != string(task.ID) {
+	if detail.Summary.Id != task.ID.String() {
 		t.Fatalf("Task ID = %q, want %q", detail.Summary.Id, task.ID)
 	}
 
-	if _, err := fixture.detail.GetTask(fixture.ctx, "missing-task"); !errors.Is(err, sql.ErrNoRows) {
+	if _, err := fixture.detail.GetTask(fixture.ctx, idfixture.TaskID("missing-task")); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("GetTask missing Task error = %v, want sql.ErrNoRows", err)
 	}
 }
@@ -35,7 +37,7 @@ func TestTaskDetailShortIDLookupsPreserveProjectAndCardinality(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTaskByShortID: %v", err)
 	}
-	if unique.Summary.Id != string(first.ID) {
+	if unique.Summary.Id != first.ID.String() {
 		t.Fatalf("unique short ID resolved to %q, want %q", unique.Summary.Id, first.ID)
 	}
 
@@ -68,12 +70,12 @@ func TestTaskDetailShortIDLookupsPreserveProjectAndCardinality(t *testing.T) {
 	}
 
 	const duplicateShortID = "DUP-1"
-	for _, taskID := range []workflow.TaskID{first.ID, second.ID} {
+	for _, taskID := range []runtimeids.TaskID{first.ID, second.ID} {
 		if _, err := fixture.metadata.DB().ExecContext(
 			fixture.ctx,
 			"UPDATE tasks SET short_id = ? WHERE id = ?",
 			duplicateShortID,
-			string(taskID),
+			taskID,
 		); err != nil {
 			t.Fatalf("Set duplicate Task short ID: %v", err)
 		}
@@ -81,7 +83,7 @@ func TestTaskDetailShortIDLookupsPreserveProjectAndCardinality(t *testing.T) {
 
 	for _, test := range []struct {
 		projectID string
-		wantTask  workflow.TaskID
+		wantTask  runtimeids.TaskID
 	}{
 		{projectID: fixture.binding.ProjectID, wantTask: first.ID},
 		{projectID: otherBinding.ProjectID, wantTask: second.ID},
@@ -94,7 +96,7 @@ func TestTaskDetailShortIDLookupsPreserveProjectAndCardinality(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetTaskByProjectShortID: %v", err)
 		}
-		if detail.Summary.Id != string(test.wantTask) {
+		if detail.Summary.Id != test.wantTask.String() {
 			t.Fatalf("project-scoped short ID resolved to %q, want %q", detail.Summary.Id, test.wantTask)
 		}
 	}
@@ -109,7 +111,7 @@ func TestTaskDetailByProjectShortIDFailsIfTaskDisappearsBeforeProjection(t *test
 	started := fixture.startTask(t, "Task removed during detail projection")
 	projection, err := NewTaskStatusProjection(
 		fixture.store,
-		taskStatusLiveObservationSourceFunc(func(taskIDs []workflow.TaskID) (workflowexecution.WorkflowTaskExecutionObservation, error) {
+		taskStatusLiveObservationSourceFunc(func(taskIDs []runtimeids.TaskID) (workflowexecution.WorkflowTaskExecutionObservation, error) {
 			observation, err := fixture.quiescence.ObserveWorkflowTaskExecutions(taskIDs)
 			if err != nil {
 				return workflowexecution.WorkflowTaskExecutionObservation{}, err

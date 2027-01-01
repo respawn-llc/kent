@@ -16,18 +16,21 @@
 - The Protobuf schema is platform-neutral. No client or server owns it.
 - Applications compile generated contract code into their artifacts and never load `.proto` files at runtime.
 
-### Global Desktop Attention Stream
+### Global Attention and Workflow streams
 
-- The global Desktop attention stream must use the generated Protobuf contract and binary transport.
-- Its Session prompt target must include the owning Project identity and Session identity supplied by the server.
+- Attention and Workflow events must use separate authenticated global streams over the generated Protobuf contracts and binary transport.
+- Each stream must deliver every live event to every subscriber. Consumers must select events for their Project, Workflow, Task or Session.
+- Each subscriber's server queue must target about 3 MB of typical events. If the queue fills, the next event must end only that subscription with a stream gap after delivery of the queued events.
+- The server must include the owning Project and Session identities in Session prompt targets and the owning Session identity in resolutions of Session prompts.
 - The native Desktop attention listener must rely on the server to enforce the Protobuf field and message constraints on responses and notifications for its dedicated connection, including establishment. The listener must enforce the same protocol-version, framing, decoding, and operation-result contracts as other clients.
-- Session-scoped operations, including Session attention, pending Question and Approval reads, batch answers, transcript hydration and events, and attached-Session descriptors, must use only their generated Protobuf contracts.
-- The global Desktop attention stream must not introduce a parallel transport or fallback decoding for any operation.
+- Session-scoped operations, including pending Question and Approval reads, batch answers, transcript hydration and events, and attached-Session descriptors, must use only their generated Protobuf contracts.
+- Clients must use only the contracted transport and decoding for these streams.
 
 ## Operations And Transport
 
 - Protobuf services and typed Kent method options own operation request types, response types, operation kind, and unary connection policy.
 - Generated descriptors are the sole operation identity and route-metadata authority.
+- Mobile Settings Connect may use one handwritten binding for `ConnectionService.Handshake`. This exception must not extend to other operations or change the wire contract.
 - Active operation names use strict lower-snake `<package>.<service>.<method>` form with no service elision and no `kent` prefix.
 - Each nonempty package segment must start with an ASCII lowercase letter and contain only ASCII lowercase letters, digits, or underscores.
 - Service and method identifiers convert from PascalCase to lower snake case by splitting before an uppercase letter when a lowercase letter or digit precedes it, and before the final uppercase letter of an uppercase run when a lowercase letter follows it.
@@ -112,13 +115,23 @@
 - Onboarding rollback errors use one typed primary failure plus structured rollback facts containing operation and cause.
 - Session workspace retargeting exposes its background-process blocker through the public `background_process_active` error.
 - Clients must not stringify errors or depend on server-authored human-readable messages.
-- When Task Start returns `internal_failure` with a cause, clients may display that cause as the API error message. Without a cause, clients must use the generic Start failure message.
+- When Task Start returns `internal_failure`, Desktop must use the generic Start failure message and keep safe diagnostics secondary. Terminal clients may display the cause as the API error message when it is present and must use the generic Start failure message otherwise.
+
+### User-facing errors
+
+- Desktop, mobile, CLI and TUI must classify every Kent failure shown to a person, including local failures. They must explain the failed action, its cause when known and what the user can do to fix it.
+- Clients must derive the explanation from typed facts. The server must retain relevant underlying causes. A general error category must not imply a more specific cause without evidence.
+- An RPC method, code, exception, raw diagnostic or stack trace must not substitute for a readable explanation. Clients must keep useful diagnostic details available separately without revealing secrets. This rule must not rewrite user content or command output.
+- Clients must reserve the generic unknown error for genuinely unrecognized failures.
+- Desktop must suggest reporting confirmed Kent defects that the user cannot resolve. Full error views must include [kent.sh/bug](https://kent.sh/bug). Compact notices must use a short report suggestion. Unknown failures must use the explanation for the affected action without a report suggestion.
+- Mobile, CLI and TUI must ask the user to file a bug when only a change to Kent can resolve a failure, including an internal defect or unknown failure with no user remedy. The message must include [the GitHub issue link](https://github.com/respawn-llc/kent/issues/new). Plain-text output must include the address.
+- Recovery actions must address the actual failure. Clients must offer Retry only when repeating the operation could resolve it. When the user must change something first, explain the change and offer the applicable action or status check. A check must give visible feedback even when the state has not changed.
 
 ## Validation And Decoding
 
 - External request values must be validated once at the earliest server request boundary before downstream server logic consumes them.
 - A shared authority, such as a database constraint used by several writers, must own its validation.
-- Clients must run generated Protobuf constraints on server responses and events except for the [native Desktop attention listener](#global-desktop-attention-stream) and the mobile MVP. The mobile MVP must rely on the server for these field and message constraints without running them again on the device. Mobile must enforce the same transport framing, decoding, and operation-result contracts as other clients.
+- Clients must run generated Protobuf constraints on server responses and events except for the [native Desktop attention listener](#global-attention-and-workflow-streams) and the mobile MVP. The mobile MVP must rely on the server for these field and message constraints without running them again on the device. Mobile must enforce the same transport framing, decoding, and operation-result contracts as other clients.
 - Platforms must centralize generated validation at their transport boundary.
 - Runtime Activity must retain one calculation-time contract check before publishing its read model. Update Status must retain its calculation-time contract check before caching the result, including its existing debug failure and production check-failed outcome.
 - Generated clients must carry unknown Protobuf fields unchanged.

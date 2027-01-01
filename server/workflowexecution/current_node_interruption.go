@@ -5,37 +5,43 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
+
 	"time"
 
 	"core/server/sessionruntime"
 	"core/server/workflow"
+	"core/server/workflowstore"
 	"core/shared/runtimeids"
 )
 
 const interruptCleanupTimeout = 300 * time.Second
 
 type currentNodeInterruptCleanupState struct {
-	taskID      workflow.TaskID
+	taskID      runtimeids.TaskID
 	stopHandles []sessionruntime.ExecutionHandle
-	waitHandles []sessionruntime.ExecutionHandle
 	references  []workflow.CurrentNodeReference
 	drained     []workflow.CurrentNodeReferenceKey
 	taskFence   *currentNodeInterruptFence
 }
 
 func (c *CurrentNodeController) cleanupInterrupt(ctx context.Context, state currentNodeInterruptCleanupState) error {
-	if len(state.stopHandles) == 0 && len(state.drained) == 0 {
+	if len(state.stopHandles) == 0 &&
+		len(state.drained) == 0 {
 		return nil
 	}
 	cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), interruptCleanupTimeout)
 	defer cleanupCancel()
+	var (
+		interrupted    []workflow.CurrentNodeReference
+		persistenceErr error
+		diagnostic     error
+	)
 	c.wakeAdmissionWorker()
 	for _, handle := range state.stopHandles {
 		handle.RequestStop()
 	}
 	reason := workflow.CurrentNodeInterruptionReasonUserInterrupt
-	interrupted, persistenceErr := runCurrentNodeTaskMutation(cleanupCtx, c, state.taskID, func(ctx context.Context) ([]workflow.CurrentNodeReference, error) {
+	interrupted, persistenceErr = runCurrentNodeTaskMutation(cleanupCtx, c, state.taskID, func(ctx context.Context) ([]workflow.CurrentNodeReference, error) {
 		detail := workflow.NewCurrentNodeInterruptionDetail(string(reason), nil)
 		return interruptCurrentNodes(ctx, state.references,
 			func(reference workflow.CurrentNodeReference) workflow.CurrentNodeReference { return reference },
@@ -45,9 +51,9 @@ func (c *CurrentNodeController) cleanupInterrupt(ctx context.Context, state curr
 			nil,
 		)
 	})
-	diagnostic := c.publishCurrentNodeInterruptions(cleanupCtx, interrupted, reason)
+	diagnostic = c.publishCurrentNodeInterruptions(cleanupCtx, interrupted, reason)
 	var waitErrs []error
-	for _, handle := range state.waitHandles {
+	for _, handle := range state.stopHandles {
 		waitErr := handle.Wait(cleanupCtx)
 		if _, live := c.authority.ExecutionByScope(handle.Scope().ID()); !live {
 			c.mu.Lock()
@@ -67,7 +73,7 @@ func (c *CurrentNodeController) cleanupInterrupt(ctx context.Context, state curr
 	}
 	c.mu.Unlock()
 	verifyErr := c.runTaskMutation(cleanupCtx, state.taskID, func(context.Context) error {
-		for _, handle := range state.waitHandles {
+		for _, handle := range state.stopHandles {
 			if _, live := c.authority.ExecutionByScope(handle.Scope().ID()); live {
 				return errors.New("workflow interruption left an affected exact execution scope")
 			}
@@ -82,6 +88,24 @@ func (c *CurrentNodeController) cleanupInterrupt(ctx context.Context, state curr
 	return errors.Join(persistenceErr, diagnostic, errors.Join(waitErrs...), verifyErr)
 }
 
+func waitForRetiringExecutions(
+	ctx context.Context,
+	handles []sessionruntime.ExecutionHandle,
+) error {
+	if len(handles) == 0 {
+		return nil
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptCleanupTimeout)
+	defer cancel()
+	var waitErrs []error
+	for _, handle := range handles {
+		if err := handle.Close(cleanupCtx); err != nil {
+			waitErrs = append(waitErrs, err)
+		}
+	}
+	return errors.Join(waitErrs...)
+}
+
 // Interrupt stops the exact live workflow scope selected by the caller. A
 // Task-wide interrupt also drains controller-owned automatic work for that
 // Task so a successor cannot start after the interrupt returns.
@@ -91,7 +115,6 @@ func (c *CurrentNodeController) Interrupt(ctx context.Context, selector Interrup
 	}
 	var (
 		stopHandles []sessionruntime.ExecutionHandle
-		waitHandles []sessionruntime.ExecutionHandle
 		references  []workflow.CurrentNodeReference
 		drained     []workflow.CurrentNodeReferenceKey
 		taskFence   *currentNodeInterruptFence
@@ -128,7 +151,6 @@ func (c *CurrentNodeController) Interrupt(ctx context.Context, selector Interrup
 			}
 			for _, selectedExecution := range selected {
 				stopHandles = append(stopHandles, selectedExecution.Handle)
-				waitHandles = append(waitHandles, selectedExecution.Handle)
 				references = append(references, selectedExecution.CurrentNode)
 				if taskFence != nil {
 					c.interrupts.addScope(taskFence, selectedExecution.Handle.Scope().ID())
@@ -160,7 +182,6 @@ func (c *CurrentNodeController) Interrupt(ctx context.Context, selector Interrup
 	return c.cleanupInterrupt(ctx, currentNodeInterruptCleanupState{
 		taskID:      selector.TaskID,
 		stopHandles: stopHandles,
-		waitHandles: waitHandles,
 		references:  references,
 		drained:     drained,
 		taskFence:   taskFence,
@@ -186,95 +207,206 @@ func interruptSelectorAlreadyInterrupted(
 	return selected
 }
 
-// InterruptForManualMove atomically revalidates the mutation, then fences all
-// currently running workflow scopes for a Task before closing their canonical
-// prompt stores. Pending Questions and Approvals are canceled with their exact
-// scopes; queued work remains conflicting.
-func (c *CurrentNodeController) InterruptForManualMove(
+// ManualMove revalidates the move, interrupts running workflow scopes, waits
+// for finalizing scopes and in-flight admissions, then prepares and applies the
+// move once under the Task mutation lane.
+func (c *CurrentNodeController) ManualMove(
 	ctx context.Context,
-	taskID workflow.TaskID,
-	beforeSelection func() error,
-) error {
+	prepared workflowstore.ManualMovePreparation,
+	prepareTarget func(context.Context) (*workflowstore.ExecutionTargetCandidate, error),
+) (workflowstore.ManualMoveResult, error) {
 	if c == nil {
-		return errors.New("current node workflow controller is required")
+		return workflowstore.ManualMoveResult{}, errors.New("current node workflow controller is required")
 	}
-	if strings.TrimSpace(string(taskID)) == "" {
-		return errors.New("workflow task id is required")
+	taskID := prepared.TaskID()
+	if taskID.IsZero() {
+		return workflowstore.ManualMoveResult{}, errors.New("workflow task id is required")
 	}
-	var (
-		stopHandles []sessionruntime.ExecutionHandle
-		waitHandles []sessionruntime.ExecutionHandle
-		references  []workflow.CurrentNodeReference
-		drained     []workflow.CurrentNodeReferenceKey
-		taskFence   *currentNodeInterruptFence
-	)
-	selectionErr := c.runTaskMutation(ctx, taskID, func(ctx context.Context) error {
-		if beforeSelection != nil {
-			if err := beforeSelection(); err != nil {
+	initialRequiresExecutionTarget := prepared.RequiresExecutionTarget()
+	for {
+		var (
+			stopHandles    []sessionruntime.ExecutionHandle
+			retireHandles  []sessionruntime.ExecutionHandle
+			waitAdmissions []*currentNodeAdmissionCompletion
+			references     []workflow.CurrentNodeReference
+			drained        []workflow.CurrentNodeReferenceKey
+			taskFence      *currentNodeInterruptFence
+			waitFence      *currentNodeInterruptFence
+			moveReady      bool
+			moved          workflowstore.ManualMoveResult
+		)
+		selectionErr := c.runTaskMutation(ctx, taskID, func(ctx context.Context) error {
+			current, err := c.store.PrepareManualMove(ctx, prepared.Request())
+			if err != nil {
 				return err
 			}
-		}
-		return c.authority.WithWorkflowManualMoveSelection(taskID, func(selection sessionruntime.WorkflowInterruptSelection) error {
-			if len(selection.Queued) != 0 {
+			if current.IsNoOp() {
+				prepared = current
+				moved = workflowstore.ManualMoveResult{
+					Outcome:      workflowstore.ManualMoveResultOutcomeNoOp,
+					CurrentNodes: current.CurrentNodes(),
+				}
+				moveReady = true
+				return nil
+			}
+			if current.RequiresExecutionTarget() != initialRequiresExecutionTarget {
 				return ErrManualMoveLifecycleConflict
 			}
+			prepared = current
+
+			// Census admissions before selecting live scopes. An Agent publishes
+			// its scope outside the Task lane, so it may finish startup while
+			// Authority is locking a snapshot that did not include it.
 			c.mu.Lock()
-			defer c.mu.Unlock()
 			if c.closed {
+				c.mu.Unlock()
 				return errors.New("current node workflow controller is closed")
 			}
 			if c.workerErr != nil {
-				return fmt.Errorf("workflow execution lifecycle failed: %w", c.workerErr)
+				err := fmt.Errorf("workflow execution lifecycle failed: %w", c.workerErr)
+				c.mu.Unlock()
+				return err
 			}
-			if c.interrupts.taskActive(taskID) {
-				return ErrTaskExecutionNotQuiescent
+			if existing := c.interrupts.taskFence(taskID); existing != nil {
+				waitFence = existing
+				c.mu.Unlock()
+				return nil
 			}
-
-			for _, selectedExecution := range selection.Interruptible {
-				if selectedExecution.CurrentNode.TaskID != taskID {
-					return errors.New("manual move interruption selection is not workflow scoped")
+			for _, admission := range c.admissions {
+				if admission.reference.TaskID == taskID {
+					waitAdmissions = append(waitAdmissions, admission.completion)
 				}
 			}
-			if len(selection.Interruptible) != 0 || c.taskHasAdmissionsLocked(taskID) {
-				var err error
-				taskFence, err = c.interrupts.beginTask(taskID)
+			c.mu.Unlock()
+
+			err = c.authority.WithWorkflowManualMoveSelection(taskID, func(selection sessionruntime.WorkflowInterruptSelection) error {
+				if len(selection.Queued) != 0 {
+					return ErrManualMoveLifecycleConflict
+				}
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				if c.closed {
+					return errors.New("current node workflow controller is closed")
+				}
+				if c.workerErr != nil {
+					return fmt.Errorf("workflow execution lifecycle failed: %w", c.workerErr)
+				}
+				if existing := c.interrupts.taskFence(taskID); existing != nil {
+					if taskFence == nil || existing != taskFence {
+						waitFence = existing
+						return nil
+					}
+				}
+
+				selected := append(
+					append([]sessionruntime.WorkflowExecutionSelection(nil), selection.Interruptible...),
+					selection.Finalizing...,
+				)
+				for _, selectedExecution := range selected {
+					if selectedExecution.CurrentNode.TaskID != taskID {
+						return errors.New("manual move interruption selection is not workflow scoped")
+					}
+				}
+				if len(selection.Interruptible) != 0 || c.taskHasAdmissionsLocked(taskID) {
+					var fenceErr error
+					taskFence, fenceErr = c.interrupts.beginTask(taskID)
+					if fenceErr != nil {
+						return fenceErr
+					}
+				}
+				for _, selectedExecution := range selection.Interruptible {
+					if taskFence != nil {
+						c.interrupts.addScope(taskFence, selectedExecution.Handle.Scope().ID())
+					}
+					stopHandles = append(stopHandles, selectedExecution.Handle)
+					references = append(references, selectedExecution.CurrentNode)
+				}
+				for _, selectedExecution := range selection.Finalizing {
+					retireHandles = append(retireHandles, selectedExecution.Handle)
+				}
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			if taskFence != nil {
+				c.mu.Lock()
+				drained = c.drainQueuedAdmissionsLocked(taskID, taskFence, &references)
+				c.mu.Unlock()
+			}
+			if waitFence != nil ||
+				len(stopHandles) != 0 ||
+				len(retireHandles) != 0 ||
+				len(waitAdmissions) != 0 ||
+				len(drained) != 0 {
+				return nil
+			}
+			var candidate *workflowstore.ExecutionTargetCandidate
+			if prepared.RequiresExecutionTarget() && prepareTarget != nil {
+				candidate, err = prepareTarget(ctx)
 				if err != nil {
 					return err
 				}
 			}
-			for _, selectedExecution := range selection.Interruptible {
-				if taskFence != nil {
-					c.interrupts.addScope(taskFence, selectedExecution.Handle.Scope().ID())
+			moved, err = c.applyManualMove(ctx, prepared, candidate)
+			switch moved.Outcome {
+			case workflowstore.ManualMoveResultOutcomeApplied, workflowstore.ManualMoveResultOutcomeNoOp:
+				moveReady = true
+			default:
+				if err == nil {
+					err = errors.New("manual move returned without an applied or no-op outcome")
 				}
-				stopHandles = append(stopHandles, selectedExecution.Handle)
-				waitHandles = append(waitHandles, selectedExecution.Handle)
-				references = append(references, selectedExecution.CurrentNode)
 			}
-			if taskFence != nil {
-				drained = c.drainQueuedAdmissionsLocked(taskID, taskFence, &references)
-			}
-			return nil
+			return err
 		})
-	})
-	cleanupState := currentNodeInterruptCleanupState{
-		taskID:      taskID,
-		stopHandles: stopHandles,
-		waitHandles: waitHandles,
-		references:  references,
-		drained:     drained,
-		taskFence:   taskFence,
-	}
-	if selectionErr != nil {
-		if taskFence == nil {
-			return selectionErr
+		cleanupState := currentNodeInterruptCleanupState{
+			taskID:      taskID,
+			stopHandles: stopHandles,
+			references:  references,
+			drained:     drained,
+			taskFence:   taskFence,
 		}
-		return errors.Join(selectionErr, c.cleanupInterrupt(ctx, cleanupState))
+		if selectionErr != nil {
+			if taskFence == nil {
+				return moved, selectionErr
+			}
+			return moved, errors.Join(selectionErr, c.cleanupInterrupt(ctx, cleanupState))
+		}
+		if waitFence != nil {
+			select {
+			case <-waitFence.done:
+				continue
+			case <-ctx.Done():
+				return workflowstore.ManualMoveResult{}, context.Cause(ctx)
+			}
+		}
+		if err := c.cleanupInterrupt(ctx, cleanupState); err != nil {
+			return workflowstore.ManualMoveResult{}, err
+		}
+		if err := waitForRetiringExecutions(ctx, retireHandles); err != nil {
+			return workflowstore.ManualMoveResult{}, err
+		}
+		for _, admission := range waitAdmissions {
+			select {
+			case <-admission.done:
+			case <-ctx.Done():
+				return workflowstore.ManualMoveResult{}, context.Cause(ctx)
+			}
+		}
+		if moveReady {
+			return moved, nil
+		}
+		if len(stopHandles) == 0 &&
+			len(retireHandles) == 0 &&
+			len(waitAdmissions) == 0 &&
+			len(drained) == 0 {
+			return workflowstore.ManualMoveResult{}, errors.New("manual move completed without an applied or no-op outcome")
+		}
 	}
-	return c.cleanupInterrupt(ctx, cleanupState)
 }
 
 func (c *CurrentNodeController) drainQueuedAdmissionsLocked(
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	fence *currentNodeInterruptFence,
 	references *[]workflow.CurrentNodeReference,
 ) []workflow.CurrentNodeReferenceKey {
@@ -282,18 +414,18 @@ func (c *CurrentNodeController) drainQueuedAdmissionsLocked(
 	drain := func(admission *currentNodeAdmission) {
 		delete(c.admissions, admission.key)
 		c.interrupts.addCurrentNode(fence, admission.key)
-		*references = append(*references, admission.start.reference)
-		admission.start.completion.resolve(nil, ErrTaskExecutionNotQuiescent)
+		*references = append(*references, admission.reference)
+		admission.completion.resolve(nil, ErrTaskExecutionNotQuiescent)
 		drained = append(drained, admission.key)
 	}
 	for _, admission := range c.admissions {
-		if admission.stage == currentNodeAdmissionAssigning && admission.start.reference.TaskID == taskID {
+		if admission.stage == currentNodeAdmissionAssigning && admission.reference.TaskID == taskID {
 			drain(admission)
 		}
 	}
 	queued := c.explicitQueue[:0]
 	for _, admission := range c.explicitQueue {
-		if admission.start.reference.TaskID == taskID {
+		if admission.reference.TaskID == taskID {
 			drain(admission)
 		} else {
 			queued = append(queued, admission)

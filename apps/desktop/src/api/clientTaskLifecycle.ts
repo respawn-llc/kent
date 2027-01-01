@@ -19,7 +19,6 @@ import type {
   TaskStartResponse,
   WorkflowExecutionTargetSelection,
 } from "./models";
-import { newSetupOperationID } from "./setupOperationID";
 import type { RpcTransport } from "./transport";
 
 export async function updateTask(transport: RpcTransport, input: TaskEditInput): Promise<void> {
@@ -59,13 +58,11 @@ export async function interruptTask(
 }
 
 export async function startTask(transport: RpcTransport, input: TaskStartInput): Promise<TaskStartResponse> {
-  const setupOperationID = input.setupOperationID ?? newSetupOperationID();
   const method = TaskLifecycleService.method.start;
   const result = await transport.callDescriptor(
     method,
     create(method.input, {
       taskId: input.taskID,
-      setupOperationId: setupOperationID.toJSONValue(),
       executionTarget: executionTargetPayload(input.executionTarget),
       proceedDespiteDependencies: input.proceedDespiteDependencies ?? false,
     }),
@@ -204,13 +201,11 @@ export async function resumeTask(
   transport: RpcTransport,
   input: TaskResumeInput,
 ): Promise<TaskResumeResponse> {
-  const setupOperationID = input.setupOperationID ?? newSetupOperationID();
   const method = TaskLifecycleService.method.resume;
   const result = await transport.callDescriptor(
     method,
     create(method.input, {
       taskId: input.taskID,
-      setupOperationId: setupOperationID.toJSONValue(),
       branchName: input.executionTarget?.mode === "none" ? undefined : input.branchName,
       executionTarget: executionTargetPayload(input.executionTarget),
     }),

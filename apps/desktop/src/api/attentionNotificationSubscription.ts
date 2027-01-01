@@ -9,7 +9,7 @@ import type {
   AttentionNotificationTarget,
   AttentionNotificationTaskDetailFocus,
 } from "./attentionNotifications";
-import { enumValue } from "./chatWire";
+import { enumValue, required } from "./chatWire";
 import { interruptionDiagnosticJSON } from "./clientAttention";
 import { timestampMillis } from "./clientTime";
 import { ContractError } from "./errors";
@@ -41,6 +41,13 @@ export function attentionNotifications(transport: RpcTransport, reportOverflow: 
             return streamCompletionFailure(completion);
           },
           onEvent(event) {
+            const { payload } = event;
+            if (
+              (payload.case === "pending" || payload.case === "resolved") &&
+              payload.value.id.questionBatchNotificationId !== undefined
+            ) {
+              return;
+            }
             emit({ kind: "event", event: attentionEvent(event) });
           },
         },
@@ -51,9 +58,10 @@ export function attentionNotifications(transport: RpcTransport, reportOverflow: 
 
 function attentionID(value: pb.AttentionNotificationID): AttentionNotificationID {
   return {
-    uuid: value.uuid,
+    uuid: required(value.value.value),
     kind: enumValue(value.kind, {
       [pb.AttentionNotificationKind.QUESTION]: "question",
+      [pb.AttentionNotificationKind.SESSION_QUESTION_BATCH]: "session_question_batch",
       [pb.AttentionNotificationKind.APPROVAL]: "approval",
       [pb.AttentionNotificationKind.WORKFLOW_APPROVAL]: "workflow_approval",
       [pb.AttentionNotificationKind.INTERRUPTED_CURRENT_NODE]: "interrupted_current_node",
@@ -120,6 +128,7 @@ function attentionNotification(value: pb.AttentionNotificationValid): AttentionN
         question: {
           preview: state.preview,
           displayCount: state.displayCount,
+          accessFileCount: state.accessFileCount,
         },
       };
     }
@@ -138,7 +147,8 @@ function attentionNotification(value: pb.AttentionNotificationValid): AttentionN
       return {
         ...base,
         workflowApproval: {
-          message: value.state.value.message,
+          sourceNodeName: value.state.value.sourceNodeName,
+          targetNodeNames: value.state.value.targetNodeNames,
         },
       };
     case "interruptedCurrentNode": {
@@ -164,6 +174,7 @@ function attentionTarget(value: pb.AttentionNotificationTargetValid): AttentionN
         kind: "session_prompt",
         projectID: value.target.value.projectId,
         sessionID: value.target.value.sessionId,
+        shortID: value.target.value.shortId,
       };
     case "workflowTask": {
       const target = value.target.value;

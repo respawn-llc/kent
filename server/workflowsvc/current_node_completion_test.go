@@ -2,7 +2,10 @@ package workflowsvc
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"sync"
@@ -11,7 +14,7 @@ import (
 
 	"core/internal/testharness/scriptedllm"
 	"core/server/authservice"
-	"core/server/runtimewire"
+	"core/server/launch"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -23,48 +26,74 @@ import (
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
-	"core/shared/textutil"
+
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
 
-func TestCompleteWorkflowTaskReturnsPendingApprovalWithoutReplacingCurrentNode(t *testing.T) {
-	source := currentNodeCompletionReference(t, "task-pending-approval", "node-agent")
-	approvalID := workflow.NewApprovalID()
-	execution := &currentNodeCompletionExecutionStub{
-		sessionResult: workflowstore.CurrentNodeCompletionResult{
-			PendingApproval: &workflow.PendingApproval{
-				ID:     approvalID,
-				Source: source,
-			},
-		},
+func TestCompleteWorkflowTaskUsesTheSameHandoffForGatedAndUngatedSuccess(t *testing.T) {
+	handoff := workflowstore.CompletionHandoff{
+		SourceNodeDisplayName:  "Scope Review",
+		DestinationDisplayName: "Implementation",
 	}
-	service := currentNodeCompletionService(execution)
-	sessionID := runtimeids.NewSessionID()
+	for _, test := range []struct {
+		name  string
+		gated bool
+	}{
+		{name: "gated", gated: true},
+		{name: "ungated"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source := currentNodeCompletionReference(t, "task-"+test.name, "node-agent")
+			result := workflowstore.CurrentNodeCompletionResult{Handoff: handoff}
+			if test.gated {
+				result.PendingApproval = &workflow.PendingApproval{
+					ID:     workflow.NewApprovalID(),
+					Source: source,
+				}
+			} else {
+				result.Mutation.Removed = []workflow.CurrentNodeReference{source}
+			}
+			execution := &currentNodeCompletionExecutionStub{sessionResult: result}
+			service := currentNodeCompletionService(execution)
+			sessionID := runtimeids.NewSessionID()
 
-	response, err := service.CompleteWorkflowTask(context.Background(), &taskpb.CompleteRequest{
-		ActorKind:      taskpb.CompleteActorKind_COMPLETE_ACTOR_KIND_AGENT,
-		AgentSessionId: proto.String(sessionID.String()),
-		StepId:         proto.String(currentNodeCompletionStepID(t).String()),
-		TransitionId:   proto.String("done"),
-	})
-	if err != nil {
-		t.Fatalf("CompleteWorkflowTask: %v", err)
-	}
-	if response.GetAgentCompletion() == nil {
-		t.Fatalf("agent completion response = %+v", response)
-	}
-	completion := response.GetAgentCompletion()
-	if completion.TaskId != string(source.TaskID) {
-		t.Fatalf("task id = %q, want %q", completion.TaskId, source.TaskID)
-	}
-	if !completion.GetPendingApproval() {
-		t.Fatal("pending approval = false, want true")
-	}
-	if len(completion.CurrentNodes) != 0 {
-		t.Fatalf("current nodes = %+v, want none while source remains pending approval", completion.CurrentNodes)
-	}
-	if execution.sessionID != sessionID {
-		t.Fatalf("completion dispatch = %+v, want live Session completion", execution)
+			response, err := service.CompleteWorkflowTask(context.Background(), &taskpb.CompleteRequest{
+				ActorKind:      taskpb.CompleteActorKind_COMPLETE_ACTOR_KIND_AGENT,
+				AgentSessionId: proto.String(sessionID.String()),
+				StepId:         proto.String(currentNodeCompletionStepID(t).String()),
+				TransitionId:   proto.String("done"),
+			})
+			if err != nil {
+				t.Fatalf("CompleteWorkflowTask: %v", err)
+			}
+			completion := response.GetAgentCompletion()
+			if completion == nil {
+				t.Fatalf("agent completion response = %+v", response)
+			}
+			if completion.TaskId != source.TaskID.String() {
+				t.Fatalf("task id = %q, want %q", completion.TaskId, source.TaskID)
+			}
+			if completion.Handoff == nil ||
+				completion.Handoff.SourceNodeDisplayName != handoff.SourceNodeDisplayName ||
+				completion.Handoff.DestinationDisplayName != handoff.DestinationDisplayName {
+				t.Fatalf("handoff = %+v, want %+v", completion.Handoff, handoff)
+			}
+			encoded, err := protojson.Marshal(completion)
+			if err != nil {
+				t.Fatalf("marshal agent completion response: %v", err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(encoded, &fields); err != nil {
+				t.Fatalf("decode agent completion response: %v", err)
+			}
+			if _, exists := fields["pendingApproval"]; exists {
+				t.Fatalf("agent completion response exposed approval state: %s", encoded)
+			}
+			if execution.sessionID != sessionID {
+				t.Fatalf("completion dispatch = %+v, want live Session completion", execution)
+			}
+		})
 	}
 }
 
@@ -91,7 +120,7 @@ func TestCompleteWorkflowTaskReturnsResultDespitePostCommitDiagnostic(t *testing
 	if err != nil {
 		t.Fatalf("CompleteWorkflowTask: %v", err)
 	}
-	if response.GetAgentCompletion() == nil || response.GetAgentCompletion().TaskId != string(source.TaskID) {
+	if response.GetAgentCompletion() == nil || response.GetAgentCompletion().TaskId != source.TaskID.String() {
 		t.Fatalf("accepted completion response = %+v, want Task %s", response, source.TaskID)
 	}
 }
@@ -101,8 +130,8 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 	workflowID := createWorkflowServiceChainedWorkflow(t, ctx, service)
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	started := startWorkflowServiceTask(t, ctx, service, task.Task.Id)
-	source := workflowServiceCurrentNodeReference(t, workflow.TaskID(task.Task.Id), started.CurrentNodes[0])
+	started := startWorkflowServiceTask(t, ctx, service, task.Summary.Id)
+	source := workflowServiceCurrentNodeReference(t, idfixture.ParseTaskID(task.Summary.Id), started.CurrentNodes[0])
 
 	feed := &approvalCompletionFeed{pending: make(chan struct{}, 1), resolutionStarted: make(chan struct{}, 2), resolutionRelease: make(chan struct{})}
 	t.Cleanup(feed.release)
@@ -113,7 +142,9 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 	})
 	controller, err := workflowexecution.NewCurrentNodeController(
 		service.store,
-		initialBranchControllerRunner{},
+		pendingAgentControllerRunner{
+			prepare: workflowServiceTestManualMoveAssignments(t, metadataStore),
+		},
 		authority,
 		service.taskMutations,
 		workflowexecution.CurrentNodeControllerConfig{AgentConcurrency: 1},
@@ -138,32 +169,14 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
-	filesystemContext, err := runtimewire.NewFilesystemContext(
-		binding.CanonicalRoot,
-		binding.CanonicalRoot,
-		binding.ProjectID,
-	)
-	if err != nil {
-		t.Fatalf("NewFilesystemContext: %v", err)
-	}
 	settings := appCfg.Settings
 	settings = testsetup.WriteProviderSettings(t, metadataStore.PersistenceRoot(), settings)
 	settings.Model = "gpt-6-sol"
 	settings.ModelContextWindow = 200_000
 	settings.Reviewer.Frequency = "off"
-	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot:     filesystemContext.Access.ExecutionTargetRoot.LexicalPath,
-			Settings:              settings,
-			FilesystemContext:     filesystemContext,
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
-			Client:                scriptedllm.NewClient(scriptedllm.Script{}),
-		},
+	plan := sessionfixture.WorkspacePlan(t, binding.CanonicalRoot, binding.ProjectID, scriptedllm.NewClient(scriptedllm.Script{}), launch.RuntimeSettings{
+		ActiveSettings: settings, QuestionsEnabled: true, AutoCompactionEnabled: true,
 	})
-	if err != nil {
-		t.Fatalf("NewAgentRuntimePlan: %v", err)
-	}
 	stepID := *currentNodeCompletionStepID(t)
 	request := tools.AskQuestionRequest{
 		ToolCallID: "force-complete-pending-approval", StepID: stepID.String(), Question: "Allow access?", Approval: true,
@@ -176,9 +189,12 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 		Workflow: &sessionruntime.WorkflowAgentExecution{
 			Reference: sessionruntime.WorkflowExecutionRef{ProjectID: binding.ProjectID, WorkflowID: workflowID, CurrentNode: source},
 			Config: &workflowruntime.CurrentNodeExecutionConfig{
-				Contract:       workflowruntime.CompletionContract{Transitions: []workflowruntime.CompletionTransition{{ID: "next"}}},
-				CompletionMode: workflowruntime.CompletionModeTool, Controller: controller,
-				Instructions: workflowruntime.TaskInstructions{CurrentNode: source},
+				PromptContract: workflowruntime.PromptContract{
+					Contract:       workflowruntime.CompletionContract{Transitions: []workflow.CompletionTransition{{ID: "next"}}},
+					CompletionMode: workflowruntime.CompletionModeTool,
+					Instructions:   workflowruntime.TaskInstructions{CurrentNode: source},
+				},
+				Controller: controller,
 			},
 		},
 		Resource: sessionruntime.OpenAgentResource{},
@@ -201,7 +217,7 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 	completionDone := make(chan approvalCompletionAsync[*taskpb.CompleteSuccess], 1)
 	go func() {
 		response, completeErr := service.CompleteWorkflowTask(ctx, &taskpb.CompleteRequest{
-			ActorKind: taskpb.CompleteActorKind_COMPLETE_ACTOR_KIND_USER, Force: true, TaskId: proto.String(task.Task.Id), TransitionId: proto.String("next"),
+			ActorKind: taskpb.CompleteActorKind_COMPLETE_ACTOR_KIND_USER, Force: true, TaskId: proto.String(task.Summary.Id), TransitionId: proto.String("next"),
 			OutputValues: []*taskpb.NamedValue{{Name: "prior_summary", Value: "planned"}},
 		})
 		completionDone <- approvalCompletionAsync[*taskpb.CompleteSuccess]{value: response, err: completeErr}
@@ -217,9 +233,9 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 	go func() {
 		results, resolveErr := authority.ResolvePromptBatch(context.Background(), sessionID, stepID, []sessionruntime.PromptAnswerCommand{{
 			ToolCallID: runtimeids.ToolCallID(request.ToolCallID),
-			Payload: sessionruntime.PromptApprovalAnswerCommand{Answer: tools.AskQuestionApproval{
+			Payload: tools.AskQuestionApproval{
 				Decision: tools.AskQuestionApprovalDecisionAllowOnce, Commentary: &commentary,
-			}},
+			},
 		}})
 		answerDone <- approvalCompletionAsync[[]sessionruntime.PromptAnswerResult]{value: results, err: resolveErr}
 	}()
@@ -262,7 +278,7 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 	if completion.err != nil {
 		t.Fatalf("CompleteWorkflowTask: %v", completion.err)
 	}
-	if completion.value.GetForcedMove() == nil || completion.value.GetForcedMove().TaskId != task.Task.Id || completion.value.GetForcedMove().TargetNodeId == "" || completion.value.GetForcedMove().Outcome.GetApplied() == nil || completion.value.GetForcedMove().Outcome.GetApplied() == nil || len(completion.value.GetForcedMove().Outcome.GetApplied().CurrentNodes) != 1 {
+	if completion.value.GetForcedMove() == nil || completion.value.GetForcedMove().TaskId != task.Summary.Id || completion.value.GetForcedMove().TargetNodeId == "" || completion.value.GetForcedMove().Outcome.GetApplied() == nil || completion.value.GetForcedMove().Outcome.GetApplied() == nil || len(completion.value.GetForcedMove().Outcome.GetApplied().CurrentNodes) != 1 {
 		t.Fatalf("forced completion response = %+v, want applied move", completion.value.GetForcedMove())
 	}
 	if execution.manualMoveSelections != 1 {
@@ -290,9 +306,13 @@ func (e *approvalCompletionExecution) Interrupt(ctx context.Context, selector wo
 	return e.controller.Interrupt(ctx, selector)
 }
 
-func (e *approvalCompletionExecution) InterruptForManualMove(ctx context.Context, taskID workflow.TaskID, beforeSelection func() error) error {
+func (e *approvalCompletionExecution) ManualMove(
+	ctx context.Context,
+	prepared workflowstore.ManualMovePreparation,
+	prepareTarget func(context.Context) (*workflowstore.ExecutionTargetCandidate, error),
+) (workflowstore.ManualMoveResult, error) {
 	e.manualMoveSelections++
-	return e.controller.InterruptForManualMove(ctx, taskID, beforeSelection)
+	return e.controller.ManualMove(ctx, prepared, prepareTarget)
 }
 
 type approvalCompletionFeed struct {
@@ -324,11 +344,11 @@ func TestCompleteWorkflowTaskForceReturnsDependencyConfirmationManualMoveOutcome
 	blocked := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	execution := newManualMoveExecutionStub(service)
 	service.currentNodeExecution = execution
-	startWorkflowServiceTask(t, ctx, service, blocked.Task.Id)
+	startWorkflowServiceTask(t, ctx, service, blocked.Summary.Id)
 	execution.calls = nil
 	if _, err := service.AddWorkflowTaskDependency(ctx, &taskpb.DependencyAddRequest{
-		BlockerTaskId: blocker.Task.Id,
-		BlockedTaskId: blocked.Task.Id,
+		BlockerTaskId: blocker.Summary.Id,
+		BlockedTaskId: blocked.Summary.Id,
 	}); err != nil {
 		t.Fatalf("AddWorkflowTaskDependency: %v", err)
 	}
@@ -336,7 +356,7 @@ func TestCompleteWorkflowTaskForceReturnsDependencyConfirmationManualMoveOutcome
 	response, err := service.CompleteWorkflowTask(ctx, &taskpb.CompleteRequest{
 		ActorKind:    taskpb.CompleteActorKind_COMPLETE_ACTOR_KIND_USER,
 		Force:        true,
-		TaskId:       proto.String(blocked.Task.Id),
+		TaskId:       proto.String(blocked.Summary.Id),
 		TransitionId: proto.String("next"),
 		OutputValues: []*taskpb.NamedValue{{Name: "prior_summary", Value: "planned"}},
 	})
@@ -344,7 +364,7 @@ func TestCompleteWorkflowTaskForceReturnsDependencyConfirmationManualMoveOutcome
 		t.Fatalf("CompleteWorkflowTask: %v", err)
 	}
 	if response.GetForcedMove() == nil ||
-		response.GetForcedMove().TaskId != blocked.Task.Id ||
+		response.GetForcedMove().TaskId != blocked.Summary.Id ||
 		response.GetForcedMove().TargetNodeId == "" ||
 		response.GetForcedMove().Outcome.GetDependencyConfirmationRequired() == nil ||
 		response.GetForcedMove().Outcome.GetDependencyConfirmationRequired().UnsatisfiedDependencyCount != 1 {
@@ -387,7 +407,7 @@ func currentNodeCompletionStepID(t *testing.T) *runtimeids.StepID {
 
 type currentNodeCompletionUnavailableTaskDetail struct{}
 
-func (currentNodeCompletionUnavailableTaskDetail) GetTask(context.Context, string) (*taskpb.TaskDetail, error) {
+func (currentNodeCompletionUnavailableTaskDetail) GetTask(context.Context, runtimeids.TaskID) (*taskpb.TaskDetail, error) {
 	return &taskpb.TaskDetail{}, errors.New("task detail unavailable")
 }
 
@@ -395,7 +415,7 @@ func (currentNodeCompletionUnavailableTaskDetail) GetTaskByProjectShortID(contex
 	return &taskpb.TaskDetail{}, errors.New("task detail unavailable")
 }
 
-func (currentNodeCompletionUnavailableTaskDetail) ListCurrentNodes(context.Context, string) ([]workflow.CurrentNode, error) {
+func (currentNodeCompletionUnavailableTaskDetail) ListCurrentNodes(context.Context, runtimeids.TaskID) ([]workflow.CurrentNode, error) {
 	return nil, errors.New("current nodes unavailable")
 }
 
@@ -405,7 +425,7 @@ func (currentNodeCompletionUnavailableTaskDetail) GetTaskByShortID(context.Conte
 
 func currentNodeCompletionReference(t *testing.T, taskID, nodeID string) workflow.CurrentNodeReference {
 	t.Helper()
-	reference, err := workflow.NewCurrentNodeReference(workflow.TaskID(taskID), workflow.NodeID(nodeID), nil)
+	reference, err := workflow.NewCurrentNodeReference(idfixture.TaskID(taskID), workflow.NodeID(nodeID), nil)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference: %v", err)
 	}
@@ -425,16 +445,20 @@ type currentNodeCompletionExecutionStub struct {
 	manualMoveAssignments func(context.Context, []workflowstore.CurrentNodeStartContext) ([]workflowstore.PlannedCurrentNodeSession, error)
 }
 
+func (s *currentNodeCompletionExecutionStub) RunTaskResume(ctx context.Context, _ runtimeids.TaskID, operation func(context.Context) error) error {
+	return operation(ctx)
+}
+
 func (s *currentNodeCompletionExecutionStub) PromoteConcurrencyQueuedTask(
 	context.Context,
-	workflow.TaskID,
+	runtimeids.TaskID,
 ) ([]workflow.CurrentNode, bool, error) {
 	return append([]workflow.CurrentNode(nil), s.promoted...), s.promotionHandled, s.promotionErr
 }
 
 func (s *currentNodeCompletionExecutionStub) PreflightTaskResume(
 	_ context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 ) (workflowexecution.TaskResumePreflight, error) {
 	if s.resumePreflight.Outcome == "" {
 		return workflowexecution.TaskResumePreflight{}, errors.New("unexpected task resume preflight")
@@ -449,7 +473,7 @@ func (s *currentNodeCompletionExecutionStub) PreflightTaskResume(
 
 func (s *currentNodeCompletionExecutionStub) StartTask(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	candidate *workflowstore.ExecutionTargetCandidate,
 ) (workflowstore.StartTaskResult, error) {
 	if s.store == nil {
@@ -466,7 +490,7 @@ func (s *currentNodeCompletionExecutionStub) StartTask(
 	return s.store.CommitTaskStart(ctx, plan, sessions)
 }
 
-func (s *currentNodeCompletionExecutionStub) ResumeTask(context.Context, workflow.TaskID, *workflowstore.ExecutionTargetCandidate) (workflowexecution.TaskResumeResult, error) {
+func (s *currentNodeCompletionExecutionStub) ResumeTask(context.Context, runtimeids.TaskID, *workflowstore.ExecutionTargetCandidate) (workflowexecution.TaskResumeResult, error) {
 	return workflowexecution.TaskResumeResult{}, errors.New("unexpected task resume")
 }
 
@@ -485,25 +509,6 @@ func (s *currentNodeCompletionExecutionStub) ApplyPendingApproval(ctx context.Co
 	return s.store.CommitPendingApproval(ctx, plan, sessions)
 }
 
-func (s *currentNodeCompletionExecutionStub) ApplyManualMove(
-	ctx context.Context,
-	prepared workflowstore.ManualMovePreparation,
-	candidate *workflowstore.ExecutionTargetCandidate,
-) (workflowstore.ManualMoveResult, error) {
-	if s.store == nil {
-		return workflowstore.ManualMoveResult{}, errors.New("workflow store is required")
-	}
-	plan, err := s.store.PlanManualMove(ctx, prepared, candidate)
-	if err != nil {
-		return workflowstore.ManualMoveResult{}, err
-	}
-	sessions, err := s.manualMoveAssignments(ctx, plan.StartContexts())
-	if err != nil {
-		return workflowstore.ManualMoveResult{}, err
-	}
-	return s.store.CommitManualMove(ctx, plan, sessions)
-}
-
 func (s *currentNodeCompletionExecutionStub) Interrupt(context.Context, workflowexecution.InterruptSelector) error {
 	return nil
 }
@@ -516,11 +521,15 @@ func (*currentNodeCompletionExecutionStub) StartTaskOperation(ctx context.Contex
 	return done, nil
 }
 
-func (*currentNodeCompletionExecutionStub) InterruptForManualMove(context.Context, workflow.TaskID, func() error) error {
-	return nil
+func (s *currentNodeCompletionExecutionStub) ManualMove(
+	context.Context,
+	workflowstore.ManualMovePreparation,
+	func(context.Context) (*workflowstore.ExecutionTargetCandidate, error),
+) (workflowstore.ManualMoveResult, error) {
+	return workflowstore.ManualMoveResult{}, errors.New("Manual Move requires a real Current Node controller")
 }
 
-func (*currentNodeCompletionExecutionStub) EnsureTaskQuiescent(workflow.TaskID) error {
+func (*currentNodeCompletionExecutionStub) EnsureTaskQuiescent(runtimeids.TaskID) error {
 	return nil
 }
 
@@ -537,7 +546,6 @@ func (s *currentNodeCompletionExecutionStub) CompleteSessionCurrentNode(
 		return workflowruntime.CompletionResult{}, s.sessionErr
 	}
 	return workflowruntime.CompletionResult{
-		State:           workflowruntime.CompletionStateApplied,
 		CommittedResult: s.sessionResult,
 		Diagnostic:      s.sessionDiagnostic,
 	}, nil

@@ -53,6 +53,19 @@ func TestManualCompactionRejectsTooSoonBeforeScheduling(t *testing.T) {
 }
 
 func TestManualCompactionAcceptsAfterAgentStepBoundary(t *testing.T) {
+	store := mustCreateFileTestSession(t)
+	cfg := Config{Model: "gpt-6-sol", CompactionMode: "local"}
+	first := mustNewTestEngine(t, store, &fakeClient{responses: []llm.Response{{
+		Assistant: llm.Message{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseFinal)},
+		EndTurn:   textutil.Value(true),
+	}}}, newTestToolRegistry(t), cfg)
+	outcome, err := first.SubmitUserMessageWithOutcomeWithHooks(t.Context(), "finish silently", nil, nil)
+	if err != nil || outcome.Kind != UserTurnResultSilentFinal {
+		t.Fatalf("silent turn: outcome=%v err=%v", outcome.Kind, err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
 	client := &fakeCompactionClient{
 		responses: []llm.Response{{
 			Assistant: llm.Message{
@@ -61,11 +74,7 @@ func TestManualCompactionAcceptsAfterAgentStepBoundary(t *testing.T) {
 			},
 		}},
 	}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
-		Model:          "gpt-6-sol",
-		CompactionMode: "local",
-	})
-	completeManualEligibilityAgentStep(t, engine)
+	engine := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client, newTestToolRegistry(t), cfg)
 
 	scheduleManualCompactionAndWait(t, engine)
 	client.mu.Lock()
@@ -158,7 +167,7 @@ func schedulePendingManualCompaction(t *testing.T, engine *Engine) runtimeids.Qu
 	return runtimeids.QueueItemID{}
 }
 
-func TestCompactionCarryoverSelectsNewestOrdinaryUserPrompt(t *testing.T) {
+func TestCompactionCandidatesUseOrdinaryUserPrompts(t *testing.T) {
 	tests := []struct {
 		name  string
 		items []llm.ResponseItem
@@ -190,12 +199,18 @@ func TestCompactionCarryoverSelectsNewestOrdinaryUserPrompt(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := lastVisibleUserMessageSinceLatestCompaction(test.items)
+			eng := mustNewExecTestEngine(t, mustCreateTestSession(t), &fakeClient{}, Config{Decision: testCompactionDecision()})
+			for _, message := range llm.MessagesFromItems(test.items) {
+				if err := eng.transcriptState.AppendMessage(nil, message, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, got := eng.transcriptState.compactionCandidates()
 			if (got != nil) != (test.want != nil) {
 				t.Fatalf("carryover prompt presence = %t, want %t", got != nil, test.want != nil)
 			}
-			if got != nil && *got != *test.want {
-				t.Fatalf("carryover prompt = %q, want %q", *got, *test.want)
+			if got != nil && (len(got) != 1 || got[0].Text != *test.want) {
+				t.Fatalf("carryover prompt = %v, want %q", got, *test.want)
 			}
 		})
 	}

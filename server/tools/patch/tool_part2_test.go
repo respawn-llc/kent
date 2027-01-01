@@ -25,22 +25,17 @@ func newOutsidePatchFixture(t *testing.T) outsidePatchFixture {
 	return outsidePatchFixture{T: t, outsideRoot: outsideNonTempDir(t)}
 }
 
-func (f outsidePatchFixture) tool(opts ...Option) *Tool {
+func (f outsidePatchFixture) denyPolicyTool(root string, approvals *int, allow bool) *Tool {
 	f.Helper()
-	return newPatchTestTool(f.T, f.TempDir(), opts...)
-}
-
-func (f outsidePatchFixture) denyPolicyTool(root string, approvals *int, opts ...Option) *Tool {
-	f.Helper()
-	opts = append(
-		opts,
-		WithPathDenyPolicy(compileLiteralTreeDenyPolicy(f.T, root, "synthetic deny")),
-		WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(context.Context, tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
+	return newPatchTestToolWithContext(f.T, tools.FileAccessPolicyConfig{
+		Context:               runtimewirefixture.FilesystemContext(f.T, f.TempDir()),
+		AllowOutsideWorkspace: allow,
+		PathDenyPolicy:        compileLiteralTreeDenyPolicy(f.T, root, "synthetic deny"),
+		Approver: runtimewirefixture.FileAccessApprover(func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
 			(*approvals)++
 			return tools.FileAccessApproval{Kind: tools.FileAccessApprovalAllowOnce}, nil
-		})),
-	)
-	return f.tool(opts...)
+		}),
+	})
 }
 
 func (f outsidePatchFixture) write(path, content string) {
@@ -59,7 +54,7 @@ func outsideUpdateApprovalError(
 	fixture := newOutsidePatchFixture(t)
 	target := filepath.Join(fixture.outsideRoot, "outside.txt")
 	fixture.write(target, "start\n")
-	tool := fixture.tool(WithOutsideWorkspaceApprover(approver))
+	tool := newPatchTestToolWithContext(t, tools.FileAccessPolicyConfig{Context: runtimewirefixture.FilesystemContext(t, t.TempDir()), Approver: approver})
 	result := callPatch(t, tool, id, "*** Begin Patch\n*** Update File: "+target+"\n-start\n+done\n*** End Patch\n")
 	if !result.IsError {
 		t.Fatal("expected error result")
@@ -69,7 +64,7 @@ func outsideUpdateApprovalError(
 
 func TestOutsideWorkspaceRejectionIncludesUserCommentary(t *testing.T) {
 	commentary := "not allowed by policy"
-	result, target := outsideUpdateApprovalError(t, "deny-commentary", runtimewirefixture.FileAccessApprover(func(context.Context, tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
+	result, target := outsideUpdateApprovalError(t, "deny-commentary", runtimewirefixture.FileAccessApprover(func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
 		return tools.FileAccessApproval{Kind: tools.FileAccessApprovalDeny, Commentary: &commentary}, nil
 	}))
 	if result.CallID != "deny-commentary" || result.QuestionAnswer != nil {
@@ -85,7 +80,7 @@ func TestOutsideWorkspaceRejectionIncludesUserCommentary(t *testing.T) {
 }
 
 func TestOutsideWorkspaceApprovalFailureUsesPatchSpecificWording(t *testing.T) {
-	result, _ := outsideUpdateApprovalError(t, "deny-approval-error", runtimewirefixture.FileAccessApprover(func(context.Context, tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
+	result, _ := outsideUpdateApprovalError(t, "deny-approval-error", runtimewirefixture.FileAccessApprover(func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
 		return tools.FileAccessApproval{}, errors.New("ask failed")
 	}))
 	errMessage := toolError(t, result)
@@ -109,7 +104,7 @@ func TestPathDenyPolicyBlocksPatchOperationsBeforeMutation(t *testing.T) {
 	fixture.write(filepath.Join(deniedRoot, "move-src.txt"), "move\n")
 	fixture.write(filepath.Join(normalRoot, "normal-src.txt"), "normal\n")
 	approvals := 0
-	tool := fixture.denyPolicyTool(deniedRoot, &approvals, WithAllowOutsideWorkspace(true))
+	tool := fixture.denyPolicyTool(deniedRoot, &approvals, true)
 
 	tests := []struct {
 		name   string
@@ -162,7 +157,7 @@ func TestPathDenyPolicyPreflightsWholePatchBeforeOutsideApproval(t *testing.T) {
 	deniedTarget := filepath.Join(deniedRoot, "denied.txt")
 	fixture.write(normalTarget, "normal\n")
 	approvals := 0
-	tool := fixture.denyPolicyTool(deniedRoot, &approvals)
+	tool := fixture.denyPolicyTool(deniedRoot, &approvals, false)
 
 	result := callPatch(t, tool, "mixed-deny", "*** Begin Patch\n*** Update File: "+normalTarget+"\n-normal\n+changed\n*** Add File: "+deniedTarget+"\n+denied\n*** End Patch\n")
 	if !result.IsError || !strings.Contains(toolError(t, result), "synthetic deny") {
@@ -186,7 +181,7 @@ func TestPathDenyPolicyPreflightsLexicalSymlinkTargetBeforeOutsideApproval(t *te
 		t.Skipf("symlink unavailable: %v", err)
 	}
 	approvals := 0
-	tool := fixture.denyPolicyTool(deniedRoot, &approvals)
+	tool := fixture.denyPolicyTool(deniedRoot, &approvals, false)
 
 	target := filepath.Join(link, "via-link.txt")
 	result := callPatch(t, tool, "lexical-symlink-deny", "*** Begin Patch\n*** Add File: "+target+"\n+denied\n*** End Patch\n")
@@ -216,14 +211,14 @@ func callPatch(t *testing.T, tool *Tool, id, patchText string) tools.Result {
 	return result
 }
 
-func newPatchTestTool(t *testing.T, workspace string, opts ...Option) *Tool {
+func newPatchTestTool(t *testing.T, workspace string) *Tool {
 	t.Helper()
-	return newPatchTestToolWithContext(t, runtimewirefixture.FilesystemContext(t, workspace), opts...)
+	return newPatchTestToolWithContext(t, tools.FileAccessPolicyConfig{Context: runtimewirefixture.FilesystemContext(t, workspace)})
 }
 
-func newPatchTestToolWithContext(t *testing.T, filesystemContext tools.FilesystemContext, opts ...Option) *Tool {
+func newPatchTestToolWithContext(t *testing.T, config tools.FileAccessPolicyConfig) *Tool {
 	t.Helper()
-	tool, err := New(filesystemContext, opts...)
+	tool, err := New(config)
 	if err != nil {
 		t.Fatalf("new patch tool: %v", err)
 	}

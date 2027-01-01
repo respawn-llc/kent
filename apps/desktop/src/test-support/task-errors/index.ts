@@ -48,7 +48,7 @@ export function retainedSetupError(
   );
 }
 
-export async function taskMoveBranchCollision(): Promise<never> {
+export async function taskMoveBranchCollision(diagnostic?: string): Promise<never> {
   const services = createTestServices([
     {
       descriptor: TaskLifecycleService.method.move,
@@ -63,6 +63,7 @@ export async function taskMoveBranchCollision(): Promise<never> {
                 reason: InitialBranchErrorReason.LOCAL_COLLISION,
                 branchName: "taken",
                 ref: "refs/heads/taken",
+                ...(diagnostic === undefined ? {} : { diagnostic }),
               },
             },
           },
@@ -70,6 +71,6 @@ export async function taskMoveBranchCollision(): Promise<never> {
       }),
     },
   ]);
-  await services.api.moveTask({ taskID: "task-1", targetNodeID: "node-1" });
+  await services.api.moveTask({ taskID: "00000000-0000-4000-8000-000000000001", targetNodeID: "node-1" });
   throw new Error("Expected branch collision.");
 }

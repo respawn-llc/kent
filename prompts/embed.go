@@ -260,7 +260,7 @@ type workflowNudgeTemplateData struct {
 	GoalReminder               string
 }
 
-//go:embed *.md system_prompt/*.md goal/*.md workflow/*.md questions/*.md
+//go:embed *.md system_prompt/*.md goal/*.md workflow/*.md questions/*.md decision/*.md
 var promptFS embed.FS
 
 func mustPrompt(path string) string {
@@ -279,6 +279,9 @@ var (
 	SystemPromptFinalAnswerAndFormatting             = mustPrompt("system_prompt/final_answer_formatting.md")
 	SystemPromptResponseChannels                     = mustPrompt("system_prompt/response_channels.md")
 	CompactionPrompt                                 = mustPrompt("compaction_prompt.md")
+	CompactionDecisionPolicy                         = renderCompactionDecisionPolicy(false)
+	CompactionNanoPolicy                             = renderCompactionDecisionPolicy(true)
+	CompactionPreservedInstructions                  = mustPrompt("compaction_preserved_instructions.md")
 	CompactionContinuationReminder                   = strings.TrimSpace(mustPrompt("compaction_continuation_reminder.md"))
 	CompactionRunningShellsReminder                  = strings.TrimSpace(mustPrompt("compaction_running_shells_reminder.md"))
 	CompactionSummaryPrefix                          = renderCompactionSummaryPrefix()
@@ -369,6 +372,26 @@ func RenderIdleResumeReminder(duration, timestamp string) string {
 		panic(err)
 	}
 	return rendered
+}
+
+func renderCompactionDecisionPolicy(nano bool) string {
+	rendered, err := renderNamedTemplate("compaction decision", mustPrompt("decision/message_preservation.md"), struct{ Nano bool }{nano})
+	if err != nil {
+		panic(err)
+	}
+	return rendered
+}
+
+var preservationQuestion = template.Must(template.New("message preservation question").Parse(
+	strings.TrimSpace(mustPrompt("decision/message_preservation_question.md")),
+))
+
+func RenderMessagePreservationQuestion(name string) string {
+	var out strings.Builder
+	if err := preservationQuestion.Execute(&out, struct{ Name string }{name}); err != nil {
+		panic(err)
+	}
+	return out.String()
 }
 
 func RenderCompactionSoonReminderPrompt(triggerHandoffEnabled bool, estimatedToolCallsTillForcedHandoff int) string {

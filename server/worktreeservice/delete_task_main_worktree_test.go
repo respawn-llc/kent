@@ -18,9 +18,9 @@ import (
 	"core/server/registry"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
-	"core/server/workflow"
 	"core/server/workflowstore"
 	"core/shared/config"
+	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
 
 	"google.golang.org/protobuf/proto"
@@ -51,7 +51,7 @@ func TestDeleteTaskWorktreeBlocksGitMainBeforeCleanupSideEffects(t *testing.T) {
 	if _, err := env.store.Queries().BindInitialTaskManagedWorktree(env.ctx, sqlitegen.BindInitialTaskManagedWorktreeParams{
 		ManagedWorktreeID: sql.NullString{String: worktreeID, Valid: true},
 		UpdatedAtUnixMs:   time.Now().UTC().UnixMilli(),
-		TaskID:            string(task.ID),
+		TaskID:            task.ID,
 	}); err != nil {
 		t.Fatalf("BindInitialTaskManagedWorktree: %v", err)
 	}
@@ -59,7 +59,7 @@ func TestDeleteTaskWorktreeBlocksGitMainBeforeCleanupSideEffects(t *testing.T) {
 	commitOID := strings.Repeat("a", 40)
 	plan, err := workflowStore.PlanTaskStart(env.ctx, task.ID, &workflowstore.ExecutionTargetCandidate{
 		Snapshot: workflowstore.ExecutionTargetSnapshot{
-			Mode:         workflow.ExecutionTargetModeHead,
+			Mode:         workflowcontract.ExecutionTargetModeHead,
 			RequestedRef: &requestedRef,
 			CommitOID:    &commitOID,
 			Provenance:   workflowstore.ExecutionTargetProvenanceResolved,
@@ -96,7 +96,7 @@ func TestDeleteTaskWorktreeBlocksGitMainBeforeCleanupSideEffects(t *testing.T) {
 		t.Fatalf("ResolveSessionExecutionTarget before delete: %v", err)
 	}
 	beforeReminder := env.session.Meta().WorktreeReminder
-	beforeTask, err := env.store.Queries().GetTask(env.ctx, string(task.ID))
+	beforeTask, err := env.store.Queries().GetTask(env.ctx, task.ID)
 	if err != nil {
 		t.Fatalf("GetTask before delete: %v", err)
 	}
@@ -105,7 +105,7 @@ func TestDeleteTaskWorktreeBlocksGitMainBeforeCleanupSideEffects(t *testing.T) {
 		t.Fatalf("GetWorktreeRecordByID before delete: %v", err)
 	}
 
-	_, err = env.service.DeleteTaskWorktree(env.ctx, string(task.ID))
+	_, err = env.service.DeleteTaskWorktree(env.ctx, task.ID)
 	if !errors.Is(err, worktreecontract.ErrWorktreeBlocked) {
 		t.Fatalf("DeleteTaskWorktree error = %v, want ErrWorktreeBlocked", err)
 	}
@@ -123,7 +123,7 @@ func TestDeleteTaskWorktreeBlocksGitMainBeforeCleanupSideEffects(t *testing.T) {
 	if !session.WorktreeReminderStateEqual(*afterReminder, *beforeReminder) {
 		t.Fatalf("Session reminder changed: before=%+v after=%+v", beforeReminder, afterReminder)
 	}
-	afterTask, err := env.store.Queries().GetTask(env.ctx, string(task.ID))
+	afterTask, err := env.store.Queries().GetTask(env.ctx, task.ID)
 	if err != nil {
 		t.Fatalf("GetTask after delete: %v", err)
 	}

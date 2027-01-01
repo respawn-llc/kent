@@ -12,9 +12,28 @@ import (
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	serverpb "core/shared/protoapi/gen/kent/api/server"
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
+	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
+	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/serverapi"
 	"google.golang.org/protobuf/proto"
 )
+
+func TestTaskLabelReadKeepsRequestValidationGeneric(t *testing.T) {
+	result := &taskpb.LabelsGetResult{Outcome: &taskpb.LabelsGetResult_Error{Error: &taskpb.LabelsGetError{
+		Code: "invalid_request", Detail: &taskpb.LabelsGetError_InvalidRequest{InvalidRequest: &workflowpb.RequestValidationDetails{
+			Code: workflowpb.RequestValidationCode_REQUEST_VALIDATION_CODE_INVALID_VALUE, Field: "task_id",
+		}},
+	}}}
+	if err := protoapi.Validate(result); err != nil {
+		t.Fatal(err)
+	}
+	method := taskpb.File_kent_api_workflow_task_read_proto.Services().ByName("TaskLabelReadService").Methods().ByName("Get")
+	_, err := decodeResult(method, result, byDetail[*taskpb.LabelsGetError](workflowLabelError))
+	var label *WorkflowLabelError
+	if err == nil || errors.As(err, &label) {
+		t.Fatalf("expected generic request rejection, got %T", err)
+	}
+}
 
 func TestUnknownFailureRetainsWireDetails(t *testing.T) {
 	failure := &projectpb.ProjectListError{Code: "future_failure"}
@@ -37,7 +56,7 @@ func TestGeneratedOperationAuthenticationFailures(t *testing.T) {
 				&projectpb.CreateProjectResult{Outcome: &projectpb.CreateProjectResult_Error{
 					Error: &projectpb.CreateProjectError{Code: "auth_required",
 						Detail: &projectpb.CreateProjectError_AuthRequired{AuthRequired: &authpb.AuthRequiredDetails{}}},
-				}}, byDetail[*projectpb.CreateProjectError](projectMutationGeneratedError))
+				}}, byDetail[*projectpb.CreateProjectError](projectGeneratedError))
 			return err
 		}},
 		{"chat settings", func() error {

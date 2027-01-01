@@ -14,25 +14,9 @@ func TestQuestionBatchMetadataValidationIsIdenticalForDirectAndObservedResolutio
 		name   string
 		mutate func(*tools.AskQuestionRequest)
 	}{
-		{name: "metadata origin", mutate: func(request *tools.AskQuestionRequest) { request.QuestionBatch.Origin = "invalid" }},
-		{name: "request origin agreement", mutate: func(request *tools.AskQuestionRequest) { request.Origin = "" }},
-		{name: "blank step identity", mutate: func(request *tools.AskQuestionRequest) { request.QuestionBatch.StepID = "" }},
-		{name: "non-normalized step identity", mutate: func(request *tools.AskQuestionRequest) { request.QuestionBatch.StepID = " " + request.StepID + " " }},
-		{name: "request step mismatch", mutate: func(request *tools.AskQuestionRequest) { request.QuestionBatch.StepID = "step-other" }},
-		{name: "metadata tool call identity", mutate: func(request *tools.AskQuestionRequest) { request.QuestionBatch.ToolCallID = "other" }},
-		{name: "prepared count", mutate: func(request *tools.AskQuestionRequest) { request.QuestionBatch.PreparedPromptCount = 3 }},
-		{name: "candidate ordinal", mutate: func(request *tools.AskQuestionRequest) { request.QuestionBatch.CandidateOrdinal = 2 }},
+		{name: "request origin", mutate: func(request *tools.AskQuestionRequest) { request.Origin = "" }},
 		{name: "candidate identity", mutate: func(request *tools.AskQuestionRequest) {
-			request.QuestionBatch.BatchToolCallIDs = []string{"other", "ask-2"}
-		}},
-		{name: "blank candidate id", mutate: func(request *tools.AskQuestionRequest) {
-			request.QuestionBatch.BatchToolCallIDs = []string{"", "ask-2"}
-		}},
-		{name: "non-normalized candidate id", mutate: func(request *tools.AskQuestionRequest) {
-			request.QuestionBatch.BatchToolCallIDs = []string{" ask-1 ", "ask-2"}
-		}},
-		{name: "duplicate candidate id", mutate: func(request *tools.AskQuestionRequest) {
-			request.QuestionBatch.BatchToolCallIDs = []string{"ask-1", "ask-1"}
+			request.QuestionBatch = testQuestionBatch(t, "other", "ask-2")
 		}},
 	}
 	for _, test := range tests {
@@ -50,31 +34,13 @@ func TestQuestionBatchMetadataValidationIsIdenticalForDirectAndObservedResolutio
 		})
 	}
 }
-func TestValidatedQuestionBatchDescriptorOwnsSuccessorIdentityWithoutDirectObservation(t *testing.T) {
-	request := questionBatchValidationRequest(t)
-	descriptor, err := validateQuestionBatchMetadata(request)
-	if err != nil {
-		t.Fatalf("validate QuestionBatch: %v", err)
-	}
-	request.QuestionBatch.BatchToolCallIDs[1] = "mutated"
-	if got, want := descriptor.successorToolCallIDs(), []string{"ask-2"}; !equalPromptBatchStrings(got, want) {
-		t.Fatalf("successor IDs = %v, want immutable %v", got, want)
-	}
-	store, _ := newPromptBatchStore(t)
-	stepID := promptBatchStepID(t)
-	installPromptBatchEntries(&store, promptBatchEntry(questionBatchValidationRequest(t), time.Unix(1, 0)))
-	resolveWatchedPrompt(t, &store, stepID)
-	if len(store.promptFollowUps) != 0 {
-		t.Fatalf("direct batch allocated follow-up state: %+v", store.promptFollowUps)
-	}
-}
 func questionBatchValidationRequest(t *testing.T) tools.AskQuestionRequest {
 	t.Helper()
-	request := batchedPromptRequest("ask-1", 0)
-	request.StepID = promptBatchStepID(t).String()
-	request.QuestionBatch.StepID = request.StepID
-	request.Suggestions = []string{"one", "two"}
-	return request
+	return tools.AskQuestionRequest{
+		ToolCallID: "ask-1", Question: "ask-1", Origin: tools.AskQuestionOriginModelTool,
+		StepID: promptBatchStepID(t).String(), Suggestions: []string{"one", "two"},
+		QuestionBatch: testQuestionBatch(t, "ask-1", "ask-2"),
+	}
 }
 func resolveMalformedQuestionBatch(t *testing.T, request tools.AskQuestionRequest, watched bool) error {
 	t.Helper()

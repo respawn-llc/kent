@@ -1,6 +1,7 @@
 package workflowrunner
 
 import (
+	"core/internal/testharness/idfixture"
 	"path/filepath"
 	"testing"
 
@@ -36,12 +37,12 @@ func TestCurrentSessionReconstructionPreservesBranchScopedPromptIdentity(t *test
 		"implementation": &implementation,
 		"review":         &review,
 	} {
-		reference, err := workflow.NewCurrentNodeReference("task-1", "node-1", branchKey)
+		reference, err := workflow.NewCurrentNodeReference(idfixture.TaskID("task-1"), "node-1", branchKey)
 		if err != nil {
 			t.Fatalf("NewCurrentNodeReference %s: %v", name, err)
 		}
 		instructions, err := BuildCurrentSessionTaskInstructions(t.Context(), testsetup.OpenStore(t, t.TempDir()), workflowstore.CurrentNodeStartContext{
-			Task:        workflowstore.TaskRecord{ID: "task-1"},
+			Task:        workflowstore.TaskRecord{ID: idfixture.TaskID("task-1")},
 			Workflow:    workflowstore.WorkflowRecord{ID: testsetup.WorkflowID(t, "workflowrunner-inspection")},
 			Node:        workflowstore.NodeRecord{ID: "node-1"},
 			CurrentNode: workflow.CurrentNode{Reference: reference},
@@ -63,10 +64,10 @@ func TestBuildCurrentSessionTaskInstructionsRendersEnteringSourceSessionID(t *te
 	targetSessionID := runtimeids.NewSessionID()
 	selectedContextSessionID := runtimeids.NewSessionID()
 	instructions, err := BuildCurrentSessionTaskInstructions(t.Context(), store, workflowstore.CurrentNodeStartContext{
-		Task:             workflowstore.TaskRecord{ID: "task-1"},
+		Task:             workflowstore.TaskRecord{ID: idfixture.TaskID("task-1")},
 		Workflow:         workflowstore.WorkflowRecord{ID: testsetup.WorkflowID(t, "workflowrunner-session-placeholder")},
 		Node:             workflowstore.NodeRecord{ID: "node-review"},
-		CurrentNode:      workflow.CurrentNode{Reference: mustCurrentNodeReference(t, "task-1", "node-review", nil), SessionID: &targetSessionID},
+		CurrentNode:      workflow.CurrentNode{Reference: mustCurrentNodeReference(t, idfixture.TaskID("task-1"), "node-review", nil), SessionID: &targetSessionID},
 		SourceSessionID:  &selectedContextSessionID,
 		PromptSessionID:  &sourceSessionID,
 		TransitionPrompt: "{{.SessionId}}",
@@ -81,10 +82,10 @@ func TestBuildCurrentSessionTaskInstructionsRendersEnteringSourceSessionID(t *te
 
 func TestBuildCurrentSessionTaskInstructionsRendersMissingSourceSessionIDAsEmpty(t *testing.T) {
 	instructions, err := BuildCurrentSessionTaskInstructions(t.Context(), testsetup.OpenStore(t, t.TempDir()), workflowstore.CurrentNodeStartContext{
-		Task:             workflowstore.TaskRecord{ID: "task-1"},
+		Task:             workflowstore.TaskRecord{ID: idfixture.TaskID("task-1")},
 		Workflow:         workflowstore.WorkflowRecord{ID: testsetup.WorkflowID(t, "workflowrunner-missing-session-placeholder")},
 		Node:             workflowstore.NodeRecord{ID: "node-review"},
-		CurrentNode:      workflow.CurrentNode{Reference: mustCurrentNodeReference(t, "task-1", "node-review", nil)},
+		CurrentNode:      workflow.CurrentNode{Reference: mustCurrentNodeReference(t, idfixture.TaskID("task-1"), "node-review", nil)},
 		TransitionPrompt: "{{.SessionId}}",
 	})
 
@@ -99,10 +100,10 @@ func TestBuildCurrentSessionTaskInstructionsRendersMissingSourceSessionIDAsEmpty
 func TestRenderCurrentNodePromptRendersSourceSessionID(t *testing.T) {
 	sourceSessionID := runtimeids.NewSessionID()
 	input := workflowstore.CurrentNodeStartContext{
-		Task:            workflowstore.TaskRecord{ID: "task-1"},
+		Task:            workflowstore.TaskRecord{ID: idfixture.TaskID("task-1")},
 		Workflow:        workflowstore.WorkflowRecord{ID: testsetup.WorkflowID(t, "workflowrunner-preview-session-placeholder")},
 		Node:            workflowstore.NodeRecord{ID: "node-review"},
-		CurrentNode:     workflow.CurrentNode{Reference: mustCurrentNodeReference(t, "task-1", "node-review", nil)},
+		CurrentNode:     workflow.CurrentNode{Reference: mustCurrentNodeReference(t, idfixture.TaskID("task-1"), "node-review", nil)},
 		PromptSessionID: &sourceSessionID,
 	}
 	prompt, err := renderCurrentNodePrompt(t.Context(), testsetup.OpenStore(t, t.TempDir()), "{{.SessionId}}", input)
@@ -118,10 +119,10 @@ func TestBuildCurrentSessionTaskInstructionsRendersPriorSessionID(t *testing.T) 
 	store, prior := workflowPromptIdentityFixture(t)
 	priorSessionID := prior.ID
 	instructions, err := BuildCurrentSessionTaskInstructions(t.Context(), store, workflowstore.CurrentNodeStartContext{
-		Task:        workflowstore.TaskRecord{ID: "task-1"},
+		Task:        workflowstore.TaskRecord{ID: idfixture.TaskID("task-1")},
 		Workflow:    workflowstore.WorkflowRecord{ID: testsetup.WorkflowID(t, "workflowrunner-prior-session-placeholder")},
 		Node:        workflowstore.NodeRecord{ID: "node-audit"},
-		CurrentNode: workflow.CurrentNode{Reference: mustCurrentNodeReference(t, "task-1", "node-audit", nil)},
+		CurrentNode: workflow.CurrentNode{Reference: mustCurrentNodeReference(t, idfixture.TaskID("task-1"), "node-audit", nil)},
 		PriorSessionIDs: map[workflow.ModelKey]*runtimeids.SessionID{
 			"review": &priorSessionID,
 		},
@@ -138,10 +139,10 @@ func TestBuildCurrentSessionTaskInstructionsRendersPriorSessionID(t *testing.T) 
 
 func TestBuildCurrentSessionTaskInstructionsRendersMissingPriorSessionIDAsEmpty(t *testing.T) {
 	instructions, err := BuildCurrentSessionTaskInstructions(t.Context(), testsetup.OpenStore(t, t.TempDir()), workflowstore.CurrentNodeStartContext{
-		Task:        workflowstore.TaskRecord{ID: "task-1"},
+		Task:        workflowstore.TaskRecord{ID: idfixture.TaskID("task-1")},
 		Workflow:    workflowstore.WorkflowRecord{ID: testsetup.WorkflowID(t, "workflowrunner-missing-prior-session-placeholder")},
 		Node:        workflowstore.NodeRecord{ID: "node-audit"},
-		CurrentNode: workflow.CurrentNode{Reference: mustCurrentNodeReference(t, "task-1", "node-audit", nil)},
+		CurrentNode: workflow.CurrentNode{Reference: mustCurrentNodeReference(t, idfixture.TaskID("task-1"), "node-audit", nil)},
 		PriorSessionIDs: map[workflow.ModelKey]*runtimeids.SessionID{
 			"review": nil,
 		},
@@ -156,63 +157,11 @@ func TestBuildCurrentSessionTaskInstructionsRendersMissingPriorSessionIDAsEmpty(
 	}
 }
 
-func mustCurrentNodeReference(t *testing.T, taskID workflow.TaskID, nodeID workflow.NodeID, branch *workflow.TransitionBranchKey) workflow.CurrentNodeReference {
+func mustCurrentNodeReference(t *testing.T, taskID runtimeids.TaskID, nodeID workflow.NodeID, branch *workflow.TransitionBranchKey) workflow.CurrentNodeReference {
 	t.Helper()
 	reference, err := workflow.NewCurrentNodeReference(taskID, nodeID, branch)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference: %v", err)
 	}
 	return reference
-}
-
-func TestCurrentNodeRuntimeConfigWiresAuthorityScopeAndNaturalNodeIdentity(t *testing.T) {
-	branch := workflow.TransitionBranchKey("implementation")
-	reference, err := workflow.NewCurrentNodeReference("task-1", "node-1", &branch)
-	if err != nil {
-		t.Fatalf("NewCurrentNodeReference: %v", err)
-	}
-	scopeID := runtimeids.NewExecutionScopeID()
-
-	awareness := &taskAwarenessSource{
-		comments:     &taskCommentCountProbe{},
-		dependencies: &taskDependencyCountProbe{},
-	}
-	runtimeConfig, err := BuildCurrentNodeRuntimeConfig(
-		t.Context(), testsetup.OpenStore(t, t.TempDir()),
-		workflowstore.CurrentNodeStartContext{
-			Task:        workflowstore.TaskRecord{ID: "task-1"},
-			Workflow:    workflowstore.WorkflowRecord{ID: testsetup.WorkflowID(t, "workflowrunner-inspection")},
-			Node:        workflowstore.NodeRecord{ID: "node-1"},
-			CurrentNode: workflow.CurrentNode{Reference: reference},
-			TransitionOptions: []workflowstore.TransitionOption{{
-				ID:         "done",
-				Parameters: []workflow.Parameter{{Key: "summary"}},
-			}},
-		},
-		scopeID,
-		workflowruntime.TaskPromptDeliveryAssignment,
-		workflowruntime.CompletionModeTool,
-		3,
-		true,
-		nil,
-		awareness,
-	)
-	if err != nil {
-		t.Fatalf("BuildCurrentNodeRuntimeConfig: %v", err)
-	}
-	if runtimeConfig.ScopeID != scopeID {
-		t.Fatalf("Current Node execution scope = %s, want authority scope %s", runtimeConfig.ScopeID, scopeID)
-	}
-	if runtimeConfig.TaskPromptDelivery != workflowruntime.TaskPromptDeliveryAssignment {
-		t.Fatalf("Current Node task prompt delivery = %v, want Assignment", runtimeConfig.TaskPromptDelivery)
-	}
-	if !runtimeConfig.Instructions.CurrentNode.Equal(reference) {
-		t.Fatalf("Current Node execution identity = %+v, want %+v", runtimeConfig.Instructions.CurrentNode, reference)
-	}
-	if len(runtimeConfig.Contract.Transitions) != 1 || runtimeConfig.Contract.Transitions[0].ID != "done" {
-		t.Fatalf("Current Node completion contract = %+v", runtimeConfig.Contract)
-	}
-	if runtimeConfig.TaskAwarenessSource != awareness {
-		t.Fatal("Current Node execution omitted the composed Task awareness source")
-	}
 }

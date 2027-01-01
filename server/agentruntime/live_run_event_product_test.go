@@ -100,7 +100,7 @@ func TestEnginePublishesLiveRunTerminalFactsThroughSubmitSeam(t *testing.T) {
 				mustQueueAgentGoalCompletion(eng)
 			}
 		}
-		if _, err := eng.SetGoal(t.Context(), "ship goal mode", session.GoalActorUser); err != nil {
+		if _, err := eng.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "ship goal mode", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 			t.Fatalf("SetGoal: %v", err)
 		}
 
@@ -154,7 +154,7 @@ func TestEnginePublishesLiveRunTerminalFactsThroughSubmitSeam(t *testing.T) {
 			done <- err
 		}()
 		client.waitStarted(t, 1)
-		if _, err := eng.SetGoal(t.Context(), "ship the feature", session.GoalActorUser); err != nil {
+		if _, err := eng.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "ship the feature", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 			t.Fatal(err)
 		}
 		client.releaseCall(1)

@@ -48,18 +48,18 @@ func (r runtimeReducer) ApprovalCommentary(_ context.Context, a approvalCommenta
 }
 
 func (e *Engine) validateExactApprovalCommentary(identity tools.ExecutionIdentity) error {
-	if _, err := tools.ExecutionIdentityFromContext(tools.WithExecutionIdentity(context.Background(), identity)); err != nil {
+	if err := identity.Validate(); err != nil {
 		return err
 	}
 	snapshot := e.ActiveStepSnapshot()
 	if snapshot == nil || snapshot.StepID != identity.StepID {
 		return ErrActiveStepInactive
 	}
-	_, exists, err := e.transcriptRuntimeState().ToolCallSnapshot(identity.ToolCallID)
+	presentation, err := e.transcriptState.ToolPresentation(identity.ToolCallID)
 	if err != nil {
 		return fmt.Errorf("snapshot Approval commentary Tool Call %q: %w", identity.ToolCallID, err)
 	}
-	if !exists {
+	if presentation == nil {
 		return fmt.Errorf("Approval commentary Tool Call %q is not active", identity.ToolCallID)
 	}
 	return nil

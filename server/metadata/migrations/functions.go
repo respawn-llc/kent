@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	"core/server/workflow"
 	"core/shared/runtimeids"
+	"core/shared/sessioncontract"
 	"core/shared/workflowkey"
 
 	"github.com/google/uuid"
@@ -26,6 +28,7 @@ const migrationWorkflowIDBlobFunction = "kent_migration_workflow_id_blob_v1"
 const migrationWorkflowIDTextFunction = "kent_migration_workflow_id_text_v1"
 const migrationGraphEntityIDBlobFunction = "kent_migration_graph_entity_id_blob_v1"
 const migrationWorkflowKeyCanonicalFunction = "kent_migration_workflow_key_canonical_v1"
+const migrationTaskIDBlobFunction = "kent_migration_task_id_blob_v1"
 const migrationWorkflowRunHistoryCutoverIrreversibleFunction = "kent_workflow_run_history_cutover_is_irreversible"
 const migrationCurrentNodePriorValuesIrreversibleFunction = "kent_current_node_prior_transition_parameters_are_irreversible"
 const migrationWorkflowSessionAgentRoleIrreversibleFunction = "kent_workflow_session_agent_role_backfill_is_irreversible"
@@ -75,6 +78,40 @@ var registerMetadataSQLiteFunctionsErr error
 func registerMetadataSQLiteFunctions() error {
 	registerMetadataSQLiteFunctionsOnce.Do(func() {
 		registerMetadataSQLiteFunctionsErr = sqlitedriver.RegisterDeterministicScalarFunction(
+			"kent_migration_session_completion_mode_v1", 1,
+			func(_ *sqlitedriver.FunctionContext, args []driver.Value) (driver.Value, error) {
+				raw, ok := args[0].(string)
+				if !ok {
+					return nil, nil
+				}
+				mode, err := sessioncontract.ParseWorkflowCompletionMode(raw)
+				if err != nil {
+					// Discard invalid historical snapshots during the one-way cutover.
+					return nil, nil
+				}
+				return string(mode), nil
+			},
+		)
+		if registerMetadataSQLiteFunctionsErr != nil {
+			return
+		}
+		registerMetadataSQLiteFunctionsErr = sqlitedriver.RegisterDeterministicScalarFunction(
+			"kent_migration_workspace_name_v1", 1,
+			func(_ *sqlitedriver.FunctionContext, args []driver.Value) (driver.Value, error) {
+				if args[0] == nil {
+					return nil, nil
+				}
+				root, err := migrationStringArgument(args[0], "Workspace root")
+				if err != nil {
+					return nil, err
+				}
+				return filepath.Base(root), nil
+			},
+		)
+		if registerMetadataSQLiteFunctionsErr != nil {
+			return
+		}
+		registerMetadataSQLiteFunctionsErr = sqlitedriver.RegisterDeterministicScalarFunction(
 			migrationCurrentInputValuesFunction,
 			10,
 			migrationCurrentInputValues,
@@ -118,6 +155,14 @@ func registerMetadataSQLiteFunctions() error {
 			migrationGraphEntityIDBlobFunction,
 			2,
 			migrationGraphEntityIDBlob,
+		)
+		if registerMetadataSQLiteFunctionsErr != nil {
+			return
+		}
+		registerMetadataSQLiteFunctionsErr = sqlitedriver.RegisterDeterministicScalarFunction(
+			migrationTaskIDBlobFunction,
+			1,
+			migrationTaskIDBlob,
 		)
 		if registerMetadataSQLiteFunctionsErr != nil {
 			return
@@ -319,6 +364,22 @@ func migrationIrreversibleMarker(
 		}
 		return nil, fmt.Errorf("metadata migration guarded by %s is irreversible", functionName)
 	}
+}
+
+func migrationTaskIDBlob(_ *sqlitedriver.FunctionContext, args []driver.Value) (driver.Value, error) {
+	raw, err := migrationStringArgument(args[0], "task_id")
+	if err != nil {
+		return nil, err
+	}
+	unprefixed, hasPrefix := strings.CutPrefix(raw, "task-")
+	if !hasPrefix {
+		return nil, fmt.Errorf("task_id must be a UUIDv4")
+	}
+	id, err := runtimeids.ParseTaskID(unprefixed)
+	if err != nil {
+		return nil, err
+	}
+	return id.Value()
 }
 
 func migrationWorkflowIDBlob(_ *sqlitedriver.FunctionContext, args []driver.Value) (driver.Value, error) {

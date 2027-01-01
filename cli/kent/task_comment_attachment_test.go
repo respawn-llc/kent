@@ -28,7 +28,7 @@ func TestAgentCommentUsesAuthorSessionAttachmentAcrossProjects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, selector := range []string{task.Task.Id, task.Task.ShortId} {
+	for i, selector := range []string{task.Summary.Id, task.Summary.ShortId} {
 		t.Run(selector, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			if code := taskCommentAddSubcommand([]string{
@@ -37,7 +37,7 @@ func TestAgentCommentUsesAuthorSessionAttachmentAcrossProjects(t *testing.T) {
 				t.Fatalf("agent comment failed (%d): %s", code, &stderr)
 			}
 			comments, err := service.ListWorkflowTaskComments(t.Context(), &taskpb.TaskOffsetPageRequest{
-				TaskId: task.Task.Id, Limit: proto.Int32(10),
+				TaskId: task.Summary.Id, Limit: proto.Int32(10),
 			})
 			if err != nil {
 				t.Fatal(err)

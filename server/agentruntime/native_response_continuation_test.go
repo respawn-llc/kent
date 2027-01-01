@@ -100,7 +100,7 @@ func TestNativeMessageBoundaryPromotesNextSourceBeforeAcceptance(t *testing.T) {
 			switch event.Kind {
 			case EventToolCallStarted:
 				apply(&transcriptpb.Event{Payload: &transcriptpb.Event_ToolStart{ToolStart: &transcriptpb.ToolStart{
-					StepId: *event.StepID, ToolCallId: string(event.ToolCall.ID), ToolName: event.ToolCall.Name,
+					StepId: *event.StepID, ToolCallId: string(event.ToolCall.ToolCallID), ToolName: event.ToolCall.ToolName,
 				}}})
 			case EventAssistantDelta:
 				phase := transcriptpb.AssistantPhase_ASSISTANT_PHASE_COMMENTARY
@@ -326,7 +326,7 @@ func TestEmptyNativeFinalPublishesCommittedRowsOnce(t *testing.T) {
 			}
 		},
 	})
-	if _, err := engine.SetGoal(t.Context(), "finish", session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "finish", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := engine.SubmitUserMessage(t.Context(), "finish"); err != nil {
@@ -442,7 +442,7 @@ func TestAcceptedNativeReasoningToolOutputSurvivesResultsAndReload(t *testing.T)
 	}))
 	store := mustCreateFileTestSession(t)
 	registry := newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}})
-	var startedCalls []llm.ToolCall
+	var startedCalls []TranscriptLiveToolStart
 	var streamedCommentary bool
 	cfg := Config{Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolExecCommand},
 		OnEvent: func(event Event) {
@@ -514,7 +514,7 @@ func nativeBytes(items []json.RawMessage) [][]byte {
 func TestNativeCustomPatchExecutesOnceAndReplaysToGrokAfterReload(t *testing.T) {
 	t.Parallel()
 	workspace := t.TempDir()
-	patch, err := patchtool.New(runtimewirefixture.FilesystemContext(t, workspace))
+	patch, err := patchtool.New(tools.FileAccessPolicyConfig{Context: runtimewirefixture.FilesystemContext(t, workspace)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -550,7 +550,7 @@ func TestNativeCustomPatchExecutesOnceAndReplaysToGrokAfterReload(t *testing.T) 
 	engine := mustNewTestEngine(t, store, client,
 		newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolPatch, Handler: patch}),
 		Config{Model: "gpt-6-sol", TranscriptWorkingDir: workspace, EnabledTools: []toolspec.ID{toolspec.ToolPatch}, OnEvent: func(event Event) {
-			if event.Kind == EventToolCallStarted && event.ToolCall != nil && event.ToolCall.ID == "patch_call" {
+			if event.Kind == EventToolCallStarted && event.ToolCall != nil && event.ToolCall.ToolCallID == "patch_call" {
 				started.Add(1)
 			}
 		}})
@@ -984,7 +984,7 @@ func TestNativeStreamingKeepsMessageIdentityAcrossHostedCalls(t *testing.T) {
 			}
 			streams = append(streams, event.AssistantTranscriptStreamID.String())
 			timeline = append(timeline, event.Kind)
-		} else if event.Kind == EventToolCallStarted && event.ToolCall != nil && event.ToolCall.ID == "search_native" {
+		} else if event.Kind == EventToolCallStarted && event.ToolCall != nil && event.ToolCall.ToolCallID == "search_native" {
 			timeline = append(timeline, event.Kind)
 		}
 	}

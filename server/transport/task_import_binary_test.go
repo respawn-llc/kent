@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"core/internal/testharness/httpclient"
 	"core/shared/apicontract"
 	remoteclient "core/shared/client"
 	taskimportpb "core/shared/protoapi/gen/kent/api/task_import"
@@ -26,7 +27,7 @@ func (importOutcomeFixture) ImportTasks(_ context.Context, request *taskimportpb
 	sink.PublishTaskImportProgress(&taskimportpb.ProgressEvent{Payload: &taskimportpb.ProgressEvent_Account{Account: &taskimportpb.Account{Login: "account"}}})
 	sink.PublishTaskImportProgress(&taskimportpb.ProgressEvent{Payload: &taskimportpb.ProgressEvent_Item{Item: &taskimportpb.Item{
 		Reference: request.References[0],
-		Task:      &taskimportpb.TaskIdentity{TaskId: "task-2049d357-432c-4a59-b128-24e732458b74", ShortId: "IMP-1", ProjectId: "project"},
+		Task:      &taskimportpb.TaskIdentity{TaskId: "2049d357-432c-4a59-b128-24e732458b74", ShortId: "IMP-1", ProjectId: "project"},
 		Outcome:   &taskimportpb.Item_Created{Created: &emptypb.Empty{}},
 	}}})
 	sink.PublishTaskImportProgress(&taskimportpb.ProgressEvent{Payload: &taskimportpb.ProgressEvent_Item{Item: &taskimportpb.Item{
@@ -48,7 +49,7 @@ func TestImportBinaryStructuredProgress(t *testing.T) {
 	}
 	server := httptest.NewServer(rpcwire.NewWebSocketTransport().Handler(gateway.handleConn))
 	defer server.Close()
-	client, err := remoteclient.DialRemoteURLForProject(t.Context(), "ws"+server.URL[len("http"):], appCore.ProjectID())
+	client, err := remoteclient.DialRemoteForProject(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)), appCore.ProjectID())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +59,7 @@ func TestImportBinaryStructuredProgress(t *testing.T) {
 		Cwd: t.TempDir(), Mode: taskimportpb.ImportMode_IMPORT_MODE_SKIP_EXISTING,
 		References: []*taskimportpb.Reference{{Value: &taskimportpb.Reference_Number{Number: 1}}},
 	}, serverapi.TaskImportProgressFunc(func(event *taskimportpb.ProgressEvent) { events = append(events, event) }))
-	if err != nil || result.Created != 1 || result.Failed != 1 || len(events) != 3 || events[0].GetAccount().Login != "account" || events[1].GetItem().GetCreated() == nil || events[1].GetItem().Task.TaskId != "task-2049d357-432c-4a59-b128-24e732458b74" {
+	if err != nil || result.Created != 1 || result.Failed != 1 || len(events) != 3 || events[0].GetAccount().Login != "account" || events[1].GetItem().GetCreated() == nil || events[1].GetItem().Task.TaskId != "2049d357-432c-4a59-b128-24e732458b74" {
 		t.Fatalf("%+v %+v %v", result, events, err)
 	}
 	selection := events[2].GetItem().GetFailed().GetWorkflowSelection()

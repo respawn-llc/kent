@@ -119,7 +119,7 @@ func (c uiInputController) handleWorktreeCreateDialogKey(msg tea.KeyMsg) (tea.Mo
 	if strings.ToLower(msg.String()) == "ctrl+c" {
 		return c.handleRuntimeCtrlC(c.closeTranscriptSurfaceForRuntimeCtrlC(m.closeWorktreeOverlay))
 	}
-	if dialog.submitting {
+	if dialog.setupProgress != nil {
 		return m, nil
 	}
 	switch strings.ToLower(msg.String()) {

@@ -10,17 +10,23 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/launch"
 	"core/server/llm"
+	"core/server/runprompt"
 	"core/server/runtimewire"
+	"core/server/sessionlaunch"
 	"core/server/sessionstore"
 	"core/server/workflow"
 	"core/server/workflowruntime"
 	"core/server/workflowstore"
 	"core/shared/config"
+	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"core/shared/runtimeids"
+	"core/shared/serverapi"
 	"core/shared/toolspec"
+	"core/shared/workflowcontract"
 )
 
 func TestCompactAndContinuePreparesAnUnboundSessionWithOneAssignment(t *testing.T) {
@@ -128,8 +134,8 @@ func TestRuntimeUsesBoundConnectionWhenPreparedMemberDisappears(t *testing.T) {
 	f.changeConfig(t, cfg)
 	factory := f.starter.runtimeClientFactory
 	superseded := NewScriptedClient(llm.ProviderCapabilities{ProviderID: "test", SupportsResponsesAPI: true})
-	f.starter.runtimeClientFactory = runtimewire.RuntimeClientFactoryFunc(func(ctx context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
-		client, err := factory.NewRuntimeClient(ctx, request)
+	f.starter.runtimeClientFactory = func(ctx context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		client, err := factory(ctx, request)
 		if err != nil {
 			return nil, err
 		}
@@ -140,7 +146,7 @@ func TestRuntimeUsesBoundConnectionWhenPreparedMemberDisappears(t *testing.T) {
 			return superseded, nil
 		}
 		return client, nil
-	})
+	}
 	task := f.createTask(t, createCurrentNodeAgentWorkflowWithCompletionMode(t, f.store, string(config.WorkflowCompletionModeAuto)))
 	f.startTask(t, task)
 	f.waitForTaskQuiescence(t, task.ID)
@@ -202,6 +208,25 @@ func TestApprovalCloneStartupWaitsForSourcePostTurnCompaction(t *testing.T) {
 		t.Fatal("source did not enter post-turn compaction")
 	}
 	approval := f.waitForPendingApproval(t, task.ID)
+	association, err := f.store.LatestTaskSessionForNode(t.Context(), approval.Source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steerCtx, cancelSteer := context.WithTimeout(t.Context(), currentNodeRunnerWait)
+	defer cancelSteer()
+	receipt, steerErr := runprompt.LiveSteer(steerCtx, runprompt.HeadlessBootstrap{
+		Metadata: f.metadata, RuntimeAuthority: f.authority, PromptHistory: f.metadata,
+		ResolveSessionLaunch: func(context.Context, string) (*sessionlaunch.Service, error) {
+			return nil, errors.New("ordinary launch selected while the outgoing execution was still compacting")
+		},
+	}, &runtimepb.LiveSteerRequest{
+		SessionId:   requestfixture.Selector(t, association.SessionID.String()),
+		QueueItemId: runtimeids.NewQueueItemID().String(),
+		Text:        "follow up after the completed Node",
+	})
+	if receipt != nil || !errors.Is(steerErr, serverapi.ErrWorkflowSteerScopeClosed) {
+		t.Fatalf("steer during outgoing Workflow compaction = %v, %v", receipt, steerErr)
+	}
 	applied := make(chan error, 1)
 	go func() {
 		_, err := f.controller.ApplyPendingApproval(t.Context(), approval.ID)
@@ -316,7 +341,7 @@ func TestFanoutPreparationFailureLeavesSourceBeforeExplicitRetry(t *testing.T) {
 	f.waitForTaskQuiescence(t, task.ID)
 }
 
-func TestManualMoveDrainAndShutdownCanFinishTogether(t *testing.T) {
+func TestManualMoveShutdownSurfacesCancellationAfterDrain(t *testing.T) {
 	requestStarted := make(chan struct{})
 	requestStopping := make(chan struct{})
 	releaseRequest := make(chan struct{})
@@ -339,13 +364,34 @@ func TestManualMoveDrainAndShutdownCanFinishTogether(t *testing.T) {
 	case <-time.After(currentNodeRunnerWait):
 		t.Fatal("provider execution did not start")
 	}
+	definition, _, err := f.store.GetDefinition(t.Context(), task.WorkflowID)
+	if err != nil {
+		t.Fatalf("GetDefinition: %v", err)
+	}
+	var terminal workflow.NodeID
+	for _, node := range definition.Nodes {
+		if node.Kind() == workflow.NodeKindTerminal {
+			terminal = workflow.NodeIDOf(node)
+			break
+		}
+	}
+	if terminal == "" {
+		t.Fatal("Workflow has no Terminal Node")
+	}
+	prepared, err := f.store.PrepareManualMove(t.Context(), workflowstore.ManualMoveRequest{
+		TaskID: task.ID, TargetNodeID: terminal,
+	})
+	if err != nil {
+		t.Fatalf("PrepareManualMove: %v", err)
+	}
 	shutdownObserved := make(chan struct{})
 	moveDone := make(chan error, 1)
 	go func() {
 		moveDone <- f.controller.RunTaskOperation(context.Background(), func(ctx context.Context) error {
 			stop := context.AfterFunc(ctx, func() { close(shutdownObserved) })
 			defer stop()
-			return f.controller.InterruptForManualMove(ctx, task.ID, nil)
+			_, err := f.controller.ManualMove(ctx, prepared, nil)
+			return err
 		})
 	}()
 	select {
@@ -363,11 +409,18 @@ func TestManualMoveDrainAndShutdownCanFinishTogether(t *testing.T) {
 	release()
 	select {
 	case err := <-moveDone:
-		if err != nil {
-			t.Fatalf("drain accepted Manual Move: %v", err)
+		if err == nil {
+			t.Fatal("Manual Move succeeded after controller shutdown canceled the accepted operation")
 		}
 	case <-time.After(currentNodeRunnerWait):
 		t.Fatal("Manual Move and shutdown deadlocked while finalizing the exact execution")
+	}
+	currentNodes, err := f.store.ListCurrentNodes(t.Context(), task.ID)
+	if err != nil {
+		t.Fatalf("ListCurrentNodes after shutdown: %v", err)
+	}
+	if len(currentNodes) != 1 || currentNodes[0].Reference.NodeID == terminal {
+		t.Fatalf("Current Nodes after shutdown = %+v, want interrupted source Node", currentNodes)
 	}
 	select {
 	case err := <-closeDone:
@@ -384,7 +437,7 @@ func TestPreparationDoesNotPublishSessionBeforeCutover(t *testing.T) {
 	ctx := context.Background()
 	task := f.createTask(t, createCurrentNodeAgentWorkflow(t, f.store))
 	plan, err := f.store.PlanTaskStart(ctx, task.ID, &workflowstore.ExecutionTargetCandidate{
-		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: f.workspaceID, SourceWorkspaceRoot: f.workspace},
 	})
 	if err != nil {

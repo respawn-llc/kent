@@ -177,21 +177,23 @@ func workflowGraphSaveRemovedImpact(removed removedWorkflowGraphRows) WorkflowGr
 		entities = append(entities, WorkflowGraphEntityReference{EntityType: WorkflowGraphEntityTypeEdge, EntityID: string(id)})
 	}
 	return WorkflowGraphSaveImpact{
-		RemovedNodeGroupCount:       int64(len(removed.nodeGroups)),
-		RemovedNodeCount:            int64(len(removed.nodes)),
-		RemovedTransitionGroupCount: int64(len(removed.transitionGroups)),
-		RemovedEdgeCount:            int64(len(removed.edges)),
-		RemovedEntities:             canonicalWorkflowGraphEntityReferences(entities),
+		GraphImpactCounts: GraphImpactCounts{
+			RemovedNodeGroupCount:       int64(len(removed.nodeGroups)),
+			RemovedNodeCount:            int64(len(removed.nodes)),
+			RemovedTransitionGroupCount: int64(len(removed.transitionGroups)),
+			RemovedEdgeCount:            int64(len(removed.edges)),
+		},
+		RemovedEntities: canonicalWorkflowGraphEntityReferences(entities),
 	}
 }
 
-func workflowEdgeHistoryReinterpretingChange(current EdgeRecord, next EdgeRecord) bool {
+func workflowEdgeHistoryReinterpretingChange(current workflow.Edge, next workflow.Edge) bool {
 	return current.TransitionGroupID != next.TransitionGroupID ||
 		current.TargetNodeID != next.TargetNodeID
 }
 
-func workflowGraphEdgesByID(edges []EdgeRecord) map[workflow.EdgeID]EdgeRecord {
-	out := make(map[workflow.EdgeID]EdgeRecord, len(edges))
+func workflowGraphEdgesByID(edges []workflow.Edge) map[workflow.EdgeID]workflow.Edge {
+	out := make(map[workflow.EdgeID]workflow.Edge, len(edges))
 	for _, edge := range edges {
 		out[edge.ID] = edge
 	}

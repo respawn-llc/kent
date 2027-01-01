@@ -3,10 +3,9 @@ package llm
 import (
 	"strings"
 
-	"github.com/yuin/goldmark"
+	"core/shared/markdown"
+
 	"github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/extension"
-	"github.com/yuin/goldmark/text"
 )
 
 // partitionReasoningStatus keeps Thinking Status transient: its Markdown span
@@ -15,7 +14,7 @@ import (
 // consumers replace the trace snapshot at the same coordinate, including empty text.
 func partitionReasoningStatus(markdownText string) (string, *ReasoningStatus) {
 	source := []byte(markdownText)
-	document := goldmark.New(goldmark.WithExtensions(extension.GFM)).Parser().Parse(text.NewReader(source))
+	document := markdown.Parse(source)
 
 	var status *ReasoningStatus
 	trace := markdownText

@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -13,17 +14,19 @@ import (
 // The registry selects protocol differences; the Responses engine owns ordered
 // input serialization, streaming, cancellation, and tool-call reconciliation.
 type responsesPolicy interface {
-	compact(context.Context, *HTTPTransport, ResponsesRequest, responsesDispatchPreparation, int) (ResponsesCompactionResponse, error)
+	compact(context.Context, *HTTPTransport, Request, responsesDispatchPreparation) (CompactionResponse, error)
 	usage(responses.ResponseUsage, int) (Usage, error)
-	configurePayload(responsesRequestPayloadBuilder, ResponsesRequest, OpenAIAuthMode, *responses.ResponseNewParams) error
-	requestHeaders(string, ResponsesRequest, responsesDispatchPreparation) http.Header
-	prepareDispatch(string, string, *CodexDispatchContext, *responses.ResponseNewParamsServiceTier, ProviderVariantContract) (*codexDispatchProjection, error)
+	configurePayload(responsesRequestPayloadBuilder, Request, OpenAIAuthMode, *responses.ResponseNewParams) error
+	requestHeaders(string, Request, responsesDispatchPreparation) http.Header
 	reasoningDelta(ReasoningEntry) ReasoningSummaryDelta
 	reasoningEntries([]ReasoningEntry) []ReasoningEntry
+	plaintextReasoning() bool
 	isHostedCustomToolCall(string) bool
 }
 
-type openAIResponsesPolicy struct{}
+type openAIResponsesPolicy struct{ showPlaintextReasoning bool }
+
+func (p openAIResponsesPolicy) plaintextReasoning() bool { return p.showPlaintextReasoning }
 
 func (openAIResponsesPolicy) isHostedCustomToolCall(string) bool { return false }
 
@@ -35,8 +38,40 @@ func (openAIResponsesPolicy) usage(raw responses.ResponseUsage, window int) (Usa
 	return usage, nil
 }
 
-func (openAIResponsesPolicy) compact(ctx context.Context, transport *HTTPTransport, request ResponsesRequest, preparation responsesDispatchPreparation, windowTokens int) (ResponsesCompactionResponse, error) {
-	return transport.compactResponsesTriggerV2(ctx, request, preparation.authHeader, preparation.mode, preparation.variant, preparation.providerCaps, windowTokens, preparation.projection)
+func (policy openAIResponsesPolicy) compact(ctx context.Context, transport *HTTPTransport, request Request, preparation responsesDispatchPreparation) (result CompactionResponse, err error) {
+	trigger := responses.NewResponseInputItemCompactionTriggerParam()
+	input := &preparation.payload.Input.OfInputItemList
+	*input = append(*input, responses.ResponseInputItemUnionParam{OfCompactionTrigger: &trigger})
+	watchdog := newStreamIdleWatchdog(ctx, transport.Client.Timeout)
+	defer watchdog.stop()
+	stream := transport.streamResponses(watchdog.ctx, request, preparation, StreamCallbacks{OnStreamActivity: watchdog.ping}, providerAttemptCompact, nil)
+	defer func() { stream.accumulator.attempt.finish(ctx, stream.raw, err) }()
+	const operation = "read responses compaction stream events"
+	if stream.eventErr != nil {
+		return CompactionResponse{}, stream.mapError(stream.eventErr, operation)
+	}
+	if stream.readErr != nil {
+		if errors.Is(context.Cause(watchdog.ctx), ErrModelStreamStalled) {
+			return CompactionResponse{}, fmt.Errorf("model stream stalled: %w", ErrModelStreamStalled)
+		}
+		return CompactionResponse{}, stream.mapError(stream.readErr, operation)
+	}
+	if !stream.accumulator.hasCompleted() {
+		return CompactionResponse{}, newOpenAIProviderContractError(stream.providerID, stream.raw, errors.New(openAIResponsesStreamEndedBeforeTerminalMessage))
+	}
+	response, err := stream.response()
+	if err != nil {
+		return CompactionResponse{}, err
+	}
+	checkpoint, err := requireSingleEncryptedCompactionOutput(response.OutputItems)
+	if err != nil {
+		return CompactionResponse{}, newOpenAIProviderContractError(stream.providerID, stream.raw, err)
+	}
+	return CompactionResponse{
+		OutputItems:      []ResponseItem{checkpoint},
+		Usage:            response.Usage,
+		ProviderEvidence: response.ProviderEvidence,
+	}, nil
 }
 
 func (openAIResponsesPolicy) reasoningDelta(entry ReasoningEntry) ReasoningSummaryDelta {
@@ -47,11 +82,7 @@ func (openAIResponsesPolicy) reasoningEntries(entries []ReasoningEntry) []Reason
 	return normalizeReasoningEntries(entries)
 }
 
-func (openAIResponsesPolicy) prepareDispatch(sessionID, model string, dispatch *CodexDispatchContext, tier *responses.ResponseNewParamsServiceTier, variant ProviderVariantContract) (*codexDispatchProjection, error) {
-	return validateOpenAIDispatch(sessionID, model, dispatch, variant.ProviderID == "chatgpt-codex", tier)
-}
-
-func (openAIResponsesPolicy) requestHeaders(identifier string, request ResponsesRequest, preparation responsesDispatchPreparation) http.Header {
+func (openAIResponsesPolicy) requestHeaders(identifier string, request Request, preparation responsesDispatchPreparation) http.Header {
 	headers := http.Header{}
 	headers.Set("originator", identifier)
 	if request.SessionID != nil {
@@ -69,7 +100,7 @@ func (openAIResponsesPolicy) requestHeaders(identifier string, request Responses
 	return headers
 }
 
-func (openAIResponsesPolicy) configurePayload(b responsesRequestPayloadBuilder, request ResponsesRequest, mode OpenAIAuthMode, out *responses.ResponseNewParams) error {
+func (openAIResponsesPolicy) configurePayload(b responsesRequestPayloadBuilder, request Request, mode OpenAIAuthMode, out *responses.ResponseNewParams) error {
 	if b.cyberAccess {
 		out.AccessPrograms = responses.ResponseNewParamsAccessPrograms{Cyber: "daybreak_blue"}
 	}
@@ -101,7 +132,7 @@ func ValidateModelReasoningEffort(model, effort string) error {
 	return fmt.Errorf("%w: model %q does not support reasoning effort %q", ErrInvalidRequest, model, effort)
 }
 
-func applySamplingControls(request ResponsesRequest, out *responses.ResponseNewParams) {
+func applySamplingControls(request Request, out *responses.ResponseNewParams) {
 	if request.MaxTokens > 0 {
 		out.MaxOutputTokens = openai.Int(int64(request.MaxTokens))
 	}
@@ -110,7 +141,7 @@ func applySamplingControls(request ResponsesRequest, out *responses.ResponseNewP
 	}
 }
 
-func applyResponseTextConfig(request ResponsesRequest, verbosity string, out *responses.ResponseNewParams) error {
+func applyResponseTextConfig(request Request, verbosity string, out *responses.ResponseNewParams) error {
 	textConfig, ok, err := buildResponseTextConfig(request.StructuredOutput, verbosity)
 	if err != nil {
 		return err

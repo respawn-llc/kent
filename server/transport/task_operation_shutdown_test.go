@@ -15,7 +15,6 @@ import (
 	"core/shared/protoapi"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
-	"core/shared/worktreecontract"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -82,7 +81,7 @@ func TestGatewayCloseDetachesAcceptedPublicTaskBeforeControllerShutdown(t *testi
 	sendGatewayDescriptor(t, conn, "start",
 		taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskLifecycleService").Methods().ByName("Start"),
 		&taskpb.StartRequest{
-			TaskId: task.Id, SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+			TaskId:          task.Id,
 			ExecutionTarget: &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE},
 		})
 	var owned context.Context

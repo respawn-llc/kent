@@ -3,6 +3,7 @@ package transport
 import (
 	"testing"
 
+	"core/internal/testharness/httpclient"
 	remoteclient "core/shared/client"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/runtimeids"
@@ -12,7 +13,7 @@ func TestWorkflowBinaryDraftValidationReportsMissingIdentities(t *testing.T) {
 	app, server := newGatewayTestServer(t)
 	defer server.Close()
 	defer func() { _ = app.Close() }()
-	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}

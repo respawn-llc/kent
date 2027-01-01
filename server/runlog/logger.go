@@ -178,7 +178,7 @@ func FormatRuntimeEvent(evt runtime.Event) string {
 		return fmt.Sprintf("runtime.event kind=%s step_id=%s user_chars=%d", evt.Kind, stepID, len(evt.UserMessage))
 	case runtime.EventToolCallStarted:
 		if evt.ToolCall != nil {
-			return fmt.Sprintf("runtime.event kind=%s step_id=%s call_id=%s name=%s", evt.Kind, stepID, evt.ToolCall.ID, evt.ToolCall.Name)
+			return fmt.Sprintf("runtime.event kind=%s step_id=%s call_id=%s name=%s", evt.Kind, stepID, evt.ToolCall.ToolCallID, evt.ToolCall.ToolName)
 		}
 	case runtime.EventToolCallCompleted:
 		if evt.ToolResult != nil {

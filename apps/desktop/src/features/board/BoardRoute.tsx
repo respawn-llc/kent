@@ -7,15 +7,17 @@ import { hasSelectedWorkflow, type BoardColumn, type SelectedWorkflowBoard } fro
 import { errorMessage, MovePreviewBlocker } from "@/api";
 import { SidebarRootOwner } from "@/app-facade";
 import { useAppServices } from "@/app-facade";
-import { reportNonCancelledError, useStatusController } from "@/app-facade";
+import { reportNonCancelledError, requestFailureMessage, useStatusController } from "@/app-facade";
 import { useWindowChromeTitle } from "@/app-facade";
 import {
   TaskInitiatingActionDialogs,
   startTaskInitiatingAction,
   type TaskInitiatingActionDialogResult,
+  type TaskInitiatingAction,
   resumeTaskInitiatingAction,
   moveTaskInitiatingAction,
 } from "@/shared/execution-target";
+import { taskActionErrorPresentation } from "@/shared/task-mutations";
 import { ProjectLabelsProvider, useProjectLabelFilter } from "@/shared/labels";
 import { BoardTaskDeleteDialog } from "./BoardTaskDeleteDialog";
 import { useBoardDeleteConfirmation, useBoardTaskDeletions } from "./BoardTaskDeletion";
@@ -122,7 +124,7 @@ function BoardRouteData({
         id: "board-navigation-error",
         tone: "danger",
         title: t("board.navigationFailed"),
-        body: errorMessage(error),
+        body: requestFailureMessage(error, t, t("app.requestFailure.generic")),
         durationMs: Infinity,
       });
     },
@@ -149,12 +151,14 @@ function BoardRouteData({
   if (boardQuery.isError && board === undefined) {
     return (
       <ErrorState
-        body={errorMessage(boardQuery.error)}
+        body={requestFailureMessage(boardQuery.error, t, t("app.requestFailure.generic"), {
+          surface: "full",
+        })}
         chromePadding
         onRetry={boardQuery.refetch}
         reveal={false}
         retryLabel={t("app.retry")}
-        title={t("states.error")}
+        title={t("board.initialLoadFailed")}
       />
     );
   }
@@ -211,13 +215,18 @@ function BoardContent({
   const actions = useBoardTaskActions(board.projectID);
   const deletions = useBoardTaskDeletions();
   const reportActionError = useCallback(
-    (id: string, title: string, error: unknown) => {
+    (id: string, title: string, error: unknown, action?: TaskInitiatingAction["kind"]) => {
       reportNonCancelledError(error, (failure) => {
-        const body = errorMessage(failure);
-        push({ id, tone: "danger", title, body, durationMs: Infinity });
+        push({
+          id,
+          tone: "danger",
+          title,
+          ...taskActionErrorPresentation(failure, t, action),
+          durationMs: Infinity,
+        });
       });
     },
-    [push],
+    [push, t],
   );
   const reportMoveError = useCallback(
     (error: unknown) => {

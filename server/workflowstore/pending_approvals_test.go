@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"errors"
 	"reflect"
 	"testing"
@@ -420,7 +421,7 @@ func seedParallelCurrentApprovalSources(
 	t *testing.T,
 	ctx context.Context,
 	store *Store,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	serialSource workflow.CurrentNodeReference,
 	sourceA workflow.CurrentNode,
 	sourceB workflow.CurrentNode,
@@ -435,10 +436,10 @@ func seedParallelCurrentApprovalSources(
 DELETE FROM task_current_nodes
 WHERE task_id = ?
   AND node_id = ?
-  AND transition_branch_key IS NULL`, string(serialSource.TaskID), testGraphEntityIDBlob(t, string(serialSource.NodeID))); err != nil {
+  AND transition_branch_key IS NULL`, serialSource.TaskID, testGraphEntityIDBlob(t, string(serialSource.NodeID))); err != nil {
 		t.Fatalf("delete serial current node: %v", err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO task_active_fanouts (task_id) VALUES (?)`, string(taskID)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO task_active_fanouts (task_id) VALUES (?)`, taskID); err != nil {
 		t.Fatalf("insert task active fanout: %v", err)
 	}
 	for _, branch := range []workflow.CurrentNode{sourceA, sourceB} {
@@ -456,7 +457,7 @@ INSERT INTO task_active_fanout_branches (
     transition_branch_key,
     arrival_state,
     arrival_values_json
-) VALUES (?, ?, 'pending', NULL)`, string(taskID), string(branchKey)); err != nil {
+) VALUES (?, ?, 'pending', NULL)`, taskID, string(branchKey)); err != nil {
 			t.Fatalf("insert active fanout branch %q: %v", branchKey, err)
 		}
 		if _, err := tx.ExecContext(ctx, `
@@ -474,7 +475,7 @@ INSERT INTO task_current_nodes (
     effective_assignee,
     assignee_origin
 ) VALUES (?, ?, ?, '{}', '{"transition_parameters":{}}', NULL, 'ready', NULL, NULL, NULL, ?, 'configured_fallback')`,
-			string(branch.Reference.TaskID),
+			branch.Reference.TaskID,
 			testGraphEntityIDBlob(t, string(branch.Reference.NodeID)),
 			string(branchKey),
 			subagentRole,

@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"core/internal/testharness/httpclient"
 	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
 	serverbootstrap "core/server/bootstrap"
@@ -32,6 +33,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"golang.org/x/net/websocket"
 
@@ -60,13 +62,13 @@ func TestGatewaySessionAttachEstablishesProjectForUnboundServer(t *testing.T) {
 		t.Fatalf("EnsureDurable: %v", err)
 	}
 
-	remote, err := remoteclient.DialRemoteURLForSession(
+	remote, err := remoteclient.DialRemoteForSession(
 		context.Background(),
-		"ws"+server.URL[len("http"):],
+		remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)),
 		store.Meta().SessionID,
 	)
 	if err != nil {
-		t.Fatalf("DialRemoteURLForSession: %v", err)
+		t.Fatalf("DialRemoteForSession: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 	status, err := remote.GetWorktreeStatus(
@@ -126,6 +128,32 @@ func newFileGatewayTestCore(t *testing.T, bindWorkspace bool, ready bool) (*core
 
 func newGatewayTestCoreWithStore(t *testing.T, bindWorkspace bool, ready bool, open func(testing.TB, string) *metadata.Store, emulateGit, fileSettings bool) (*core.Core, *shelltool.Manager) {
 	t.Helper()
+	return newGatewayTestCoreWithGitInspectorFactory(
+		t,
+		bindWorkspace,
+		ready,
+		open,
+		fileSettings,
+		func(workspace string) *worktree.GitInspector {
+			if !emulateGit {
+				return nil
+			}
+			git := testsetup.NewGitEmulator()
+			git.RegisterRepository(t, workspace)
+			return worktree.NewGitInspector(git)
+		},
+	)
+}
+
+func newGatewayTestCoreWithGitInspectorFactory(
+	t *testing.T,
+	bindWorkspace bool,
+	ready bool,
+	open func(testing.TB, string) *metadata.Store,
+	fileSettings bool,
+	gitInspectorFactory func(string) *worktree.GitInspector,
+) (*core.Core, *shelltool.Manager) {
+	t.Helper()
 	home := t.TempDir()
 	workspace := t.TempDir()
 	t.Setenv("HOME", home)
@@ -135,12 +163,7 @@ func newGatewayTestCoreWithStore(t *testing.T, bindWorkspace bool, ready bool, o
 		t.Fatalf("ResolveConfig: %v", err)
 	}
 	metadataStore := open(t, resolved.Config.PersistenceRoot)
-	var gitInspector *worktree.GitInspector
-	if emulateGit {
-		git := testsetup.NewGitEmulator()
-		git.RegisterRepository(t, workspace)
-		gitInspector = worktree.NewGitInspector(git)
-	}
+	gitInspector := gitInspectorFactory(workspace)
 	if bindWorkspace {
 		testsetup.ProjectForWorkspace(t, metadataStore, workspace)
 
@@ -273,13 +296,13 @@ func TestGatewayReturnsCompleteDormantMainViewWithActiveGoal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseSessionID: %v", err)
 	}
-	remote, err := remoteclient.DialRemoteURLForProject(
+	remote, err := remoteclient.DialRemoteForProject(
 		t.Context(),
-		"ws"+server.URL[len("http"):],
+		remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)),
 		appCore.ProjectID(),
 	)
 	if err != nil {
-		t.Fatalf("DialRemoteURLForProject: %v", err)
+		t.Fatalf("DialRemoteForProject: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
@@ -341,13 +364,13 @@ func TestGatewayGoalObservationHydratesDormantSessionAndPublishesMutation(t *tes
 	defer func() { _ = appCore.Close() }()
 	defer server.Close()
 	store := createGatewayAuthoritativeSession(t, appCore)
-	remote, err := remoteclient.DialRemoteURLForProject(
+	remote, err := remoteclient.DialRemoteForProject(
 		t.Context(),
-		"ws"+server.URL[len("http"):],
+		remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)),
 		appCore.ProjectID(),
 	)
 	if err != nil {
-		t.Fatalf("DialRemoteURLForProject: %v", err)
+		t.Fatalf("DialRemoteForProject: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 	subscription, err := remote.SubscribeGoalObservation(t.Context(), &runtimepb.GoalObserveRequest{
@@ -669,6 +692,61 @@ func callGatewayAuthStatus(
 		t.Fatalf("GetStatus failed: %+v", result.GetError())
 	}
 	return result.GetSuccess()
+}
+
+func TestGatewayWorkflowBroadcastDeliversProjectAndProjectlessEvents(t *testing.T) {
+	appCore, server := newGatewayTestServer(t)
+	defer func() { _ = appCore.Close() }()
+	defer server.Close()
+	secondProject := testsetup.ProjectForWorkspace(t, appCore.MetadataStore(), t.TempDir())
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	remote, err := remoteclient.DialRemote(ctx, remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = remote.Close() }()
+	sub, err := remote.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sub.Close() }()
+
+	workflows := appCore.WorkflowClient()
+	for _, projectID := range []string{appCore.ProjectID(), secondProject.ProjectID} {
+		created, err := workflows.CreateWorkflowProjectLabel(ctx, &pb.ProjectLabelCreateRequest{ProjectId: projectID, Name: "Priority"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		event, err := sub.Next(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if event.GetProjectId() != projectID || event.GetPrimaryEntityId() != created.Label.Id ||
+			event.GetResource() != pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_LABEL ||
+			event.GetAction() != pb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_CREATED {
+			t.Fatalf("event for Project %q = %v", projectID, event)
+		}
+	}
+
+	workflow, err := workflows.CreateWorkflow(ctx, &pb.CreateRequest{Name: "Unlinked Workflow"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workflowID := workflow.Workflow.Id
+	if _, err := workflows.UpdateWorkflow(ctx, &pb.UpdateRequest{WorkflowId: workflowID, Name: "Renamed Workflow"}); err != nil {
+		t.Fatal(err)
+	}
+	event, err := sub.Next(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if event.ProjectId != nil || event.GetWorkflowId() != workflowID || event.GetPrimaryEntityId() != workflowID ||
+		event.GetResource() != pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_WORKFLOW ||
+		event.GetAction() != pb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_UPDATED {
+		t.Fatalf("event for unlinked Workflow %q = %v", workflowID, event)
+	}
 }
 
 func TestGatewayWorkflowProjectLabelsRoundTrip(t *testing.T) {

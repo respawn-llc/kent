@@ -9,7 +9,8 @@ import (
 )
 
 type taskCurrentNodesJSON struct {
-	CurrentNodes []*taskpb.AttentionCurrentNode `json:"current_nodes"`
+	CurrentNodes             []*taskpb.AttentionCurrentNode `json:"current_nodes"`
+	RetainedPreviousWorktree *taskRetainedWorktreeJSON      `json:"retained_previous_worktree,omitempty"`
 }
 
 type taskExecutionActionJSON struct {
@@ -42,7 +43,7 @@ func taskSelectionOutput(selection *taskpb.SelectionRequired) (*taskSelectionJSO
 	case *taskpb.SelectionRequired_ConfiguredTargetUnavailable:
 		detail := reason.ConfiguredTargetUnavailable
 		mode := protoapi.WorkflowExecutionTargetMode.FromProto(detail.Mode)
-		cause := serverapi.WorkflowUnavailableTargetCause(detail.Cause)
+		cause := protoapi.WorkflowUnavailableTargetCause.FromProto(detail.Cause)
 		name := string(cause)
 		return &taskSelectionJSON{
 			Reason: "configured_target_unavailable", UnavailableCause: &name,
@@ -57,7 +58,10 @@ func taskStartOutput(response *taskpb.StartSuccess) (taskExecutionActionJSON, er
 	switch outcome := response.GetOutcome().(type) {
 	case *taskpb.StartSuccess_Applied:
 		return taskExecutionActionJSON{
-			Outcome: "applied", Applied: &taskCurrentNodesJSON{CurrentNodes: outcome.Applied.CurrentNodes},
+			Outcome: "applied", Applied: &taskCurrentNodesJSON{
+				CurrentNodes:             outcome.Applied.CurrentNodes,
+				RetainedPreviousWorktree: taskRetainedWorktreeOutput(outcome.Applied.RetainedPreviousWorktree),
+			},
 		}, nil
 	case *taskpb.StartSuccess_SelectionRequired:
 		selection, err := taskSelectionOutput(outcome.SelectionRequired)

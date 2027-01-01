@@ -13,6 +13,7 @@ import (
 	definitionpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/serverapi"
+	"core/shared/textutil"
 	"core/shared/worktreecontract"
 
 	"google.golang.org/protobuf/proto"
@@ -184,9 +185,14 @@ func binaryTaskExecutionDetail(err error) proto.Message {
 		if conversionErr != nil {
 			return binaryInternalFailure(conversionErr)
 		}
+		var diagnostic *string
+		if branch.Cause != nil {
+			value := textutil.BoundedValidUTF8(branch.Cause.Error(), serverapi.WorkflowTaskInitialBranchDiagnosticMaxRunes)
+			diagnostic = &value
+		}
 		return &taskpb.InitialBranchDetails{
 			Reason: reason, BranchName: branch.BranchName, Ref: branch.Ref, Remote: branch.Remote,
-			ExistingBranchName: branch.ExistingBranchName,
+			ExistingBranchName: branch.ExistingBranchName, Diagnostic: diagnostic,
 		}
 	case errors.As(err, &contextSelection):
 		return &taskpb.ContextSelectionRequiredDetails{TaskId: contextSelection.TaskID}
@@ -269,10 +275,10 @@ func binaryTaskDependencyFailure(failure workflow.TaskDependencyPolicyError) pro
 		return binaryInternalFailure(failure)
 	}
 	detail := &taskpb.DependencyErrorDetails{
-		Reason: reason, BlockerTaskId: string(failure.BlockerTaskID), BlockedTaskId: string(failure.BlockedTaskID),
+		Reason: reason, BlockerTaskId: failure.BlockerTaskID.String(), BlockedTaskId: failure.BlockedTaskID.String(),
 	}
 	if failure.MissingTaskID != nil {
-		value := string(*failure.MissingTaskID)
+		value := failure.MissingTaskID.String()
 		detail.MissingTaskId = &value
 	}
 	if failure.CurrentCount != nil {
@@ -301,6 +307,9 @@ func binaryTaskSearchFailure(request *taskpb.SearchRequest, err error) proto.Mes
 }
 
 func binaryTaskGetFailure(request *taskpb.GetRequest, err error) proto.Message {
+	if errors.Is(err, serverapi.ErrWorkflowTaskShortIDAmbiguous) {
+		return &taskpb.TaskShortIDAmbiguousDetails{ShortId: request.GetShortId()}
+	}
 	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, serverapi.ErrWorkflowTaskNotFound) {
 		return &taskpb.TaskNotFoundDetails{TaskId: request.TaskId, ProjectId: request.ProjectId, ShortId: request.ShortId}
 	}
@@ -332,20 +341,14 @@ func binaryTaskListFailure(request *taskpb.ListRequest, err error) proto.Message
 }
 
 func binaryTaskReadFailure[Request interface{ GetProjectId() string }](request Request, err error) proto.Message {
-	var label *serverapi.WorkflowLabelError
+	var missing workflowstore.TaskLabelNotFoundError
+	var foreign workflowstore.TaskLabelWrongProjectError
 	var validation serverapi.WorkflowRequestValidationError
 	switch {
-	case errors.As(err, &label):
-		switch label.Reason {
-		case serverapi.WorkflowLabelErrorReasonLabelNotFound:
-			return &taskpb.LabelNotFoundDetails{ProjectId: *label.ProjectID, LabelId: *label.LabelID}
-		case serverapi.WorkflowLabelErrorReasonWrongProject:
-			return &taskpb.WrongProjectDetails{ProjectId: *label.ProjectID, LabelId: *label.LabelID}
-		case serverapi.WorkflowLabelErrorReasonInvalidFilter:
-			return &taskpb.InvalidFilterDetails{Field: *label.Field}
-		default:
-			return binaryInternalFailure(err)
-		}
+	case errors.As(err, &missing):
+		return &taskpb.LabelNotFoundDetails{ProjectId: missing.ProjectID, LabelId: missing.LabelID}
+	case errors.As(err, &foreign):
+		return &taskpb.WrongProjectDetails{ProjectId: foreign.ProjectID, LabelId: foreign.LabelID}
 	case errors.As(err, &validation):
 		return &taskpb.InvalidFilterDetails{Field: validation.Field}
 	default:

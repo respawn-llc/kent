@@ -76,10 +76,10 @@ func exerciseGoalQuestion(t *testing.T, resume bool, action goalQuestionAction) 
 		t.Fatal(err)
 	}
 	if resume {
-		if _, err := engine.SetGoal(t.Context(), "ask before proceeding", session.GoalActorUser); err != nil {
+		if _, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "ask before proceeding", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := engine.SetGoalStatus(t.Context(), session.GoalStatusPaused, session.GoalActorUser); err != nil {
+		if _, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalStatus{Status: session.GoalStatusPaused, Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime); err != nil {
 			t.Fatal(err)
 		}
 		_, err = service.ResumeGoal(t.Context(), &runtimepb.GoalMutationRequest{SessionId: requestfixture.Selector(t, sessionID.String()), Actor: "user"})

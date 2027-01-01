@@ -25,7 +25,7 @@ func TestEditAliasCompletionDiffAndReviewerEditsFlow(t *testing.T) {
 		t.Fatalf("seed file: %v", err)
 	}
 	store := mustCreateNamedFileTestSessionAt(t, filepath.Join(t.TempDir(), "sessions"), "ws", workspace)
-	editTool, err := edittool.New(runtimewirefixture.FilesystemContext(t, workspace))
+	editTool, err := edittool.New(tools.FileAccessPolicyConfig{Context: runtimewirefixture.FilesystemContext(t, workspace)})
 	if err != nil {
 		t.Fatalf("new edit tool: %v", err)
 	}
@@ -126,7 +126,18 @@ func TestEditAliasCompletionDiffAndReviewerEditsFlow(t *testing.T) {
 	if string(persistedCall.Input) != `{"new_string":"new","old_string":"old","path":"a.txt"}` {
 		t.Fatalf("persisted Edit input = %s, want canonical provider input", persistedCall.Input)
 	}
-	persistedMeta := transcriptToolCallMeta(*persistedCall, workspace)
+	projection, err := projectToolCallTranscriptPresentation(
+		*persistedCall,
+		workspace,
+		callArgumentsOriginal,
+	)
+	if err != nil {
+		t.Fatalf("project persisted Edit call: %v", err)
+	}
+	persistedMeta := projection.meta
+	if persistedMeta == nil {
+		t.Fatal("persisted Edit call has no presentation metadata")
+	}
 	if persistedMeta.PatchPresentation == nil ||
 		persistedMeta.PatchPresentation.Changes == nil ||
 		len(persistedMeta.PatchPresentation.Changes.Files) != 1 ||

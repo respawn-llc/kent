@@ -24,6 +24,7 @@ func clonePersistedChatEntries(entries []ChatEntry) []ChatEntry {
 
 func clonePersistedChatEntry(entry ChatEntry) ChatEntry {
 	copyEntry := entry
+	copyEntry.PreservedInstructions = textutil.Pointer(entry.PreservedInstructions)
 	copyEntry.StepID = cloneOptionalStepID(entry.StepID)
 	copyEntry.RollbackTargetID = textutil.Pointer(entry.RollbackTargetID)
 	copyEntry.DurationMs = textutil.Pointer(entry.DurationMs)
@@ -52,6 +53,7 @@ func clonePersistedToolCallMeta(meta *transcript.ToolCallMeta) *transcript.ToolC
 	}
 	copyMeta := *meta
 	copyMeta.ShellExitCode = textutil.Pointer(meta.ShellExitCode)
+	copyMeta.ShellInput = textutil.Pointer(meta.ShellInput)
 	if len(meta.Suggestions) > 0 {
 		copyMeta.Suggestions = append([]string(nil), meta.Suggestions...)
 	}
@@ -63,11 +65,11 @@ func clonePersistedToolCallMeta(meta *transcript.ToolCallMeta) *transcript.ToolC
 	return &copyMeta
 }
 
-func formatPersistedToolCall(call llm.ToolCall) ChatEntry {
-	meta := persistedTranscriptToolCallMeta(call)
+func formatPersistedToolCallWithMeta(call llm.ToolCall, meta *transcript.ToolCallMeta) ChatEntry {
+	presentation := clonePersistedToolCallMeta(meta)
 	text := "tool call"
-	if meta != nil {
-		text = strings.TrimSpace(meta.Command)
+	if presentation != nil {
+		text = strings.TrimSpace(presentation.Command)
 	}
 	if text == "" {
 		text = "tool call"
@@ -77,30 +79,22 @@ func formatPersistedToolCall(call llm.ToolCall) ChatEntry {
 		Role:       "tool_call",
 		Text:       text,
 		ToolCallID: call.ID,
-		ToolCall:   meta,
+		ToolCall:   presentation,
 	}
 }
 
-func persistedTranscriptToolCallMeta(call llm.ToolCall) *transcript.ToolCallMeta {
-	decoded := transcript.DecodeToolCallMeta(call.Presentation)
-	switch decoded.Kind {
-	case transcript.ToolCallMetaDecodeCurrent, transcript.ToolCallMetaDecodeLegacyNormalized:
-		if decoded.Meta == nil {
-			panic(fmt.Sprintf(
-				"persisted tool call %q metadata decode outcome %d has no metadata",
-				call.ID,
-				decoded.Kind,
-			))
-		}
-		return decoded.Meta
-	case transcript.ToolCallMetaDecodeInvalid:
-	case transcript.ToolCallMetaDecodeAbsent:
-	default:
+func transcriptCallMeta(call llm.ToolCall, source callArgumentsSource) *transcript.ToolCallMeta {
+	projection, err := projectToolCallTranscriptPresentation(
+		call,
+		"",
+		source,
+	)
+	if err != nil {
 		panic(fmt.Sprintf(
-			"persisted tool call %q metadata decode returned unknown outcome %d",
+			"tool call %q presentation projection failed: %v",
 			call.ID,
-			decoded.Kind,
+			err,
 		))
 	}
-	return buildToolCallMeta(call, "")
+	return projection.meta
 }

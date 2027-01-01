@@ -134,7 +134,10 @@ enum InitialBranchErrorReason {
 }
 
 message DependencyCreateIntent {
-  string related_task_id = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  string related_task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   DependencyRole new_task_role = 2 [(buf.validate.field).enum = {
     defined_only: true
     not_in: [0]
@@ -183,12 +186,11 @@ message CreateRequest {
   };
 }
 
-message CreateSuccess {
-  TaskSummary task = 1 [(buf.validate.field).required = true];
-}
-
 message UpdateRequest {
-  string task_id = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   optional string title = 2 [
     (buf.validate.field).string.min_len = 1,
     (buf.validate.field).cel = {
@@ -251,12 +253,11 @@ message DependencyConfirmationRequired {
 }
 
 message StartRequest {
-  string task_id = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
-  optional string invoking_session_id = 2 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
-  string setup_operation_id = 3 [
+  string task_id = 1 [
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
+  optional string invoking_session_id = 2 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
   optional ExecutionTargetSelection execution_target = 4;
   optional string branch_name = 5 [(buf.validate.field).string.min_len = 1];
   bool proceed_despite_dependencies = 6;
@@ -264,6 +265,7 @@ message StartRequest {
 
 message StartApplied {
   repeated AttentionCurrentNode current_nodes = 1 [(buf.validate.field).repeated.min_items = 1];
+  optional kent.api.worktree.RetainedPreviousWorktree retained_previous_worktree = 2;
 }
 
 message StartSuccess {
@@ -276,25 +278,28 @@ message StartSuccess {
 }
 
 message InterruptRequest {
-  string task_id = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   optional string invoking_session_id = 2 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
   kent.api.shared.SessionSelector session_id = 3;
   optional string reason = 4;
 }
 
 message ResumeRequest {
-  string task_id = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
-  optional string invoking_session_id = 2 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
-  string setup_operation_id = 3 [
+  string task_id = 1 [
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
+  optional string invoking_session_id = 2 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
   optional ExecutionTargetSelection execution_target = 4;
   optional string branch_name = 5 [(buf.validate.field).string.min_len = 1];
 }
 
 message ResumeApplied {
   repeated AttentionCurrentNode current_nodes = 1 [(buf.validate.field).repeated.min_items = 1];
+  optional kent.api.worktree.RetainedPreviousWorktree retained_previous_worktree = 2;
 }
 
 message ResumeSuccess {
@@ -325,8 +330,11 @@ message ApproveRequest {
 }
 
 message ApproveApplied {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
-  repeated AttentionCurrentNode current_nodes = 2;
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
+  repeated AttentionCurrentNode current_nodes = 2 [(buf.validate.field).repeated.min_items = 1];
 }
 
 message ApproveSuccess {
@@ -361,7 +369,10 @@ message ApprovalSelectionDetails {
 }
 
 message MovePreviewRequest {
-  string task_id = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   string target_node_id = 2 [(buf.validate.field).string.min_len = 1];
 }
 
@@ -447,7 +458,10 @@ message NodeOutputValues {
 }
 
 message MoveRequest {
-  string task_id = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   optional string invoking_session_id = 2 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
   string target_node_id = 3 [(buf.validate.field).string.min_len = 1];
   optional string transition_key = 4 [(buf.validate.field).string.min_len = 1];
@@ -486,7 +500,10 @@ message MoveSuccess {
 
 message CompleteRequest {
   kent.api.shared.SessionSelector session_id = 1;
-  optional string task_id = 2 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  optional string task_id = 2 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   optional string transition_id = 3 [(buf.validate.field).string.min_len = 1];
   repeated NamedValue output_values = 4;
   optional string commentary = 5 [(buf.validate.field).string.max_bytes = 65536];
@@ -521,14 +538,19 @@ message CompletionHandoff {
 }
 
 message AgentCompletion {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   repeated AttentionCurrentNode current_nodes = 2;
   CompletionHandoff handoff = 4 [(buf.validate.field).required = true];
-  bool pending_approval = 5;
 }
 
 message ForcedCompletionMove {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   string target_node_id = 2 [(buf.validate.field).string.min_len = 1];
   MoveSuccess outcome = 3 [(buf.validate.field).required = true];
 }
@@ -542,7 +564,10 @@ message CompleteSuccess {
 }
 
 message DeleteRequest {
-  string task_id = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
 }
 
 message DeleteSuccess {
@@ -550,13 +575,25 @@ message DeleteSuccess {
 }
 
 message DependencyAddRequest {
-  string blocker_task_id = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
-  string blocked_task_id = 2 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  string blocker_task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
+  string blocked_task_id = 2 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
 }
 
 message DependencyRemoveRequest {
-  string blocker_task_id = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
-  string blocked_task_id = 2 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  string blocker_task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
+  string blocked_task_id = 2 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
 }
 
 message DependencyMutationSuccess {
@@ -564,14 +601,23 @@ message DependencyMutationSuccess {
     defined_only: true
     not_in: [0]
   }];
-  string blocker_task_id = 2 [(buf.validate.field).string.min_len = 1];
+  string blocker_task_id = 2 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   string blocker_short_id = 3 [(buf.validate.field).string.min_len = 1];
-  string blocked_task_id = 4 [(buf.validate.field).string.min_len = 1];
+  string blocked_task_id = 4 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   string blocked_short_id = 5 [(buf.validate.field).string.min_len = 1];
 }
 
 message DependencyListRequest {
-  string task_id = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   optional DependencyDirection direction = 2 [(buf.validate.field).enum = {
     defined_only: true
     not_in: [0]
@@ -598,7 +644,10 @@ message DependencyListDirection {
 }
 
 message DependencyListSuccess {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   string short_id = 2 [(buf.validate.field).string.min_len = 1];
   repeated DependencyListDirection directions = 3 [(buf.validate.field).repeated.max_items = 2];
 
@@ -622,7 +671,10 @@ message Comment {
 }
 
 message CommentAddRequest {
-  string task_id = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   string body = 2 [(buf.validate.field).string.min_len = 1, (buf.validate.field).string.(kent.api.shared.nonblank) = true];
   CommentAuthorKind author = 3 [(buf.validate.field).enum = {
     defined_only: true
@@ -636,7 +688,10 @@ message CommentAddSuccess {
 }
 
 message TaskOffsetPageRequest {
-  string task_id = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   optional int32 offset = 2 [(buf.validate.field).int32.gte = 0];
   optional int32 limit = 3 [(buf.validate.field).int32 = {gt: 0 lte: 100}];
 }
@@ -666,7 +721,10 @@ message SessionStarted {
 
 message ActivityItem {
   string activity_id = 1 [(buf.validate.field).string.min_len = 1];
-  string task_id = 2 [(buf.validate.field).string.min_len = 1];
+  string task_id = 2 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   google.protobuf.Timestamp occurred_at = 3 [(buf.validate.field).required = true];
   oneof activity {
     option (buf.validate.oneof).required = true;
@@ -693,13 +751,19 @@ message SessionItem {
 }
 
 message SessionListSuccess {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   repeated SessionItem items = 2;
   optional int32 next_offset = 3 [(buf.validate.field).int32.gt = 0];
 }
 
 message LabelsUpdateRequest {
-  string task_id = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   repeated string add_label_ids = 2 [
     (buf.validate.field).repeated = {
       max_items: 100
@@ -729,7 +793,10 @@ message LabelsUpdateSuccess {
 }
 
 message ObserveRequest {
-  string task_id = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   string project_id = 2 [(buf.validate.field).string.min_len = 1];
   ObservationMode mode = 3 [(buf.validate.field).enum = {
     defined_only: true
@@ -782,7 +849,10 @@ message ObserveOutcome {
 }
 
 message ObserveSuccess {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   string task_short_id = 2 [(buf.validate.field).string.min_len = 1];
   repeated ObserveOutcome outcomes = 3 [(buf.validate.field).repeated.min_items = 1];
 }
@@ -813,11 +883,17 @@ message CreateConflictDetails {
 }
 
 message SelfTargetDetails {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
 }
 
 message StartConflictDetails {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   StartConflictReason reason = 2 [(buf.validate.field).enum = {
     defined_only: true
     not_in: [0]
@@ -829,9 +905,18 @@ message DependencyErrorDetails {
     defined_only: true
     not_in: [0]
   }];
-  string blocker_task_id = 2 [(buf.validate.field).string.min_len = 1];
-  string blocked_task_id = 3 [(buf.validate.field).string.min_len = 1];
-  optional string missing_task_id = 4 [(buf.validate.field).string.min_len = 1];
+  string blocker_task_id = 2 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
+  string blocked_task_id = 3 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
+  optional string missing_task_id = 4 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   optional int32 current_count = 5 [(buf.validate.field).int32.gte = 0];
   optional int32 limit = 6 [(buf.validate.field).int32.gt = 0];
 
@@ -859,7 +944,10 @@ message LabelErrorDetails {
     not_in: [0]
   }];
   optional string project_id = 2 [(buf.validate.field).string.min_len = 1];
-  optional string task_id = 3 [(buf.validate.field).string.min_len = 1];
+  optional string task_id = 3 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   optional string label_id = 4 [
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
@@ -921,6 +1009,7 @@ message InitialBranchDetails {
   optional string ref = 3 [(buf.validate.field).string.min_len = 1];
   optional string remote = 4 [(buf.validate.field).string.min_len = 1];
   optional string existing_branch_name = 5 [(buf.validate.field).string.min_len = 1];
+  optional string diagnostic = 6 [(buf.validate.field).string.min_len = 1];
 
   option (buf.validate.message).cel = {
     id: "kent.workflow_task.initial_branch_error_facts"
@@ -946,7 +1035,10 @@ message CompletionTargetNotFoundDetails {}
 message CompletionSelectorAmbiguousDetails {}
 
 message ContextSelectionRequiredDetails {
-  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
 }
 
 message CreateError {
@@ -1221,7 +1313,7 @@ message ObserveError {
 message CreateResult {
   oneof outcome {
     option (buf.validate.oneof).required = true;
-    CreateSuccess success = 1 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_SUCCESS];
+    TaskDetail success = 1 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_SUCCESS];
     CreateError error = 2 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR];
   }
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"core/internal/testharness/idfixture"
 	"core/internal/testharness/workflowfixture"
 	"core/server/workflow"
 	"core/server/workflowstore"
@@ -21,19 +22,20 @@ func TestApproveWorkflowTaskWithoutPendingApprovalFailsWithoutMutation(t *testin
 	workflowID := createWorkflowServiceChainedWorkflow(t, ctx, service)
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
+	taskID := idfixture.ParseTaskID(task.Summary.Id)
 
-	before, err := service.readModels.TaskDetail.GetTask(ctx, task.Task.Id)
+	before, err := service.readModels.TaskDetail.GetTask(ctx, taskID)
 	if err != nil {
 		t.Fatalf("GetTask before approval: %v", err)
 	}
-	beforeNodes, err := service.store.ListCurrentNodes(ctx, workflow.TaskID(task.Task.Id))
+	beforeNodes, err := service.store.ListCurrentNodes(ctx, taskID)
 	if err != nil {
 		t.Fatalf("ListCurrentNodes before approval: %v", err)
 	}
 
 	_, err = service.ApproveWorkflowTask(ctx, &taskpb.ApproveRequest{
 		Target: &taskpb.ApproveRequest_Task{Task: &taskpb.ApproveTaskTarget{
-			TaskId: task.Task.Id,
+			TaskId: task.Summary.Id,
 		}},
 	})
 	var selection *serverapi.WorkflowTaskApprovalSelectionError
@@ -42,11 +44,11 @@ func TestApproveWorkflowTaskWithoutPendingApprovalFailsWithoutMutation(t *testin
 		t.Fatalf("ApproveWorkflowTask error = %v, want no-pending selection error", err)
 	}
 
-	after, err := service.readModels.TaskDetail.GetTask(ctx, task.Task.Id)
+	after, err := service.readModels.TaskDetail.GetTask(ctx, taskID)
 	if err != nil {
 		t.Fatalf("GetTask after approval: %v", err)
 	}
-	afterNodes, err := service.store.ListCurrentNodes(ctx, workflow.TaskID(task.Task.Id))
+	afterNodes, err := service.store.ListCurrentNodes(ctx, taskID)
 	if err != nil {
 		t.Fatalf("ListCurrentNodes after approval: %v", err)
 	}
@@ -73,11 +75,11 @@ func TestApproveWorkflowTaskSelectsSolePendingApproval(t *testing.T) {
 	if response.GetApplied() == nil || response.GetApplied().TaskId != taskID {
 		t.Fatalf("ApproveWorkflowTask response = %+v", response)
 	}
-	pending, err := service.store.ListPendingApprovals(ctx, workflow.TaskID(taskID))
+	pending, err := service.store.ListPendingApprovals(ctx, idfixture.ParseTaskID(taskID))
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("pending Approvals after approval = %+v, err = %v", pending, err)
 	}
-	currentNodes, err := service.store.ListCurrentNodes(ctx, workflow.TaskID(taskID))
+	currentNodes, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(taskID))
 	definition := getWorkflowGraphAtomicDefinition(t, ctx, service, workflowID)
 	if err != nil || len(currentNodes) != 1 ||
 		string(currentNodes[0].Reference.NodeID) != workflowServiceNodeIDByKey(t, definition, "implement") {
@@ -87,7 +89,7 @@ func TestApproveWorkflowTaskSelectsSolePendingApproval(t *testing.T) {
 
 func TestApproveWorkflowTaskRejectsAmbiguousParallelApprovals(t *testing.T) {
 	ctx, service, taskID, _, beforePending := createParallelPendingApprovalTask(t)
-	beforeNodes, err := service.store.ListCurrentNodes(ctx, workflow.TaskID(taskID))
+	beforeNodes, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(taskID))
 	if err != nil {
 		t.Fatalf("ListCurrentNodes before approval: %v", err)
 	}
@@ -112,7 +114,7 @@ func TestApproveWorkflowTaskRejectsAmbiguousParallelApprovals(t *testing.T) {
 		t.Fatalf("ambiguous source Node keys = %v, want canonical a and b", candidateSources)
 	}
 
-	afterPending, err := service.store.ListPendingApprovals(ctx, workflow.TaskID(taskID))
+	afterPending, err := service.store.ListPendingApprovals(ctx, idfixture.ParseTaskID(taskID))
 	if err != nil || len(afterPending) != len(beforePending) {
 		t.Fatalf("pending Approvals after rejected selection = %+v, err = %v", afterPending, err)
 	}
@@ -122,7 +124,7 @@ func TestApproveWorkflowTaskRejectsAmbiguousParallelApprovals(t *testing.T) {
 				index, approval.ID, afterPending[index].ID)
 		}
 	}
-	afterNodes, err := service.store.ListCurrentNodes(ctx, workflow.TaskID(taskID))
+	afterNodes, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(taskID))
 	if err != nil || len(afterNodes) != len(beforeNodes) {
 		t.Fatalf("Current Nodes after rejected selection = %+v, err = %v", afterNodes, err)
 	}
@@ -164,23 +166,23 @@ func TestApproveWorkflowTaskSelectsMatchingParallelApprovalBeforeJoin(t *testing
 		t.Fatalf("ApproveWorkflowTask outcome = %+v; want the selected branch's next Node", response)
 	}
 
-	pending, err := service.store.ListPendingApprovals(ctx, workflow.TaskID(taskID))
+	pending, err := service.store.ListPendingApprovals(ctx, idfixture.ParseTaskID(taskID))
 	if err != nil || len(pending) != 1 || pending[0].ID != expectedPending ||
 		pending[0].Transition.Group == nil || pending[0].Transition.Group.TransitionID != "join_b" {
 		t.Fatalf("pending Approval after selected Join arrival = %+v, err = %v", pending, err)
 	}
 	joinArrival, err := workflowfixture.CompleteCurrentNode(t, ctx, service.metadata, service.store, workflowstore.CurrentNodeCompletionRequest{
-		Source:       workflowServiceCurrentNodeReference(t, workflow.TaskID(taskID), applied.CurrentNodes[0]),
+		Source:       workflowServiceCurrentNodeReference(t, idfixture.ParseTaskID(taskID), applied.CurrentNodes[0]),
 		TransitionID: "arrive_join_a",
 	})
 	if err != nil || joinArrival.PendingApproval != nil {
 		t.Fatalf("CompleteCurrentNode into Join = %+v, err = %v; want the existing automatic Join arrival", joinArrival, err)
 	}
-	currentNodes, err := service.store.ListCurrentNodes(ctx, workflow.TaskID(taskID))
+	currentNodes, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(taskID))
 	if err != nil || len(currentNodes) != 1 || !currentNodes[0].Reference.Equal(expectedSource) {
 		t.Fatalf("Current Nodes after selected branch reaches Join = %+v, err = %v; want only the sibling branch", currentNodes, err)
 	}
-	pending, err = service.store.ListPendingApprovals(ctx, workflow.TaskID(taskID))
+	pending, err = service.store.ListPendingApprovals(ctx, idfixture.ParseTaskID(taskID))
 	if err != nil || len(pending) != 1 || pending[0].ID != expectedPending {
 		t.Fatalf("pending Approval after selected branch reaches Join = %+v, err = %v", pending, err)
 	}
@@ -197,15 +199,15 @@ func createSinglePendingApprovalTask(
 	task := createWorkflowServiceTask(t, ctx, service, &taskpb.CreateRequest{
 		ProjectId: binding.ProjectID, WorkflowId: proto.String(workflowID.String()), Title: "Approve selected transition", LabelIds: []string{},
 	})
-	started := startWorkflowServiceTask(t, ctx, service, task.Task.Id)
-	source := workflowServiceCurrentNodeReference(t, workflow.TaskID(task.Task.Id), started.CurrentNodes[0])
+	started := startWorkflowServiceTask(t, ctx, service, task.Summary.Id)
+	source := workflowServiceCurrentNodeReference(t, idfixture.ParseTaskID(task.Summary.Id), started.CurrentNodes[0])
 	completed, err := workflowfixture.CompleteCurrentNode(t, ctx, metadataStore, service.store, workflowstore.CurrentNodeCompletionRequest{
 		Source: source, TransitionID: "next", OutputValues: map[string]string{"prior_summary": "ready"},
 	})
 	if err != nil || completed.PendingApproval == nil {
 		t.Fatalf("CompleteCurrentNode = %+v, err = %v; want pending Approval", completed, err)
 	}
-	return ctx, service, task.Task.Id, workflowID, *completed.PendingApproval
+	return ctx, service, task.Summary.Id, workflowID, *completed.PendingApproval
 }
 
 func createParallelPendingApprovalTask(
@@ -221,8 +223,8 @@ func createParallelPendingApprovalTask(
 	task := createWorkflowServiceTask(t, ctx, service, &taskpb.CreateRequest{
 		ProjectId: binding.ProjectID, WorkflowId: proto.String(workflowID.String()), Title: "Resolve parallel approvals", LabelIds: []string{},
 	})
-	started := startWorkflowServiceTask(t, ctx, service, task.Task.Id)
-	taskID := workflow.TaskID(task.Task.Id)
+	started := startWorkflowServiceTask(t, ctx, service, task.Summary.Id)
+	taskID := idfixture.ParseTaskID(task.Summary.Id)
 	planSource := workflowServiceCurrentNodeReference(t, taskID, started.CurrentNodes[0])
 	split, err := workflowfixture.CompleteCurrentNode(t, ctx, service.metadata, service.store, workflowstore.CurrentNodeCompletionRequest{
 		Source: planSource, TransitionID: "split",
@@ -248,7 +250,7 @@ func createParallelPendingApprovalTask(
 	if err != nil || len(pending) != 2 {
 		t.Fatalf("pending parallel Approvals = %+v, err = %v", pending, err)
 	}
-	return ctx, service, task.Task.Id, workflowID, pending
+	return ctx, service, task.Summary.Id, workflowID, pending
 }
 
 func configureParallelApprovalTargetsBeforeJoin(

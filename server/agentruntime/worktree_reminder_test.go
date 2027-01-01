@@ -525,6 +525,7 @@ func TestResumePreparesCompactedWorktreeContextOnce(t *testing.T) {
 			if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: new("seed")}); err != nil {
 				t.Fatal(err)
 			}
+			completeManualEligibilityAgentStep(t, engine)
 			if err := requestManualCompaction(engine, t.Context(), ""); err != nil {
 				t.Fatal(err)
 			}
@@ -962,7 +963,7 @@ func TestSubmitUserMessageMaterializesWorktreeReminderBeforeModelFailure(t *test
 
 	successClient := &fakeClient{responses: []llm.Response{finalOutputItemResponse("ok")}}
 	connection := *eng.connectionSnapshot()
-	connection.client = newObservedModelClient(successClient)
+	connection.Client = successClient
 	eng.mu.Lock()
 	eng.connection = &connection
 	eng.mu.Unlock()

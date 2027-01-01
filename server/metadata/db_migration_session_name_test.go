@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"path/filepath"
 	"testing"
 )
 
@@ -33,15 +34,10 @@ INSERT INTO sessions (
 			if err != nil {
 				t.Fatal(err)
 			}
-			name := record.Meta.Name
-			var project, artifact, draft, protected, preview, metadata string
-			var sequence, created, updated int64
-			if err := store.DB().QueryRowContext(t.Context(), `
-SELECT project_id, artifact_relpath, input_draft, protected_input_draft,
-    first_prompt_preview, metadata_json, last_sequence, created_at_unix_ms, updated_at_unix_ms
-FROM sessions WHERE id = ?`, id).Scan(
-				&project, &artifact, &draft, &protected, &preview, &metadata, &sequence, &created, &updated,
-			); err != nil {
+			meta := record.Meta
+			name := meta.Name
+			project, err := store.ResolveSessionProjectID(t.Context(), id)
+			if err != nil {
 				t.Fatal(err)
 			}
 			if id == "unnamed-session" && name != nil {
@@ -50,10 +46,10 @@ FROM sessions WHERE id = ?`, id).Scan(
 			if id == "named-session" && (name == nil || *name != "レビュー  \"release\"\nnotes") {
 				t.Fatalf("named Session changed: %v", name)
 			}
-			if project != "name-project" || artifact != "sessions/"+id ||
-				draft != "unsent message" || protected != "protected message" ||
-				preview != "original prompt" || metadata != `{"conversation_established":true}` ||
-				sequence != 1234 || created != 1000 || updated != 2000 {
+			if project != "name-project" || record.SessionDir != filepath.Join(root, "sessions", id) ||
+				meta.InputDraft != "unsent message" || meta.ProtectedInputDraft == nil || *meta.ProtectedInputDraft != "protected message" ||
+				meta.FirstPromptPreview != "original prompt" || !meta.ConversationEstablished ||
+				meta.LastSequence != 1234 || meta.CreatedAt.UnixMilli() != 1000 || meta.UpdatedAt.UnixMilli() != 2000 {
 				t.Fatalf("migration changed unrelated Session facts for %s", id)
 			}
 		}

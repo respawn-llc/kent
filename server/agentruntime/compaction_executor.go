@@ -12,7 +12,6 @@ import (
 	"core/shared/rpcwire"
 	"core/shared/textutil"
 	"core/shared/toolspec"
-	"core/shared/transcriptmodel"
 )
 
 var (
@@ -22,25 +21,25 @@ var (
 	errLocalCompactionToolCallEmptyID = errors.New("local compaction summary attempted tool call with empty id")
 )
 
-func (e *Engine) compactRemote(ctx context.Context, stepID string, input []llm.ResponseItem, instructions string, dispatchFactory dispatchRequestFactory, retryPolicy modelRequestRetryPolicy) (compactionResult, []llm.ResponseItem, error) {
+func (e *Engine) compactRemote(ctx context.Context, stepID string, input []llm.ResponseItem, instructions string, dispatchFactory dispatchRequestFactory, retryPolicy llm.GenerationRetryPolicy) (compactionResult, []llm.ResponseItem, error) {
 	resp, sentInput, repairStats, err := compactWithContextRepair(e, stepID, input, func(items []llm.ResponseItem) (llm.CompactionResponse, error) {
 		return withConnectionFallback(ctx,
-			func(ctx context.Context, selection ConnectionSelectionRequest) (*connectionBundle, error) {
+			func(ctx context.Context, selection ConnectionSelectionRequest) (*PreparedConnection, error) {
 				return e.selectConnection(ctx, stepID, selection)
 			},
-			func(connection *connectionBundle) (llm.CompactionResponse, error) {
-				if !connection.client.supportsCompaction() {
+			func(connection *PreparedConnection) (llm.CompactionResponse, error) {
+				if _, ok := connection.Client.(llm.CompactionClient); !ok {
 					return llm.CompactionResponse{}, errors.New("llm client does not support remote compaction")
 				}
 				req, err := e.compactionRequest(ctx, items, instructions)
 				if err != nil {
 					return llm.CompactionResponse{}, err
 				}
-				req, err = dispatchFactory.compaction(req)
+				req, err = dispatchFactory.bind(req)
 				if err != nil {
 					return llm.CompactionResponse{}, err
 				}
-				return e.compactWithRetry(ctx, stepID, connection.client, req, retryPolicy)
+				return e.compactWithRetry(ctx, stepID, connection.Client, req, retryPolicy)
 			})
 	})
 	if err != nil {
@@ -91,7 +90,7 @@ func compactWithContextRepair[T any](
 			if repairErr != nil {
 				err = errors.Join(err, repairErr)
 			} else if repaired != 0 {
-				currentInput = llm.CloneResponseItems(e.transcriptRuntimeState().SnapshotItems())
+				currentInput = llm.CloneResponseItems(e.transcriptState.SnapshotItems())
 				// Try the appended outputs once before considering overflow repair.
 				resp, err = dispatch(currentInput)
 			}
@@ -104,7 +103,7 @@ func compactWithContextRepair[T any](
 		}
 
 		targetSavedTokens := compactionOverflowRepairTargetTokens(contextWindowTokens, attempt+1)
-		nextInput, repaired := collapseCompactionOverflowToolPayloadsAfterSavings(e.connectionSnapshot().estimator, currentInput, targetSavedTokens, repairStats.EstimatedSavedTokens)
+		nextInput, repaired := collapseCompactionOverflowToolPayloadsAfterSavings(e.connectionSnapshot().TokenEstimator, currentInput, targetSavedTokens, repairStats.EstimatedSavedTokens)
 		if !repaired.Collapsed() {
 			// Only known tool payloads are safe to collapse here. Ordinary
 			// conversation history must not be trimmed or request-shaped at
@@ -116,50 +115,42 @@ func compactWithContextRepair[T any](
 	}
 }
 
-func (e *Engine) compactWithRetry(ctx context.Context, stepID string, client *observedModelClient, request llm.CompactionRequest, retryPolicy modelRequestRetryPolicy) (llm.CompactionResponse, error) {
+func (e *Engine) compactWithRetry(ctx context.Context, stepID string, client llm.Client, request llm.CompactionRequest, retryPolicy llm.GenerationRetryPolicy) (llm.CompactionResponse, error) {
 	observed, err := e.prepareCacheObservedRequest(
 		ctx,
 		stepID,
 		client,
 		request,
 		modelcontract.ProviderOperationPurposeCompaction,
-		cacheResponseObservationExactStep,
 	)
 	if err != nil {
 		return llm.CompactionResponse{}, err
 	}
 
-	delays := retryPolicy.delays(compactionRetryDelays)
+	delays := remoteCompactionDelays(retryPolicy)
 	var lastErr error
-	publishedProviderDiagnostics := make(map[llm.CodexTurnStateDiagnosticCategory]struct{}, 2)
 	for i := 0; i <= len(delays); i++ {
-		resp, err := client.compactObserved(ctx, observed, func() {
-			e.publishProviderTurnStateDiagnostics(stepID, observed.request.CodexDispatch, publishedProviderDiagnostics)
-		})
+		resp, err := observed.compact(ctx)
 		if err != nil && ctx.Err() != nil {
 			return llm.CompactionResponse{}, ctx.Err()
 		}
 		if err == nil {
 			if ctx.Err() == nil {
-				e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
+				e.recordAgentActivity(stepID, e.transcriptState.now())
 			}
 			return resp, nil
 		}
-		var observationErr *cacheObservationDispatchError
-		if errors.As(err, &observationErr) {
-			return llm.CompactionResponse{}, err
-		}
-		if llm.IsNonRetriableModelError(err) || llm.IsContextLengthOverflowError(err) {
+		if errors.Is(err, ErrEngineClosed) || errors.Is(err, llm.ErrProviderObservation) || llm.IsNonRetriableModelError(err) || llm.IsContextLengthOverflowError(err) {
 			return llm.CompactionResponse{}, err
 		}
 		lastErr = err
 		if i == len(delays) {
-			if retryPolicy == modelRequestSingleAttempt {
+			if retryPolicy == llm.RetrySingleAttempt {
 				return llm.CompactionResponse{}, err
 			}
 			break
 		}
-		if err := rpcwire.WaitForRetry(ctx, delays[i]); err != nil {
+		if err := rpcwire.WaitForRetry(ctx, llm.RetryDelay(err, delays[i])); err != nil {
 			return llm.CompactionResponse{}, err
 		}
 	}
@@ -188,39 +179,15 @@ func (e *Engine) compactionRequestFromItems(ctx context.Context, items []llm.Res
 	if err != nil {
 		return llm.CompactionRequest{}, err
 	}
-	systemPrompt, err := e.systemPromptWithoutBackfill(locked)
+	req, err := e.requestShape(ctx, locked, compactionSummary, true, items)
 	if err != nil {
 		return llm.CompactionRequest{}, err
 	}
-	workflowMode, err := e.workflowCompletionMode(ctx)
-	if err != nil {
-		return llm.CompactionRequest{}, err
-	}
-	requestTools, err := e.requestTools(ctx, workflowMode)
-	if err != nil {
-		return llm.CompactionRequest{}, err
-	}
-	nativeWebSearch, err := e.enableNativeWebSearch(ctx)
-	if err != nil {
-		return llm.CompactionRequest{}, err
-	}
-	req, err := llm.RequestFromLockedContract(locked, systemPrompt, items, requestTools, llm.ToolControls{
-		ChoiceMode:            llm.ToolChoiceModeAutomatic,
-		EnableNativeWebSearch: nativeWebSearch,
-	})
-	if err != nil {
-		return llm.CompactionRequest{}, err
-	}
-	req.ReasoningEffort = thinking.effort
-	req.FastMode = e.FastModeEnabled()
-	if e.supportsPromptCacheKey(ctx) {
-		req.PromptCacheKey = e.conversationPromptCacheKey(e.SessionID())
-		req.PromptCacheScope = transcript.CacheWarningScopeConversation
-	}
+	e.applyGenerationSettings(ctx, &req, thinking.effort)
 	return req, nil
 }
 
-func (e *Engine) compactLocal(ctx context.Context, stepID string, input []llm.ResponseItem, instructions string, dispatchFactory dispatchRequestFactory, retryPolicy modelRequestRetryPolicy) (compactionResult, error) {
+func (e *Engine) compactLocal(ctx context.Context, stepID string, input []llm.ResponseItem, instructions string, dispatchFactory dispatchRequestFactory, retryPolicy llm.GenerationRetryPolicy) (compactionResult, error) {
 	toolCallRejectionCount := 0
 	summary, _, repairStats, err := compactWithContextRepair(e, stepID, input, func(items []llm.ResponseItem) (string, error) {
 		summary, rejected, err := e.localCompactionSummaryFromWindow(ctx, stepID, items, instructions, dispatchFactory, retryPolicy)
@@ -243,15 +210,15 @@ func (e *Engine) compactLocal(ctx context.Context, stepID string, input []llm.Re
 	}, nil
 }
 
-func (e *Engine) localCompactionSummaryFromWindow(ctx context.Context, stepID string, window []llm.ResponseItem, instructions string, dispatchFactory dispatchRequestFactory, retryPolicy modelRequestRetryPolicy) (string, int, error) {
+func (e *Engine) localCompactionSummaryFromWindow(ctx context.Context, stepID string, window []llm.ResponseItem, instructions string, dispatchFactory dispatchRequestFactory, retryPolicy llm.GenerationRetryPolicy) (string, int, error) {
 	items := compactionConversationWithPromptItems(window, instructions)
 	toolCallRejectionCount := 0
 	for attempt := 0; ; attempt++ {
 		resp, err := withConnectionFallback(ctx,
-			func(ctx context.Context, selection ConnectionSelectionRequest) (*connectionBundle, error) {
+			func(ctx context.Context, selection ConnectionSelectionRequest) (*PreparedConnection, error) {
 				return e.selectConnection(ctx, stepID, selection)
 			},
-			func(connection *connectionBundle) (llm.Response, error) {
+			func(connection *PreparedConnection) (llm.Response, error) {
 				req, err := e.compactionRequestFromItems(ctx, items)
 				if err != nil {
 					return llm.Response{}, err
@@ -260,12 +227,12 @@ func (e *Engine) localCompactionSummaryFromWindow(ctx context.Context, stepID st
 				if err != nil {
 					return llm.Response{}, err
 				}
-				observed, err := e.prepareCacheObservedRequest(ctx, stepID, connection.client, req,
-					modelcontract.ProviderOperationPurposeCompaction, cacheResponseObservationExactStep)
+				observed, err := e.prepareCacheObservedRequest(ctx, stepID, connection.Client, req,
+					modelcontract.ProviderOperationPurposeCompaction)
 				if err != nil {
 					return llm.Response{}, err
 				}
-				return e.generateObservedWithRetry(ctx, stepID, connection.client, observed, retryPolicy, llm.StreamCallbacks{}, nil)
+				return e.generateObservedWithRetry(ctx, stepID, observed, retryPolicy, llm.StreamCallbacks{}, nil)
 			})
 		if err != nil {
 			return "", toolCallRejectionCount, err
@@ -319,13 +286,4 @@ func localCompactionToolCallRetryItems(resp llm.Response) ([]llm.ResponseItem, e
 		})
 	}
 	return llm.PrepareResponsesInputItems(items), nil
-}
-
-func isCompactionBoundaryItem(item llm.ResponseItem) bool {
-	if item.Type == llm.ResponseItemTypeCompaction {
-		return true
-	}
-	return item.Type == llm.ResponseItemTypeMessage &&
-		item.MessageType != nil &&
-		*item.MessageType == llm.MessageTypeCompactionSummary
 }

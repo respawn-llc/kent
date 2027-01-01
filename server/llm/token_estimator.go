@@ -41,6 +41,21 @@ type OpenAITokenEstimator struct {
 	DefaultTokenEstimator
 }
 
+const deepSeekMaxImageTokens = 1024
+
+// DeepSeekTokenEstimator uses DeepSeek's conservative 1024-token image bound.
+type DeepSeekTokenEstimator struct {
+	DefaultTokenEstimator
+}
+
+func (estimator DeepSeekTokenEstimator) EstimateItem(item ResponseItem) int {
+	return textutil.ApproxTokenCount(estimateDefaultItemBytes(estimator, item))
+}
+
+func (DeepSeekTokenEstimator) EstimateImageBytes(ImageEstimateInput) int {
+	return deepSeekMaxImageTokens * 4
+}
+
 func (estimator OpenAITokenEstimator) EstimateItem(item ResponseItem) int {
 	if (item.Type == ResponseItemTypeReasoning || item.Type == ResponseItemTypeCompaction) && item.EncryptedContent != nil {
 		visibleBytes := len(*item.EncryptedContent)*3/4 - 650
@@ -138,7 +153,15 @@ func EstimateItemContentBytes(estimator TokenEstimator, item ResponseItem) int {
 		}
 	case ResponseItemTypeReasoning, ResponseItemTypeCompaction:
 		size = stringBytes(item.Content) + stringBytes(item.EncryptedContent)
+		verbatim := make(map[string]struct{}, len(item.VerbatimReasoning))
+		for _, text := range item.VerbatimReasoning {
+			size += len(text)
+			verbatim[text] = struct{}{}
+		}
 		for _, summary := range item.ReasoningSummary {
+			if _, derived := verbatim[summary.Text]; derived {
+				continue
+			}
 			size += len(summary.Text)
 		}
 	case ResponseItemTypeFunctionCallOutput, ResponseItemTypeCustomToolOutput:

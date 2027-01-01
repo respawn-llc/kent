@@ -4,19 +4,20 @@ import (
 	"core/server/llm"
 	"core/server/tools"
 	"core/shared/config"
+	"core/shared/runtimeids"
 )
 
 type toolStarted[R interface {
-	ToolStarted(llm.ToolCall, *tools.AskQuestionBatchMetadata) error
+	ToolStarted(llm.ToolCall, tools.QuestionBatch) error
 }] struct {
 	call  llm.ToolCall
-	batch *tools.AskQuestionBatchMetadata
+	batch tools.QuestionBatch
 }
 
 func (i toolStarted[R]) dispatch(r R) error { return r.ToolStarted(i.call, i.batch) }
 func ToolStarted[R interface {
-	ToolStarted(llm.ToolCall, *tools.AskQuestionBatchMetadata) error
-}](call llm.ToolCall, batch *tools.AskQuestionBatchMetadata) Intent[R] {
+	ToolStarted(llm.ToolCall, tools.QuestionBatch) error
+}](call llm.ToolCall, batch tools.QuestionBatch) Intent[R] {
 	return Intent[R]{op: toolStarted[R]{call, batch}, priority: runtimeEvent}
 }
 
@@ -54,20 +55,24 @@ func RunStateChanged[R interface{ RunStateChanged(T) error }, T any](state T) In
 
 type runtimeActivityChanged[R interface{ RuntimeActivityChanged() error }] struct{}
 
-type reviewerStart[R interface{ ReviewerStart(string, *bool) error }] struct {
-	step    string
+type reviewerStart[R interface {
+	ReviewerStart(runtimeids.StepID, *bool) error
+}] struct {
+	step    runtimeids.StepID
 	started *bool
 }
 
 func (i reviewerStart[R]) dispatch(r R) error { return r.ReviewerStart(i.step, i.started) }
-func ReviewerStart[R interface{ ReviewerStart(string, *bool) error }](step string, started *bool) Intent[R] {
+func ReviewerStart[R interface {
+	ReviewerStart(runtimeids.StepID, *bool) error
+}](step runtimeids.StepID, started *bool) Intent[R] {
 	return Intent[R]{op: reviewerStart[R]{step, started}, priority: runtimeEvent}
 }
 
-type reviewerComplete[R interface{ ReviewerComplete(string) error }] struct{ step string }
+type reviewerComplete[R interface{ ReviewerComplete(runtimeids.StepID) error }] struct{ step runtimeids.StepID }
 
 func (i reviewerComplete[R]) dispatch(r R) error { return r.ReviewerComplete(i.step) }
-func ReviewerComplete[R interface{ ReviewerComplete(string) error }](step string) Intent[R] {
+func ReviewerComplete[R interface{ ReviewerComplete(runtimeids.StepID) error }](step runtimeids.StepID) Intent[R] {
 	return Intent[R]{op: reviewerComplete[R]{step}, priority: runtimeEvent}
 }
 

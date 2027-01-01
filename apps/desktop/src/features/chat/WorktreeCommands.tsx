@@ -18,7 +18,6 @@ import { createWorktreeCommand } from "./worktreeCommand";
 import { createWorktreeCommandActions } from "./WorktreeCommandActions";
 import { createWorktreeCommandDelete, useWorktreeCommandDelete } from "./WorktreeCommandDelete";
 import { WorktreeCommandDeleteDialog } from "./WorktreeCommandDeleteDialog";
-import { useWorktreeActions } from "./WorktreeActions";
 
 type WorktreeCommandModel = Readonly<{
   deletion: ReturnType<typeof createWorktreeCommandDelete>;
@@ -145,7 +144,6 @@ function WorktreeCommandPresentation({
   model,
   focusComposer,
 }: Readonly<{ model: WorktreeCommandModel; focusComposer(): void }>) {
-  useWorktreeActions(model.actions.transitions);
   const { confirm } = useWorktreeCommandDelete(model.deletion);
   const preparing = useAtomValue(model.deletion.requestPending);
   const deleting = useAtomValue(model.deletion.deletion.requestPending);

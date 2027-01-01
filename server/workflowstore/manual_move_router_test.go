@@ -159,7 +159,7 @@ func applyManualMoveFixture(t *testing.T, ctx context.Context, store *Store, bin
 	return moved
 }
 
-func advanceStaticReviewTaskToImplementation(t *testing.T, ctx context.Context, store *Store, taskID workflow.TaskID) workflow.CurrentNode {
+func advanceStaticReviewTaskToImplementation(t *testing.T, ctx context.Context, store *Store, taskID runtimeids.TaskID) workflow.CurrentNode {
 	t.Helper()
 	scope := startTask(t, ctx, store, taskID).Mutation.Created[0]
 	completeManualMoveFixtureNode(t, ctx, store, CurrentNodeCompletionRequest{
@@ -229,11 +229,11 @@ func createManualMoveStaticReviewRouterWorkflow(t *testing.T, ctx context.Contex
 	agent := func(id workflow.NodeID, key, display string) NodeRecord {
 		return NodeRecord{ID: id, WorkflowID: workflowID, Key: workflow.ModelKey(key), Kind: workflow.NodeKindAgent, DisplayName: display, SubagentRole: "coder"}
 	}
-	group := func(id workflow.TransitionGroupID, source workflow.NodeID, transition, display string) TransitionGroupRecord {
-		return TransitionGroupRecord{ID: id, WorkflowID: workflowID, SourceNodeID: source, TransitionID: workflow.TransitionID(transition), DisplayName: display}
+	group := func(id workflow.TransitionGroupID, source workflow.NodeID, transition, display string) workflow.TransitionGroup {
+		return workflow.TransitionGroup{ID: id, WorkflowID: workflowID, SourceNodeID: source, TransitionID: workflow.TransitionID(transition), DisplayName: display}
 	}
-	edge := func(id workflow.EdgeID, group workflow.TransitionGroupID, key string, target workflow.NodeID, mode workflow.ContextMode, prompt string) EdgeRecord {
-		return EdgeRecord{ID: id, WorkflowID: workflowID, TransitionGroupID: group, Key: workflow.ModelKey(key), TargetNodeID: target, ContextMode: mode, PromptTemplate: prompt, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured}
+	edge := func(id workflow.EdgeID, group workflow.TransitionGroupID, key string, target workflow.NodeID, mode workflow.ContextMode, prompt string) workflow.Edge {
+		return workflow.Edge{ID: id, WorkflowID: workflowID, TransitionGroupID: group, Key: workflow.ModelKey(key), TargetNodeID: target, ContextMode: mode, PromptTemplate: prompt, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured}
 	}
 
 	saveWorkflowGraphFixture(t, ctx, store, workflowID, func(def workflow.Definition, req *WorkflowGraphSaveRequest) {

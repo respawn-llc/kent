@@ -88,7 +88,7 @@ func TestTranscriptHydrationSnapshotProjectsLiveAssistantStream(t *testing.T) {
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 
-	engine.transcriptRuntimeState().AppendStreamingDelta(
+	engine.transcriptState.AppendStreamingDelta(
 		stepID,
 		4,
 		2,
@@ -118,7 +118,7 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsOwnerLiveFacts(t *testing.T
 		t.Fatalf("reasoning: %v", err)
 	}
 	for _, call := range []llm.ToolCall{{ID: "call-1", Name: "shell"}, {ID: "call-2", Name: "patch"}} {
-		if _, err := engine.transcriptRuntimeState().RecordLiveToolStart(stepID, call); err != nil {
+		if _, _, err := engine.transcriptState.RecordLiveToolStart(stepID, call); err != nil {
 			t.Fatalf("tool %s: %v", call.ID, err)
 		}
 	}
@@ -156,7 +156,7 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsRuntimeOwners(t *testing.T)
 		t.Fatalf("steer active owner events: %v", err)
 	}
 	engine.setLastUsage(llm.Usage{InputTokens: textutil.Value(123), WindowTokens: 1000, ContextUsage: &llm.ContextUsage{Tokens: 123, MeasurementPoint: llm.ContextMeasurementInput}})
-	if _, err := engine.SetGoal(t.Context(), "ship the owner snapshot", session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "ship the owner snapshot", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatalf("set goal: %v", err)
 	}
 	snapshot := hydrationSnapshot(t, engine)
@@ -192,18 +192,18 @@ func TestEngineCloseAbortsLiveToolsWithTheirRecordedExactStep(t *testing.T) {
 	})
 	stepID := runtimeTestStepID("close-live-tool")
 	call := llm.ToolCall{ID: "call-close", Name: "shell"}
-	if _, err := engine.transcriptRuntimeState().RecordLiveToolStart(stepID, call); err != nil {
+	if _, _, err := engine.transcriptState.RecordLiveToolStart(stepID, call); err != nil {
 		t.Fatalf("record live tool: %v", err)
 	}
 
 	if err := engine.Close(); err != nil {
 		t.Fatalf("close engine: %v", err)
 	}
-	if live := engine.transcriptRuntimeState().LiveToolSnapshot(); len(live) != 0 {
+	if live := engine.transcriptState.LiveToolSnapshot(); len(live) != 0 {
 		t.Fatalf("live tools after close = %+v, want none", live)
 	}
 	for _, event := range events {
-		if event.Kind == EventToolCallAborted && event.ToolCall != nil && event.ToolCall.ID == call.ID {
+		if event.Kind == EventToolCallAborted && event.ToolCall != nil && event.ToolCall.ToolCallID == call.ID {
 			if event.StepID == nil || *event.StepID != stepID {
 				t.Fatalf("aborted tool Step = %v, want %s", event.StepID, stepID)
 			}

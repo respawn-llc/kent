@@ -38,6 +38,10 @@ export function processObservationFixture(transport: FakeRpcTransport) {
     publish(...ids: string[]) {
       publishRows(ids.map((id) => ({ id, state: "running", running: true })));
     },
+    complete() {
+      const method = ViewService.method;
+      transport.completeDescriptor(method.observe, method.complete, create(method.complete.input));
+    },
     fail(error: Error) {
       transport.failDescriptor(ViewService.method.observe, error);
     },

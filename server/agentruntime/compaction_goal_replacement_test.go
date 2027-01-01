@@ -27,23 +27,23 @@ func TestCompactionOmitsActiveGoalContinuationWhenGoalIsNotActive(t *testing.T) 
 		t.Run("absent", func(t *testing.T) {
 			assertInactiveGoalCompaction(t, engine, "absent")
 		})
-		if _, err := engine.SetGoal(t.Context(), "goal", session.GoalActorUser); err != nil {
+		if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "goal", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 			t.Fatalf("set goal: %v", err)
 		}
 		t.Run("paused", func(t *testing.T) {
-			if _, err := engine.SetGoalStatus(t.Context(), session.GoalStatusPaused, session.GoalActorUser); err != nil {
+			if _, err := engine.ApplyGoal(t.Context(), CurrentGoalStatus{Status: session.GoalStatusPaused, Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 				t.Fatalf("pause goal: %v", err)
 			}
 			assertInactiveGoalCompaction(t, engine, "paused")
 		})
 		t.Run("complete", func(t *testing.T) {
-			if _, err := engine.SetGoalStatus(t.Context(), session.GoalStatusComplete, session.GoalActorUser); err != nil {
+			if _, err := engine.ApplyGoal(t.Context(), CurrentGoalStatus{Status: session.GoalStatusComplete, Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 				t.Fatalf("complete goal: %v", err)
 			}
 			assertInactiveGoalCompaction(t, engine, "complete")
 		})
 		t.Run("cleared", func(t *testing.T) {
-			if _, err := engine.ClearGoal(t.Context(), session.GoalActorUser); err != nil {
+			if _, err := engine.ApplyGoal(t.Context(), CurrentGoalClear{Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 				t.Fatalf("clear goal: %v", err)
 			}
 			assertInactiveGoalCompaction(t, engine, "cleared")
@@ -59,13 +59,15 @@ func TestCompactionOmitsActiveGoalContinuationWhenGoalIsNotActive(t *testing.T) 
 			mustCreateTestSession(t),
 			workflowClient,
 			&workflowruntime.CurrentNodeExecutionConfig{
-				ScopeID:        runtimeids.NewExecutionScopeID(),
-				CompletionMode: workflowruntime.CompletionModeTool,
-				Controller:     &externallyCompletedWorkflowController{},
+				PromptContract: workflowruntime.PromptContract{
+					CompletionMode: workflowruntime.CompletionModeTool,
+				},
+				ScopeID:    runtimeids.NewExecutionScopeID(),
+				Controller: &externallyCompletedWorkflowController{},
 			},
 			Config{Model: "gpt-6-sol"},
 		)
-		if _, err := workflowEngine.SetGoal(t.Context(), "goal", session.GoalActorUser); err != nil {
+		if _, err := workflowEngine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "goal", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 			t.Fatalf("set workflow goal: %v", err)
 		}
 		assertInactiveGoalCompaction(t, workflowEngine, "workflow")
@@ -84,7 +86,7 @@ func assertInactiveGoalCompaction(t *testing.T, engine *Engine, name string) {
 		stepID,
 		compactionModeManual,
 		compactionInstructionsInput{},
-		modelRequestRetriesAllowed,
+		llm.RetryOrdinary,
 	)
 	if err != nil || !receipt.Committed {
 		t.Fatalf("compact inactive goal context: receipt=%+v error=%v", receipt, err)

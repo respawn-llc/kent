@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/httpclient"
 	"core/shared/protoapi"
 	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
@@ -56,7 +57,7 @@ func TestRemoteWorkflowTaskSearchUsesDedicatedConnectionAndClosesIt(t *testing.T
 				}
 				close(dedicatedClosed)
 			})
-			remote, err := DialRemoteURL(ctx, "ws"+server.URL[len("http"):])
+			remote, err := DialRemote(ctx, WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 			if err != nil {
 				t.Fatal(err)
 			}

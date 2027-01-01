@@ -1,4 +1,12 @@
-import { createContext, useContext, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 
 import { pendingWorkItemIDFromProto, type ChatRuntimeActivity } from "@/api";
 import { useChatRuntimePresentation, useOptionalChatRuntimeSnapshot } from "@/app-facade";
@@ -19,6 +27,9 @@ type SurfaceState = Readonly<{
   onSendClick: ReturnType<typeof useComposerKeyboard>["onSendClick"];
   queueHeld: boolean;
   promptPicker: ReturnType<typeof useChatPromptPicker>;
+  pickerCollapsed: boolean;
+  expandPromptPicker(): void;
+  togglePromptPicker(): void;
   speech: ReturnType<typeof useSpeechField>;
   promptEditor: RefObject<HTMLTextAreaElement | null>;
 }>;
@@ -26,16 +37,22 @@ const ComposerSurfaceContext = createContext<SurfaceState | null>(null);
 
 export function ChatComposerSurface({ composer: original, children, enabled = true }: SurfaceProps) {
   const promptPicker = useChatPromptPicker(original.target, original.interactionRestriction);
+  const {
+    collapsed: pickerCollapsed,
+    expand: expandPromptPicker,
+    toggle: togglePromptPicker,
+  } = usePromptPickerFold(promptPicker);
   const editor = useRef<HTMLTextAreaElement>(null);
   const promptEditor = useRef<HTMLTextAreaElement>(null);
-  const owner = useRef({ original, promptPicker });
+  const owner = useRef({ original, promptPicker, expandPromptPicker });
   useLayoutEffect(() => {
-    owner.current = { original, promptPicker };
+    owner.current = { original, promptPicker, expandPromptPicker };
   });
   const speechField = useSpeechField({
     shortcutScope: "destination",
     value: original.text,
     onChange: original.edit,
+    onStart: expandPromptPicker,
     editorRef: editor,
     readOnly:
       original.interactionRestricted ||
@@ -59,6 +76,7 @@ export function ChatComposerSurface({ composer: original, children, enabled = tr
             return draft === undefined || draft.status === "declined" ? null : draft.commentary;
           },
           write: (text: string) => {
+            current.expandPromptPicker();
             current.promptPicker?.editCommentary({ toolCallID: promptID, text });
           },
           editor: () => promptEditor.current,
@@ -122,6 +140,9 @@ export function ChatComposerSurface({ composer: original, children, enabled = tr
           activity,
           stoppable,
           promptPicker,
+          pickerCollapsed,
+          expandPromptPicker,
+          togglePromptPicker,
           speech,
           promptEditor,
           onEditorKeyDown: keyboard.onEditorKeyDown,
@@ -142,6 +163,41 @@ export function ChatComposerSurface({ composer: original, children, enabled = tr
 function promptCommentaryReadOnly(picker: ReturnType<typeof useChatPromptPicker>): boolean {
   if (picker?.state.current == null) return false;
   return picker.request.isPending || picker.state.drafts.get(picker.state.current)?.status === "declined";
+}
+
+function usePromptPickerFold(picker: ReturnType<typeof useChatPromptPicker>) {
+  const currentPrompt =
+    picker?.state.current == null
+      ? undefined
+      : picker.prompts.find((prompt) => prompt.toolCallID === picker.state.current);
+  const currentBatch =
+    currentPrompt === undefined ? null : { sessionID: currentPrompt.sessionID, stepID: currentPrompt.stepID };
+  const [collapsedBatch, setCollapsedBatch] = useState<Readonly<{
+    sessionID: string;
+    stepID: string;
+  }> | null>(null);
+  if (collapsedBatch !== null && !samePromptBatch(collapsedBatch, currentBatch)) {
+    setCollapsedBatch(null);
+  }
+  const collapsed = currentBatch !== null && samePromptBatch(collapsedBatch, currentBatch);
+  return {
+    collapsed,
+    expand: () => {
+      if (collapsed) setCollapsedBatch(null);
+    },
+    toggle: () => {
+      setCollapsedBatch((previous) => (samePromptBatch(previous, currentBatch) ? null : currentBatch));
+    },
+  };
+}
+
+function samePromptBatch(
+  left: Readonly<{ sessionID: string; stepID: string }> | null,
+  right: Readonly<{ sessionID: string; stepID: string }> | null,
+): boolean {
+  return (
+    left !== null && right !== null && left.sessionID === right.sessionID && left.stepID === right.stepID
+  );
 }
 
 export function useComposerSurface(): SurfaceState {

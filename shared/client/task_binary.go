@@ -1,12 +1,13 @@
 package client
 
 import (
+	"errors"
 	"fmt"
 
 	"core/shared/protoapi"
-	projectpb "core/shared/protoapi/gen/kent/api/project"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/serverapi"
+	"core/shared/workflowcontract"
 
 	"google.golang.org/protobuf/proto"
 )
@@ -19,6 +20,8 @@ func taskEntityGeneratedError(code string, detail proto.Message) error {
 	switch typed := detail.(type) {
 	case *taskpb.TaskNotFoundDetails:
 		return serverapi.ErrWorkflowTaskNotFound
+	case *taskpb.TaskShortIDAmbiguousDetails:
+		return fmt.Errorf("%w: %q", serverapi.ErrWorkflowTaskShortIDAmbiguous, typed.ShortId)
 	case *taskpb.SelfTargetDetails:
 		return &serverapi.WorkflowTaskMutationSelfTargetError{TaskID: typed.TaskId}
 	case *taskpb.StartConflictDetails:
@@ -59,15 +62,20 @@ func taskExecutionResolutionGeneratedError(detail *taskpb.ExecutionTargetResolut
 		return fmt.Errorf("execution target resolution details omitted a supported target")
 	}
 	return &serverapi.WorkflowExecutionTargetResolutionError{
-		Target: target, Code: serverapi.WorkflowExecutionTargetResolutionErrorCode(code), Diagnostic: detail.Diagnostic,
+		Target: target, Code: workflowcontract.ExecutionTargetUnavailableCause(code), Diagnostic: detail.Diagnostic,
 	}
 }
 
 func taskInitialBranchGeneratedError(detail *taskpb.InitialBranchDetails) error {
 	reason := protoapi.TaskInitialBranchReason.FromProto(detail.Reason)
+	var cause error
+	if detail.Diagnostic != nil {
+		cause = errors.New(*detail.Diagnostic)
+	}
 	return &serverapi.WorkflowTaskInitialBranchError{
 		Reason: serverapi.WorkflowTaskInitialBranchErrorReason(reason), BranchName: detail.BranchName,
 		Ref: detail.Ref, Remote: detail.Remote, ExistingBranchName: detail.ExistingBranchName,
+		Cause: cause,
 	}
 }
 
@@ -105,21 +113,11 @@ func (e *TaskListError) Error() string {
 	return fmt.Sprintf("task list failed with code %q", e.Failure.Code)
 }
 
-func taskReadGeneratedError[Failure interface {
-	GetCode() string
-	GetLabelNotFound() *taskpb.LabelNotFoundDetails
-	GetWrongProject() *taskpb.WrongProjectDetails
-	GetInvalidFilter() *taskpb.InvalidFilterDetails
-	GetProjectNotFound() *projectpb.ProjectNotFoundDetails
-}](failure Failure) error {
-	switch failure.GetCode() {
-	case "label_not_found":
-		return &WorkflowLabelError{Detail: failure.GetLabelNotFound()}
-	case "wrong_project":
-		return &WorkflowLabelError{Detail: failure.GetWrongProject()}
-	case "invalid_filter":
-		return &WorkflowLabelError{Detail: failure.GetInvalidFilter()}
+func taskReadGeneratedError(code string, detail proto.Message) error {
+	switch detail.(type) {
+	case *taskpb.LabelNotFoundDetails, *taskpb.WrongProjectDetails, *taskpb.InvalidFilterDetails:
+		return workflowLabelError(code, detail)
 	default:
-		return projectNotFoundGeneratedError(failure)
+		return projectGeneratedError(code, detail)
 	}
 }
