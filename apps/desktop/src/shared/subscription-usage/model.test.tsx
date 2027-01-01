@@ -49,6 +49,25 @@ test("unavailable Session bindings are hidden without quota reads", async () => 
   expect(view.read).not.toHaveBeenCalled();
 });
 
+test("a Session connection whose sign-in method does not supply quota has no usage section", async () => {
+  const view = setup();
+  const response = deferred<SubscriptionUsage | null>();
+  view.read.mockReturnValue(response.promise);
+  act(() => {
+    view.result.current.openChat();
+  });
+  await waitFor(() => {
+    expect(view.result.current.chat.rows).toMatchObject([{ id: "one", pending: true }]);
+  });
+  await act(async () => {
+    response.resolve(null);
+  });
+  await waitFor(() => {
+    expect(view.result.current.chat.hidden).toBe(true);
+  });
+  expect(view.result.current.chat.rows).toEqual([]);
+});
+
 test("two consumers share an in-flight connection read and its cached result", async () => {
   const view = setup();
   const response = deferred<SubscriptionUsage>();
@@ -87,6 +106,7 @@ test("reopening explicitly refreshes without hiding cached content", async () =>
     expect(view.read).toHaveBeenCalledTimes(2);
   });
   expect(view.result.current.chrome.rows[0]?.data).toEqual(usage);
+  expect(view.result.current.chrome.rows[0]?.pending).toBe(false);
   await act(async () => {
     refresh.resolve({ ...usage, plan: "Plus" });
   });
@@ -95,7 +115,7 @@ test("reopening explicitly refreshes without hiding cached content", async () =>
   });
 });
 
-test("successes appear progressively and Retry refreshes failures only", async () => {
+test("only missing usage has a placeholder and Retry refreshes failures only", async () => {
   const view = setup([
     { id: "one", supported: true },
     { id: "two", supported: true },
@@ -112,12 +132,18 @@ test("successes appear progressively and Retry refreshes failures only", async (
   await waitFor(() => {
     expect(view.result.current.chrome.rows[0]?.data).toEqual(usage);
   });
+  expect(view.result.current.chrome.rows.map(({ id, pending }) => [id, pending])).toEqual([
+    ["one", false],
+    ["two", true],
+  ]);
   await act(async () => {
     slow.reject(new Error("Quota unavailable"));
   });
   await waitFor(() => {
     expect(view.result.current.chrome.failed).toBe(true);
   });
+  expect(view.result.current.chrome.rows[1]?.pending).toBe(false);
+  expect(view.result.current.chrome.rows[1]?.error).toBeInstanceOf(Error);
   view.read.mockResolvedValue(usage);
   act(() => {
     view.result.current.retryChrome(undefined);

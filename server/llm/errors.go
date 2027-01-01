@@ -3,6 +3,7 @@ package llm
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"core/shared/llmerrors"
 )
@@ -65,12 +66,35 @@ func IsAuthenticationError(err error) bool {
 
 func IsUsageExhaustionError(err error) bool { return llmerrors.IsUsageExhaustionError(err) }
 
+func IsLongRetryError(err error) bool {
+	var providerErr *ProviderAPIError
+	return errors.As(err, &providerErr) && providerErr.Code == UnifiedErrorCodeProviderOverload
+}
+
 func IsNonRetriableModelError(err error) bool {
 	return errors.Is(err, ErrInvalidRequest) || errors.Is(err, ErrUnsupportedToolChoicePolicy) || llmerrors.IsNonRetriableModelError(err)
 }
 
 func IsContextLengthOverflowError(err error) bool {
 	return llmerrors.IsContextLengthOverflowError(err)
+}
+
+const maxProviderRetryAfter = 15 * time.Minute
+
+// RetryDelay respects a provider's bounded Retry-After hint while preserving
+// the ordinary retry schedule as the floor.
+func RetryDelay(err error, fallback time.Duration) time.Duration {
+	var providerErr *ProviderAPIError
+	if errors.As(err, &providerErr) && providerErr.RetryAfter != nil {
+		delay := *providerErr.RetryAfter
+		if delay > maxProviderRetryAfter {
+			delay = maxProviderRetryAfter
+		}
+		if delay > fallback {
+			return delay
+		}
+	}
+	return fallback
 }
 
 func HasHTTPStatus(err error, statusCode int) bool {

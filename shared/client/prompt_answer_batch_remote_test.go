@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"core/internal/testharness/httpclient"
 	"core/internal/testharness/requestfixture"
 	"core/shared/protoapi"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
@@ -72,9 +73,9 @@ func TestRemoteAnswerPromptBatchValidatesExactResponseIdentitySet(t *testing.T) 
 					t.Errorf("send prompt answer batch response: %v", err)
 				}
 			})
-			remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+			remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 			if err != nil {
-				t.Fatalf("DialRemoteURL: %v", err)
+				t.Fatalf("DialRemote: %v", err)
 			}
 			defer func() { _ = remote.Close() }()
 
@@ -121,9 +122,9 @@ func TestRemoteAnswerPromptBatchDecodesParentQuestionRejection(t *testing.T) {
 			t.Errorf("send prompt answer batch rejection: %v", err)
 		}
 	})
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
@@ -209,9 +210,9 @@ func TestRemoteAnswerPromptBatchDoesNotReconnectOrReplayAfterConnectionLoss(t *t
 	}))
 	defer server.Close()
 
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 	request := remotePromptAnswerBatchRequest(t)

@@ -2,6 +2,7 @@ package sqlitegen_test
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"database/sql"
 	"errors"
 	"testing"
@@ -39,7 +40,7 @@ func TestGeneratedSingleRowNoRowsDiagnosticsArePolicyScoped(t *testing.T) {
 	ctx := sqlitegen.WithQueryFailureDiagnostics(context.Background())
 	queries := sqlitegen.New(noRowsQueryDB{DB: db})
 
-	if _, err := queries.GetTask(ctx, "missing"); !errors.Is(err, sql.ErrNoRows) {
+	if _, err := queries.GetTask(ctx, idfixture.TaskID("missing")); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("unexpected generated no-row error = %v, want sql.ErrNoRows", err)
 	}
 	if diagnostics.Len() == 0 {
@@ -47,7 +48,7 @@ func TestGeneratedSingleRowNoRowsDiagnosticsArePolicyScoped(t *testing.T) {
 	}
 
 	diagnostics.Reset()
-	if _, err := queries.GetTask(sqlitegen.WithExpectedNoRows(ctx), "missing"); !errors.Is(err, sql.ErrNoRows) {
+	if _, err := queries.GetTask(sqlitegen.WithExpectedNoRows(ctx), idfixture.TaskID("missing")); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("expected generated no-row error = %v, want sql.ErrNoRows", err)
 	}
 	if diagnostics.Len() != 0 {
@@ -56,7 +57,7 @@ func TestGeneratedSingleRowNoRowsDiagnosticsArePolicyScoped(t *testing.T) {
 
 	diagnostics.Reset()
 	queries = sqlitegen.New(queryErrorDB{DB: db})
-	if _, err := queries.GetTask(sqlitegen.WithExpectedNoRows(ctx), "unexpected"); err == nil {
+	if _, err := queries.GetTask(sqlitegen.WithExpectedNoRows(ctx), idfixture.TaskID("unexpected")); err == nil {
 		t.Fatal("unexpected generated query failure returned nil error")
 	}
 	if diagnostics.Len() == 0 {

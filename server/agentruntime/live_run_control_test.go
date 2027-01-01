@@ -67,10 +67,7 @@ func TestConcurrentLiveSteerPendingOrderMatchesDeliveryAndStop(t *testing.T) {
 			for i := range count {
 				go func() {
 					<-gate
-					_, _, accepted, err := engine.QueueUserMessageForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), fmt.Sprintf("input-%d", i), nil)
-					if err == nil && !accepted {
-						err = errors.New("live steer was not accepted")
-					}
+					_, err := engine.QueueSteerForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), fmt.Sprintf("input-%d", i), nil, QueueInputOwner{}, nil)
 					results <- err
 				}()
 			}
@@ -277,8 +274,8 @@ func TestActiveSteeringObservesAcceptingRun(t *testing.T) {
 				done <- err
 			}()
 			pendingWorkTestWait(t, started, "held provider")
-			var handle *LiveRunWaitHandle
-			var accepted bool
+			capture := NewQueuedInputCapture()
+			owner := QueueInputOwner{Capture: capture}
 			var err error
 			var message llm.Message
 			var item QueuedUserMessage
@@ -287,19 +284,19 @@ func TestActiveSteeringObservesAcceptingRun(t *testing.T) {
 				source := mustCreateTestSession(t)
 				steer := NewAgentSteer(source.Identity(), "redirect")
 				message = steer.Message()
-				item, handle, accepted, err = engine.QueueAgentSteerForActiveRun(t.Context(), queueItemID, steer, nil)
+				item, err = engine.QueueSteerForActiveRun(t.Context(), queueItemID, "", &steer, owner, nil)
 			} else {
 				message = llm.Message{Role: llm.RoleUser, Content: textutil.Value("redirect")}
-				item, handle, accepted, err = engine.QueueUserMessageForActiveRun(t.Context(), queueItemID, "redirect", nil)
+				item, err = engine.QueueSteerForActiveRun(t.Context(), queueItemID, "redirect", nil, owner, nil)
 			}
-			if err != nil || !accepted || handle == nil {
-				t.Fatalf("steer: accepted=%t handle=%v err=%v", accepted, handle, err)
-			}
+			pendingWorkTestNoError(t, err)
 			if item.ID != queueItemID || item.Disposition != runtimeinput.InputAdmissionPendingSteer {
 				t.Fatalf("steering admission = %+v", item)
 			}
 			close(release)
 			pendingWorkTestNoError(t, <-done)
+			handle, err := capture.Wait(t.Context(), nil)
+			pendingWorkTestNoError(t, err)
 			result, err := handle.Wait(t.Context())
 			pendingWorkTestNoError(t, err)
 			if result.Status != RunStatusCompleted || messageContent(result.AssistantMessage) != "done" {
@@ -548,7 +545,7 @@ func TestStopDuringCompactionStopsRetainedGoalLoop(t *testing.T) {
 	eng := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{
 		Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
 	})
-	_, err := eng.SetGoal(t.Context(), "retain goal across compaction", session.GoalActorUser)
+	_, err := eng.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "retain goal across compaction", Actor: session.GoalActorUser}, GoalPreserveRuntime)
 	pendingWorkTestNoError(t, err)
 	pendingWorkTestNoError(t, eng.StartGoalLoop())
 	client.goal.waitStarted(t, 1)
@@ -778,20 +775,19 @@ func TestInstantStopBroadcastsRemovedHumanInputInAcceptanceOrder(t *testing.T) {
 	}
 
 	type queuedResult struct {
-		item     QueuedUserMessage
-		accepted bool
-		err      error
+		item QueuedUserMessage
+		err  error
 	}
 	firstApplying := make(chan struct{})
 	releaseFirstApplication := make(chan struct{})
 	firstDone := make(chan queuedResult, 1)
 	go func() {
-		item, _, accepted, err := eng.QueueUserMessageForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "first", func(commit func() (bool, error)) (bool, error) {
+		item, err := eng.QueueSteerForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "first", nil, QueueInputOwner{}, func(commit func() (bool, error)) (bool, error) {
 			close(firstApplying)
 			<-releaseFirstApplication
 			return commit()
 		})
-		firstDone <- queuedResult{item: item, accepted: accepted, err: err}
+		firstDone <- queuedResult{item: item, err: err}
 	}()
 	select {
 	case <-firstApplying:
@@ -801,13 +797,13 @@ func TestInstantStopBroadcastsRemovedHumanInputInAcceptanceOrder(t *testing.T) {
 
 	close(releaseFirstApplication)
 	first := <-firstDone
-	if first.err != nil || !first.accepted {
-		t.Fatalf("queue first input accepted=%t err=%v", first.accepted, first.err)
+	if first.err != nil {
+		t.Fatalf("queue first input: %v", first.err)
 	}
 	secondDone := make(chan queuedResult, 1)
 	go func() {
-		item, _, accepted, err := eng.QueueUserMessageForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "second", nil)
-		secondDone <- queuedResult{item: item, accepted: accepted, err: err}
+		item, err := eng.QueueSteerForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "second", nil, QueueInputOwner{}, nil)
+		secondDone <- queuedResult{item: item, err: err}
 	}()
 	transitionStarted := make(chan struct{})
 	transitionScheduled := make(chan struct{})
@@ -821,8 +817,8 @@ func TestInstantStopBroadcastsRemovedHumanInputInAcceptanceOrder(t *testing.T) {
 		})
 	}()
 	second := <-secondDone
-	if second.err != nil || !second.accepted {
-		t.Fatalf("queue second input accepted=%t err=%v", second.accepted, second.err)
+	if second.err != nil {
+		t.Fatalf("queue second input: %v", second.err)
 	}
 	pendingWorkTestWait(t, transitionScheduled, "Worktree transition scheduling")
 	close(releaseTool)
@@ -873,7 +869,7 @@ func TestTryInterruptActiveRunStopsGoalWorkWithoutPausingGoal(t *testing.T) {
 	store := mustCreateNamedTestSession(t, "workspace-x", "/tmp/workspace-x")
 	client := newScriptedGoalLoopClient()
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
-	if _, err := eng.SetGoal(t.Context(), "interrupt ordinary goal Agent Turn", session.GoalActorUser); err != nil {
+	if _, err := eng.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "interrupt ordinary goal Agent Turn", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
 	if err := eng.StartGoalLoop(); err != nil {

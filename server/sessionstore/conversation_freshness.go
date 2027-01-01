@@ -41,20 +41,20 @@ func hasVisibleUserMessageRecord(record EventRecord) (bool, error) {
 	}
 }
 
-func eventPayloadEligibleForCommittedTime(payload EventRecordPayload) (bool, error) {
+func eventPayloadEligibleForCommittedTime(payload EventRecordPayload) bool {
 	switch payload := payload.(type) {
 	case MessageRecord:
 		if payload.Content == nil || strings.TrimSpace(*payload.Content) == "" {
-			return false, nil
+			return false
 		}
 		switch payload.Role {
 		case MessageRoleUser:
 			return payload.MessageType == nil ||
-				*payload.MessageType != MessageTypeCompactionSummary, nil
+				*payload.MessageType != MessageTypeCompactionSummary
 		case MessageRoleAssistant:
-			return true, nil
+			return true
 		default:
-			return false, nil
+			return false
 		}
 	case HistoryReplacementRecord:
 		for _, item := range payload.Items {
@@ -70,19 +70,19 @@ func eventPayloadEligibleForCommittedTime(payload EventRecordPayload) (bool, err
 			switch role {
 			case MessageRoleUser:
 				if item.MessageType != nil && *item.MessageType != MessageTypeCompactionSummary {
-					return true, nil
+					return true
 				}
 			case MessageRoleAssistant:
-				return true, nil
+				return true
 			}
 		}
-		return false, nil
+		return false
 	case ToolCompletionRecord:
 		return payload.Name == askQuestionToolName &&
 			!payload.IsError &&
-			payload.QuestionAnswer != nil, nil
+			payload.QuestionAnswer != nil
 	default:
-		return false, nil
+		return false
 	}
 }
 

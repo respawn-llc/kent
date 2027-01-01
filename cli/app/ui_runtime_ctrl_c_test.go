@@ -20,13 +20,13 @@ func TestAcknowledgedInterruptIgnoresLateCompletion(t *testing.T) {
 			model := newProjectedClosedUIModel(client)
 			model.setRuntimeActivityBusyForTest(true)
 			_, stop := model.inputController().handleRuntimeCtrlC(nil)
-			done := stop().(runtimeControlDoneMsg)
+			done := stop().(interruptDoneMsg)
 
 			_ = model.applyTranscriptHumanInputInterrupted(&transcriptpb.HumanInputInterrupted{})
 			if model.hasPendingInterrupt() {
 				t.Fatal("human-input acknowledgement left Interrupt pending")
 			}
-			if cmd := model.applyRuntimeControlDone(done); cmd != nil {
+			if cmd := model.applyInterruptDone(done); cmd != nil {
 				t.Fatal("acknowledged Interrupt's late completion produced UI effects")
 			}
 			if model.runtimeMainViewInFlight != nil {
@@ -49,7 +49,7 @@ func TestInterruptCompletionsCannotAffectReplacementAttempt(t *testing.T) {
 							client.interruptErr = errors.New("old stop failure")
 						}
 						_, first := model.inputController().handleRuntimeCtrlC(nil)
-						oldDone := first().(runtimeControlDoneMsg)
+						oldDone := first().(interruptDoneMsg)
 
 						switch replacement {
 						case "successor-step":
@@ -67,7 +67,7 @@ func TestInterruptCompletionsCannotAffectReplacementAttempt(t *testing.T) {
 						}
 						_, second := model.inputController().handleRuntimeCtrlC(nil)
 						message := second()
-						newDone, ok := message.(runtimeControlDoneMsg)
+						newDone, ok := message.(interruptDoneMsg)
 						if !ok {
 							t.Fatalf("replacement Ctrl+C produced %T instead of Interrupt", message)
 						}
@@ -77,7 +77,7 @@ func TestInterruptCompletionsCannotAffectReplacementAttempt(t *testing.T) {
 						ignoreOld := func() {
 							t.Helper()
 							pending, refreshBusy := model.hasPendingInterrupt(), model.runtimeMainViewInFlight != nil
-							if cmd := model.applyRuntimeControlDone(oldDone); cmd != nil {
+							if cmd := model.applyInterruptDone(oldDone); cmd != nil {
 								t.Fatal("replaced Interrupt completion produced UI effects")
 							}
 							if model.hasPendingInterrupt() != pending || (model.runtimeMainViewInFlight != nil) != refreshBusy {
@@ -87,7 +87,7 @@ func TestInterruptCompletionsCannotAffectReplacementAttempt(t *testing.T) {
 						if order == "old-first" {
 							ignoreOld()
 						}
-						if cmd := model.applyRuntimeControlDone(newDone); cmd == nil {
+						if cmd := model.applyInterruptDone(newDone); cmd == nil {
 							t.Fatal("current Interrupt completion did not refresh authoritative activity")
 						}
 						if model.hasPendingInterrupt() == newFails {
@@ -114,7 +114,7 @@ func TestInterruptOwnerFollowsSessionAdoption(t *testing.T) {
 			model.setRuntimeActivityBusyForTest(true)
 			originalSession := model.currentRuntimeSessionID()
 			_, first := model.inputController().handleRuntimeCtrlC(nil)
-			done := first().(runtimeControlDoneMsg)
+			done := first().(interruptDoneMsg)
 
 			_ = model.applyRuntimeSessionMetadata(&runtimepb.SessionView{SessionId: originalSession})
 			if !model.hasPendingInterrupt() {
@@ -125,11 +125,11 @@ func TestInterruptOwnerFollowsSessionAdoption(t *testing.T) {
 			if model.hasPendingInterrupt() {
 				t.Fatal("adopting another Session retained the departed Interrupt")
 			}
-			if cmd := model.applyRuntimeControlDone(done); cmd != nil || model.runtimeMainViewInFlight != nil {
+			if cmd := model.applyInterruptDone(done); cmd != nil || model.runtimeMainViewInFlight != nil {
 				t.Fatal("departed Session's completion produced UI effects or refreshed")
 			}
 			_ = model.applyRuntimeSessionMetadata(&runtimepb.SessionView{SessionId: originalSession})
-			if cmd := model.applyRuntimeControlDone(done); cmd != nil || model.hasPendingInterrupt() {
+			if cmd := model.applyInterruptDone(done); cmd != nil || model.hasPendingInterrupt() {
 				t.Fatal("returning to the old Session resurrected its departed Interrupt")
 			}
 			_ = model.applyRuntimeSessionMetadata(&runtimepb.SessionView{SessionId: adoptedSession})
@@ -157,12 +157,12 @@ func TestAcceptedStopReadFailureRemainsVisibleWithoutReplayingStop(t *testing.T)
 			model := newProjectedTestUIModel(client)
 			model.sessionLiveControls = controls
 			model.setRuntimeActivityBusyForTest(true)
-			stop := model.runtimeControlCommand(runtimeControlInterrupt, nil)
-			done := stop().(runtimeControlDoneMsg)
+			stop := model.interruptCommand()
+			done := stop().(interruptDoneMsg)
 			if done.err != nil {
 				t.Fatalf("Stop was not accepted: %v", done.err)
 			}
-			refresh := model.applyRuntimeControlDone(done)
+			refresh := model.applyInterruptDone(done)
 			for _, msg := range collectCmdMessages(t, refresh) {
 				next, _ := model.Update(msg)
 				model = next.(*uiModel)
@@ -215,9 +215,9 @@ func TestAcceptedStopRefreshesAuthoritativeActivity(t *testing.T) {
 				activity = runtimeTupleTestRunningActivity()
 			}
 			reads.view = runtimeTupleTestView(20, activity)
-			stop := model.runtimeControlCommand(runtimeControlInterrupt, nil)
-			done := stop().(runtimeControlDoneMsg)
-			refresh := model.applyRuntimeControlDone(done)
+			stop := model.interruptCommand()
+			done := stop().(interruptDoneMsg)
+			refresh := model.applyInterruptDone(done)
 			if refresh == nil {
 				t.Fatal("accepted Stop did not schedule an independent Runtime read")
 			}

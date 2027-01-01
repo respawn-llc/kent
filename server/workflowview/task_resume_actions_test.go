@@ -13,7 +13,7 @@ import (
 )
 
 func TestTaskActionsOfferResumeForInterruptedSiblingOfRunningExecution(t *testing.T) {
-	taskID := workflow.TaskID(uuid.NewString())
+	taskID := runtimeids.NewTaskID()
 	projectID := uuid.NewString()
 	workflowID := runtimeids.NewWorkflowID()
 	running := workflow.CurrentNodeReference{TaskID: taskID, NodeID: workflow.NodeID(uuid.NewString())}
@@ -58,7 +58,7 @@ func TestTaskActionsOfferResumeForInterruptedSiblingOfRunningExecution(t *testin
 			actions := taskActions(true, status, []workflow.CurrentNode{
 				{Reference: running, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingAdmitted}},
 				{Reference: interrupted, Scheduling: test.scheduling},
-			}, live, nil, false)
+			}, live, false, false)
 			if actions.CanResume != test.wantResume {
 				t.Fatalf("CanResume = %t, want %t", actions.CanResume, test.wantResume)
 			}

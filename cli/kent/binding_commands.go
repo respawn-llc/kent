@@ -415,7 +415,7 @@ func openBindingCommandRemoteLifecycle(ctx context.Context, path string) (config
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, bindingCommandRPCTimeout)
 	defer cancel()
-	remote, err := client.DialConfiguredRemote(dialCtx, cfg)
+	remote, err := client.DialRemote(dialCtx, client.ConfiguredTarget(cfg))
 	if err != nil {
 		return config.Connection{}, nil, err
 	}

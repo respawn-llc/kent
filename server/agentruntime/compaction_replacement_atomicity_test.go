@@ -66,11 +66,11 @@ func testCompactionOutputReopen(t *testing.T, fullBundle bool) {
 		}
 		assertCompactionCheckpointUnchanged(t, items, checkpoint)
 	}
-	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{
+	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Decision: testCompactionDecision(),
 		Model:           "gpt-6-sol",
 		GlobalConfigDir: globalConfigDir,
 	})
-	if _, err := engine.SetGoal(t.Context(), "goal", session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "goal", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatalf("set active goal: %v", err)
 	}
 	if err := engine.drainRuntimeOperations(t.Context()); err != nil {
@@ -87,6 +87,7 @@ func testCompactionOutputReopen(t *testing.T, fullBundle bool) {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
+	completeManualEligibilityAgentStep(t, engine)
 	scheduleManualCompactionAndWait(t, engine)
 	request := buildActiveTurnRequestForTest(t, engine, nil, true)
 	messageTypes := make([]llm.MessageType, 0, len(request.Items))
@@ -111,7 +112,7 @@ func testCompactionOutputReopen(t *testing.T, fullBundle bool) {
 		ProviderEvidence: modelcontract.ProviderUsageEvidence{ProviderID: textutil.Value("openai")},
 		OutputItems:      llm.CloneResponseItems(bundle),
 	}}}
-	reopened := mustNewTestEngine(t, reopenedStore, reopenedClient, newTestToolRegistry(t), Config{
+	reopened := mustNewTestEngine(t, reopenedStore, reopenedClient, newTestToolRegistry(t), Config{Decision: testCompactionDecision(),
 		Model:           "gpt-6-sol",
 		GlobalConfigDir: globalConfigDir,
 	})
@@ -138,6 +139,7 @@ func testCompactionOutputReopen(t *testing.T, fullBundle bool) {
 	if notices != 1 {
 		t.Fatalf("persisted native reminder notices = %d, want one", notices)
 	}
+	completeManualEligibilityAgentStep(t, reopened)
 	scheduleManualCompactionAndWait(t, reopened)
 	if len(reopenedClient.compactionCalls) != 1 {
 		t.Fatalf("recompaction requests = %d", len(reopenedClient.compactionCalls))

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"core/server/workflow"
 	"core/shared/runtimeids"
@@ -28,7 +27,7 @@ type WorkflowExecutionSelection struct {
 // and closes Question admission without retaining Authority-wide ownership
 // while the controller establishes its interruption fence.
 func (a *Authority) WithWorkflowManualMoveSelection(
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	operation func(WorkflowInterruptSelection) error,
 ) error {
 	return a.withWorkflowSelection(taskID, nil, operation)
@@ -39,7 +38,7 @@ func (a *Authority) WithWorkflowManualMoveSelection(
 // A queued scope never authorizes Interrupt. Pending prompts remain part of
 // their running exact execution and are closed by ordinary interruption.
 func (a *Authority) WithWorkflowInterruptSelection(
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	sessionID *runtimeids.SessionID,
 	operation func(WorkflowInterruptSelection) error,
 ) error {
@@ -54,11 +53,11 @@ func (a *Authority) WithWorkflowInterruptSelection(
 	})
 }
 
-func (a *Authority) withWorkflowSelection(taskID workflow.TaskID, sessionID *runtimeids.SessionID, operation func(WorkflowInterruptSelection) error) error {
+func (a *Authority) withWorkflowSelection(taskID runtimeids.TaskID, sessionID *runtimeids.SessionID, operation func(WorkflowInterruptSelection) error) error {
 	if a == nil {
 		return errors.New("session runtime authority is required")
 	}
-	if strings.TrimSpace(string(taskID)) == "" {
+	if taskID.IsZero() {
 		return errors.New("workflow task id is required")
 	}
 	if operation == nil {

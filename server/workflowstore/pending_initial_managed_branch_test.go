@@ -67,7 +67,7 @@ func TestBindInitialTaskManagedWorktreeClearsCurrentPendingBranch(t *testing.T) 
 	updated, err := store.queries.BindInitialTaskManagedWorktree(ctx, sqlitegen.BindInitialTaskManagedWorktreeParams{
 		ManagedWorktreeID: sql.NullString{String: worktreeID, Valid: true},
 		UpdatedAtUnixMs:   time.Now().UTC().UnixMilli(),
-		TaskID:            string(task.ID),
+		TaskID:            task.ID,
 	})
 	if err != nil {
 		t.Fatalf("BindInitialTaskManagedWorktree: %v", err)

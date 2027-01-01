@@ -54,20 +54,18 @@ const (
 )
 
 type Event struct {
-	Type             EventType
-	Snapshot         Snapshot
-	NoticeSuppressed bool
-	completion       *completionOutput
+	Type       EventType
+	Snapshot   Snapshot
+	completion *completionOutput
 }
 
 type processEvent struct {
-	Type             EventType
-	NoticeSuppressed bool
-	completion       *completionOutput
+	Type       EventType
+	completion *completionOutput
 }
 
 func (e processEvent) publish(snapshot Snapshot) Event {
-	return Event{Type: e.Type, Snapshot: snapshot, NoticeSuppressed: e.NoticeSuppressed, completion: e.completion}
+	return Event{Type: e.Type, Snapshot: snapshot, completion: e.completion}
 }
 
 type completionOutputSource uint8
@@ -84,28 +82,20 @@ type completionOutput struct {
 }
 
 type terminalEventCache struct {
-	eventType        EventType
-	snapshot         processSnapshot
-	noticeSuppressed bool
-	completion       *terminalCompletionCache
-	err              error
-}
-
-type terminalCompletionCache struct {
-	source   completionOutputSource
+	snapshot processSnapshot
+	metadata processEvent
 	artifact completionArtifact
-	warning  postprocess.Warning
-	removed  int
+	err      error
 }
 
-func newFinalizedBackgroundEvent(eventType EventType, output string, warning postprocess.Warning, noticeSuppressed bool) processEvent {
+func newFinalizedBackgroundEvent(eventType EventType, output string, warning postprocess.Warning) processEvent {
 	return newTerminalBackgroundEvent(eventType, completionOutput{
 		source: completionOutputFinalized,
 		output: newVisibleShellOutput(output, warning),
-	}, noticeSuppressed)
+	})
 }
 
-func newFallbackBackgroundEvent(eventType EventType, output string, warning postprocess.Warning, removed int, noticeSuppressed bool) processEvent {
+func newFallbackBackgroundEvent(eventType EventType, output string, warning postprocess.Warning, removed int) processEvent {
 	if removed < 0 {
 		panic("background fallback removal count must not be negative")
 	}
@@ -113,10 +103,10 @@ func newFallbackBackgroundEvent(eventType EventType, output string, warning post
 		source:  completionOutputFallback,
 		output:  newVisibleShellOutput(output, warning),
 		removed: removed,
-	}, noticeSuppressed)
+	})
 }
 
-func newTerminalBackgroundEvent(eventType EventType, output completionOutput, noticeSuppressed bool) processEvent {
+func newTerminalBackgroundEvent(eventType EventType, output completionOutput) processEvent {
 	switch eventType {
 	case EventCompleted, EventKilled:
 	default:
@@ -128,9 +118,8 @@ func newTerminalBackgroundEvent(eventType EventType, output completionOutput, no
 		panic(fmt.Sprintf("terminal background event requires known output source, got %d", output.source))
 	}
 	return processEvent{
-		Type:             eventType,
-		NoticeSuppressed: noticeSuppressed,
-		completion:       &output,
+		Type:       eventType,
+		completion: &output,
 	}
 }
 
@@ -303,7 +292,6 @@ type processEntry struct {
 	stdin                 io.WriteCloser
 	log                   *asyncLogWriter
 	running               bool
-	stdinOpen             bool
 	lastUpdatedAt         time.Time
 	lastSignaledAt        time.Time
 	recentOutput          []byte
@@ -338,7 +326,7 @@ func (p *processEntry) snapshotLocked() processSnapshot {
 		ExecutionCorrelation: cloneExecutionCorrelation(p.executionCorrelation),
 		State:                p.state, Command: p.command, Workdir: p.workdir, StartedAt: p.startedAt, FinishedAt: p.finishedAt,
 		ExitCode: textutil.Pointer(p.exitCode), RecentOutput: recentOutput,
-		RawOutputRequested: p.raw, RawOutput: p.preserveOutput, Running: p.running, StdinOpen: p.stdinOpen,
+		RawOutputRequested: p.raw, RawOutput: p.preserveOutput, Running: p.running, StdinOpen: p.stdin != nil,
 		Backgrounded: p.backgrounded, KillRequested: p.killRequested, LastUpdatedAt: p.lastUpdatedAt,
 	}
 	if p.capture != nil {
@@ -361,23 +349,6 @@ func (p *processEntry) publishSnapshotLocked() processSnapshot {
 	return snapshot
 }
 
-func (p *processEntry) detachResourcesLocked() (io.Closer, *asyncLogWriter) {
-	stdin := p.stdin
-	log := p.log
-	p.stdin = nil
-	p.log = nil
-	return stdin, log
-}
-
-func closeDetachedResources(stdin io.Closer, log *asyncLogWriter) {
-	if stdin != nil {
-		_ = stdin.Close()
-	}
-	if log != nil {
-		_ = log.Close()
-	}
-}
-
 func (p *processEntry) finalizeOutput() {
 	close(p.outputFinalized)
 	p.signal()
@@ -389,14 +360,14 @@ func (p *processEntry) writeOutput(chunk []byte) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.log != nil {
-		if err := p.log.Write(chunk); err != nil {
-			return err
-		}
+	if err := p.log.Write(chunk); err != nil {
+		return err
 	}
-	p.pendingOutput = append(p.pendingOutput, chunk...)
-	if len(p.pendingOutput) > maxPendingOutputBytes {
-		p.pendingOutput = append([]byte(nil), p.pendingOutput[len(p.pendingOutput)-maxPendingOutputBytes:]...)
+	if !p.backgrounded {
+		p.pendingOutput = append(p.pendingOutput, chunk...)
+		if len(p.pendingOutput) > maxPendingOutputBytes {
+			p.pendingOutput = append([]byte(nil), p.pendingOutput[len(p.pendingOutput)-maxPendingOutputBytes:]...)
+		}
 	}
 	p.recentOutput = append(p.recentOutput, chunk...)
 	if len(p.recentOutput) > maxRecentPreviewBytes {
@@ -418,36 +389,8 @@ func (p *processEntry) recentOutputSnapshot() ([]byte, bool) {
 	return append([]byte(nil), p.recentOutput...), p.recentOutputTruncated
 }
 
-func (p *processEntry) setExited(exitCode int, state string) {
-	p.mu.Lock()
-	p.recordExitLocked(exitCode, state)
-	stdin, log := p.detachResourcesLocked()
-	p.publishSnapshotLocked()
-	p.mu.Unlock()
-	closeDetachedResources(stdin, log)
-	p.finalizeOutput()
-}
-
-func (p *processEntry) isBackgrounded() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.backgrounded
-}
-
 func (p *processEntry) closeOnExit(exitCode int, state string) processSnapshot {
 	p.mu.Lock()
-	p.recordExitLocked(exitCode, state)
-	stdin, log := p.detachResourcesLocked()
-	p.mu.Unlock()
-	closeDetachedResources(stdin, log)
-	p.mu.Lock()
-	snapshot := p.publishSnapshotLocked()
-	p.mu.Unlock()
-	p.finalizeOutput()
-	return snapshot
-}
-
-func (p *processEntry) recordExitLocked(exitCode int, state string) {
 	p.running = false
 	p.finishedAt = time.Now().UTC()
 	p.lastUpdatedAt = p.finishedAt
@@ -456,6 +399,17 @@ func (p *processEntry) recordExitLocked(exitCode int, state string) {
 	if p.killRequested {
 		p.state = "killed"
 	}
+	// Cmd.Wait has closed StdinPipe and joined the output writers.
+	p.stdin = nil
+	log := p.log
+	p.log = nil
+	p.mu.Unlock()
+	_ = log.Close()
+	p.mu.Lock()
+	snapshot := p.publishSnapshotLocked()
+	p.mu.Unlock()
+	p.finalizeOutput()
+	return snapshot
 }
 
 func (p *processEntry) snapshot() processSnapshot {
@@ -469,10 +423,7 @@ func (p *processEntry) snapshot() processSnapshot {
 func (p *processEntry) drainPending() []byte {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.pendingOutput) == 0 {
-		return nil
-	}
-	out := append([]byte(nil), p.pendingOutput...)
+	out := p.pendingOutput
 	p.pendingOutput = nil
 	return out
 }
@@ -490,7 +441,7 @@ func (p *processEntry) transitionToBackground() (processSnapshot, bool) {
 		return p.snapshotLocked(), false
 	}
 	p.backgrounded = true
-	p.state = "running"
+	p.pendingOutput = nil
 	return p.publishSnapshotLocked(), true
 }
 

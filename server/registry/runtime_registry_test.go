@@ -2,7 +2,6 @@ package registry
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,7 +21,6 @@ import (
 	askquestion "core/server/tools"
 	"core/shared/clientui"
 	"core/shared/protoapi"
-	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
@@ -110,7 +108,6 @@ func projectPendingPromptResourceForTest(
 	request askquestion.AskQuestionRequest,
 	createdAt time.Time,
 ) {
-	id := resource.SessionID().String()
 	entry := registry.authorityEntryByRef(resource)
 	if entry == nil {
 		return
@@ -120,16 +117,12 @@ func projectPendingPromptResourceForTest(
 		entry.publicationMu.Unlock()
 		return
 	}
-	if batch := request.QuestionBatch; batch != nil && (entry.batch == nil || entry.batch.stepID != batch.StepID) {
-		if err := entry.prepareBatch(batch.StepID, batch.BatchToolCallIDs); err != nil {
+	if batch := request.QuestionBatch; batch != nil && (entry.batch == nil || entry.batch.stepID != request.StepID) {
+		if err := entry.prepareBatch(request.StepID, batch); err != nil {
 			panic(err)
 		}
 	}
-	snapshot, admitted := entry.beginPrompt(scopeID, request, createdAt)
-	if admitted {
-		publishPendingPrompt(entry.sessionFeed, id, snapshot, pendingPromptEventPending)
-		registry.publishAttentionPending(id, snapshot)
-	}
+	_, admitted := registry.projectPendingPrompt(entry, scopeID, request, createdAt)
 	entry.publicationMu.Unlock()
 	if admitted {
 		_ = registry.publishCurrentRuntimeActivity(entry)
@@ -148,10 +141,12 @@ func resolvePendingPromptResourceForTest(
 		return
 	}
 	entry.publicationMu.Lock()
-	snapshot, resolved := entry.completePrompt(scopeID, requestID)
+	snapshot, resolved := registry.projectResolvedPrompt(entry, scopeID, requestID)
 	entry.publicationMu.Unlock()
 	if resolved {
-		registry.publishPromptResolution(entry, id, snapshot)
+		if err := registry.publishTaskQuestionCleared(id, snapshot); err != nil {
+			panic(err)
+		}
 		_ = registry.publishCurrentRuntimeActivity(entry)
 	}
 }
@@ -872,10 +867,8 @@ func TestTranscriptHydrationRetiresStepOwnedStateWhenCanonicalRuntimeBecomesIdle
 	if err := registry.PublishAuthorityRuntimeEvent(ref, runtime.Event{
 		Kind:   runtime.EventToolCallStarted,
 		StepID: textutil.Value(registryTestStepID),
-		ToolCall: &llm.ToolCall{
-			ID:    "tool-1",
-			Name:  "exec_command",
-			Input: json.RawMessage(`{"cmd":"sleep 1"}`),
+		ToolCall: &runtime.TranscriptLiveToolStart{
+			StepID: registryTestStepID, ToolCallID: "tool-1", ToolName: "exec_command",
 		},
 	}); err != nil {
 		t.Fatalf("publish in-flight tool: %v", err)
@@ -950,12 +943,12 @@ func TestResourceDrainingResolvesPendingPromptBeforeClosingStreams(t *testing.T)
 	transcriptSub := subscribeTranscriptForTest(t, registry, engine.SessionID())
 	defer func() { _ = transcriptSub.Close() }()
 	_ = nextTranscriptMessage(t, transcriptSub)
-	attentionSub, err := registry.SubscribeSessionAttentionNotifications(
+	attentionSub, err := registry.SubscribeAttentionNotifications(
 		context.Background(),
-		&attentionpb.SubscribeRequest{SessionId: engine.SessionID()},
+		&emptypb.Empty{},
 	)
 	if err != nil {
-		t.Fatalf("subscribe session attention notifications: %v", err)
+		t.Fatalf("subscribe attention notifications: %v", err)
 	}
 	defer func() { _ = attentionSub.Close() }()
 
@@ -987,13 +980,8 @@ func TestResourceDrainingResolvesPendingPromptBeforeClosingStreams(t *testing.T)
 		resolvedPrompt.GetQuestion().ToolCallId != "ask-draining" {
 		t.Fatalf("resolved transcript prompt = %+v", resolvedPrompt)
 	}
-	resolvedAttention, err := attentionSub.Next(t.Context())
-	if err != nil {
-		t.Fatalf("next resolved attention event: %v", err)
-	}
-	if resolvedAttention.GetResolved() == nil ||
-		resolvedAttention.GetResolved().Id.Kind != attentionpb.Kind_ATTENTION_KIND_QUESTION ||
-		resolvedAttention.GetResolved().Id.Uuid != "ask-draining" {
+	resolvedAttention := nextRegistryAttentionEvent(t, attentionSub)
+	if !resolvedQuestionIDMatches(resolvedAttention, "ask-draining") || resolvedAttention.GetResolved().GetSessionId() != engine.SessionID() {
 		t.Fatalf("resolved attention event = %+v", resolvedAttention)
 	}
 	if prompts := registry.ListPendingPrompts(engine.SessionID()); len(prompts) != 0 {

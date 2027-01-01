@@ -15,7 +15,7 @@ describe("TaskDetailSurface sidebar ownership", () => {
     const page = createTestSidebarNavigator();
     mountTaskDetailSurface(taskDetailResponse, {
       navigator: page,
-      routes: [taskMissingRoute("task-1")],
+      routes: [taskMissingRoute("00000000-0000-4000-8000-000000000001")],
     });
     await waitFor(() => {
       expect(page.back).toHaveBeenCalledTimes(1);

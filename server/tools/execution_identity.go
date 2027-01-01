@@ -15,83 +15,68 @@ type ExecutionIdentity struct {
 	SessionShortID *runtimeids.SessionShortID
 }
 
-type executionIdentityContextKey struct{}
-type approvalLifecycleContextKey struct{}
+func (identity ExecutionIdentity) Validate() error {
+	if err := runtimeids.ValidateUUIDv4(identity.StepID, "step_id"); err != nil {
+		return fmt.Errorf("tool execution identity: %w", err)
+	}
+	if err := identity.ToolCallID.Validate(); err != nil {
+		return fmt.Errorf("tool execution identity: %w", err)
+	}
+	return nil
+}
 
-type ApprovalLifecycle struct {
+type executionContextKey struct{}
+
+type Execution struct {
+	identity   ExecutionIdentity
 	mu         sync.Mutex
 	consumed   bool
 	resolution *AskQuestionApprovalDecision
 }
 
-func NewApprovalLifecycle() *ApprovalLifecycle {
-	return &ApprovalLifecycle{}
-}
-
-func (l *ApprovalLifecycle) CountsAsToolActivity() bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return !l.consumed || l.resolution != nil && *l.resolution != AskQuestionApprovalDecisionDeny
-}
-
-func (l *ApprovalLifecycle) resolve(decision AskQuestionApprovalDecision) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.resolution = &decision
-}
-
-func WithExecutionIdentity(ctx context.Context, identity ExecutionIdentity) context.Context {
+func BeginExecution(ctx context.Context, identity ExecutionIdentity) (context.Context, *Execution) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return context.WithValue(ctx, executionIdentityContextKey{}, identity)
+	execution := &Execution{identity: identity}
+	return context.WithValue(ctx, executionContextKey{}, execution), execution
+}
+
+func executionFromContext(ctx context.Context) (*Execution, error) {
+	if ctx != nil {
+		if execution, ok := ctx.Value(executionContextKey{}).(*Execution); ok {
+			return execution, execution.identity.Validate()
+		}
+	}
+	return nil, errors.New("tool execution identity is required")
 }
 
 func ExecutionIdentityFromContext(ctx context.Context) (ExecutionIdentity, error) {
-	if ctx == nil {
-		return ExecutionIdentity{}, errors.New("tool execution identity is required")
-	}
-	identity, ok := ctx.Value(executionIdentityContextKey{}).(ExecutionIdentity)
-	if !ok {
-		return ExecutionIdentity{}, errors.New("tool execution identity is required")
-	}
-	if err := runtimeids.ValidateUUIDv4(identity.StepID, "step_id"); err != nil {
-		return ExecutionIdentity{}, fmt.Errorf("tool execution identity: %w", err)
-	}
-	if err := identity.ToolCallID.Validate(); err != nil {
-		return ExecutionIdentity{}, fmt.Errorf("tool execution identity: %w", err)
-	}
-	return identity, nil
-}
-
-func WithApprovalLifecycle(ctx context.Context, lifecycle *ApprovalLifecycle) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, approvalLifecycleContextKey{}, lifecycle)
-}
-
-func approvalLifecycleFromContext(ctx context.Context) (*ApprovalLifecycle, error) {
-	if ctx == nil {
-		return nil, errors.New("tool Approval admission is required")
-	}
-	lifecycle, ok := ctx.Value(approvalLifecycleContextKey{}).(*ApprovalLifecycle)
-	if !ok || lifecycle == nil {
-		return nil, errors.New("tool Approval admission is required")
-	}
-	return lifecycle, nil
-}
-
-func ConsumeApprovalPresentation(ctx context.Context) error {
-	lifecycle, err := approvalLifecycleFromContext(ctx)
+	execution, err := executionFromContext(ctx)
 	if err != nil {
-		return err
+		return ExecutionIdentity{}, err
 	}
-	lifecycle.mu.Lock()
-	defer lifecycle.mu.Unlock()
-	if lifecycle.consumed {
+	return execution.identity, nil
+}
+
+func (e *Execution) CountsAsToolActivity() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return !e.consumed || e.resolution != nil && *e.resolution != AskQuestionApprovalDecisionDeny
+}
+
+func (e *Execution) resolve(decision AskQuestionApprovalDecision) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.resolution = &decision
+}
+
+func (e *Execution) consumeApprovalPresentation() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.consumed {
 		return errors.New("tool call already presented its internal Approval")
 	}
-	lifecycle.consumed = true
+	e.consumed = true
 	return nil
 }

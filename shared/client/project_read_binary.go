@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	"core/shared/serverapi"
 
@@ -33,33 +32,17 @@ func (c *Remote) ListProjectHome(ctx context.Context, request *projectpb.Project
 }
 
 func (c *Remote) ResolveProjectKey(ctx context.Context, request *projectpb.ResolveKeyRequest) (*projectpb.ResolveKeySuccess, error) {
-	return callGeneratedBinary(c, ctx, projectCatalogMethod("ResolveKey"), request,
+	return callDetailedBinary(c, ctx, projectCatalogMethod("ResolveKey"), request,
 		&projectpb.ResolveKeyResult{},
-		func(failure *projectpb.ResolveKeyError) error {
-			if failure.GetInvalidProjectKey() != nil {
-				return serverapi.ErrInvalidProjectKey
-			}
-			if missing := failure.GetProjectKeyNotFound(); missing != nil {
-				return serverapi.ProjectKeyNotFoundError{ProjectKey: missing.ProjectKey}
-			}
-			return operationCodeError(failure)
-		},
+		projectGeneratedError,
 		func(err error) error {
 			return errors.Join(serverapi.ErrInvalidProjectKey, err)
 		})
 }
 
 func (c *Remote) ResolveProjectPath(ctx context.Context, request *projectpb.ResolvePathRequest) (*projectpb.ResolvePathSuccess, error) {
-	return callGeneratedBinary(c, ctx, projectCatalogMethod("ResolvePath"), request,
-		&projectpb.ResolvePathResult{},
-		func(failure *projectpb.ResolvePathError) error {
-			switch failure.Code {
-			case "workspace_binding_ambiguous":
-				return protoapi.WorkspaceBindingAmbiguousFromProto(failure.GetWorkspaceBindingAmbiguous())
-			default:
-				return projectNotFoundGeneratedError(failure)
-			}
-		})
+	return callDetailedBinary(c, ctx, projectCatalogMethod("ResolvePath"), request,
+		&projectpb.ResolvePathResult{}, projectGeneratedError)
 }
 
 func (c *Remote) PlanWorkspaceBinding(ctx context.Context, request *projectpb.PlanWorkspaceBindingRequest) (*projectpb.PlanWorkspaceBindingSuccess, error) {
@@ -69,9 +52,9 @@ func (c *Remote) PlanWorkspaceBinding(ctx context.Context, request *projectpb.Pl
 }
 
 func (c *Remote) GetProjectEdit(ctx context.Context, request *projectpb.ProjectEditGetRequest) (*projectpb.GetProjectEditSuccess, error) {
-	response, err := callGeneratedBinary(c, ctx, projectCatalogMethod("GetEdit"), request,
+	response, err := callDetailedBinary(c, ctx, projectCatalogMethod("GetEdit"), request,
 		&projectpb.GetProjectEditResult{},
-		projectNotFoundGeneratedError)
+		projectGeneratedError)
 	if err != nil {
 		return nil, err
 	}
@@ -86,9 +69,9 @@ func (c *Remote) GetProjectEdit(ctx context.Context, request *projectpb.ProjectE
 }
 
 func (c *Remote) ListProjectWorkspaces(ctx context.Context, request *projectpb.ProjectWorkspaceListRequest) (*projectpb.ListProjectWorkspacesSuccess, error) {
-	response, err := callGeneratedBinary(c, ctx, projectCatalogMethod("ListWorkspaces"), request,
+	response, err := callDetailedBinary(c, ctx, projectCatalogMethod("ListWorkspaces"), request,
 		&projectpb.ListProjectWorkspacesResult{},
-		projectNotFoundGeneratedError)
+		projectGeneratedError)
 	if err != nil {
 		return nil, err
 	}
@@ -143,9 +126,9 @@ func ValidateProjectWorkspacePage(response *projectpb.ListProjectWorkspacesSucce
 }
 
 func (c *Remote) GetProjectWorkspace(ctx context.Context, request *projectpb.GetProjectWorkspaceRequest) (*projectpb.GetProjectWorkspaceSuccess, error) {
-	response, err := callGeneratedBinary(c, ctx, projectCatalogMethod("GetWorkspace"), request,
+	response, err := callDetailedBinary(c, ctx, projectCatalogMethod("GetWorkspace"), request,
 		&projectpb.GetProjectWorkspaceResult{},
-		projectNotFoundGeneratedError)
+		projectGeneratedError)
 	if err != nil {
 		return nil, err
 	}
@@ -157,16 +140,6 @@ func (c *Remote) GetProjectWorkspace(ctx context.Context, request *projectpb.Get
 		)
 	}
 	return response, nil
-}
-
-func projectNotFoundGeneratedError[Failure interface {
-	GetCode() string
-	GetProjectNotFound() *projectpb.ProjectNotFoundDetails
-}](failure Failure) error {
-	if missing := failure.GetProjectNotFound(); missing != nil {
-		return projectNotFoundError(missing)
-	}
-	return operationCodeError(failure)
 }
 
 func projectNotFoundError(details *projectpb.ProjectNotFoundDetails) error {

@@ -178,7 +178,7 @@ func (s *Service) importItem(ctx context.Context, request *taskimportpb.Request,
 			return
 		}
 		if existing != nil {
-			item.Task = &taskimportpb.TaskIdentity{TaskId: existing.TaskID, ShortId: existing.ShortID, ProjectId: existing.ProjectID}
+			item.Task = &taskimportpb.TaskIdentity{TaskId: existing.TaskID.String(), ShortId: existing.ShortID, ProjectId: existing.ProjectID}
 			item.Outcome = &taskimportpb.Item_Skipped{Skipped: &emptypb.Empty{}}
 			return
 		}
@@ -239,9 +239,9 @@ func (s *Service) importItem(ctx context.Context, request *taskimportpb.Request,
 		fail(err, taskimportpb.FailurePhase_FAILURE_PHASE_CREATION)
 		return
 	}
-	item.Task = &taskimportpb.TaskIdentity{TaskId: created.Task.Id, ShortId: created.Task.ShortId, ProjectId: created.Task.ProjectId}
+	item.Task = &taskimportpb.TaskIdentity{TaskId: created.Summary.Id, ShortId: created.Summary.ShortId, ProjectId: created.Summary.ProjectId}
 	if err := github.comments(ctx, ref, func(comment githubComment) error {
-		_, err := s.workflows.AddWorkflowTaskComment(ctx, &taskpb.CommentAddRequest{TaskId: created.Task.Id, Body: comment.Body, Author: taskpb.CommentAuthorKind_COMMENT_AUTHOR_KIND_USER, AuthorId: &comment.User.Login})
+		_, err := s.workflows.AddWorkflowTaskComment(ctx, &taskpb.CommentAddRequest{TaskId: created.Summary.Id, Body: comment.Body, Author: taskpb.CommentAuthorKind_COMMENT_AUTHOR_KIND_USER, AuthorId: &comment.User.Login})
 		return err
 	}); err != nil {
 		fail(err, taskimportpb.FailurePhase_FAILURE_PHASE_COMMENTS)

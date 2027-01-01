@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
 	"core/server/metadata"
@@ -301,7 +302,9 @@ func TestWorktreeTransitionTerminalCases(t *testing.T) {
 			var engine *runtime.Engine
 			var release func()
 			if !test.dormant {
-				plan := deleteActivityRuntimePlan(t, env, previousTarget.EffectiveWorkdir, deleteActivityTestLLMClient{}, "off", nil, observe)
+				options := deleteActivityOptions(t, env, previousTarget.EffectiveWorkdir, deleteActivityTestLLMClient{})
+				options.OnEvent = observe
+				plan := sessionfixture.Plan(t, options)
 				var err error
 				attachment, err = env.authority.OpenRuntime(t.Context(), sessionruntime.RuntimeOpenRequest{SessionID: openDeleteActivitySessionDescriptor(t, env.session.Meta().SessionID).SessionID(), Runtime: &plan})
 				requireTerminal(t, err == nil, "open Runtime: %v", err)

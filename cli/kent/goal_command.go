@@ -314,7 +314,7 @@ func openGoalCommandRemote(ctx context.Context) (goalCommandRemote, error) {
 	if err != nil {
 		return nil, err
 	}
-	remote, err := client.DialConfiguredRemote(ctx, cfg)
+	remote, err := client.DialRemote(ctx, client.ConfiguredTarget(cfg))
 	if err != nil {
 		return nil, err
 	}

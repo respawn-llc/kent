@@ -30,7 +30,7 @@ func TestReviewerRowsValidateTheirTypedPayloads(t *testing.T) {
 	}
 
 	errorRow := &transcriptpb.CommittedRow{
-		Visibility: transcriptpb.EntryVisibility_ENTRY_VISIBILITY_ONGOING,
+		Visibility: transcriptpb.EntryVisibility_ENTRY_VISIBILITY_ONGOING_COLLAPSED,
 		Integrity:  transcriptpb.RowIntegrity_ROW_INTEGRITY_VALID,
 		Locator:    &transcriptpb.CommittedRowLocator{EventSequence: 2, RowOrdinal: 1},
 		Row: &transcriptpb.CommittedRow_ReviewerError{ReviewerError: &transcriptpb.ReviewerErrorRow{
@@ -59,6 +59,19 @@ func TestReviewerRowsRejectMissingOrInconsistentFacts(t *testing.T) {
 	cloneValidFeedback := func() *transcriptpb.CommittedRow {
 		return proto.Clone(validFeedback).(*transcriptpb.CommittedRow)
 	}
+	validReviewerError := &transcriptpb.CommittedRow{
+		Visibility: transcriptpb.EntryVisibility_ENTRY_VISIBILITY_ONGOING_COLLAPSED,
+		Integrity:  transcriptpb.RowIntegrity_ROW_INTEGRITY_VALID,
+		Locator:    &transcriptpb.CommittedRowLocator{EventSequence: 6, RowOrdinal: 1},
+		Row: &transcriptpb.CommittedRow_ReviewerError{ReviewerError: &transcriptpb.ReviewerErrorRow{
+			Id:     runtimeids.NewReviewerErrorID().String(),
+			StepId: reviewerTestStepID,
+			Detail: "raw failure detail",
+		}},
+	}
+	cloneValidReviewerError := func() *transcriptpb.CommittedRow {
+		return proto.Clone(validReviewerError).(*transcriptpb.CommittedRow)
+	}
 	tests := []*transcriptpb.CommittedRow{
 		{Visibility: transcriptpb.EntryVisibility_ENTRY_VISIBILITY_ONGOING_COLLAPSED, Integrity: transcriptpb.RowIntegrity_ROW_INTEGRITY_VALID, Locator: &transcriptpb.CommittedRowLocator{EventSequence: 5, RowOrdinal: 1}},
 		func() *transcriptpb.CommittedRow {
@@ -81,8 +94,13 @@ func TestReviewerRowsRejectMissingOrInconsistentFacts(t *testing.T) {
 			row.GetReviewerFeedback().SuggestionCount = 2
 			return row
 		}(),
+		func() *transcriptpb.CommittedRow {
+			row := cloneValidReviewerError()
+			row.Visibility = transcriptpb.EntryVisibility_ENTRY_VISIBILITY_ONGOING
+			return row
+		}(),
 		{
-			Visibility: transcriptpb.EntryVisibility_ENTRY_VISIBILITY_ONGOING,
+			Visibility: transcriptpb.EntryVisibility_ENTRY_VISIBILITY_ONGOING_COLLAPSED,
 			Integrity:  transcriptpb.RowIntegrity_ROW_INTEGRITY_VALID,
 			Locator:    &transcriptpb.CommittedRowLocator{EventSequence: 4, RowOrdinal: 1},
 			Row: &transcriptpb.CommittedRow_ReviewerError{ReviewerError: &transcriptpb.ReviewerErrorRow{

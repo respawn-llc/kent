@@ -22,10 +22,7 @@ func testConfigurationHistoryReopen(t *testing.T, replacement bool) {
 	item := llm.PrepareResponsesInputItems([]llm.ResponseItem{{
 		Type: llm.ResponseItemTypeConfigurationUpdate, ConfigurationEffort: textutil.Value("low"),
 	}})[0]
-	history, err := sessionProviderHistoryItemFromLLM(0, item)
-	if err != nil {
-		t.Fatal(err)
-	}
+	history := sessionProviderHistoryItemFromLLM(item)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{})
 	log := engine.eventLog
 	var payload session.EventRecordPayload = session.ConfigurationUpdateRecord{Item: history}
@@ -44,7 +41,7 @@ func testConfigurationHistoryReopen(t *testing.T, replacement bool) {
 		t.Fatal(err)
 	}
 	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{})
-	request, err := reopened.buildRequest(t.Context(), "", false)
+	request, err := reopened.buildRequest(t.Context(), nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +59,7 @@ func testConfigurationHistoryReopen(t *testing.T, replacement bool) {
 	if !found {
 		t.Fatal("configuration update missing from reopened request")
 	}
-	messages := reopened.transcriptRuntimeState().SnapshotMessages()
+	messages := reopened.transcriptState.SnapshotMessages()
 	if len(messages) != 1 || messages[0].Role != llm.RoleUser {
 		t.Fatalf("non-message configuration projected as message: %+v", messages)
 	}
@@ -92,14 +89,7 @@ func TestThinkingReestablishesAfterCheckpointWithSynthesizedToolOutput(t *testin
 		{Type: llm.ResponseItemTypeFunctionCall, CallID: textutil.Value("call"), Name: textutil.Value("tool"), Arguments: []byte(`{}`)},
 		{Type: llm.ResponseItemTypeConfigurationUpdate, ConfigurationEffort: textutil.Value("low")},
 	})
-	var history []session.ProviderHistoryItem
-	for i, item := range items {
-		converted, err := sessionProviderHistoryItemFromLLM(i, item)
-		if err != nil {
-			t.Fatal(err)
-		}
-		history = append(history, converted)
-	}
+	history := sessionProviderHistory(items)
 	for _, payload := range []session.EventRecordPayload{
 		session.HistoryReplacementRecord{Engine: "remote", Mode: session.CompactionModeManual, Items: history},
 		session.ToolCompletionRecord{CallID: "call", Name: "tool", OutputKind: session.ToolOutputKindFunction, Output: []byte(`"done"`)},

@@ -112,139 +112,61 @@ func (m *Manager) Close() error {
 		if entry.stdin != nil {
 			_ = entry.stdin.Close()
 			entry.stdin = nil
-			entry.stdinOpen = false
 			entry.publishSnapshotLocked()
 		}
 		entry.mu.Unlock()
 	}
-	type closeTarget struct {
-		entry       *processEntry
-		process     *os.Process
-		descendants []managedProcessIdentity
-		rootExited  bool
-	}
-	targets := make([]closeTarget, 0, len(entries))
+	descendants := make(map[*processEntry][]managedProcessIdentity)
 	var cleanupErrors []error
 	for _, entry := range entries {
-		entry.mu.Lock()
-		process := entry.cmd.Process
-		running := entry.running
-		entry.mu.Unlock()
-		if process != nil {
-			var descendants []managedProcessIdentity
-			var captureErr error
-			if running {
-				descendants, captureErr = captureManagedDescendants(process)
-			}
-			rootRunning := entry.isRunning()
-			if !rootRunning {
-				groupMembers, groupCaptureErr := captureCompletedManagedProcessGroup(process)
-				descendants = mergeManagedProcessIdentities(descendants, groupMembers)
-				captureErr = errors.Join(captureErr, groupCaptureErr)
-			}
-			if captureErr != nil {
-				cleanupErrors = append(
-					cleanupErrors,
-					fmt.Errorf("capture descendants for background shell %s: %w", entry.id, captureErr),
-				)
-			}
-			if !rootRunning && len(descendants) == 0 {
-				continue
-			}
-			targets = append(targets, closeTarget{
-				entry:       entry,
-				process:     process,
-				descendants: descendants,
-				rootExited:  !rootRunning,
-			})
-			var terminateErr error
-			if rootRunning {
-				terminateErr = terminateManagedProcess(process, descendants)
-			} else {
-				terminateErr = terminateManagedDescendants(descendants)
-			}
-			if terminateErr != nil {
-				cleanupErrors = append(
-					cleanupErrors,
-					fmt.Errorf("terminate background shell %s: %w", entry.id, terminateErr),
-				)
-			}
+		children, err := entry.terminate()
+		if err != nil {
+			cleanupErrors = append(cleanupErrors, err)
+		}
+		if len(children) > 0 {
+			descendants[entry] = children
 		}
 	}
 
-	gracePeriod := m.closeGracePeriod
-	if gracePeriod <= 0 {
-		gracePeriod = closeGracePeriod
+	graceDeadline := time.Now().Add(m.closeGracePeriod)
+	for _, entry := range entries {
+		waitForEntryExit(entry, time.Until(graceDeadline))
 	}
-	graceDeadline := time.Now().Add(gracePeriod)
-	for index := range targets {
-		if targets[index].rootExited {
-			continue
-		}
-		targets[index].rootExited = waitForEntryExit(targets[index].entry, time.Until(graceDeadline))
-	}
-	hasDescendants := false
-	for _, target := range targets {
-		if len(target.descendants) > 0 {
-			hasDescendants = true
-			break
-		}
-	}
-	for time.Now().Before(graceDeadline) {
-		if !hasDescendants {
-			break
-		}
+	for len(descendants) > 0 {
+		force := !time.Now().Before(graceDeadline)
 		processes, snapshotErr := managedProcessSnapshot()
 		if snapshotErr != nil {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("probe background shell descendants: %w", snapshotErr))
-			break
-		}
-		allDescendantsExited := true
-		for _, target := range targets {
-			if len(livingManagedDescendantPIDsIn(target.descendants, processes)) > 0 {
-				allDescendantsExited = false
-				break
+			if !force {
+				// Take a fresh snapshot for escalation even if the grace probe failed.
+				graceDeadline = time.Now()
+				continue
 			}
 		}
-		if allDescendantsExited {
+		for entry, children := range descendants {
+			living := livingManagedDescendantPIDsIn(children, processes)
+			if len(living) == 0 {
+				delete(descendants, entry)
+			} else if force {
+				if err := forceKillManagedDescendants(living); err != nil {
+					cleanupErrors = append(cleanupErrors, fmt.Errorf("kill descendants for background shell %s: %w", entry.id, err))
+				}
+			}
+		}
+		if force || len(descendants) == 0 {
 			break
 		}
 		time.Sleep(min(10*time.Millisecond, time.Until(graceDeadline)))
 	}
-	var currentProcesses map[int]managedProcessSnapshotEntry
-	var probeErr error
-	if hasDescendants {
-		currentProcesses, probeErr = managedProcessSnapshot()
-		if probeErr != nil {
-			cleanupErrors = append(cleanupErrors, fmt.Errorf("probe background shell descendants: %w", probeErr))
-		}
-	}
-	for _, target := range targets {
-		livingDescendants := livingManagedDescendantPIDsIn(target.descendants, currentProcesses)
-		if len(livingDescendants) > 0 {
-			if forceErr := forceKillManagedDescendants(livingDescendants); forceErr != nil {
-				cleanupErrors = append(
-					cleanupErrors,
-					fmt.Errorf("kill descendants for background shell %s: %w", target.entry.id, forceErr),
-				)
-			}
-		}
-		rootExited := target.rootExited || waitForEntryExit(target.entry, 0)
-		if !rootExited {
-			if forceErr := forceKillManagedRoot(target.process); forceErr != nil {
-				cleanupErrors = append(
-					cleanupErrors,
-					fmt.Errorf("kill background shell %s: %w", target.entry.id, forceErr),
-				)
+	for _, entry := range entries {
+		if entry.isRunning() {
+			if err := forceKillManagedRoot(entry.cmd.Process); err != nil {
+				cleanupErrors = append(cleanupErrors, fmt.Errorf("kill background shell %s: %w", entry.id, err))
 			}
 		}
 	}
 
-	waitTimeout := m.closeWaitTimeout
-	if waitTimeout <= 0 {
-		waitTimeout = closeWaitTimeout
-	}
-	deadline := time.Now().Add(waitTimeout)
+	deadline := time.Now().Add(m.closeWaitTimeout)
 	pending := make([]string, 0)
 	for _, entry := range entries {
 		if waitForEntryExit(entry, time.Until(deadline)) {
@@ -259,6 +181,31 @@ func (m *Manager) Close() error {
 		)
 	}
 	return errors.Join(cleanupErrors...)
+}
+
+func (entry *processEntry) terminate() ([]managedProcessIdentity, error) {
+	process := entry.cmd.Process
+	var children []managedProcessIdentity
+	var captureErr, terminateErr error
+	if entry.isRunning() {
+		children, captureErr = captureManagedDescendants(process)
+	}
+	if entry.isRunning() {
+		terminateErr = terminateManagedProcess(process, children)
+	} else {
+		// The root can exit during capture, leaving its process group behind.
+		group, err := captureCompletedManagedProcessGroup(process)
+		children = mergeManagedProcessIdentities(children, group)
+		captureErr = errors.Join(captureErr, err)
+		terminateErr = terminateManagedDescendants(children)
+	}
+	if captureErr != nil {
+		captureErr = fmt.Errorf("capture descendants for background shell %s: %w", entry.id, captureErr)
+	}
+	if terminateErr != nil {
+		terminateErr = fmt.Errorf("terminate background shell %s: %w", entry.id, terminateErr)
+	}
+	return children, errors.Join(captureErr, terminateErr)
 }
 
 func (m *Manager) entry(id string) (*processEntry, error) {
@@ -314,12 +261,11 @@ func (m *Manager) waitForExit(entry *processEntry) {
 	err := entry.cmd.Wait()
 	m.releaseProcessSlot()
 	exitCode, state := processExitState(err)
-	if !entry.isBackgrounded() {
-		entry.setExited(exitCode, state)
-		m.releaseEntry(entry.id)
+	snapshot := entry.closeOnExit(exitCode, state)
+	if !snapshot.Backgrounded {
+		m.entries.Delete(entry.id)
 		return
 	}
-	snapshot := entry.closeOnExit(exitCode, state)
 	m.notifyBackgroundListChange(snapshot)
 	eventType := EventCompleted
 	if snapshot.State == "killed" {
@@ -328,15 +274,14 @@ func (m *Manager) waitForExit(entry *processEntry) {
 	event := m.buildTerminalEvent(entry, eventType, snapshot)
 	m.emitCompletionEvent(entry, snapshot, event)
 	m.enforceCompletedRetention()
-	entry.signal()
 }
 
 func (m *Manager) buildTerminalEvent(entry *processEntry, eventType EventType, snapshot processSnapshot) processEvent {
 	fullOutput, readErr := readCapturedOutputLimited(entry.capture.Open, maxFullLogPostprocessBytes)
 	if readErr == nil {
-		processed, postprocessErr := m.applyPostprocessing(context.Background(), entry, fullOutput, snapshot.ExitCode, true, defaultLimit)
+		processed, postprocessErr := entry.applyPostprocessing(context.Background(), fullOutput, snapshot, defaultLimit)
 		if postprocessErr == nil && processed.Processed && strings.TrimSpace(processed.UnrecoverableError) == "" {
-			return newFinalizedBackgroundEvent(eventType, processed.Output, processed.Warning, false)
+			return newFinalizedBackgroundEvent(eventType, processed.Output, processed.Warning)
 		}
 		warning := processed.Warning
 		if postprocessErr != nil {
@@ -381,22 +326,19 @@ func fallbackBackgroundEvent(open outputReader, eventType EventType, rawOutput b
 	if truncated {
 		removed = 1
 	}
-	return newFallbackBackgroundEvent(eventType, preview, warning, removed, false), nil
+	return newFallbackBackgroundEvent(eventType, preview, warning, removed), nil
 }
 
 func (m *Manager) emitCompletionEvent(entry *processEntry, snapshot processSnapshot, event processEvent) {
 	entry.interactMu.Lock()
 	defer entry.interactMu.Unlock()
-	delivered := m.emitEvent(snapshot, event)
-	entry.mu.Lock()
-	entry.terminalDelivered = entry.terminalDelivered || delivered
-	entry.mu.Unlock()
-	if delivered {
-		return
+	var pending *terminalEventCache
+	if !m.emitEvent(snapshot, event) {
+		pending = cacheTerminalEvent(entry, snapshot, event)
 	}
-	cached := cacheTerminalEvent(entry, snapshot, event)
 	entry.mu.Lock()
-	entry.terminalEvent = cached
+	entry.terminalEvent = pending
+	entry.terminalDelivered = pending == nil
 	entry.mu.Unlock()
 }
 
@@ -423,141 +365,102 @@ func (m *Manager) retryTerminalEvent(entry *processEntry, ownerSessionID string)
 		m.enforceCompletedRetention()
 	}()
 	entry.mu.Lock()
-	if entry.ownerSessionID != ownerSessionID ||
-		entry.terminalDelivered {
-		entry.mu.Unlock()
-		return
-	}
 	cached := entry.terminalEvent
 	entry.mu.Unlock()
-	if cached == nil {
+	if cached == nil || cached.snapshot.OwnerSessionID != ownerSessionID {
 		return
 	}
-	event := cached.event()
-	delivered := m.emitEvent(cached.snapshot, event)
-	entry.mu.Lock()
-	entry.terminalDelivered = entry.terminalDelivered || delivered
-	if delivered {
+	if m.emitEvent(cached.snapshot, cached.event()) {
+		entry.mu.Lock()
+		entry.terminalDelivered = true
 		entry.terminalEvent = nil
-	}
-	entry.mu.Unlock()
-	if delivered {
+		entry.mu.Unlock()
 		cached.release()
 	}
 }
 
 func (c *terminalEventCache) release() {
-	if c.completion != nil && c.completion.artifact != nil {
-		c.completion.artifact.Release()
+	if c.artifact != nil {
+		c.artifact.Release()
 	}
 }
 
 func cacheTerminalEvent(entry *processEntry, snapshot processSnapshot, event processEvent) *terminalEventCache {
-	cached := &terminalEventCache{
-		eventType:        event.Type,
-		snapshot:         snapshot,
-		noticeSuppressed: event.NoticeSuppressed,
-	}
-	if event.completion == nil {
+	cached := &terminalEventCache{metadata: event, snapshot: snapshot}
+	if event.completion == nil || event.completion.output.command == "" {
 		return cached
 	}
-	completion := &terminalCompletionCache{
-		source:  event.completion.source,
-		warning: event.completion.output.warning,
-		removed: event.completion.removed,
-	}
-	cached.completion = completion
-	output := event.completion.output.command
-	if output == "" {
-		return cached
-	}
+	completion := *event.completion
+	output := completion.output.command
+	completion.output.command = ""
+	cached.metadata.completion = &completion
 	if len(output) > maxFullLogPostprocessBytes {
 		cached.err = fmt.Errorf("postprocessed terminal output exceeds cache limit %d", maxFullLogPostprocessBytes)
 		return cached
 	}
 	artifact, err := entry.capture.RetainCompletion(output)
-	completion.artifact = artifact
+	cached.artifact = artifact
 	if err != nil {
 		cached.err = fmt.Errorf("cache postprocessed terminal output: %w", err)
-		return cached
 	}
 	return cached
 }
 
 func (c *terminalEventCache) event() processEvent {
-	if c == nil {
-		panic("terminal event cache is required")
-	}
 	if c.err != nil {
 		return c.fallbackEvent(c.err)
 	}
-	event := processEvent{
-		Type:             c.eventType,
-		NoticeSuppressed: c.noticeSuppressed,
-	}
-	if c.completion == nil {
+	event := c.metadata
+	if c.artifact == nil {
 		return event
 	}
-	output := ""
-	if c.completion.artifact != nil {
-		cachedOutput, err := c.completion.artifact.Read()
-		if err != nil {
-			return c.fallbackEvent(fmt.Errorf("read cached postprocessed terminal output: %w", err))
-		}
-		output = cachedOutput
+	output, err := c.artifact.Read()
+	if err != nil {
+		return c.fallbackEvent(fmt.Errorf("read cached postprocessed terminal output: %w", err))
 	}
-	event.completion = &completionOutput{
-		source:  c.completion.source,
-		output:  newVisibleShellOutput(output, c.completion.warning),
-		removed: c.completion.removed,
-	}
+	completion := *event.completion
+	completion.output.command = output
+	event.completion = &completion
 	return event
 }
 
 func (c *terminalEventCache) fallbackEvent(cause error) processEvent {
 	warning, err := postprocess.NewWarning(fmt.Sprintf("background terminal delivery cache failed: %v", cause))
 	if err != nil {
-		return processEvent{
-			Type:             c.eventType,
-			NoticeSuppressed: c.noticeSuppressed,
-		}
+		return processEvent{Type: c.metadata.Type}
 	}
 	return newFallbackBackgroundEvent(
-		c.eventType,
+		c.metadata.Type,
 		limitModelVisibleFallbackOutput(c.snapshot.RecentOutput, c.snapshot.RawOutput),
 		warning,
 		1,
-		c.noticeSuppressed,
 	)
 }
 
-func (m *Manager) collectUntil(ctx context.Context, entry *processEntry, deadline time.Time) ([]byte, error) {
-	return m.observeUntil(ctx, entry, deadline, true)
-}
-
-func (m *Manager) waitUntil(ctx context.Context, entry *processEntry, deadline time.Time) error {
-	_, err := m.observeUntil(ctx, entry, deadline, false)
-	return err
-}
-
-func (m *Manager) observeUntil(ctx context.Context, entry *processEntry, deadline time.Time, collect bool) ([]byte, error) {
-	var collected bytes.Buffer
-	collectPending := func() {
-		pending := entry.drainPending()
-		if collect && len(pending) > 0 {
-			_, _ = collected.Write(pending)
+func (entry *processEntry) waitForOutput(ctx context.Context, duration time.Duration) error {
+	var timeout <-chan time.Time
+	if entry.isRunning() {
+		if duration <= 0 {
+			return nil
 		}
+		timeout = time.After(duration)
 	}
+	select {
+	case <-timeout:
+		return nil
+	case <-entry.outputFinalized:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m *Manager) collectUntil(ctx context.Context, entry *processEntry, deadline time.Time) ([]byte, error) {
+	var collected bytes.Buffer
 	for {
-		collectPending()
+		collected.Write(entry.drainPending())
 		if !entry.isRunning() {
-			select {
-			case <-entry.outputFinalized:
-			case <-ctx.Done():
-				return collected.Bytes(), ctx.Err()
-			}
-			collectPending()
-			return collected.Bytes(), nil
+			return collected.Bytes(), entry.waitForOutput(ctx, 0)
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
@@ -615,15 +518,6 @@ func (m *Manager) releaseProcessSlot() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.occupiedSlots--
-}
-
-func (m *Manager) releaseEntry(id string) {
-	m.mu.Lock()
-	entry, found := m.entries.LoadAndDelete(id)
-	m.mu.Unlock()
-	if found {
-		m.notifyBackgroundListChange(entry.(*processEntry).snapshot())
-	}
 }
 
 func (m *Manager) enforceCompletedRetention() {

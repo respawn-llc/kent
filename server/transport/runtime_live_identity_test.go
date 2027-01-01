@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"core/internal/testharness/httpclient"
 	"core/shared/client"
 	"core/shared/protoapi"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
@@ -19,7 +20,7 @@ func TestLiveControlErrorsRetainNumericTargetIdentityOverGateway(t *testing.T) {
 	sess := createGatewayAuthoritativeSession(t, app)
 	identity := sess.Identity()
 	activateGatewayController(t, app, identity.ID.String())
-	remote, err := client.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := client.DialRemote(t.Context(), client.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,23 +28,28 @@ func TestLiveControlErrorsRetainNumericTargetIdentityOverGateway(t *testing.T) {
 	for _, selector := range []runtimeids.SessionSelector{identity.ID, *identity.ShortID} {
 		target := protoapi.SessionSelectorToProto(selector)
 		caller := identity.ID.String()
-		_, selfErr := remote.LiveWait(t.Context(), &runtimepb.LiveWaitRequest{SessionId: target, CallerSessionId: &caller})
-		var self *serverapi.SessionSelfTargetError
-		var selfTarget *serverapi.SessionTargetError
-		if !errors.As(selfErr, &self) || !errors.As(selfErr, &selfTarget) || selfTarget.Projection() == nil || selfTarget.Projection().String() != identity.String() {
-			t.Fatalf("self failure lost target or reason: %v", selfErr)
-		}
-		for _, operation := range []func() error{
+		for _, selfOperation := range []func() error{
 			func() error {
-				_, err := remote.LiveWait(t.Context(), &runtimepb.LiveWaitRequest{SessionId: target})
+				_, err := remote.LiveWait(t.Context(), &runtimepb.LiveWaitRequest{SessionId: target, CallerSessionId: &caller})
 				return err
 			},
 			func() error {
 				_, err := remote.LiveSteer(t.Context(), &runtimepb.LiveSteerRequest{
-					QueueItemId: runtimeids.NewQueueItemID().String(),
-					SessionId:   target,
-					Text:        "continue",
+					QueueItemId: runtimeids.NewQueueItemID().String(), SessionId: target, CallerSessionId: &caller, Text: "continue",
 				})
+				return err
+			},
+		} {
+			selfErr := selfOperation()
+			var self *serverapi.SessionSelfTargetError
+			var selfTarget *serverapi.SessionTargetError
+			if !errors.As(selfErr, &self) || !errors.As(selfErr, &selfTarget) || selfTarget.Projection() == nil || selfTarget.Projection().String() != identity.String() {
+				t.Fatalf("self failure lost target or reason: %v", selfErr)
+			}
+		}
+		for _, operation := range []func() error{
+			func() error {
+				_, err := remote.LiveWait(t.Context(), &runtimepb.LiveWaitRequest{SessionId: target})
 				return err
 			},
 			func() error {
@@ -58,5 +64,11 @@ func TestLiveControlErrorsRetainNumericTargetIdentityOverGateway(t *testing.T) {
 				t.Fatalf("live target %s failure = %v, identity = %v", selector, err, failure)
 			}
 		}
+	}
+	_, err = remote.LiveSteer(t.Context(), &runtimepb.LiveSteerRequest{
+		QueueItemId: runtimeids.NewQueueItemID().String(), SessionId: protoapi.SessionSelectorToProto(runtimeids.NewSessionID()), Text: "continue",
+	})
+	if !errors.Is(err, serverapi.ErrRuntimeUnavailable) {
+		t.Fatalf("steer to an unknown Session = %v, want unavailable", err)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
+	"core/shared/workflowcontract"
 
 	"google.golang.org/protobuf/proto"
 )
@@ -23,7 +24,7 @@ func TestProjectTaskListStageUsesUngroupedNodeName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Tasks) != 1 || page.Tasks[0].TaskId != string(started.task.ID) ||
+	if len(page.Tasks) != 1 || page.Tasks[0].TaskId != started.task.ID.String() ||
 		page.Tasks[0].StageName == nil || *page.Tasks[0].StageName != "Agent" {
 		t.Fatalf("Stage projection = %+v", page.Tasks)
 	}
@@ -61,7 +62,7 @@ func TestProjectTaskListStageUsesNamedGroupDuringParallelWork(t *testing.T) {
 				startTransition = transition.ID
 			}
 		}
-		req.NodeGroups = append(req.NodeGroups, workflowstore.NodeGroupRecord{
+		req.NodeGroups = append(req.NodeGroups, workflow.NodeGroup{
 			ID: groupID, WorkflowID: fixture.workflowID, Key: "parallel", DisplayName: new("Delivery"),
 		})
 		for i := range req.Nodes {
@@ -79,8 +80,8 @@ func TestProjectTaskListStageUsesNamedGroupDuringParallelWork(t *testing.T) {
 			}
 		}
 		req.TransitionGroups = append(req.TransitionGroups,
-			workflowstore.TransitionGroupRecord{ID: otherTransition, WorkflowID: fixture.workflowID, SourceNodeID: otherID, TransitionID: "other_done", DisplayName: "Done"},
-			workflowstore.TransitionGroupRecord{ID: joinTransition, WorkflowID: fixture.workflowID, SourceNodeID: joinID, TransitionID: "joined", DisplayName: "Done"},
+			workflow.TransitionGroup{ID: otherTransition, WorkflowID: fixture.workflowID, SourceNodeID: otherID, TransitionID: "other_done", DisplayName: "Done"},
+			workflow.TransitionGroup{ID: joinTransition, WorkflowID: fixture.workflowID, SourceNodeID: joinID, TransitionID: "joined", DisplayName: "Done"},
 		)
 		for _, edge := range []struct {
 			group  workflow.TransitionGroupID
@@ -91,7 +92,7 @@ func TestProjectTaskListStageUsesNamedGroupDuringParallelWork(t *testing.T) {
 			if edge.target == otherID {
 				prompt = "Work."
 			}
-			req.Edges = append(req.Edges, workflowstore.EdgeRecord{
+			req.Edges = append(req.Edges, workflow.Edge{
 				ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: fixture.workflowID,
 				TransitionGroupID: edge.group, TargetNodeID: edge.target, Key: edge.key,
 				AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured,
@@ -101,7 +102,7 @@ func TestProjectTaskListStageUsesNamedGroupDuringParallelWork(t *testing.T) {
 	})
 	task := fixture.createBacklogTask(t, "Parallel stage")
 	plan, err := fixture.store.PlanTaskStart(fixture.ctx, task.ID, &workflowstore.ExecutionTargetCandidate{
-		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: fixture.binding.WorkspaceID, SourceWorkspaceRoot: fixture.binding.CanonicalRoot},
 	})
 	if err != nil {
@@ -170,7 +171,7 @@ func TestProjectTaskListStageIncludesBacklogAndDone(t *testing.T) {
 	}
 	for _, item := range page.Tasks {
 		want := "Done"
-		if item.TaskId == string(backlog.ID) {
+		if item.TaskId == backlog.ID.String() {
 			want = "Backlog"
 		}
 		if item.StageName == nil || *item.StageName != want {
@@ -254,7 +255,7 @@ func TestProjectTaskListGroupPagesProjectCanonicalRowDataInServerOrder(t *testin
 		}) {
 			t.Fatalf("item labels = %+v", item.Labels)
 		}
-		if item.TaskId == string(first.ID) {
+		if item.TaskId == first.ID.String() {
 			if item.DependencyProgress == nil ||
 				item.DependencyProgress.SatisfiedCount != 0 ||
 				item.DependencyProgress.TotalCount != 1 {
@@ -274,7 +275,7 @@ func TestProjectTaskListGroupPagesProjectCanonicalRowDataInServerOrder(t *testin
 			request.Offset = page.NextOffset
 		}
 	}
-	if !slices.Contains(gotIDs, string(first.ID)) || !slices.Contains(gotIDs, string(second.ID)) {
+	if !slices.Contains(gotIDs, first.ID.String()) || !slices.Contains(gotIDs, second.ID.String()) {
 		t.Fatalf("paged Task IDs = %v, want %s and %s", gotIDs, first.ID, second.ID)
 	}
 }
@@ -390,7 +391,7 @@ func TestCurrentNodeTaskListDependencyFilterRunsBeforeSortAndPagination(t *testi
 		}
 		request.Offset = page.NextOffset
 	}
-	want := []string{string(alphaFirst.task.ID), string(alphaSecond.task.ID)}
+	want := []string{alphaFirst.task.ID.String(), alphaSecond.task.ID.String()}
 	if !equalStrings(got, want) {
 		t.Fatalf("filtered task-list pagination = %v, want %v", got, want)
 	}
@@ -402,7 +403,7 @@ func TestCurrentNodeTaskListDependencyFilterRunsBeforeSortAndPagination(t *testi
 	if err != nil {
 		t.Fatalf("TaskList.List blocked: %v", err)
 	}
-	if len(blockedPage.Tasks) != 1 || blockedPage.Tasks[0].TaskId != string(alphaBlocked.task.ID) {
+	if len(blockedPage.Tasks) != 1 || blockedPage.Tasks[0].TaskId != alphaBlocked.task.ID.String() {
 		t.Fatalf("blocked task-list page = %+v, want blocked Task %q", blockedPage.Tasks, alphaBlocked.task.ID)
 	}
 

@@ -99,7 +99,8 @@
 - The server must publish one ephemeral Session turn-end attention event for each completed assistant-final Agent Turn with at least two tool calls in an interactive Session, excluding headless runs and Workflow Node executions.
 - Turns with fewer than two tool calls, interruptions, and outcomes without an assistant final answer must not publish turn-end attention events.
 - Turn-end attention events must carry the Session identity and assistant-final content for client-owned notification copy and navigation.
-- The existing attention stream must deliver turn-end events globally to Desktop and by Session to Session-scoped observers, including when Desktop has no Chat open for that Session.
+- The server must broadcast turn-end events on the global attention stream, including when Desktop has no Chat open for the Session.
+- An observer for a specific Session must filter events by the Session identity carried by each event.
 - Pending Queue messages must not delay turn-end events or consolidate events from separate completed turns.
 - Turn-end events must not be persisted, replayed, or acknowledged. Disconnected clients must not receive missed turn-end events after reconnect.
 - Clients must own notification copy, localization, and presentation. Notification delivery must not change Runtime work.
@@ -181,7 +182,7 @@
 - Kent must assume submitted native steers arrived and must use existing error-to-composer restoration behavior on errors.
 - Native steering must not add delivery reconciliation, automatic replay, or steering-specific recovery.
 - Ordinary native steering must not introduce special ordering, concurrency, race, or atomicity guarantees.
-- Active-target headless continuation must use the combined submission and observation contract in [CLI Commands](cli-commands.md#headless-run-and-shared-control). Start/finish-race coordination applies only to that operation.
+- Active-target headless continuation must use the combined submission and observation contract in [CLI Commands](cli-commands.md#headless-run-and-shared-control). Start/finish-race coordination applies only to headless continuation and Run steer as defined there.
 
 ## Step Boundaries And Next Work
 
@@ -216,10 +217,11 @@
 - A saved Workflow Session with no live Exact Execution Scope supports passive Session controls but cannot start an ordinary non-Workflow Agent execution.
 - In that posture, eligible settings and passive Goal changes are available.
 - Post-turn Queue and manual compaction fail before acceptance when no Workflow Agent Step can become eligible.
-- Human Send/Steer reactivates the interrupted Current Node through the same Workflow Resume authority as the public Resume action.
+- Human Send/Steer joins the selected Session’s live Agent turn, including an ordinary Chat turn that receives a Workflow assignment while running.
+- For an idle Session, human Send/Steer reactivates the interrupted Current Node through the same Workflow Resume authority as the public Resume action.
 - Saved-Session reactivation selects the exact Session, Task, Current Node, and parallel branch bound to that Session.
 - Saved-Session reactivation must not validate, mutate, or start sibling Current Nodes.
-- Kent accepts the original human input only after the selected Current Node publishes a matching fresh Workflow Agent execution.
+- During reactivation, Kent accepts the original human input only after the selected Current Node publishes a matching fresh Workflow Agent execution.
 - If selected preparation, admission, publication, or caller waiting fails first, Kent accepts no original input and starts no ordinary Session execution.
 - Public Task Resume may resume every eligible interrupted Current Node on the Task and returns after durable requeueing.
 - Public Task Resume returns without waiting for startup.

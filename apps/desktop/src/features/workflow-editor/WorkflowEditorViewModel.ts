@@ -1,4 +1,4 @@
-import { useAtomMount, useAtomSet, useAtomRefresh } from "@effect/atom-react";
+import { useAtomMount, useAtomSet } from "@effect/atom-react";
 import { MutationObserver, QueryObserver, type QueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
 import type { WorkflowGraphSavePreview } from "@/api";
@@ -15,7 +15,7 @@ import {
 import { createWorkflowEditorGraphModel } from "./WorkflowEditorGraphModel";
 import { runWorkflowSave, workflowSavePresentation } from "./workflowEditorSave";
 import { workflowSaveConfirmationPreviewKey, workflowEditorReadOptions } from "./workflowEditorQueries";
-import { workflowEditorObservations } from "./workflowEditorObservation";
+import { workflowEditorObservation } from "./workflowEditorObservation";
 import { graphEditWarningTranslationKey } from "./workflowEditorGraphMutationPlanning";
 
 export function createWorkflowEditorViewModel({
@@ -227,7 +227,7 @@ export function createWorkflowEditorViewModel({
       }).pipe(Effect.ignore),
     { concurrent: true },
   );
-  const observations = workflowEditorObservations({
+  const observation = workflowEditorObservation({
     api: services.api,
     client,
     workflowID,
@@ -249,8 +249,7 @@ export function createWorkflowEditorViewModel({
     saveState,
     save,
     dismissConfirmation,
-    workflowObservation: observations.workflow,
-    projectObservation: observations.project,
+    observation,
   } as const;
 }
 
@@ -259,8 +258,7 @@ export type WorkflowEditorViewModel = ReturnType<typeof createWorkflowEditorView
 export function useWorkflowEditorActions(model: WorkflowEditorViewModel) {
   useAtomMount(model.lifecycle);
   useAtomMount(model.saving);
-  useAtomMount(model.workflowObservation);
-  useAtomMount(model.projectObservation);
+  useAtomMount(model.observation);
   return {
     edit: useAtomSet(model.edit),
     discard: useAtomSet(model.discard),
@@ -268,8 +266,6 @@ export function useWorkflowEditorActions(model: WorkflowEditorViewModel) {
     retryLinks: useAtomSet(model.retryLinks),
     save: useAtomSet(model.save),
     dismissConfirmation: useAtomSet(model.dismissConfirmation),
-    retryWorkflowObservation: useAtomRefresh(model.workflowObservation),
-    retryProjectObservation: useAtomRefresh(model.projectObservation),
   };
 }
 

@@ -6,11 +6,11 @@ import {
   queryAction,
   queryKeys,
   requestSettingsRestart,
+  requestFailureMessage,
   SettingsCommandError,
   type AppServices,
   type StatusController,
 } from "@/app-facade";
-import { errorMessage } from "@/api";
 
 export function createConnectionViewModel({
   services,
@@ -43,8 +43,8 @@ export function createConnectionViewModel({
         status.push({
           id: "connection-failed",
           tone: "danger",
-          title: t("settings.connection"),
-          body: errorMessage(error),
+          title: t("startup.addressSaveFailed"),
+          body: requestFailureMessage(error, t, t("settings.checkStorage")),
         });
       },
     }),

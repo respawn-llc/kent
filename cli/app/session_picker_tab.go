@@ -22,12 +22,6 @@ const (
 	sessionPickerBodyRequestRetry
 )
 
-type sessionPickerBodyRequest struct {
-	kind            sessionPickerBodyRequestKind
-	generation      uint64
-	requestedOffset int
-}
-
 type sessionPickerPageSegment struct {
 	requestedOffset int
 	sessions        []clientui.SessionSummary
@@ -51,14 +45,21 @@ func newSessionPickerSessionSelection(sessionID runtimeids.SessionID) sessionPic
 }
 
 type sessionPickerTab struct {
-	category sessioncontract.SessionCategory
-	startupPickerPageWindow[sessionPickerPageSegment]
-
+	category       sessioncontract.SessionCategory
+	segments       []sessionPickerPageSegment
+	request        *sessionPickerPageRequest
 	bodyPhase      sessionPickerBodyPhase
-	bodyRequest    *sessionPickerBodyRequest
 	refreshPending bool
 	selected       sessionPickerSelection
 	offset         int
+}
+
+func (t *sessionPickerTab) hasPendingRequest() bool {
+	return t.request != nil
+}
+
+func (t *sessionPickerTab) loadingPage(direction startupPickerPageDirection) bool {
+	return t.request != nil && t.request.direction == direction
 }
 
 func newSessionPickerTab(category sessioncontract.SessionCategory) sessionPickerTab {
@@ -144,7 +145,8 @@ func (t *sessionPickerTab) selectIndex(index int) {
 }
 
 func (t *sessionPickerTab) resetForFreshLoad() {
-	t.startupPickerPageWindow.reset()
+	t.segments = nil
+	t.request = nil
 	t.bodyPhase = sessionPickerBodyInitialLoading
 	t.offset = 0
 	t.selected = nil

@@ -517,7 +517,7 @@ func startRemoteMultiClientRuntimeFixture(t *testing.T, openAIBaseURL string) *r
 		t.Fatalf("loadSessionServerConfig workspace B: %v", err)
 	}
 	cfgB := resolvedB.Config
-	remoteB, err := client.DialRemoteURL(context.Background(), cfgB.RPCURL())
+	remoteB, err := client.DialRemote(context.Background(), client.WebSocketTarget(cfgB.RPCURL()))
 	if err != nil {
 		t.Fatalf("DialRemote workspace B: %v", err)
 	}

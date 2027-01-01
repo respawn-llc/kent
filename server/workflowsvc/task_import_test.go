@@ -2,6 +2,9 @@ package workflowsvc
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
+	"core/shared/runtimeids"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -150,7 +153,7 @@ func TestImportCreatesSourceLinkedTask(t *testing.T) {
 	if err != nil || result.Failed != 1 || result.Created != 1 || len(items) != 2 || items[0].Task == nil || items[0].Task.TaskId == originalID || items[0].GetFailed().Phase != taskimportpb.FailurePhase_FAILURE_PHASE_CREATION {
 		t.Fatalf("%+v %+v %v", result, items, err)
 	}
-	committed, err := readModel.GetTask(ctx, items[0].Task.TaskId)
+	committed, err := readModel.GetTask(ctx, idfixture.ParseTaskID(items[0].Task.TaskId))
 	if err != nil || committed.Summary.ShortId != items[0].Task.ShortId {
 		t.Fatalf("%+v %v", committed, err)
 	}
@@ -239,7 +242,7 @@ func TestImportPreservesWorkflowSelection(t *testing.T) {
 	}
 }
 
-func (d *failOnceImportDetail) GetTask(ctx context.Context, id string) (*taskpb.TaskDetail, error) {
+func (d *failOnceImportDetail) GetTask(ctx context.Context, id runtimeids.TaskID) (*taskpb.TaskDetail, error) {
 	if !d.failed {
 		d.failed = true
 		return nil, errors.New("projection failed after commit")

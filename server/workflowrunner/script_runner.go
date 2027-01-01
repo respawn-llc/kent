@@ -17,7 +17,6 @@ import (
 	"core/server/workflowruntime"
 	"core/server/workflowscript"
 	"core/server/workflowstore"
-	"core/shared/runtimeids"
 )
 
 const (
@@ -28,7 +27,7 @@ const (
 func (s *Starter) PrepareScriptPublication(
 	ctx context.Context,
 	reference workflow.CurrentNodeReference,
-	controller workflowruntime.Controller,
+	controller *workflowexecution.CurrentNodeController,
 ) (workflowexecution.CurrentNodeScriptPublication, error) {
 	input, err := s.store.ResolveCurrentNodeStartContext(ctx, reference)
 	if err != nil {
@@ -86,7 +85,7 @@ func currentNodeScriptCommand(
 	baseEnvironment := commandEnvironment.Entries()
 	env := tools.EnrichShellEnv(baseEnvironment)
 	env = append(env,
-		"KENT_WORKFLOW_TASK_ID="+string(input.Task.ID),
+		"KENT_WORKFLOW_TASK_ID="+input.Task.ID.String(),
 		"KENT_WORKFLOW_ID="+input.Task.WorkflowID.String(),
 		"KENT_WORKFLOW_NODE_ID="+string(input.Node.ID),
 		"KENT_EXECUTION_ROOT="+executionRoot.EffectiveRoot(),
@@ -111,22 +110,22 @@ func currentNodeScriptCommand(
 
 func (s *Starter) finalizeCurrentNodeScript(
 	ctx context.Context,
-	controller workflowruntime.Controller,
+	controller *workflowexecution.CurrentNodeController,
 	input workflowstore.CurrentNodeStartContext,
 	scope sessionruntime.ExecutionScope,
 	result sessionruntime.ScriptResult,
 	runErr error,
 ) error {
 	if runErr != nil || result.Canceled || result.StdoutOverflow {
-		return s.failCurrentNodeScope(
-			ctx, controller, scope, ReasonScriptExecutionFailed,
+		return controller.FailCurrentNodeScope(
+			ctx, scope.ID(), ReasonScriptExecutionFailed,
 			scriptExecutionFailure(result, runErr),
 		)
 	}
-	contract := workflowruntime.CompletionContract{Transitions: workflowCompletionTransitions(input.TransitionOptions, input.TransitionIDs)}
+	contract := workflowruntime.CompletionContract{Transitions: input.TransitionOptions}
 	parsed, err := workflowruntime.DecodeCompletion(json.RawMessage(result.Stdout), contract)
 	if err != nil {
-		return s.failCurrentNodeScope(ctx, controller, scope, ReasonScriptCompletionFailed, err)
+		return controller.FailCurrentNodeScope(ctx, scope.ID(), ReasonScriptCompletionFailed, err)
 	}
 	outcome, err := controller.CompleteScriptCurrentNode(ctx, workflowruntime.ScriptCompletionRequest{
 		ScopeID: scope.ID(), TransitionID: parsed.TransitionID,
@@ -134,9 +133,6 @@ func (s *Starter) finalizeCurrentNodeScript(
 	})
 	if err != nil {
 		return err
-	}
-	if !outcome.IsApplied() {
-		return errors.New("Script completion returned without an applied result")
 	}
 	if outcome.Diagnostic != nil {
 		slog.Error(
@@ -190,20 +186,4 @@ func currentNodeScriptStdin(input workflowstore.CurrentNodeStartContext) ([]byte
 
 func stringPointer(value string) *string {
 	return &value
-}
-
-func (s *Starter) failCurrentNodeScope(
-	ctx context.Context,
-	controller workflowruntime.Controller,
-	scope sessionruntime.ExecutionScope,
-	reason string,
-	cause error,
-) error {
-	failureController, ok := controller.(interface {
-		FailCurrentNodeScope(context.Context, runtimeids.ExecutionScopeID, workflow.CurrentNodeInterruptionReason, error) error
-	})
-	if !ok {
-		return errors.New("workflow runtime controller cannot interrupt a failed current node")
-	}
-	return failureController.FailCurrentNodeScope(ctx, scope.ID(), workflow.CurrentNodeInterruptionReason(reason), cause)
 }

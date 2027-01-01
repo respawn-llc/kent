@@ -18,18 +18,16 @@ import (
 )
 
 type responseStreamAccumulator struct {
-	attempt                  *providerAttemptDiagnostic
-	policy                   responsesPolicy
-	callbacks                StreamCallbacks
-	windowTokens             int
-	assistantText            strings.Builder
-	assistantStartedByOutput map[int64]bool
-	assistantMessages        *assistantMessageAccumulator
-	reasoning                *reasoningAccumulator
-	standardServedModel      *string
-	completed                *responses.Response
-	finalizedOutput          []indexedResponseOutputItem
-	responseError            *responseStreamError
+	attempt             *providerAttemptDiagnostic
+	policy              responsesPolicy
+	callbacks           StreamCallbacks
+	windowTokens        int
+	assistantMessages   *assistantMessageAccumulator
+	reasoning           *reasoningAccumulator
+	standardServedModel *string
+	completed           *responses.Response
+	finalizedOutput     parsedResponseOutput
+	responseError       *responseStreamError
 }
 
 type responseStreamError struct {
@@ -73,10 +71,14 @@ func (a *responseStreamAccumulator) Consume(evt responses.ResponseStreamEventUni
 	case "response.output_text.done":
 		a.assistantMessages.SetFinalizedText(evt.OutputIndex, evt.Text)
 	case "response.output_item.added", "response.output_item.done":
-		if evt.Type == "response.output_item.done" {
-			a.finalizedOutput = append(a.finalizedOutput, indexedResponseOutputItem{Item: evt.Item, OutputIndex: evt.OutputIndex})
+		var provisional parsedResponseOutput
+		output := &provisional
+		done := evt.Type == "response.output_item.done"
+		if done {
+			output = &a.finalizedOutput
 		}
-		if err := a.assistantMessages.Upsert(evt.Item, evt.OutputIndex); err != nil {
+		before := len(output.CanonicalItems)
+		if err := output.add(evt.Item, evt.OutputIndex, a.policy); err != nil {
 			a.responseError = &responseStreamError{
 				ProviderContract: &responseStreamProviderContract{Message: err.Error()},
 			}
@@ -84,9 +86,25 @@ func (a *responseStreamAccumulator) Consume(evt responses.ResponseStreamEventUni
 		}
 		a.reasoning.UpsertReasoningItem(evt.Item, evt.OutputIndex)
 		a.recordReasoningAccumulatorError()
-		if evt.Type == "response.output_item.done" && evt.Item.Type == "message" && a.callbacks.OnAssistantSourceComplete != nil {
-			item := a.assistantMessages.byIndex[evt.OutputIndex].message
-			item.OutputIndex = evt.OutputIndex
+		if len(output.CanonicalItems) == before {
+			if done {
+				a.responseError = &responseStreamError{ProviderContract: &responseStreamProviderContract{
+					Message: fmt.Sprintf("invalid finalized %q output at index %d", evt.Item.Type, evt.OutputIndex),
+				}}
+			}
+			return
+		}
+		item := output.CanonicalItems[before]
+		if item.Type == ResponseItemTypeMessage {
+			if item.Role == nil || *item.Role != RoleAssistant {
+				return
+			}
+			observed := a.assistantMessages.bind(evt.OutputIndex)
+			observed.message = &item
+			observed.providerPhase = output.AssistantSegments[len(output.AssistantSegments)-1].ProviderPhase
+			if !done || a.callbacks.OnAssistantSourceComplete == nil {
+				return
+			}
 			text, _, err := a.assistantPresentation(item)
 			if err != nil {
 				a.responseError = &responseStreamError{ProviderContract: &responseStreamProviderContract{Message: err.Error()}}
@@ -97,63 +115,19 @@ func (a *responseStreamAccumulator) Consume(evt responses.ResponseStreamEventUni
 					Text: text, Phase: a.assistantMessages.Phase(evt.OutputIndex), OutputIndex: evt.OutputIndex,
 				})
 			}
+		} else if item.Type != ResponseItemTypeReasoning && a.callbacks.OnOutputItem != nil {
+			a.callbacks.OnOutputItem(CloneResponseItems([]ResponseItem{item})[0])
 		}
-		if a.callbacks.OnOutputItem != nil && evt.Item.Type != "message" && evt.Item.Type != "reasoning" {
-			items, _, _, _, _, _, _, err := parseOutputItems([]responses.ResponseOutputItemUnion{evt.Item}, a.policy)
-			if err != nil {
-				a.responseError = &responseStreamError{ProviderContract: &responseStreamProviderContract{Message: err.Error()}}
-				return
-			}
-			for _, item := range items {
-				item.OutputIndex = evt.OutputIndex
-				a.callbacks.OnOutputItem(item)
-			}
-		}
-	case "response.reasoning_summary_text.delta":
-		coordinate, coordinateErr := reasoningSourceCoordinate(evt.OutputIndex, evt.SummaryIndex)
-		if coordinateErr != nil {
-			a.recordReasoningProviderError(coordinateErr)
-			return
-		}
-		identity, identityErr := reasoningItemIdentity(evt.ItemID, evt.SummaryIndex)
-		if identityErr != nil {
-			a.recordReasoningProviderError(identityErr)
-			return
-		}
-		a.reasoning.Append(reasoningRoleSummary, coordinate, identity, evt.Delta)
-		a.recordReasoningAccumulatorError()
-		a.emitReasoningSummaryDelta(coordinate)
-	case "response.reasoning_summary_text.done":
-		coordinate, coordinateErr := reasoningSourceCoordinate(evt.OutputIndex, evt.SummaryIndex)
-		if coordinateErr != nil {
-			a.recordReasoningProviderError(coordinateErr)
-			return
-		}
-		identity, identityErr := reasoningItemIdentity(evt.ItemID, evt.SummaryIndex)
-		if identityErr != nil {
-			a.recordReasoningProviderError(identityErr)
-			return
-		}
-		a.reasoning.Set(reasoningRoleSummary, coordinate, identity, evt.Text)
-		a.recordReasoningAccumulatorError()
-		a.emitReasoningSummaryDelta(coordinate)
+	case "response.reasoning_summary_text.delta", "response.reasoning_summary_text.done":
+		a.consumeReasoningText(evt, evt.SummaryIndex)
 	case "response.reasoning_summary_part.added", "response.reasoning_summary_part.done":
-		if evt.Part.Type != "summary_text" {
-			return
+		if evt.Part.Type == "summary_text" {
+			a.consumeReasoningText(evt, evt.SummaryIndex)
 		}
-		coordinate, coordinateErr := reasoningSourceCoordinate(evt.OutputIndex, evt.SummaryIndex)
-		if coordinateErr != nil {
-			a.recordReasoningProviderError(coordinateErr)
-			return
+	case "response.reasoning_text.delta", "response.reasoning_text.done":
+		if a.policy.plaintextReasoning() {
+			a.consumeReasoningText(evt, evt.ContentIndex)
 		}
-		identity, identityErr := reasoningItemIdentity(evt.ItemID, evt.SummaryIndex)
-		if identityErr != nil {
-			a.recordReasoningProviderError(identityErr)
-			return
-		}
-		a.reasoning.Set(reasoningRoleSummary, coordinate, identity, evt.Part.Text)
-		a.recordReasoningAccumulatorError()
-		a.emitReasoningSummaryDelta(coordinate)
 	case "response.completed":
 		completedEvent := evt.AsResponseCompleted()
 		a.attempt.observeResponse(evt.Type, completedEvent.Response, a.windowTokens)
@@ -194,11 +168,9 @@ func (a *responseStreamAccumulator) Consume(evt responses.ResponseStreamEventUni
 
 func (a *responseStreamAccumulator) assistantPresentation(item ResponseItem) (string, *session.NativeAssistantPresentation, error) {
 	text := optionalStringValue(item.Content)
-	streamed := ""
-	if observed, ok := a.assistantMessages.byIndex[item.OutputIndex]; ok && observed.deltaText != nil {
+	var streamed string
+	if observed := a.assistantMessages.byIndex[item.OutputIndex]; observed != nil {
 		streamed = observed.deltaText.String()
-	} else if pending := a.assistantMessages.pendingDeltas[item.OutputIndex]; pending != nil {
-		streamed = pending.String()
 	}
 	if a.callbacks.OnAssistantDelta == nil && item.Content != nil && *item.Content != "" {
 		streamed = ""
@@ -224,11 +196,8 @@ func (a *responseStreamAccumulator) assistantPresentation(item ResponseItem) (st
 }
 
 func (a *responseStreamAccumulator) consumeAssistantDelta(outputIndex int64, text string) {
-	phase := a.assistantMessages.Phase(outputIndex)
-	if a.assistantStartedByOutput == nil {
-		a.assistantStartedByOutput = make(map[int64]bool)
-	}
-	if !a.assistantStartedByOutput[outputIndex] {
+	item := a.assistantMessages.byIndex[outputIndex]
+	if item == nil || item.deltaText.Len() == 0 {
 		// Some OpenAI-compatible streams emit provisional leading whitespace
 		// before the assistant's durable content is known.
 		text = strings.TrimLeftFunc(text, unicode.IsSpace)
@@ -236,15 +205,13 @@ func (a *responseStreamAccumulator) consumeAssistantDelta(outputIndex int64, tex
 	if text == "" {
 		return
 	}
-	a.assistantMessages.AppendDelta(outputIndex, text)
-	a.emitAssistantDelta(AssistantDelta{Text: text, Phase: phase, OutputIndex: textutil.Value(outputIndex)})
-	a.assistantStartedByOutput[outputIndex] = true
-}
-
-func (a *responseStreamAccumulator) emitAssistantDelta(delta AssistantDelta) {
-	a.assistantText.WriteString(delta.Text)
+	if item == nil {
+		item = &assistantAccumulatorItem{}
+		a.assistantMessages.byIndex[outputIndex] = item
+	}
+	item.deltaText.WriteString(text)
 	if a.callbacks.OnAssistantDelta != nil {
-		a.callbacks.OnAssistantDelta(delta)
+		a.callbacks.OnAssistantDelta(AssistantDelta{Text: text, Phase: a.assistantMessages.Phase(outputIndex), OutputIndex: textutil.Value(outputIndex)})
 	}
 }
 
@@ -274,6 +241,32 @@ func (a *responseStreamAccumulator) Err(providerID string, responseStatus *respo
 		Message: a.responseError.Raw,
 		Event:   ssestream.Event{Data: []byte(a.responseError.Raw)},
 	}
+}
+
+func (a *responseStreamAccumulator) consumeReasoningText(evt responses.ResponseStreamEventUnion, partIndex int64) {
+	coordinate, err := reasoningSourceCoordinate(evt.OutputIndex, partIndex)
+	if err != nil {
+		a.recordReasoningProviderError(err)
+		return
+	}
+	identity, err := reasoningItemIdentity(evt.ItemID, partIndex)
+	if err != nil {
+		a.recordReasoningProviderError(err)
+		return
+	}
+	switch evt.Type {
+	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+		if evt.Delta == "" {
+			return
+		}
+		a.reasoning.Append(reasoningRoleSummary, coordinate, identity, evt.Delta)
+	case "response.reasoning_summary_part.added", "response.reasoning_summary_part.done":
+		a.reasoning.Set(reasoningRoleSummary, coordinate, identity, evt.Part.Text)
+	case "response.reasoning_summary_text.done", "response.reasoning_text.done":
+		a.reasoning.Set(reasoningRoleSummary, coordinate, identity, evt.Text)
+	}
+	a.recordReasoningAccumulatorError()
+	a.emitReasoningSummaryDelta(coordinate)
 }
 
 func (a *responseStreamAccumulator) emitReasoningSummaryDelta(coordinate reasoningCoordinate) {
@@ -307,46 +300,28 @@ func (a *responseStreamAccumulator) recordReasoningAccumulatorError() {
 	}
 }
 
-func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
+func (a *responseStreamAccumulator) Response(requestEvidence modelcontract.ProviderUsageEvidence) (ResponsesResponse, error) {
 	if a.completed == nil {
 		return ResponsesResponse{}, fmt.Errorf("Responses output requested before completion")
 	}
-	if len(a.assistantMessages.pendingDeltas) > 0 {
+	if len(a.assistantMessages.byIndex) != len(a.assistantMessages.order) {
 		return ResponsesResponse{}, fmt.Errorf("completed response has assistant deltas without a matching output item")
 	}
-	usage := Usage{WindowTokens: a.windowTokens}
-	streamText, streamPhase, streamProviderPhase, streamOutputIndex, streamDeltaText, hasResolvedStream := a.assistantMessages.Resolve()
-	rawDeltaText := a.assistantText.String()
-	finalText := textutil.Pointer(streamText)
-	finalTextPresent := hasResolvedStream && streamText != nil
-	if hasResolvedStream && streamText == nil && streamDeltaText != "" {
-		finalText = textutil.Value(streamDeltaText)
-		finalTextPresent = true
-	}
-	if !hasResolvedStream && rawDeltaText != "" {
-		finalText = textutil.Value(rawDeltaText)
-		finalTextPresent = true
-	}
-	finalPhase := streamPhase
-	finalProviderPhase := streamProviderPhase
+	var assistant assistantOutput
 	finalReasoning := a.reasoning.Entries()
 	finalReasoningItems := a.reasoning.Items()
 
-	var err error
-	usage, err = a.policy.usage(a.completed.Usage, a.windowTokens)
+	usage, err := a.policy.usage(a.completed.Usage, a.windowTokens)
 	if err != nil {
 		return ResponsesResponse{}, err
 	}
-	output := a.finalizedOutput
-	parsedItems, parsedText, parsedPhase, parsedProviderPhase, parsedCalls, parsedReasoning, parsedReasoningItems, err := parseIndexedOutputItems(output, a.policy)
-	if err != nil {
-		return ResponsesResponse{}, err
-	}
+	parsed := a.finalizedOutput
+	parsedItems := parsed.CanonicalItems
 	var assistantPresentation []session.NativeAssistantPresentation
-	if responseItemsContainAssistantMessage(parsedItems) {
+	if len(parsed.AssistantSegments) > 0 {
 		var segments []assistantOutputSegment
 		for itemIndex, item := range parsedItems {
-			if item.Type != ResponseItemTypeMessage {
+			if item.Type != ResponseItemTypeMessage || item.Role == nil || *item.Role != RoleAssistant {
 				continue
 			}
 			text, presentation, err := a.assistantPresentation(item)
@@ -357,51 +332,46 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 				presentation.OutputIndex = int64(itemIndex)
 				assistantPresentation = append(assistantPresentation, *presentation)
 			}
-			phase, _ := textutil.OptionalValue(item.Phase)
-			content := textutil.Pointer(item.Content)
+			content := item.Content
 			if content != nil {
 				content = textutil.Value(text)
 			}
 			segments = append(segments, assistantOutputSegment{
-				Text: text, Content: content, Phase: phase, OutputIndex: item.OutputIndex,
-				ProviderPhase: parsedProviderPhase,
+				Text: text, Content: content, OutputIndex: item.OutputIndex,
+				ProviderPhase: &ProviderPhase{value: item.Phase},
 			})
 		}
-		parsedText, _, _, _, _, _ = resolveAssistantOutput(segments)
 		// Reconciliation is item-local; aggregate phase selection must not compare
 		// one native message's deltas with another message's terminal text.
-		finalText = parsedText
-		finalTextPresent = parsedText != nil
-	}
-	if parsedPhase != "" {
-		finalPhase = parsedPhase
-		finalProviderPhase = parsedProviderPhase
+		assistant = resolveAssistantOutput(segments)
+	} else {
+		assistant = a.assistantMessages.Resolve()
 	}
 	// Like Codex, accept only output_item.done items. The completed
 	// event supplies completion metadata, not conversation output.
-	finalCalls := parsedCalls
-	mergedReasoning, mergeErr := mergeReasoningEntries(parsedReasoning, finalReasoning)
+	finalCalls := parsed.ToolCalls
+	mergedReasoning, mergeErr := mergeReasoningEntries(parsed.Reasoning, finalReasoning)
 	if mergeErr != nil {
 		return ResponsesResponse{}, mergeErr
 	}
 	finalReasoning = a.policy.reasoningEntries(mergedReasoning)
-	finalReasoningItems = mergeReasoningItems(parsedReasoningItems, finalReasoningItems)
-	finalOutputItems := repairAssistantOutputItems(parsedItems, finalText, finalTextPresent, finalPhase, streamOutputIndex, hasResolvedStream)
+	finalReasoningItems = mergeReasoningItems(parsed.ReasoningItems, finalReasoningItems)
+	finalOutputItems := repairAssistantOutputItems(parsedItems, assistant)
 
-	providerEvidence, evidenceErr := providerUsageEvidenceFromResponse(*a.completed, finalOutputItems)
+	providerEvidence, evidenceErr := providerUsageEvidenceFromResponse(requestEvidence, *a.completed, parsed.HostedSearches)
 	if evidenceErr != nil {
 		return ResponsesResponse{}, evidenceErr
 	}
 	providerEvidence.ServedModel = textutil.Pointer(a.standardServedModel)
 
-	body := session.NativeResponseBody{Format: session.NativeResponseOpenAI, Items: make([][]byte, len(output))}
+	body := session.NativeResponseBody{Format: session.NativeResponseOpenAI, Items: make([][]byte, len(parsedItems))}
+	for i, item := range parsedItems {
+		body.Items[i] = item.Raw
+	}
 	body.AssistantPresentation = assistantPresentation
 	switch a.policy.(type) {
 	case grokResponsesPolicy, grokCLIResponsesPolicy:
 		body.Format = session.NativeResponseGrok
-	}
-	for i, item := range output {
-		body.Items[i] = []byte(item.Item.RawJSON())
 	}
 	var native *NativeResponse
 	if len(body.Items) > 0 {
@@ -425,8 +395,8 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 	return ResponsesResponse{
 		NativeResponse:   native,
 		EndTurn:          endTurn,
-		AssistantText:    finalText,
-		ProviderPhase:    finalProviderPhase,
+		AssistantText:    assistant.Content,
+		ProviderPhase:    assistant.ProviderPhase,
 		ToolCalls:        finalCalls,
 		Reasoning:        finalReasoning,
 		ReasoningItems:   finalReasoningItems,
@@ -437,10 +407,10 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 }
 
 func providerUsageEvidenceFromResponse(
+	evidence modelcontract.ProviderUsageEvidence,
 	response responses.Response,
-	outputItems []ResponseItem,
+	searches []responses.ResponseFunctionWebSearch,
 ) (modelcontract.ProviderUsageEvidence, error) {
-	evidence := modelcontract.ProviderUsageEvidence{}
 	if id := strings.TrimSpace(response.ID); id != "" {
 		evidence.ResponseID = textutil.Value(id)
 	}
@@ -463,11 +433,7 @@ func providerUsageEvidenceFromResponse(
 		evidence.UsageMetadata = &raw
 	}
 	seenHostedIDs := make(map[string]struct{})
-	appendHostedTool := func(output responses.ResponseOutputItemUnion) error {
-		if output.Type != "web_search_call" {
-			return nil
-		}
-		webSearch := output.AsWebSearchCall()
+	for _, webSearch := range searches {
 		var actionKind *string
 		if raw := webSearch.JSON.Action.Raw(); raw != respjson.Omitted && raw != respjson.Null {
 			actionType := strings.TrimSpace(webSearch.Action.Type)
@@ -475,14 +441,14 @@ func providerUsageEvidenceFromResponse(
 			case "search", "open_page", "find_in_page":
 				actionKind = textutil.Value(actionType)
 			default:
-				return fmt.Errorf("hosted web search output has unsupported action type %q", actionType)
+				return modelcontract.ProviderUsageEvidence{}, fmt.Errorf("hosted web search output has unsupported action type %q", actionType)
 			}
 		}
 		if strings.TrimSpace(webSearch.ID) == "" || strings.TrimSpace(string(webSearch.Status)) == "" {
-			return fmt.Errorf("hosted web search output is missing required identity fields")
+			return modelcontract.ProviderUsageEvidence{}, fmt.Errorf("hosted web search output is missing required identity fields")
 		}
 		if _, exists := seenHostedIDs[webSearch.ID]; exists {
-			return nil
+			continue
 		}
 		seenHostedIDs[webSearch.ID] = struct{}{}
 		tool := modelcontract.HostedToolUsageEvidence{
@@ -496,30 +462,8 @@ func providerUsageEvidenceFromResponse(
 			tool.Usage = &raw
 		}
 		evidence.HostedTools = append(evidence.HostedTools, tool)
-		return nil
-	}
-	for _, item := range outputItems {
-		if item.Type != ResponseItemTypeOther || len(item.Raw) == 0 {
-			continue
-		}
-		var output responses.ResponseOutputItemUnion
-		if err := json.Unmarshal(item.Raw, &output); err != nil {
-			return modelcontract.ProviderUsageEvidence{}, fmt.Errorf("decode hosted web search output: %w", err)
-		}
-		if err := appendHostedTool(output); err != nil {
-			return modelcontract.ProviderUsageEvidence{}, err
-		}
 	}
 	return evidence, nil
-}
-
-func responseItemsContainAssistantMessage(items []ResponseItem) bool {
-	for _, item := range items {
-		if item.Type == ResponseItemTypeMessage && item.Role != nil && *item.Role == RoleAssistant {
-			return true
-		}
-	}
-	return false
 }
 
 func AssistantResponseTextExtendsStream(streamed string, candidate string) bool {
@@ -551,7 +495,7 @@ func reconciledCompletedAssistantText(streamed string, completed string) string 
 	return completed
 }
 
-func repairAssistantOutputItems(items []ResponseItem, text *string, textPresent bool, phase MessagePhase, outputIndex int64, hasResolvedStream bool) []ResponseItem {
+func repairAssistantOutputItems(items []ResponseItem, output assistantOutput) []ResponseItem {
 	if len(items) == 0 {
 		return nil
 	}
@@ -565,22 +509,19 @@ func repairAssistantOutputItems(items []ResponseItem, text *string, textPresent 
 		}
 	}
 	if len(assistantIndexes) == 0 {
-		if !textPresent {
+		if output.Content == nil {
 			return repaired
 		}
 		assistant := ResponseItem{
 			Type:        ResponseItemTypeMessage,
-			OutputIndex: outputIndex,
+			OutputIndex: *output.OutputIndex,
 			Role:        textutil.Value(RoleAssistant),
-			Phase:       optionalMessagePhase(phase),
-			Content:     textutil.Pointer(text),
-		}
-		if !hasResolvedStream {
-			return append([]ResponseItem{assistant}, repaired...)
+			Phase:       output.ProviderPhase.Value(),
+			Content:     textutil.Pointer(output.Content),
 		}
 		insertAt := len(repaired)
 		for idx, item := range repaired {
-			if item.OutputIndex > outputIndex {
+			if item.OutputIndex > assistant.OutputIndex {
 				insertAt = idx
 				break
 			}
@@ -591,188 +532,97 @@ func repairAssistantOutputItems(items []ResponseItem, text *string, textPresent 
 		return repaired
 	}
 	targetAssistantIdx := assistantIndexes[0]
-	if hasResolvedStream {
+	if output.OutputIndex != nil {
 		for _, idx := range assistantIndexes {
-			if repaired[idx].OutputIndex == outputIndex {
+			if repaired[idx].OutputIndex == *output.OutputIndex {
 				targetAssistantIdx = idx
 				break
 			}
 		}
 	}
-	if len(assistantIndexes) == 1 && textPresent && text != nil &&
-		(repaired[targetAssistantIdx].Content == nil ||
-			*repaired[targetAssistantIdx].Content != *text) {
-		repaired[targetAssistantIdx].Content = textutil.Pointer(text)
+	if len(assistantIndexes) == 1 && output.Content != nil {
+		repaired[targetAssistantIdx].Content = textutil.Pointer(output.Content)
 	}
-	if repaired[targetAssistantIdx].Phase == nil && phase != "" {
-		repaired[targetAssistantIdx].Phase = textutil.Value(phase)
+	if repaired[targetAssistantIdx].Phase == nil {
+		repaired[targetAssistantIdx].Phase = output.ProviderPhase.Value()
 	}
 	return repaired
 }
 
 type assistantMessageAccumulator struct {
-	byIndex       map[int64]assistantAccumulatorItem
-	order         []int64
-	pendingDeltas map[int64]*strings.Builder
+	byIndex map[int64]*assistantAccumulatorItem
+	order   []*assistantAccumulatorItem
 }
 
 type assistantAccumulatorItem struct {
-	message       ResponseItem
+	message       *ResponseItem
 	providerPhase *ProviderPhase
 	finalizedText *string
-	deltaText     *strings.Builder
+	deltaText     strings.Builder
 }
 
 func newAssistantMessageAccumulator() *assistantMessageAccumulator {
 	return &assistantMessageAccumulator{
-		byIndex:       make(map[int64]assistantAccumulatorItem),
-		order:         make([]int64, 0, 4),
-		pendingDeltas: make(map[int64]*strings.Builder),
+		byIndex: make(map[int64]*assistantAccumulatorItem),
 	}
 }
 
-func (a *assistantMessageAccumulator) Upsert(item responses.ResponseOutputItemUnion, outputIndex int64) error {
-	if a == nil || item.Type != "message" {
-		return nil
+func (a *assistantMessageAccumulator) bind(outputIndex int64) *assistantAccumulatorItem {
+	item := a.byIndex[outputIndex]
+	if item == nil {
+		item = &assistantAccumulatorItem{}
+		a.byIndex[outputIndex] = item
 	}
-	parsedItems, _, _, providerPhase, _, _, _, err := parseOutputItems([]responses.ResponseOutputItemUnion{item}, openAIResponsesPolicy{})
-	if err != nil {
-		return err
+	if item.message == nil {
+		a.order = append(a.order, item)
 	}
-	if len(parsedItems) == 0 {
-		return nil
-	}
-	assistant := parsedItems[0]
-	if assistant.Type != ResponseItemTypeMessage ||
-		assistant.Role == nil ||
-		*assistant.Role != RoleAssistant {
-		return nil
-	}
-	current, exists := a.byIndex[outputIndex]
-	if !exists {
-		a.order = append(a.order, outputIndex)
-	}
-	deltaText := current.deltaText
-	if pending := a.pendingDeltas[outputIndex]; pending != nil {
-		deltaText = pending
-		delete(a.pendingDeltas, outputIndex)
-	}
-	a.byIndex[outputIndex] = assistantAccumulatorItem{
-		message:       assistant,
-		providerPhase: providerPhase,
-		finalizedText: current.finalizedText,
-		deltaText:     deltaText,
-	}
-	return nil
-}
-
-func (a *assistantMessageAccumulator) AppendDelta(outputIndex int64, text string) {
-	if a == nil || text == "" {
-		return
-	}
-	item, exists := a.byIndex[outputIndex]
-	if !exists {
-		buffer := a.pendingDeltas[outputIndex]
-		if buffer == nil {
-			buffer = &strings.Builder{}
-			a.pendingDeltas[outputIndex] = buffer
-		}
-		buffer.WriteString(text)
-		return
-	}
-	if item.deltaText == nil {
-		item.deltaText = &strings.Builder{}
-	}
-	item.deltaText.WriteString(text)
-	a.byIndex[outputIndex] = item
+	return item
 }
 
 func (a *assistantMessageAccumulator) SetFinalizedText(outputIndex int64, text string) {
-	if a == nil {
-		return
-	}
-	item, exists := a.byIndex[outputIndex]
-	if !exists {
-		a.order = append(a.order, outputIndex)
-		item = assistantAccumulatorItem{
-			message: ResponseItem{
-				Type:        ResponseItemTypeMessage,
-				OutputIndex: outputIndex,
-				Role:        textutil.Value(RoleAssistant),
-			},
-			providerPhase: AbsentProviderPhase(),
-			deltaText:     a.pendingDeltas[outputIndex],
+	item := a.bind(outputIndex)
+	if item.message == nil {
+		item.message = &ResponseItem{
+			Type:        ResponseItemTypeMessage,
+			OutputIndex: outputIndex,
+			Role:        textutil.Value(RoleAssistant),
 		}
-		delete(a.pendingDeltas, outputIndex)
+		item.providerPhase = AbsentProviderPhase()
 	}
 	item.finalizedText = textutil.Value(text)
-	a.byIndex[outputIndex] = item
 }
 
-func (a *assistantMessageAccumulator) Resolve() (*string, MessagePhase, *ProviderPhase, int64, string, bool) {
-	if a == nil {
-		return nil, "", AbsentProviderPhase(), 0, "", false
-	}
+func (a *assistantMessageAccumulator) Resolve() assistantOutput {
 	segments := make([]assistantOutputSegment, 0, len(a.order))
-	for _, outputIndex := range a.order {
-		item, ok := a.byIndex[outputIndex]
-		if !ok ||
-			item.message.Type != ResponseItemTypeMessage ||
-			item.message.Role == nil ||
-			*item.message.Role != RoleAssistant {
-			continue
-		}
-		phase := MessagePhase("")
-		if item.message.Phase != nil {
-			phase = *item.message.Phase
-		}
+	for _, item := range a.order {
 		text := item.message.Content
 		if (text == nil || strings.TrimSpace(*text) == "") && item.finalizedText != nil {
 			text = item.finalizedText
 		}
-		deltaText := ""
-		if item.deltaText != nil {
-			deltaText = item.deltaText.String()
-		}
+		deltaText := item.deltaText.String()
 		if (text == nil || strings.TrimSpace(*text) == "") && deltaText != "" {
 			text = textutil.Value(deltaText)
 		}
-		text = resolveAssistantContent(RoleAssistant, phase, text)
+		text = resolveAssistantContent(RoleAssistant, providerPhaseProjection(item.providerPhase), text)
 		segments = append(segments, assistantOutputSegment{
 			Text:          optionalStringValue(text),
-			Content:       textutil.Pointer(text),
-			DeltaText:     deltaText,
-			Phase:         phase,
+			Content:       text,
 			ProviderPhase: item.providerPhase,
-			OutputIndex:   outputIndex,
+			OutputIndex:   item.message.OutputIndex,
 		})
 	}
-	text, phase, providerPhase, outputIndex, deltaText, resolved := resolveAssistantOutput(segments)
-	if len(a.pendingDeltas) > 0 {
-		return nil, "", AbsentProviderPhase(), 0, "", false
-	}
-	return text, phase, providerPhase, outputIndex, deltaText, resolved
+	return resolveAssistantOutput(segments)
 }
 
 func (a *assistantMessageAccumulator) Phase(outputIndex int64) MessagePhase {
 	if a == nil {
 		return ""
 	}
-	item, ok := a.byIndex[outputIndex]
-	if !ok ||
-		item.message.Type != ResponseItemTypeMessage ||
-		item.message.Role == nil ||
-		*item.message.Role != RoleAssistant {
+	item := a.byIndex[outputIndex]
+	if item == nil || item.message == nil {
 		return ""
 	}
 	return providerPhaseProjection(item.providerPhase)
-}
-
-func optionalMessagePhase(phase MessagePhase) *MessagePhase {
-	if strings.TrimSpace(string(phase)) == "" {
-		return nil
-	}
-	return textutil.Value(phase)
 }
 
 func optionalStringValue(value *string) string {

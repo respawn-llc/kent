@@ -328,8 +328,8 @@ func decodeLegacyCacheRequestV0(payload json.RawMessage) (CacheRequestObservatio
 	normalizeLegacyCacheFacts(&legacy.DigestVersion, &legacy.Scope)
 	return CacheRequestObservationRecord{
 		DigestVersion: legacy.DigestVersion,
-		CacheKey:      legacy.CacheKey,
-		Scope:         legacy.Scope,
+		CacheKey:      &legacy.CacheKey,
+		Scope:         &legacy.Scope,
 		ChunkCount:    legacy.ChunkCount,
 		TerminalHash:  legacy.TerminalHash,
 	}, nil
@@ -662,7 +662,7 @@ func (o *legacyMigrationOutput) writeRecord(record EventRecord) (EventRecord, er
 			)
 		}
 	}
-	encoded, err := encodeEventRecordV1(record)
+	encoded, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 	if err != nil {
 		return EventRecord{}, fmt.Errorf("encode migrated event %d: %w", record.Seq(), err)
 	}

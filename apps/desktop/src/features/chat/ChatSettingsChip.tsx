@@ -29,7 +29,7 @@ export function ChatSettingsChip({ role, model, thinking, fast, triggerProps }: 
             {...triggerProps}
             variant="ghost"
             aria-label={t("chatSettings.open")}
-            className="min-w-0"
+            className="chat-composer-chip min-w-0"
           >
             <ComposerIcon kind="settings" />
             <span className="shrink-0 whitespace-nowrap">{role}:</span>

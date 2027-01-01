@@ -314,7 +314,7 @@ func TestSubagentCatalogUsesSamePolicyOnBaseInjectionAndCompaction(t *testing.T)
 			}); err != nil {
 				t.Fatalf("steer base meta context: %v", err)
 			}
-			if got := hasSubagentMetaMessage(eng.transcriptRuntimeState().SnapshotMessages()); got != tt.workerVisible {
+			if got := hasSubagentMetaMessage(eng.transcriptState.SnapshotMessages()); got != tt.workerVisible {
 				t.Fatalf("base worker visibility = %t, want %t", got, tt.workerVisible)
 			}
 			projection, err := eng.generationMetaContextProjection(context.Background(), workflowTaskPromptTriggerCompaction)
@@ -376,7 +376,7 @@ func TestSubagentCatalogEnforcesCallerDepth(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("steer base meta context: %v", err)
 			}
-			if hasSubagentMetaMessage(eng.transcriptRuntimeState().SnapshotMessages()) != tc.visible {
+			if hasSubagentMetaMessage(eng.transcriptState.SnapshotMessages()) != tc.visible {
 				t.Fatalf("base catalog visibility: want %t at limit %d", tc.visible, tc.limit)
 			}
 			projection, err := eng.generationMetaContextProjection(context.Background(), workflowTaskPromptTriggerCompaction)
@@ -427,7 +427,7 @@ func TestSubagentCatalogIgnoresPersistedCallerTargetPolicyInBaseAndCompaction(t 
 	}); err != nil {
 		t.Fatalf("steer base meta context: %v", err)
 	}
-	if !hasSubagentMetaMessage(eng.transcriptRuntimeState().SnapshotMessages()) {
+	if !hasSubagentMetaMessage(eng.transcriptState.SnapshotMessages()) {
 		t.Fatal("base catalog must advertise eligible targets regardless of persisted caller callability")
 	}
 	projection, err := eng.generationMetaContextProjection(context.Background(), workflowTaskPromptTriggerCompaction)
@@ -630,8 +630,8 @@ func TestManualCompactionPersistsSubagentCatalogInCanonicalTranscript(t *testing
 	completeManualEligibilityAgentStep(t, eng)
 	scheduleManualCompactionAndWait(t, eng)
 	buildActiveTurnRequestForTest(t, eng, nil, true)
-	if !hasSubagentMetaMessage(eng.transcriptRuntimeState().SnapshotMessages()) {
-		t.Fatalf("expected in-memory canonical transcript to keep subagent catalog, got %+v", eng.transcriptRuntimeState().SnapshotMessages())
+	if !hasSubagentMetaMessage(eng.transcriptState.SnapshotMessages()) {
+		t.Fatalf("expected in-memory canonical transcript to keep subagent catalog, got %+v", eng.transcriptState.SnapshotMessages())
 	}
 
 	reopenedStore, err := runtimeTestSessionPersistence.Open(store.Dir())
@@ -639,8 +639,8 @@ func TestManualCompactionPersistsSubagentCatalogInCanonicalTranscript(t *testing
 		t.Fatalf("reopen store: %v", err)
 	}
 	restored := mustNewTestEngine(t, reopenedStore, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), cfg)
-	if !hasSubagentMetaMessage(restored.transcriptRuntimeState().SnapshotMessages()) {
-		t.Fatalf("expected persisted canonical transcript to keep subagent catalog, got %+v", restored.transcriptRuntimeState().SnapshotMessages())
+	if !hasSubagentMetaMessage(restored.transcriptState.SnapshotMessages()) {
+		t.Fatalf("expected persisted canonical transcript to keep subagent catalog, got %+v", restored.transcriptState.SnapshotMessages())
 	}
 }
 
@@ -693,7 +693,7 @@ func TestReviewerPromptIncludesSubagentsMetaContext(t *testing.T) {
 		{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeSubagents), Content: textutil.Value("Available subagent roles:\n- worker: specialist")},
 		{Role: llm.RoleUser, Content: textutil.Value("request")},
 	}
-	got, err := buildReviewerRequestItemsWithBuilder(reviewerItemsFromMessages(messages), newMetaContextBuilder(t.TempDir(), "gpt-6-sol", "medium", config.SkillPolicy{}, time.Unix(0, 0)))
+	got, err := buildReviewerRequestItemsWithBuilder(llm.ItemsFromMessages(messages), newMetaContextBuilder(t.TempDir(), "gpt-6-sol", "medium", config.SkillPolicy{}, time.Unix(0, 0)))
 	if err != nil {
 		t.Fatalf("buildReviewerRequestItemsWithBuilder: %v", err)
 	}

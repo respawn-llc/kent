@@ -53,7 +53,7 @@ func TestExecuteToolCallsPropagatesContextCancellation(t *testing.T) {
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("execute tool calls error = %v, want context cancellation", err)
 	}
-	completion, ok := engine.transcriptRuntimeState().ToolCompletionSnapshot("canceled-call")
+	completion, ok := engine.transcriptState.ToolCompletionSnapshot("canceled-call")
 	if !ok {
 		t.Fatal("canceled tool completion was not persisted before returning")
 	}
@@ -161,7 +161,7 @@ func TestExecuteToolCallsClosesCompletedAndInterruptedResultsInRosterOrder(t *te
 		t.Fatalf("semantic close completion order = %v", completionIDs)
 	}
 	foundCustomOutput := false
-	for _, item := range engine.transcriptRuntimeState().SnapshotItems() {
+	for _, item := range engine.transcriptState.SnapshotItems() {
 		if item.CallID != nil &&
 			*item.CallID == "interrupted" &&
 			item.Type == llm.ResponseItemTypeCustomToolOutput {

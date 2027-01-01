@@ -366,3 +366,30 @@ func applyResolvedSessionChatSettings(active config.Settings, settings session.C
 	active.PriorityRequestMode = settings.Fast
 	return active
 }
+
+// BindChatSettings re-reads Session overrides at admission, after any Agent change.
+func (plan *SessionPlan) BindChatSettings(persisted *session.ChatSettingsOverrides) error {
+	if persisted != nil && plan.ThinkingOverrideExplicit {
+		cloned := *persisted
+		cloned.Thinking = nil
+		persisted = &cloned
+	}
+	effective, err := session.ResolveEffectiveChatSettings(persisted, nil, session.ChatSettings{
+		Supervisor:     plan.ActiveSettings.Reviewer.Frequency,
+		Thinking:       plan.ActiveSettings.ThinkingLevel,
+		Fast:           plan.ActiveSettings.PriorityRequestMode,
+		Questions:      plan.QuestionsEnabled,
+		AutoCompaction: plan.AutoCompactionEnabled,
+	})
+	if err != nil {
+		return err
+	}
+	plan.applyChatSettings(effective)
+	return nil
+}
+
+func (r *RuntimeSettings) applyChatSettings(settings session.ChatSettings) {
+	r.ActiveSettings = applyResolvedSessionChatSettings(r.ActiveSettings, settings)
+	r.QuestionsEnabled = settings.Questions
+	r.AutoCompactionEnabled = settings.AutoCompaction
+}

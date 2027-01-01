@@ -1,6 +1,9 @@
 package protoapi
 
-import pb "core/shared/protoapi/gen/kent/api/workflow_task"
+import (
+	pb "core/shared/protoapi/gen/kent/api/workflow_task"
+	"core/shared/workflowcontract"
+)
 
 var TaskObservationMode = workflowValueNames(map[pb.ObservationMode]string{
 	pb.ObservationMode_OBSERVATION_MODE_WAIT:  "wait",
@@ -90,6 +93,18 @@ var TaskDependencyMutationOutcome = workflowValueNames(map[pb.DependencyMutation
 	pb.DependencyMutationOutcome_DEPENDENCY_MUTATION_OUTCOME_ALREADY_ABSENT:  "already_absent",
 })
 
+var TaskLabelErrorReason = workflowValueNames(map[pb.LabelErrorReason]string{
+	pb.LabelErrorReason_LABEL_ERROR_REASON_INVALID_NAME:      "invalid_name",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_NAME_CONFLICT:     "name_conflict",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_CATALOG_LIMIT:     "catalog_limit",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_PROJECT_NOT_FOUND: "project_not_found",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_LABEL_NOT_FOUND:   "label_not_found",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_TASK_NOT_FOUND:    "task_not_found",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_WRONG_PROJECT:     "wrong_project",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_INVALID_FILTER:    "invalid_filter",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_INVALID_MUTATION:  "invalid_mutation",
+})
+
 var TaskDependencyErrorReason = workflowValueNames(map[pb.DependencyErrorReason]string{
 	pb.DependencyErrorReason_DEPENDENCY_ERROR_REASON_MISSING_TASK:     "missing_task",
 	pb.DependencyErrorReason_DEPENDENCY_ERROR_REASON_SELF:             "self_dependency",
@@ -111,11 +126,11 @@ var TaskSessionStatus = workflowValueNames(map[pb.SessionStatus]string{
 })
 
 var TaskExecutionResolutionCode = workflowValueNames(map[pb.ExecutionTargetResolutionCode]string{
-	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_INVALID_REVISION:         "invalid_revision",
-	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_NON_COMMIT:               "non_commit",
-	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_GIT_FAILURE:              "git_failure",
-	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_DEFAULT_BRANCH_MISSING:   "default_branch_missing",
-	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_DEFAULT_BRANCH_AMBIGUOUS: "default_branch_ambiguous",
+	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_INVALID_REVISION:         string(workflowcontract.ExecutionTargetUnavailableCauseInvalidRevision),
+	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_NON_COMMIT:               string(workflowcontract.ExecutionTargetUnavailableCauseNonCommit),
+	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_GIT_FAILURE:              string(workflowcontract.ExecutionTargetUnavailableCauseGitFailure),
+	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_DEFAULT_BRANCH_MISSING:   string(workflowcontract.ExecutionTargetUnavailableCauseDefaultBranchMissing),
+	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_DEFAULT_BRANCH_AMBIGUOUS: string(workflowcontract.ExecutionTargetUnavailableCauseDefaultBranchAmbiguous),
 })
 
 var TaskInitialBranchReason = workflowValueNames(map[pb.InitialBranchErrorReason]string{

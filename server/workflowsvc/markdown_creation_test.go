@@ -15,18 +15,18 @@ func TestCreatedMarkdownPreservesIndentation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := service.GetWorkflowTask(ctx, &taskpb.GetRequest{TaskId: proto.String(created.Task.Id)})
+	task, err := service.GetWorkflowTask(ctx, &taskpb.GetRequest{TaskId: proto.String(created.Summary.Id)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if task.Task.Body != body {
 		t.Fatalf("body changed: %q", task.Task.Body)
 	}
-	_, err = service.AddWorkflowTaskComment(ctx, &taskpb.CommentAddRequest{TaskId: created.Task.Id, Body: body, Author: taskpb.CommentAuthorKind_COMMENT_AUTHOR_KIND_USER, AuthorId: proto.String("github-author")})
+	_, err = service.AddWorkflowTaskComment(ctx, &taskpb.CommentAddRequest{TaskId: created.Summary.Id, Body: body, Author: taskpb.CommentAuthorKind_COMMENT_AUTHOR_KIND_USER, AuthorId: proto.String("github-author")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	comments, err := service.ListWorkflowTaskComments(ctx, &taskpb.TaskOffsetPageRequest{TaskId: created.Task.Id})
+	comments, err := service.ListWorkflowTaskComments(ctx, &taskpb.TaskOffsetPageRequest{TaskId: created.Summary.Id})
 	if err != nil {
 		t.Fatal(err)
 	}

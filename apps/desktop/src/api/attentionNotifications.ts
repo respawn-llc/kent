@@ -2,7 +2,7 @@ import type { StreamFailureCode } from "@app/server-api-contract/gen/kent/api/sh
 import type { FileAccessTarget } from "./promptModels";
 
 export type AttentionNotificationKind =
-  "question" | "approval" | "workflow_approval" | "interrupted_current_node";
+  "question" | "session_question_batch" | "approval" | "workflow_approval" | "interrupted_current_node";
 
 export type AttentionNotificationID = Readonly<{
   kind: AttentionNotificationKind;
@@ -29,11 +29,17 @@ export type AttentionNotificationWorkflowTaskTarget = Readonly<{
 
 export type AttentionNotificationTarget =
   | AttentionNotificationWorkflowTaskTarget
-  | Readonly<{ kind: "session_prompt"; projectID: string; sessionID: string }>;
+  | Readonly<{
+      kind: "session_prompt";
+      projectID: string;
+      sessionID: string;
+      shortID?: bigint | undefined;
+    }>;
 
 export type AttentionNotificationQuestionState = Readonly<{
   preview?: string | undefined;
   displayCount: number;
+  accessFileCount?: number | undefined;
 }>;
 
 export type AttentionNotificationApprovalState = Readonly<{
@@ -42,7 +48,8 @@ export type AttentionNotificationApprovalState = Readonly<{
 }>;
 
 export type AttentionNotificationWorkflowApprovalState = Readonly<{
-  message?: string | undefined;
+  sourceNodeName: string;
+  targetNodeNames: readonly string[];
 }>;
 
 export type AttentionNotificationInterruptedCurrentNodeState = Readonly<{

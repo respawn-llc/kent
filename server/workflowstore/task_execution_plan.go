@@ -36,9 +36,9 @@ type taskExecutionPlan struct {
 	destination     *WorkflowRecord
 }
 
-type TaskStartPlan struct{ plan taskExecutionPlan }
+type TaskStartPlan struct{ taskExecutionPlan }
 
-type TaskResumePlan struct{ plan taskExecutionPlan }
+type TaskResumePlan struct{ taskExecutionPlan }
 
 type TaskResumeCommitResult struct {
 	CurrentNodes []workflow.CurrentNode
@@ -46,7 +46,7 @@ type TaskResumeCommitResult struct {
 }
 
 type ManualMovePlan struct {
-	plan       taskExecutionPlan
+	taskExecutionPlan
 	noOpTarget *workflow.NodeID
 }
 
@@ -60,31 +60,15 @@ const (
 	taskExecutionApprove
 )
 
-func (p TaskStartPlan) StartContexts() []CurrentNodeStartContext {
-	return append([]CurrentNodeStartContext(nil), p.plan.contexts...)
+func (p taskExecutionPlan) StartContexts() []CurrentNodeStartContext {
+	return append([]CurrentNodeStartContext(nil), p.contexts...)
 }
 
-func (p TaskResumePlan) StartContexts() []CurrentNodeStartContext {
-	return append([]CurrentNodeStartContext(nil), p.plan.contexts...)
-}
-
-func (p ManualMovePlan) StartContexts() []CurrentNodeStartContext {
-	return append([]CurrentNodeStartContext(nil), p.plan.contexts...)
-}
-
-func (s *Store) PlanTaskResume(ctx context.Context, taskID workflow.TaskID, references []workflow.CurrentNodeReference, candidate *ExecutionTargetCandidate) (TaskResumePlan, error) {
+func (s *Store) PlanTaskResume(ctx context.Context, taskID runtimeids.TaskID, references []workflow.CurrentNodeReference, candidate *ExecutionTargetCandidate) (TaskResumePlan, error) {
 	if len(references) == 0 {
 		return TaskResumePlan{}, errors.New("Task Resume requires selected Current Nodes")
 	}
-	task, err := s.queries.GetTask(ctx, string(taskID))
-	if err != nil {
-		return TaskResumePlan{}, err
-	}
-	record, err := s.queries.GetWorkflow(ctx, task.WorkflowID)
-	if err != nil {
-		return TaskResumePlan{}, err
-	}
-	classifications, err := s.PreflightTaskResume(ctx, taskID)
+	prepared, err := s.prepareTaskResume(ctx, taskID, references...)
 	if err != nil {
 		return TaskResumePlan{}, err
 	}
@@ -103,7 +87,7 @@ func (s *Store) PlanTaskResume(ctx context.Context, taskID workflow.TaskID, refe
 		}
 		seen[key] = struct{}{}
 		var found bool
-		for _, classification := range classifications {
+		for _, classification := range prepared.classifications {
 			if classification.CurrentNode.Reference.Equal(reference) {
 				if err := classification.ValidationError(); err != nil {
 					return TaskResumePlan{}, err
@@ -117,26 +101,22 @@ func (s *Store) PlanTaskResume(ctx context.Context, taskID workflow.TaskID, refe
 			return TaskResumePlan{}, errors.New("selected Current Node cannot be resumed")
 		}
 	}
-	definition, _, err := s.GetDefinition(ctx, task.WorkflowID)
-	if err != nil {
-		return TaskResumePlan{}, err
-	}
 	executionNodes := make(map[workflow.NodeID]bool, len(selected))
 	for _, node := range selected {
 		executionNodes[node.Reference.NodeID] = true
 	}
-	validation := workflow.ValidateDefinition(definition, workflow.ValidationOptions{
+	validation := workflow.ValidateDefinition(prepared.definition, workflow.ValidationOptions{
 		Context: workflow.ValidationContextResume, RoleResolver: s.roleResolver, ExecutionNodes: executionNodes,
 	})
 	if validation.HasBlockingErrors() {
 		return TaskResumePlan{}, WorkflowValidationError{Diagnostics: validation.BlockingErrors()}
 	}
-	plan, err := s.planTaskExecution(ctx, task, record.Version, definition, selected, selected, candidate)
-	return TaskResumePlan{plan: plan}, err
+	plan, err := s.planTaskExecution(ctx, prepared.task, prepared.workflowVersion, prepared.definition, selected, selected, candidate)
+	return TaskResumePlan{taskExecutionPlan: plan}, err
 }
 
 func (s *Store) CommitTaskResume(ctx context.Context, prepared TaskResumePlan, sessions []PlannedCurrentNodeSession) (TaskResumeCommitResult, error) {
-	mutation, attention, err := s.commitTaskExecution(ctx, prepared.plan, sessions, taskExecutionResume)
+	mutation, attention, err := s.commitTaskExecution(ctx, prepared.taskExecutionPlan, sessions, taskExecutionResume)
 	return TaskResumeCommitResult{CurrentNodes: mutation.Created, TaskAttentionResolution: attention}, err
 }
 
@@ -144,7 +124,7 @@ func (s *Store) PlanManualMove(ctx context.Context, prepared ManualMovePreparati
 	defer func() {
 		reportWorkflowInvariantError(s.invariantPolicy, resultErr)
 	}()
-	if prepared.request.TaskID == "" || (!prepared.noOp && prepared.target == nil) {
+	if prepared.request.TaskID.IsZero() || (!prepared.noOp && prepared.target == nil) {
 		return ManualMovePlan{}, errors.New("manual move preparation is invalid")
 	}
 	// Re-resolve the selection after preparation of the Execution Root.
@@ -152,7 +132,7 @@ func (s *Store) PlanManualMove(ctx context.Context, prepared ManualMovePreparati
 	if err != nil {
 		return ManualMovePlan{}, err
 	}
-	task, err := s.queries.GetTask(ctx, string(prepared.request.TaskID))
+	task, err := s.queries.GetTask(ctx, prepared.request.TaskID)
 	if err != nil {
 		return ManualMovePlan{}, err
 	}
@@ -178,7 +158,7 @@ func (s *Store) PlanManualMove(ctx context.Context, prepared ManualMovePreparati
 		return ManualMovePlan{}, err
 	}
 	if current.noOp {
-		return ManualMovePlan{plan: plan, noOpTarget: &current.request.TargetNodeID}, nil
+		return ManualMovePlan{taskExecutionPlan: plan, noOpTarget: &current.request.TargetNodeID}, nil
 	}
 	if !executableNodeKind(current.target.Kind()) {
 		if candidate != nil {
@@ -190,7 +170,7 @@ func (s *Store) PlanManualMove(ctx context.Context, prepared ManualMovePreparati
 		}
 		plan.targets = []workflow.CurrentNode{target}
 		applyManualMoveCommentary(plan.targets, current.request.Commentary)
-		return ManualMovePlan{plan: plan}, nil
+		return ManualMovePlan{taskExecutionPlan: plan}, nil
 	}
 	if current.choice == nil {
 		return ManualMovePlan{}, ErrManualMoveTransitionSelectionRequired
@@ -212,7 +192,7 @@ func (s *Store) PlanManualMove(ctx context.Context, prepared ManualMovePreparati
 	applyManualMoveCommentary(targets, current.request.Commentary)
 	plan, err = s.planTaskExecution(ctx, task, record.Version, definition, current.currentNodes, targets, candidate)
 	plan.legacyFallbacks = fallbacks
-	return ManualMovePlan{plan: plan}, err
+	return ManualMovePlan{taskExecutionPlan: plan}, err
 }
 
 func (s *Store) CommitManualMove(ctx context.Context, prepared ManualMovePlan, sessions []PlannedCurrentNodeSession) (ManualMoveResult, error) {
@@ -220,7 +200,7 @@ func (s *Store) CommitManualMove(ctx context.Context, prepared ManualMovePlan, s
 		if len(sessions) != 0 {
 			return ManualMoveResult{}, errors.New("no-op Manual Move does not accept Sessions")
 		}
-		nodes, err := s.ListCurrentNodes(ctx, workflow.TaskID(prepared.plan.task.ID))
+		nodes, err := s.ListCurrentNodes(ctx, prepared.task.ID)
 		if err != nil {
 			return ManualMoveResult{}, err
 		}
@@ -231,17 +211,14 @@ func (s *Store) CommitManualMove(ctx context.Context, prepared ManualMovePlan, s
 		}
 		return ManualMoveResult{}, errors.New("Manual Move destination is no longer Current")
 	}
-	mutation, attention, err := s.commitTaskExecution(ctx, prepared.plan, sessions, taskExecutionMove)
+	mutation, attention, err := s.commitTaskExecution(ctx, prepared.taskExecutionPlan, sessions, taskExecutionMove)
 	if err != nil {
 		return ManualMoveResult{}, err
-	}
-	for _, detail := range prepared.plan.legacyFallbacks {
-		reportLegacyContinuationSourceAfterCommit(s.invariantPolicy, detail)
 	}
 	return ManualMoveResult{Outcome: ManualMoveResultOutcomeApplied, Mutation: mutation, TaskAttentionResolution: attention}, nil
 }
 
-func (s *Store) PlanTaskStart(ctx context.Context, taskID workflow.TaskID, candidate *ExecutionTargetCandidate) (TaskStartPlan, error) {
+func (s *Store) PlanTaskStart(ctx context.Context, taskID runtimeids.TaskID, candidate *ExecutionTargetCandidate) (TaskStartPlan, error) {
 	prepared, err := s.prepareTaskStart(ctx, taskID)
 	if err != nil {
 		return TaskStartPlan{}, err
@@ -251,7 +228,7 @@ func (s *Store) PlanTaskStart(ctx context.Context, taskID workflow.TaskID, candi
 		return TaskStartPlan{}, err
 	}
 	plan, err := s.planTaskExecution(ctx, prepared.task, prepared.workflowVersion, prepared.definition, []workflow.CurrentNode{prepared.startCurrentNode}, targets, candidate)
-	return TaskStartPlan{plan: plan}, err
+	return TaskStartPlan{taskExecutionPlan: plan}, err
 }
 
 func (s *Store) planTaskExecution(
@@ -372,11 +349,23 @@ func copyExecutionTargetCandidate(candidate *ExecutionTargetCandidate) *Executio
 }
 
 func (s *Store) CommitTaskStart(ctx context.Context, prepared TaskStartPlan, sessions []PlannedCurrentNodeSession) (StartTaskResult, error) {
-	mutation, _, err := s.commitTaskExecution(ctx, prepared.plan, sessions, taskExecutionStart)
+	mutation, _, err := s.commitTaskExecution(ctx, prepared.taskExecutionPlan, sessions, taskExecutionStart)
 	return StartTaskResult{Mutation: mutation}, err
 }
 
 func (s *Store) commitTaskExecution(
+	ctx context.Context, plan taskExecutionPlan, sessions []PlannedCurrentNodeSession, action taskExecutionAction,
+) (workflow.CurrentNodeMutationResult, TaskAttentionResolution, error) {
+	mutation, attention, err := s.applyTaskExecution(ctx, plan, sessions, action)
+	if err == nil {
+		for _, detail := range plan.legacyFallbacks {
+			reportLegacyContinuationSourceAfterCommit(s.invariantPolicy, detail)
+		}
+	}
+	return mutation, attention, err
+}
+
+func (s *Store) applyTaskExecution(
 	ctx context.Context,
 	plan taskExecutionPlan,
 	sessions []PlannedCurrentNodeSession,
@@ -384,7 +373,7 @@ func (s *Store) commitTaskExecution(
 ) (workflow.CurrentNodeMutationResult, TaskAttentionResolution, error) {
 	var empty workflow.CurrentNodeMutationResult
 	var attention TaskAttentionResolution
-	if plan.task.ID == "" || len(plan.sources) == 0 ||
+	if plan.task.ID.IsZero() || len(plan.sources) == 0 ||
 		(len(plan.targets) == 0 && plan.completion == nil && plan.joinArrival == nil) {
 		return empty, attention, errors.New("task execution plan is invalid")
 	}
@@ -452,7 +441,7 @@ func (s *Store) commitTaskExecution(
 		}
 	}
 	if action == taskExecutionMove {
-		attention, err = s.taskAttentionResolution(ctx, q, workflow.TaskID(task.ID))
+		attention, err = s.taskAttentionResolution(ctx, q, task.ID)
 		if err != nil {
 			return empty, attention, err
 		}
@@ -504,7 +493,7 @@ func (s *Store) commitTaskExecution(
 		}
 	}
 	if len(targets) > 1 && action != taskExecutionResume {
-		err = insertTaskFanoutTargets(ctx, q, workflow.TaskID(task.ID), targets, now)
+		err = insertTaskFanoutTargets(ctx, q, task.ID, targets, now)
 	} else {
 		for _, target := range targets {
 			if err = insertTaskCurrentNode(ctx, q, target, now); err != nil {
@@ -545,12 +534,12 @@ func (s *Store) validateTaskExecutionPlan(ctx context.Context, q *sqlitegen.Quer
 	if record.Version != plan.workflowVersion {
 		return task, errors.New("workflow changed after execution preparation")
 	}
-	current, err := s.listTaskCurrentNodes(ctx, q, workflow.TaskID(task.ID))
+	current, err := s.listTaskCurrentNodes(ctx, q, task.ID)
 	if err != nil {
 		return task, err
 	}
 	if action == taskExecutionResume || action == taskExecutionApprove {
-		if err := validateTaskContextSelection(workflow.TaskID(task.ID), current); err != nil {
+		if err := validateTaskContextSelection(task.ID, current); err != nil {
 			return task, err
 		}
 	}

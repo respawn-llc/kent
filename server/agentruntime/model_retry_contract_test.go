@@ -94,8 +94,8 @@ func TestGenerateWithRetryRejectsNonRetriableModelErrorsWithoutRetry(t *testing.
 			client := &fakeClient{errors: []error{test.cause}}
 
 			_, err := engine.generateWithRetryClient(context.Background(),
-				"",
-				newObservedModelClient(client),
+				runtimeTestStepID(test.name),
+				client,
 				llm.Request{Model: "gpt-6-sol", ToolChoiceMode: llm.ToolChoiceModeAutomatic, ReasoningEffort: "high"}, llm.StreamCallbacks{}, nil)
 			if !errors.Is(err, test.cause) {
 				t.Fatalf("generation error = %v, want original typed cause", err)

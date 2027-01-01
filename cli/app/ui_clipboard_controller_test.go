@@ -154,7 +154,7 @@ func TestClipboardPasteDoneInsertsTextAndImageAtActiveCursor(t *testing.T) {
 				msg.MainDraftToken = m.mainInputDraftToken
 			} else {
 				msg.Target = uiClipboardPasteTargetAsk
-				msg.AskToken = m.ask.currentToken
+				msg.Ask = m.ask.current
 			}
 
 			next, _ := m.Update(msg)
@@ -185,16 +185,16 @@ func TestClipboardPasteDoneRejectsStaleTarget(t *testing.T) {
 
 	t.Run("replaced ask", func(t *testing.T) {
 		m := setupClipboardTestInput(t, newProjectedStaticUIModel(), clipboardTestInputAsk)
-		staleToken := m.ask.currentToken
+		staleAsk := m.ask.current
 		replacement := testQuestionAskEvent("replacement-ask", "Replacement")
 		testSetActiveAsk(m, &replacement)
 		m.ask.freeform = true
 		testSetAskInput(m, "replacement")
 
 		next, _ := m.Update(clipboardPasteDoneMsg{
-			Target:   uiClipboardPasteTargetAsk,
-			AskToken: staleToken,
-			Content:  uiClipboardText{Text: "clipboard"},
+			Target:  uiClipboardPasteTargetAsk,
+			Ask:     staleAsk,
+			Content: uiClipboardText{Text: "clipboard"},
 		})
 		updated := next.(*uiModel)
 		if got, want := testAskInput(updated), "replacement"; got != want {
@@ -204,19 +204,73 @@ func TestClipboardPasteDoneRejectsStaleTarget(t *testing.T) {
 
 	t.Run("closed ask", func(t *testing.T) {
 		m := setupClipboardTestInput(t, newProjectedStaticUIModel(), clipboardTestInputAsk)
-		staleToken := m.ask.currentToken
+		staleAsk := m.ask.current
 		testSetActiveAsk(m, nil)
 
 		next, _ := m.Update(clipboardPasteDoneMsg{
-			Target:   uiClipboardPasteTargetAsk,
-			AskToken: staleToken,
-			Content:  uiClipboardText{Text: "clipboard"},
+			Target:  uiClipboardPasteTargetAsk,
+			Ask:     staleAsk,
+			Content: uiClipboardText{Text: "clipboard"},
 		})
 		updated := next.(*uiModel)
 		if updated.ask.current != nil || testAskInput(updated) != "beforeafter" {
 			t.Fatalf("closed ask changed: current=%+v input=%q", updated.ask.current, testAskInput(updated))
 		}
 	})
+}
+
+func TestClipboardPasteAskAppliesAfterReprojection(t *testing.T) {
+	model := sizedTestUIModel(newProjectedStaticUIModel(WithUIClipboardPaster(clipboardPasterFunc(func(context.Context) (uiClipboardContent, error) {
+		return uiClipboardText{Text: "clipboard"}, nil
+	}))), 64, 20)
+	model = setupClipboardTestInput(t, model, clipboardTestInputAsk)
+	model, paste := updateQuestionProjection(model, tea.KeyMsg{Type: tea.KeyCtrlV})
+	if paste == nil {
+		t.Fatal("clipboard shortcut did not start a paste")
+	}
+
+	model, render := updateQuestionProjection(model, askEventMsg{event: testQuestionAskEvent("clipboard-ask", "Provide more details")})
+	model, _ = updateQuestionProjection(model, requireQuestionRenderResult(t, render))
+	model, _ = updateQuestionProjection(model, paste())
+	if got := testAskInput(model); got != "beforeclipboardafter" {
+		t.Fatalf("ask input = %q after editing the same pending prompt", got)
+	}
+}
+
+func TestClipboardPasteAskRejectsReopenedPromptWithSameID(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content uiClipboardContent
+		err     error
+	}{
+		{name: "success", content: uiClipboardText{Text: "clipboard"}},
+		{name: "failure", err: errors.New("clipboard read failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paster := clipboardPasterFunc(func(context.Context) (uiClipboardContent, error) {
+				return tc.content, tc.err
+			})
+			model := sizedTestUIModel(newProjectedStaticUIModel(WithUIClipboardPaster(paster)), 64, 20)
+			model = setupClipboardTestInput(t, model, clipboardTestInputAsk)
+			model, paste := updateQuestionProjection(model, tea.KeyMsg{Type: tea.KeyCtrlV})
+			if paste == nil {
+				t.Fatal("clipboard shortcut did not start a paste")
+			}
+
+			model, _ = updateQuestionProjection(model, askEventMsg{event: askEvent{resolvedToolCallID: "clipboard-ask"}})
+			model, render := updateQuestionProjection(model, askEventMsg{event: testQuestionAskEvent("clipboard-ask", "Provide details")})
+			model, _ = updateQuestionProjection(model, requireQuestionRenderResult(t, render))
+			testSetAskInput(model, "replacement")
+			beforeStatus := model.transientStatus
+			model, _ = updateQuestionProjection(model, paste())
+			if got := testAskInput(model); got != "replacement" {
+				t.Fatalf("reopened ask input = %q", got)
+			}
+			if model.transientStatus != beforeStatus {
+				t.Fatal("closed ask's clipboard read changed the status for the reopened ask")
+			}
+		})
+	}
 }
 
 func TestClipboardPasteDoneRemovesStaleTemporaryImage(t *testing.T) {

@@ -19,7 +19,7 @@ func TestContextCommitsBeforeFailedToolReportWithoutAcknowledgingBatch(t *testin
 	before := engine.CommittedTranscriptEntryCount()
 	cause := errors.New("result unavailable")
 	receipt, err := engine.steerWithCommitReceipt(step, steering.ResultGroupOperationalFailure[*outputReducer](collector, cause),
-		steering.GoalNoticeAndStatus[*outputReducer](GoalNoticeClear, GoalStatusUpdate{Cleared: true}),
+		steering.GoalNoticeAndStatus[*outputReducer](GoalNoticeClear, GoalStatusUpdate{}),
 		steering.MetaContext[*outputReducer](contextPayload(message)), steering.ReviewerError[*outputReducer]("unreachable"),
 	)
 	if !errors.Is(err, cause) || receipt.Committed {
@@ -95,15 +95,13 @@ func TestResultGroupFlushConsumesWorkflowPostCompletionBoundaryOnlyAfterCommit(t
 		t.Fatalf("set workflow post-completion boundary: %v", err)
 	}
 	collector := testResultGroupCollector(t, "first", "second")
-	var secondOutcome *resultGroupReportOutcome
-	if err := engine.steer(activeStepID, steerResultGroupReportIntent(collector, "second", testResultGroupUnit("second"), &secondOutcome), steering.ResultGroupFlush[*outputReducer](collector)); err != nil {
+	if err := engine.steer(activeStepID, steerResultGroupReportIntent(collector, testResultGroupUnit("second")), steering.ResultGroupFlush[*outputReducer](collector)); err != nil {
 		t.Fatalf("flush blocked later result: %v", err)
 	}
 	if !engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("non-committing Result Group flush consumed the boundary")
 	}
-	var firstOutcome *resultGroupReportOutcome
-	if err := engine.steer(activeStepID, steerResultGroupReportIntent(collector, "first", testResultGroupUnit("first"), &firstOutcome), steering.ResultGroupFlush[*outputReducer](collector)); err != nil {
+	if err := engine.steer(activeStepID, steerResultGroupReportIntent(collector, testResultGroupUnit("first")), steering.ResultGroupFlush[*outputReducer](collector)); err != nil {
 		t.Fatalf("flush committed Result Group: %v", err)
 	}
 	if engine.compaction.WorkflowPostCompletionBoundary() {

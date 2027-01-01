@@ -26,10 +26,10 @@ func TestTaskEditPRURL(t *testing.T) {
 	}
 	url := "https://git.example/pull/1"
 	var stdout, stderr bytes.Buffer
-	if code := taskEditSubcommand([]string{task.Task.Id, "--pr-url", url}, &stdout, &stderr); code != 0 {
+	if code := taskEditSubcommand([]string{task.Summary.Id, "--pr-url", url}, &stdout, &stderr); code != 0 {
 		t.Fatalf("edit exit=%d: %s", code, &stderr)
 	}
-	detail, err := service.GetWorkflowTask(t.Context(), &taskpb.GetRequest{TaskId: proto.String(task.Task.Id)})
+	detail, err := service.GetWorkflowTask(t.Context(), &taskpb.GetRequest{TaskId: proto.String(task.Summary.Id)})
 	if err != nil || detail.Task.GetPrUrl() != url {
 		t.Fatalf("detail = %+v, %v", detail, err)
 	}
@@ -48,10 +48,10 @@ func TestTaskEditPRURL(t *testing.T) {
 	} {
 		stdout.Reset()
 		stderr.Reset()
-		if code := taskEditSubcommand(append([]string{task.Task.Id}, tc.args...), &stdout, &stderr); code != tc.code {
+		if code := taskEditSubcommand(append([]string{task.Summary.Id}, tc.args...), &stdout, &stderr); code != tc.code {
 			t.Fatalf("%v exit=%d: %s", tc.args, code, &stderr)
 		}
-		detail, err := service.GetWorkflowTask(t.Context(), &taskpb.GetRequest{TaskId: proto.String(task.Task.Id)})
+		detail, err := service.GetWorkflowTask(t.Context(), &taskpb.GetRequest{TaskId: proto.String(task.Summary.Id)})
 		if err != nil {
 			t.Fatal(err)
 		}

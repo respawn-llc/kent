@@ -88,12 +88,12 @@ describe("project label mutations", () => {
   it("cancels and synchronously prunes a deleted label from retained label projections", async () => {
     api.deleteProjectLabel.mockResolvedValueOnce(alphaID);
     const view = renderMutations(original);
-    view.queryClient.setQueryData(queryKeys.taskLabels("task-1"), {
-      taskID: "task-1",
+    view.queryClient.setQueryData(queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"), {
+      taskID: "00000000-0000-4000-8000-000000000001",
       labelIDs: [alphaID, betaID],
     });
-    view.queryClient.setQueryData(queryKeys.task("task-1"), {
-      id: "task-1",
+    view.queryClient.setQueryData(queryKeys.task("00000000-0000-4000-8000-000000000001"), {
+      id: "00000000-0000-4000-8000-000000000001",
       labelIDs: [alphaID, betaID],
     });
 
@@ -102,12 +102,18 @@ describe("project label mutations", () => {
     });
 
     expect(catalog(view.queryClient).labels).toEqual([originalBeta]);
-    expect(view.queryClient.getQueryData<TaskLabelAssignment>(queryKeys.taskLabels("task-1"))).toEqual({
-      taskID: "task-1",
+    expect(
+      view.queryClient.getQueryData<TaskLabelAssignment>(
+        queryKeys.taskLabels("00000000-0000-4000-8000-000000000001"),
+      ),
+    ).toEqual({
+      taskID: "00000000-0000-4000-8000-000000000001",
       labelIDs: [betaID],
     });
-    expect(view.queryClient.getQueryData<CachedTask>(queryKeys.task("task-1"))).toEqual({
-      id: "task-1",
+    expect(
+      view.queryClient.getQueryData<CachedTask>(queryKeys.task("00000000-0000-4000-8000-000000000001")),
+    ).toEqual({
+      id: "00000000-0000-4000-8000-000000000001",
       labelIDs: [betaID],
     });
     expect(view.effects.scheduleDeleteRefresh).toHaveBeenCalledTimes(1);

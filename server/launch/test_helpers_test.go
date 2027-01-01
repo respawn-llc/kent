@@ -51,6 +51,19 @@ func newPersistenceBackedTestPlanner(cfg config.App, containerDir string, persis
 	return planner
 }
 
+func newSQLiteBackedTestPlanner(t *testing.T, cfg config.App) Planner {
+	t.Helper()
+	metadataStore := testsetup.OpenStore(t, cfg.PersistenceRoot)
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, cfg.WorkspaceRoot)
+	containerDir := filepath.Join(cfg.PersistenceRoot, "projects", binding.ProjectID, "sessions")
+	planner := newTestPlanner(cfg, containerDir, metadataStore.ProjectSessionStoreOptions(binding.ProjectID)...)
+	planner.PersistedSessions = metadataStore
+	planner.ExecutionTargets = metadataStore
+	planner.SessionProjects = metadataStore
+	planner.ProjectScope = &binding.ProjectID
+	return planner
+}
+
 func createTestSession(t *testing.T, workspace string) *session.Store {
 	t.Helper()
 	return createTestSessionInContainer(t, filepath.Join(t.TempDir(), "projects", testProjectID, "sessions"), testWorkspaceContainer, workspace)
@@ -148,11 +161,13 @@ func newSettingsPlanWithSource(t *testing.T, workspace string, settings config.S
 	t.Helper()
 	store := createTestSession(t, workspace)
 	return sessionPlanWithSnapshot(SessionPlan{
-		ActiveSettings:      settings,
-		EnabledTools:        []toolspec.ID{toolspec.ToolExecCommand},
 		ConfiguredModelName: settings.Model,
 		WorkspaceRoot:       workspace,
-		Source:              source,
+		RuntimeSettings: RuntimeSettings{
+			ActiveSettings: settings,
+			EnabledTools:   []toolspec.ID{toolspec.ToolExecCommand},
+			Source:         source,
+		},
 	}, store), store
 }
 

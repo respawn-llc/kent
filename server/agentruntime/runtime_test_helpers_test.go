@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,6 +88,15 @@ const runtimeTestSynchronizationTimeout = 30 * time.Second
 
 var runtimeTestStepIDs sync.Map
 
+func typedTestStepID(t *testing.T, seed string) runtimeids.StepID {
+	t.Helper()
+	id, err := runtimeids.ParseStepID(runtimeTestStepID(seed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func runtimeTestStepID(seed string) string {
 	if parsed, err := runtimeids.ParseStepID(seed); err == nil {
 		return parsed.String()
@@ -99,10 +110,10 @@ func runtimeTestStepID(seed string) string {
 
 func withGenerateRetryDelays(t *testing.T, delays []time.Duration) {
 	t.Helper()
-	previous := generateRetryDelays
-	generateRetryDelays = append([]time.Duration(nil), delays...)
+	previous := generationRetrySchedule.Failures
+	generationRetrySchedule.Failures = append([]time.Duration(nil), delays...)
 	t.Cleanup(func() {
-		generateRetryDelays = previous
+		generationRetrySchedule.Failures = previous
 	})
 }
 
@@ -184,7 +195,7 @@ func compactNowInActiveTestRun(
 			stepID,
 			mode,
 			instructions,
-			modelRequestRetriesAllowed,
+			llm.RetryOrdinary,
 		)
 		return compactErr
 	})
@@ -318,13 +329,13 @@ type testPersistenceObserver struct {
 
 func (o testPersistenceObserver) ObservePersistedStore(
 	ctx context.Context,
-	snapshot session.PersistedStoreSnapshot,
+	publication session.PersistedStorePublication,
 ) (session.CommitReceipt, error) {
-	receipt, err := o.reconciler.ObservePersistedStore(ctx, snapshot)
+	receipt, err := o.reconciler.ObservePersistedStore(ctx, publication)
 	if err != nil {
 		return receipt, err
 	}
-	_, observationErr := o.observer.ObservePersistedStore(ctx, snapshot)
+	_, observationErr := o.observer.ObservePersistedStore(ctx, publication)
 	return receipt, observationErr
 }
 
@@ -390,7 +401,9 @@ func appendRawCurrentEventLine(t *testing.T, store *session.Store, line []byte) 
 	}
 	meta := store.Meta()
 	meta.LastSequence = record.Seq
-	if _, err := runtimeTestSessionPersistence.ObservePersistedStore(t.Context(), session.PersistedStoreSnapshot{SessionDir: store.Dir(), Meta: meta}); err != nil {
+	if _, err := runtimeTestSessionPersistence.ObservePersistedStore(t.Context(), session.PersistedStorePublication{
+		Snapshot: session.PersistedStoreSnapshot{SessionDir: store.Dir(), Meta: meta},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	return mustOpenFileTestSession(t, store.Dir())
@@ -477,7 +490,6 @@ func mustNewTestEngine(t *testing.T, store *session.Store, client llm.Client, re
 	if err != nil {
 		t.Fatalf("new engine: %v", err)
 	}
-	engine.compaction.SetManualCompactionEligible(true)
 	t.Cleanup(func() {
 		if closeErr := engine.Close(); closeErr != nil && !errors.Is(closeErr, ErrEngineClosed) {
 			t.Errorf("close engine: %v", closeErr)
@@ -538,7 +550,7 @@ func generateInActiveTestRun(
 	t.Helper()
 	var response llm.Response
 	err := withActiveTestRunContext(t, ctx, engine, ActiveKindUserTurn, func(runCtx context.Context, stepID string) error {
-		candidate, err := engine.generateWithRetryClient(runCtx, stepID, newObservedModelClient(client), request, llm.StreamCallbacks{}, nil)
+		candidate, err := engine.generateWithRetryClient(runCtx, stepID, client, request, llm.StreamCallbacks{}, nil)
 		response = candidate.response
 		return err
 	})
@@ -550,19 +562,18 @@ func runReviewerSuggestionsInActiveTestRun(
 	ctx context.Context,
 	engine *Engine,
 	client llm.Client,
-) (reviewerSuggestionsResult, error) {
+) ([]string, error) {
 	t.Helper()
 	var prepared preparedReviewerRequest
 	err := withActiveTestRunContext(t, ctx, engine, ActiveKindUserTurn, func(runCtx context.Context, stepID string) error {
 		var err error
-		prepared, err = engine.prepareReviewerRequest(runCtx, stepID, newObservedModelClient(client))
+		prepared, err = engine.prepareReviewerRequest(runCtx, typedTestStepID(t, stepID), client)
 		return err
 	})
 	if err != nil {
-		return reviewerSuggestionsResult{}, err
+		return nil, err
 	}
-	result := engine.runReviewer(ctx, prepared)
-	return result.suggestions, result.err
+	return engine.runReviewer(ctx, prepared)
 }
 
 func runStepLoopInActiveTestRun(
@@ -629,11 +640,7 @@ func persistedLocalEntryForTest(t *testing.T, event testPersistedEvent) storedLo
 	if !ok {
 		t.Fatalf("event %q payload type = %T, want session.LocalEntryRecord", event.Kind, mustSessionEventPayload(event.Record))
 	}
-	entry, err := storedLocalEntryFromSessionRecord(record)
-	if err != nil {
-		t.Fatalf("restore local entry record: %v", err)
-	}
-	return entry
+	return storedLocalEntryFromSessionRecord(record)
 }
 
 func persistedToolCompletionForTest(t *testing.T, event testPersistedEvent) storedToolCompletion {
@@ -704,33 +711,15 @@ func appendTestEvent(
 			return session.EventRecord{}, session.CommitReceipt{}, err
 		}
 		record = adapted
-	case persistedCacheRequestObserved:
-		adapted, err := sessionCacheRequestRecordFromRuntime(value)
-		if err != nil {
-			return session.EventRecord{}, session.CommitReceipt{}, err
-		}
-		record = adapted
-	case persistedCacheResponseObserved:
-		adapted, err := sessionCacheResponseRecordFromRuntime(value)
-		if err != nil {
-			return session.EventRecord{}, session.CommitReceipt{}, err
-		}
-		record = adapted
 	case transcript.CacheWarning:
-		adapted, err := sessionCacheWarningRecordFromRuntime(value)
-		if err != nil {
-			return session.EventRecord{}, session.CommitReceipt{}, err
-		}
-		record = adapted
+		record = sessionCacheWarningRecordFromRuntime(value)
 	case storedToolCompletion:
 		adapted, err := sessionToolCompletionRecordFromRuntime(value.Result, value.ProviderItems)
 		if err != nil {
 			return session.EventRecord{}, session.CommitReceipt{}, err
 		}
 		record = adapted
-	case session.ReviewerFeedbackRecord:
-		record = value
-	case session.ReviewerErrorRecord:
+	case session.EventRecordPayload:
 		record = value
 	default:
 		return session.EventRecord{}, session.CommitReceipt{},
@@ -812,8 +801,8 @@ func publishTestWorkflowExecution(t *testing.T, engine *Engine, workflowCfg *wor
 		workflowCfg.ScopeID = runtimeids.NewExecutionScopeID()
 	}
 	instructions := &workflowCfg.Instructions
-	if instructions.CurrentNode.TaskID == "" && instructions.CurrentNode.NodeID == "" {
-		reference, err := workflow.NewCurrentNodeReference("test-task", "test-current-node", nil)
+	if instructions.CurrentNode.TaskID.IsZero() && instructions.CurrentNode.NodeID == "" {
+		reference, err := workflow.NewCurrentNodeReference(idfixture.TaskID("test-task"), "test-current-node", nil)
 		if err != nil {
 			t.Fatalf("create test current node reference: %v", err)
 		}
@@ -839,7 +828,7 @@ func publishTestWorkflowAgentAssociation(t *testing.T, engine *Engine, workflowC
 
 func mustTestCurrentNodeReference(t *testing.T, taskID string, nodeID string, branchKey *workflow.TransitionBranchKey) workflow.CurrentNodeReference {
 	t.Helper()
-	reference, err := workflow.NewCurrentNodeReference(workflow.TaskID(taskID), workflow.NodeID(nodeID), branchKey)
+	reference, err := workflow.NewCurrentNodeReference(idfixture.TaskID(taskID), workflow.NodeID(nodeID), branchKey)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference: %v", err)
 	}
@@ -910,4 +899,19 @@ func messageContent(message llm.Message) string {
 		panic("test expected message content to be present")
 	}
 	return *message.Content
+}
+
+func (e *Engine) buildActiveTurnDispatchRequest(ctx context.Context, stepID string, extra []llm.ResponseItem, allowTools bool) (llm.Request, error) {
+	factory, err := e.activeDispatchRequestFactory(stepID, llm.CodexRequestKindTurn.Optional())
+	if err != nil {
+		return llm.Request{}, err
+	}
+	if err := e.prepareRequestGenerationContext(ctx, stepID); err != nil {
+		return llm.Request{}, err
+	}
+	request, err := e.buildRequest(ctx, extra, allowTools)
+	if err != nil {
+		return llm.Request{}, err
+	}
+	return factory.generation(request)
 }

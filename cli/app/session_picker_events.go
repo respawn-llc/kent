@@ -27,7 +27,8 @@ func (m *sessionPickerModel) waitCatalogChangeCmd() tea.Cmd {
 			if err != nil {
 				return sessionPickerCatalogChangedMsg{err: err}
 			}
-			if event.Resource == workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG {
+			if event.ProjectId != nil && *event.ProjectId == m.loader.ProjectID() &&
+				event.Resource == workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG {
 				return sessionPickerCatalogChangedMsg{}
 			}
 		}

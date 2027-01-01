@@ -81,22 +81,23 @@ func TestCoreShutdownJoinsServerOperationsBeforeClosingPersistence(t *testing.T)
 	canceled := make(chan struct{})
 	release := make(chan struct{})
 	defer close(release)
-	work, err := owner.Start(t.Context(), func(scope operation.OperationScope) error {
-		close(started)
-		<-scope.Context().Done()
-		close(canceled)
-		<-release
-		_, err := store.ListProjects(t.Context())
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	work := make(chan error, 1)
+	go func() {
+		_, err := operation.Run(t.Context(), owner, func(scope operation.OperationScope) (struct{}, error) {
+			close(started)
+			<-scope.Context().Done()
+			close(canceled)
+			<-release
+			_, err := store.ListProjects(t.Context())
+			return struct{}{}, err
+		})
+		work <- err
+	}()
 	<-started
 	closed := make(chan error, 1)
 	go func() { closed <- appCore.Close() }()
 	<-canceled
-	if _, err := owner.Start(t.Context(), func(operation.OperationScope) error { return nil }); !errors.Is(err, operation.ErrOperationOwnerClosed) {
+	if _, err := operation.Run(t.Context(), owner, func(operation.OperationScope) (struct{}, error) { return struct{}{}, nil }); !errors.Is(err, operation.ErrOperationOwnerClosed) {
 		t.Fatalf("new operation during shutdown: %v", err)
 	}
 	select {
@@ -112,7 +113,7 @@ func TestCoreShutdownJoinsServerOperationsBeforeClosingPersistence(t *testing.T)
 	if err := <-closed; err != nil {
 		t.Fatal(err)
 	}
-	if err := work.Await(t.Context()); err != nil {
+	if err := <-work; err != nil {
 		t.Fatalf("operation lost persistence during shutdown: %v", err)
 	}
 	if _, err := store.ListProjects(context.Background()); err == nil {

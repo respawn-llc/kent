@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -24,8 +25,17 @@ func testQuestionBatchAnswers(t *testing.T, hydrated, resolutionFirst, freeform 
 	model, control := newProjectedPromptTestUIModel(t)
 	model = sizedTestUIModel(model, 80, 24)
 	model.setRuntimeActivityBusyForTest(true)
+	ringer := &countRinger{}
+	model.promptAttention = newUnfocusedBellHooks(ringer)
 	first := testQuestionPrompt("batch-first", "First?", "Continue", "Stop")
 	second := testQuestionPrompt("batch-second", "Second?", "Proceed", "Wait")
+	batchID := "00000000-0000-4000-8000-000000000001"
+	batch := &promptpb.QuestionBatch{ToolCallIds: []string{first.GetQuestion().ToolCallId, second.GetQuestion().ToolCallId}}
+	for _, question := range []*promptpb.Question{first.GetQuestion(), second.GetQuestion()} {
+		question.Batch = batch
+	}
+	first.QuestionBatchNotificationId = &batchID
+	second.QuestionBatchNotificationId = &batchID
 	if freeform {
 		second.GetQuestion().Suggestions = nil
 	}
@@ -55,6 +65,13 @@ func testQuestionBatchAnswers(t *testing.T, hydrated, resolutionFirst, freeform 
 		apply(requireQuestionRenderResult(t, projection))
 		apply(askEventMsg{event: model.transcriptPromptEvent(second)})
 	}
+	wantNotifications := 1
+	if hydrated {
+		wantNotifications = 0
+	}
+	if got := ringer.total(); got != wantNotifications {
+		t.Fatalf("notifications after showing first Question = %d, want %d", got, wantNotifications)
+	}
 
 	apply(tea.KeyMsg{Type: tea.KeyDown})
 	delivery := apply(tea.KeyMsg{Type: tea.KeyEnter})
@@ -76,6 +93,9 @@ func testQuestionBatchAnswers(t *testing.T, hydrated, resolutionFirst, freeform 
 		t.Fatalf("first answer targeted the wrong Question: %v", firstRequest)
 	}
 	apply(requireQuestionRenderResult(t, nextProjection))
+	if got := ringer.total(); got != wantNotifications {
+		t.Fatalf("notifications after showing second Question = %d, want %d", got, wantNotifications)
+	}
 
 	if model.inputMode() != uiInputModeAsk || model.activity != uiActivityQuestion {
 		t.Fatal("second Question did not retain input focus")
