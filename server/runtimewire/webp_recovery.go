@@ -28,7 +28,7 @@ func TargetWebPRecovery(
 }
 
 func sessionWebPRecovery(ctx context.Context, access func() (tools.FileAccessPolicyConfig, error)) session.WebPRecovery {
-	var read func(context.Context, string, bool) ([]byte, error)
+	var read func(context.Context, string, bool, string) ([]byte, error)
 	return func(file session.WebPArtifact) ([]byte, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -43,6 +43,6 @@ func sessionWebPRecovery(ctx context.Context, access func() (tools.FileAccessPol
 				return nil, err
 			}
 		}
-		return read(ctx, file.OriginalPath, file.Raw)
+		return read(ctx, file.OriginalPath, file.Raw, file.OriginalDigest)
 	}
 }

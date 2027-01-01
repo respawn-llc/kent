@@ -330,7 +330,7 @@ func (e *Engine) prepareResultGroupProjection(
 		result := cloneToolResult(*slot.result)
 		var webp *externalWebPCompletion
 		if prepared := result.WebP; prepared != nil && e.store.UsesExternalWebP() {
-			artifact, err := e.store.StageWebP(prepared.Bytes, prepared.OriginalPath, prepared.Raw, prepared.Detail)
+			artifact, err := e.store.StageWebP(prepared.Bytes, prepared.OriginalPath, prepared.OriginalDigest, prepared.Raw, prepared.Detail)
 			if err != nil {
 				return plan, err
 			}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -135,6 +136,39 @@ func TestResumeAndCloneRecoverMissingWebP(t *testing.T) {
 	}
 }
 
+func TestResumeRejectsChangedOriginalWithIdenticalPreparedWebP(t *testing.T) {
+	workspace := t.TempDir()
+	store := createRuntimeTestSession(t, runtimeTestSessionPersistence, workspace, "ws", workspace)
+	original := filepath.Join(workspace, "image.png")
+	var source bytes.Buffer
+	if err := png.Encode(&source, image.NewNRGBA(image.Rect(0, 0, 32, 32))); err != nil {
+		t.Fatal(err)
+	}
+	source.Write(make([]byte, 110<<10))
+	if err := os.WriteFile(original, source.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client, _ := runImageTurn(t, store, workspace, "image.png", "view-call")
+	_ = modelWebP(t, client.calls[1])
+	if err := os.Rename(filepath.Join(store.Dir(), "webp"), filepath.Join(t.TempDir(), "discarded")); err != nil {
+		t.Fatal(err)
+	}
+	source.WriteByte(1)
+	if err := os.WriteFile(original, source.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	next := &fakeClient{responses: []llm.Response{finalOutputItemResponse("Done")}}
+	reopened := mustOpenFileTestSession(t, store.Dir())
+	engine := mustNewTestEngine(t, reopened, next, tools.NewRegistry(), Config{
+		Model: "gpt-6-luna", WebPRecovery: webpRecoveryForTest(t, workspace),
+	})
+	if _, err := engine.SubmitUserMessage(t.Context(), "continue"); err != nil {
+		t.Fatal(err)
+	}
+	assertModelCallCount(t, next, 1)
+	assertUnavailableWebP(t, next.calls[0])
+}
+
 func TestWebPRestoreDistinguishesCancellationAndCacheErrors(t *testing.T) {
 	workspace := t.TempDir()
 	store := createRuntimeTestSession(t, runtimeTestSessionPersistence, workspace, "ws", workspace)
@@ -188,7 +222,7 @@ func webpRecoveryForTest(t *testing.T, workspace string) session.WebPRecovery {
 		t.Fatal(err)
 	}
 	return func(file session.WebPArtifact) ([]byte, error) {
-		return read(t.Context(), file.OriginalPath, file.Raw)
+		return read(t.Context(), file.OriginalPath, file.Raw, file.OriginalDigest)
 	}
 }
 

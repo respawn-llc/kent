@@ -26,21 +26,26 @@ type WebPAttachment struct {
 type WebPRecovery func(WebPArtifact) ([]byte, error)
 
 type WebPArtifact struct {
-	ID           uuid.UUID `json:"id"`
-	OriginalPath string    `json:"original_path"`
-	Raw          bool      `json:"raw"`
-	Detail       string    `json:"detail"`
-	Digest       string    `json:"sha256"`
+	ID             uuid.UUID `json:"id"`
+	OriginalPath   string    `json:"original_path"`
+	OriginalDigest string    `json:"original_sha256"`
+	Raw            bool      `json:"raw"`
+	Detail         string    `json:"detail"`
+	Digest         string    `json:"sha256"`
 }
 
 func (a WebPArtifact) validate() error {
-	digest, err := hex.DecodeString(a.Digest)
 	if !validWebPArtifactID(a.ID) ||
 		!filepath.IsAbs(a.OriginalPath) || (a.Detail != "auto" && a.Detail != "original") ||
-		err != nil || len(digest) != sha256.Size {
+		!validWebPDigest(a.Digest) || !validWebPDigest(a.OriginalDigest) {
 		return fmt.Errorf("invalid WebP artifact %s", a.ID)
 	}
 	return nil
+}
+
+func validWebPDigest(value string) bool {
+	digest, err := hex.DecodeString(value)
+	return err == nil && len(digest) == sha256.Size
 }
 
 func validWebPArtifactID(id uuid.UUID) bool {
@@ -53,9 +58,9 @@ func (s *Store) UsesExternalWebP() bool {
 	return s.meta.ImageStorageLayout != nil && *s.meta.ImageStorageLayout == ImageStorageExternalWebP
 }
 
-func (s *Store) StageWebP(data []byte, originalPath string, raw bool, detail string) (WebPArtifact, error) {
+func (s *Store) StageWebP(data []byte, originalPath, originalDigest string, raw bool, detail string) (WebPArtifact, error) {
 	artifact := WebPArtifact{
-		ID: uuid.New(), OriginalPath: originalPath, Raw: raw, Detail: detail, Digest: WebPDigest(data),
+		ID: uuid.New(), OriginalPath: originalPath, OriginalDigest: originalDigest, Raw: raw, Detail: detail, Digest: imagefileio.SHA256(data),
 	}
 	if err := artifact.validate(); err != nil {
 		return WebPArtifact{}, err
@@ -161,12 +166,7 @@ func readWebP(sessionDir string, artifact WebPArtifact) ([]byte, error) {
 }
 
 func (a WebPArtifact) Matches(data []byte) bool {
-	return WebPDigest(data) == a.Digest
-}
-
-func WebPDigest(data []byte) string {
-	digest := sha256.Sum256(data)
-	return hex.EncodeToString(digest[:])
+	return imagefileio.SHA256(data) == a.Digest
 }
 
 func eventWebPArtifact(record EventRecord) (*WebPArtifact, error) {

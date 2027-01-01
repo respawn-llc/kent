@@ -10,6 +10,7 @@ import (
 	"core/server/sessionstore"
 	"core/server/tools"
 	"core/server/tools/readimage"
+	"core/shared/imagefileio"
 	"core/shared/runtimeids"
 	"core/shared/toolspec"
 )
@@ -42,7 +43,7 @@ func validateCompactionWebPReplacement(input, output []llm.ResponseItem, files m
 		if err != nil || !inline || mediaType != "image/webp" {
 			return false
 		}
-		_, ok := digests[session.WebPDigest(data)]
+		_, ok := digests[imagefileio.SHA256(data)]
 		return ok
 	}
 	imageCalls := make(map[string]struct{})

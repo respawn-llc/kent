@@ -99,10 +99,11 @@ type Result struct {
 }
 
 type PreparedWebP struct {
-	Bytes        []byte
-	OriginalPath string
-	Raw          bool
-	Detail       string
+	Bytes          []byte
+	OriginalPath   string
+	OriginalDigest string
+	Raw            bool
+	Detail         string
 }
 
 type Definition struct {

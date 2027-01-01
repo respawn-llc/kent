@@ -166,7 +166,7 @@ func (t *Tool) prepareAttachment(c tools.Call, resolvedPath string, data []byte,
 	}
 	if contentMIME == "image/webp" {
 		return tools.Result{CallID: c.ID, Name: c.Name, WebP: &tools.PreparedWebP{
-			Bytes: contentData, OriginalPath: resolvedPath, Raw: raw, Detail: detail,
+			Bytes: contentData, OriginalPath: resolvedPath, OriginalDigest: imagefileio.SHA256(data), Raw: raw, Detail: detail,
 		}}, nil
 	}
 	items, buildErr := buildContentItemsForFile(resolvedPath, contentMIME, contentData, detail)
@@ -195,20 +195,23 @@ func prepareAttachmentContent(path string, data []byte, raw bool) ([]byte, strin
 	return content, mimeType, nil
 }
 
-func NewWebPRecovery(access tools.FileAccessPolicyConfig) (func(context.Context, string, bool) ([]byte, error), error) {
+func NewWebPRecovery(access tools.FileAccessPolicyConfig) (func(ctx context.Context, path string, raw bool, originalDigest string) ([]byte, error), error) {
 	access.Approver = nil
 	policy, err := tools.NewFileAccessPolicy(tools.FileAccessRead, access)
 	if err != nil {
 		return nil, err
 	}
 	reader := Tool{fileAccess: policy}
-	return func(ctx context.Context, path string, raw bool) ([]byte, error) {
+	return func(ctx context.Context, path string, raw bool, originalDigest string) ([]byte, error) {
 		resolved, data, err := reader.readAttachmentInput(ctx, path, raw)
 		if err != nil {
 			var policyFailure *readImagePolicyFailure
 			if errors.As(err, &policyFailure) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return nil, err
 			}
+			return nil, ctx.Err()
+		}
+		if imagefileio.SHA256(data) != originalDigest {
 			return nil, ctx.Err()
 		}
 		content, mimeType, err := prepareAttachmentContent(resolved, data, raw)
