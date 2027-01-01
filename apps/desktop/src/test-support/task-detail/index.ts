@@ -46,6 +46,7 @@ export {
   pausedTaskFixture,
   backlogTaskFixture,
   taskStartApplied,
+  taskStartCheckoutFailure,
   taskStartFailure,
   taskStartNeedsDependencies,
   taskStartRoute,

@@ -3,6 +3,8 @@
   "sessionNamingFailed": "Session naming failed",
   "sessionNamingFailureHelp": "You can name this session manually. Check the server logs for details.",
   "listenerFailed": "Live attention updates stopped",
+  "listenerSetupRequired": "Run kent in a terminal on the server to finish setup. Once the server is ready, fully quit and reopen Kent Desktop to resume live alerts.",
+  "listenerActivationFailed": "The server could not start its runtime. Check the server status. Once the server is ready, fully quit and reopen Kent Desktop to resume live alerts.",
   "open": "Open",
   "taskTitle": "{{shortID}} {{title}}",
   "transitionApproval": "{{source}} → {{target}} transition",

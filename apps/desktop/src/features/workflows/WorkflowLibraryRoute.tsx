@@ -3,8 +3,7 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { WorkflowRecord } from "@/api";
-import { errorMessage } from "@/api";
-import { useAppNavigation } from "@/app-facade";
+import { requestFailureMessage, useAppNavigation } from "@/app-facade";
 import { SidebarRootOwner, useOwnedSidebarRoots } from "@/app-facade";
 import { WorkflowRow, useWorkflowPages } from "@/shared/workflow-library";
 import { Button, EmptyState, ErrorState, LoadingState, VirtualizedInfiniteList } from "@/ui";
@@ -37,7 +36,9 @@ function WorkflowLibraryContent() {
   if (workflowsQuery.isError) {
     return (
       <ErrorState
-        body={errorMessage(workflowsQuery.error)}
+        body={requestFailureMessage(workflowsQuery.error, t, t("app.requestFailure.generic"), {
+          surface: "full",
+        })}
         chromePadding
         onRetry={() => {
           workflowsQuery.refetch();

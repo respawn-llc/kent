@@ -38,11 +38,17 @@ export function TaskInitiatingActionProvider({
   const { push } = useStatusController();
   const { t } = useTranslation();
   const reportError = useCallback(
-    (kind: "resume" | "start", error: unknown) => {
+    (kind: "resume" | "start" | "refresh", error: unknown) => {
       push({
         id: `task-${kind}-error`,
-        title: t(kind === "resume" ? "board.resumeFailed" : "board.startFailed"),
-        ...taskActionErrorPresentation(error, t),
+        title: t(
+          kind === "refresh"
+            ? "task.refreshFailed"
+            : kind === "resume"
+              ? "board.resumeFailed"
+              : "board.startFailed",
+        ),
+        ...(kind === "refresh" ? {} : taskActionErrorPresentation(error, t, kind)),
         durationMs: Infinity,
         tone: "danger",
       });
@@ -52,8 +58,8 @@ export function TaskInitiatingActionProvider({
   const continuation = useTaskInitiatingActionController({
     execute: async (action, selection) => executeTaskInitiatingAction(api, action, selection),
     onApplied,
-    onAppliedError: (error, result) => {
-      reportError(result.kind === "start" ? "start" : "resume", error);
+    onAppliedError: (error) => {
+      reportError("refresh", error);
     },
     onError: (action, error) => {
       reportError(action.kind === "start" ? "start" : "resume", error);

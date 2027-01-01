@@ -151,7 +151,6 @@ it("reports malformed Session links while startup is unavailable", async () => {
       kind: "error" as const,
       titleKey: "startup.errorTitle",
       body: "Startup failed.",
-      details: null,
       action: "retry" as const,
     })),
     target: () => services,

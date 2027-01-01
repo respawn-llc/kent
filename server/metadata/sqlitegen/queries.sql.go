@@ -9053,6 +9053,54 @@ func (q *Queries) RecentWorkflowFiles(ctx context.Context, arg RecentWorkflowFil
 	return items, nil
 }
 
+const reconcileCurrentNodeResume = `-- name: ReconcileCurrentNodeResume :execrows
+UPDATE task_current_nodes
+SET scheduling_state = 'interrupted',
+    interruption_reason = ?1,
+    interruption_detail_json = ?2,
+    interrupted_at_unix_ms = ?3
+WHERE task_id = ?4
+  AND node_id = ?5
+  AND transition_branch_key IS ?6
+  AND scheduling_state IN ('ready', 'admitted')
+  AND NOT EXISTS (
+      SELECT 1
+      FROM task_pending_approvals approval
+      WHERE approval.source_task_id = task_current_nodes.task_id
+        AND approval.source_node_id = task_current_nodes.node_id
+        AND (
+            (approval.source_transition_branch_key IS NULL AND task_current_nodes.transition_branch_key IS NULL)
+            OR approval.source_transition_branch_key = task_current_nodes.transition_branch_key
+        )
+  )
+`
+
+type ReconcileCurrentNodeResumeParams struct {
+	InterruptionReason     sql.NullString
+	InterruptionDetailJson sql.NullString
+	InterruptedAtUnixMs    sql.NullInt64
+	TaskID                 runtimeids.TaskID
+	NodeID                 []byte
+	TransitionBranchKey    sql.NullString
+}
+
+func (q *Queries) ReconcileCurrentNodeResume(ctx context.Context, arg ReconcileCurrentNodeResumeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, reconcileCurrentNodeResume,
+		arg.InterruptionReason,
+		arg.InterruptionDetailJson,
+		arg.InterruptedAtUnixMs,
+		arg.TaskID,
+		arg.NodeID,
+		arg.TransitionBranchKey,
+	)
+	err = recordQueryError(ctx, err, reconcileCurrentNodeResume, 6)
+
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const reconcileSessionEventLog = `-- name: ReconcileSessionEventLog :execrows
 UPDATE sessions
 SET
@@ -9086,48 +9134,6 @@ func (q *Queries) ReconcileSessionEventLog(ctx context.Context, arg ReconcileSes
 		arg.ObservedLastSequence,
 	)
 	err = recordQueryError(ctx, err, reconcileSessionEventLog, 6)
-
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const reconcileTaskResume = `-- name: ReconcileTaskResume :execrows
-UPDATE task_current_nodes
-SET scheduling_state = 'interrupted',
-    interruption_reason = ?1,
-    interruption_detail_json = ?2,
-    interrupted_at_unix_ms = ?3
-WHERE task_id = ?4
-  AND scheduling_state IN ('ready', 'admitted')
-  AND NOT EXISTS (
-      SELECT 1
-      FROM task_pending_approvals approval
-      WHERE approval.source_task_id = task_current_nodes.task_id
-        AND approval.source_node_id = task_current_nodes.node_id
-        AND (
-            (approval.source_transition_branch_key IS NULL AND task_current_nodes.transition_branch_key IS NULL)
-            OR approval.source_transition_branch_key = task_current_nodes.transition_branch_key
-        )
-  )
-`
-
-type ReconcileTaskResumeParams struct {
-	InterruptionReason     sql.NullString
-	InterruptionDetailJson sql.NullString
-	InterruptedAtUnixMs    sql.NullInt64
-	TaskID                 runtimeids.TaskID
-}
-
-func (q *Queries) ReconcileTaskResume(ctx context.Context, arg ReconcileTaskResumeParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, reconcileTaskResume,
-		arg.InterruptionReason,
-		arg.InterruptionDetailJson,
-		arg.InterruptedAtUnixMs,
-		arg.TaskID,
-	)
-	err = recordQueryError(ctx, err, reconcileTaskResume, 4)
 
 	if err != nil {
 		return 0, err

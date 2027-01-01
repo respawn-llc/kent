@@ -9,6 +9,7 @@ import type {
   ExecutionTargetChoiceFailure,
 } from "@/api";
 import { useTextFieldSubmitShortcut } from "@/app-facade";
+import { executionTargetFailurePresentation } from "@/shared/task-mutations";
 import { Button, compactDialogWidth, Dialog, RadioGroup, RadioGroupItem, TextInput } from "@/ui";
 import {
   executionTargetSelectionFromDraft,
@@ -18,7 +19,6 @@ import {
   type ExecutionTargetSelectionDraft,
   type TaskInitiatingAction,
 } from "./executionTargetContinuation";
-import { executionTargetBranchFailureMessage } from "./executionTargetBranchFailureMessage";
 import type {
   PendingTaskInitiatingAction,
   TaskInitiatingActionController,
@@ -35,10 +35,12 @@ export function TaskSetupRecoveryDialog({
   retrySelection,
   running,
   choiceFailure,
+  start,
 }: Readonly<{
   onClose(): void;
   onSubmit(selection?: WorkflowExecutionTargetSelection, branchName?: string): void;
   choiceFailure: ExecutionTargetChoiceFailure | null;
+  start?: boolean;
   open: boolean;
   recovery: WorktreeSetupRecovery;
   retrySelection?: WorkflowExecutionTargetSelection;
@@ -118,7 +120,11 @@ export function TaskSetupRecoveryDialog({
                   : undefined
               }
             />
-            <ExecutionTargetChoiceFailureMessage failure={choiceFailure} />
+            <ExecutionTargetChoiceFailureMessage
+              failure={choiceFailure}
+              start={start ?? false}
+              sourceWorkspaceAvailable={selectionDraft.mode !== "none"}
+            />
             <div className="flex justify-end gap-[var(--space-2)]">
               <Button onClick={close}>{t("app.cancel")}</Button>
               <Button
@@ -170,6 +176,7 @@ export function TaskInitiatingActionDialogs({
       <TaskSetupRecoveryDialog
         onClose={continuation.close}
         choiceFailure={pending.choiceFailure}
+        start={pending.action.kind === "start"}
         onSubmit={(selection, branchName) => {
           onResult({
             kind: "continue",
@@ -333,7 +340,11 @@ function ExecutionTargetForm({
             : undefined
         }
       />
-      <ExecutionTargetChoiceFailureMessage failure={pending.choiceFailure} />
+      <ExecutionTargetChoiceFailureMessage
+        failure={pending.choiceFailure}
+        start={pending.action.kind === "start"}
+        sourceWorkspaceAvailable={pending.selection.mode !== "none"}
+      />
       <div className="flex justify-end gap-[var(--space-2)]">
         <Button onClick={continuation.close}>{t("app.cancel")}</Button>
         <Button
@@ -416,32 +427,32 @@ function ExecutionTargetChoices({
 
 function ExecutionTargetChoiceFailureMessage({
   failure,
-}: Readonly<{ failure: ExecutionTargetChoiceFailure | null }>) {
+  start = false,
+  sourceWorkspaceAvailable = false,
+}: Readonly<{
+  failure: ExecutionTargetChoiceFailure | null;
+  start?: boolean;
+  sourceWorkspaceAvailable?: boolean;
+}>) {
   const { t } = useTranslation();
   if (failure === null) return null;
-  const message =
-    failure.kind === "default_branch"
-      ? t(`executionTargetContinuation.defaultBranchResolution.${failure.reason}`)
-      : failure.kind === "branch"
-        ? executionTargetBranchFailureMessage(failure, t)
-        : t(`executionTargetContinuation.revision_${failure.reason}`, { value: failure.value });
-  const guidance =
-    failure.kind === "default_branch"
-      ? t("executionTargetContinuation.defaultBranchResolution.guidance")
-      : undefined;
-  const diagnostic =
-    failure.kind === "branch" || failure.kind === "default_branch" ? failure.diagnostic : undefined;
+  const { body, diagnostic } = executionTargetFailurePresentation(
+    failure,
+    t,
+    start,
+    sourceWorkspaceAvailable,
+  );
   return (
     <div
       data-testid="execution-target-choice-error"
       className="grid gap-[var(--space-1)] text-sm text-[var(--color-error)]"
     >
-      <p className="m-0">{message}</p>
-      {guidance === undefined ? null : <p className="m-0">{guidance}</p>}
+      <p className="m-0">{body}</p>
+      {failure.kind === "default_branch" ? (
+        <p className="m-0">{t("executionTargetContinuation.defaultBranchResolution.guidance")}</p>
+      ) : null}
       {diagnostic === undefined ? null : (
-        <p className="m-0 break-all whitespace-pre-wrap font-mono">
-          {t("executionTargetContinuation.defaultBranchResolution.diagnostic")}: {diagnostic}
-        </p>
+        <p className="m-0 break-all whitespace-pre-wrap font-mono">{diagnostic}</p>
       )}
     </div>
   );

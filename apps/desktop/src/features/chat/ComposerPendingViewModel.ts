@@ -4,7 +4,7 @@ import * as Atom from "effect/reactivity/Atom";
 import type { TFunction } from "i18next";
 
 import {
-  errorMessage,
+  ChatOperationError,
   type ChatSessionTarget,
   type ChatSettingsTarget,
   type PendingWork,
@@ -12,18 +12,27 @@ import {
 } from "@/api";
 import { mutationPendingAtom, queryAtom, type AppServices } from "@/app-facade";
 import { showStatusToast } from "@/ui";
+import { chatOperationFailureMessage } from "./chatSettingsPresentation";
 import {
   composerReadOptions,
   composerRequestOptions,
   type ComposerTextRestoration,
 } from "./ComposerDraftViewModel";
 
-type DiscardRequest = Readonly<{
-  target: ChatSessionTarget;
+type DiscardInput = Readonly<{
   item: PendingWorkIdentity;
   restore(input: ComposerTextRestoration): void;
-  refresh(): void;
 }>;
+type DiscardRequest = DiscardInput &
+  Readonly<{
+    target: ChatSessionTarget;
+    pending: QueryObserver<PendingWork>;
+  }>;
+
+async function refreshPending(observer: QueryObserver<PendingWork>) {
+  return observer.refetch({ cancelRefetch: false });
+}
+
 export function createComposerPendingViewModel({
   services,
   client,
@@ -43,8 +52,7 @@ export function createComposerPendingViewModel({
     showStatusToast({
       id: "chat-pending-work",
       tone: "danger",
-      title: t("chatComposer.pendingFailed"),
-      body: errorMessage(error),
+      title: chatOperationFailureMessage(t, error, "pending"),
     });
   };
   const current = Atom.make((get) => {
@@ -69,9 +77,7 @@ export function createComposerPendingViewModel({
     (_, get) =>
       Effect.gen(function* () {
         if (get(target)?.kind !== "session") return;
-        yield* Effect.tryPromise(async () => client.fetchQuery(get(current).observer.options)).pipe(
-          Effect.ignore,
-        );
+        yield* Effect.promise(async () => refreshPending(get(current).observer));
       }),
     { concurrent: true },
   );
@@ -113,28 +119,35 @@ export function createComposerPendingViewModel({
       input: DiscardRequest,
     ) => {
       input.restore({ text: restoration.canonicalInput, direction: "append" });
-      input.refresh();
+      void refreshPending(input.pending);
     },
-    onError: report,
+    onError: (error: unknown, input: DiscardRequest) => {
+      if (error instanceof ChatOperationError && error.detail.kind === "pending_work_not_pending") {
+        void refreshPending(input.pending);
+        return;
+      }
+      report(error);
+    },
   };
   const discardObserver = new MutationObserver(client, discardOptions);
   const discarding = queryAtom(discardObserver);
   const discardPending = Atom.family((identity: string) =>
     mutationPendingAtom(client, { mutationKey: [...discardKey, identity] }),
   );
-  const discard = Atom.fn<Omit<DiscardRequest, "target">>()(
+  const discard = Atom.fn<DiscardInput>()(
     (input, get) =>
       Effect.gen(function* () {
         if (get(interactionRestricted)) return;
         const selected = get(target);
         if (selected?.kind !== "session") return;
+        const { observer: pending } = get(current);
         discardObserver.setOptions({
           ...discardOptions,
           mutationKey: [...discardKey, input.item.toJSONValue()],
         });
-        yield* Effect.tryPromise(async () => discardObserver.mutate({ ...input, target: selected })).pipe(
-          Effect.ignore,
-        );
+        yield* Effect.tryPromise(async () =>
+          discardObserver.mutate({ ...input, target: selected, pending }),
+        ).pipe(Effect.ignore);
       }),
     { concurrent: true },
   );

@@ -1,12 +1,13 @@
 import type { ComponentType, ReactElement, ReactNode } from "react";
-import { Fragment, useEffect } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { useAtomValue } from "@effect/atom-react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
-import { Button, ErrorState, LoadingState } from "@/ui";
-import { AppServicesProvider } from "@/app-facade";
-import { ServerSetupGuide } from "./ServerSetupGuide";
+import { ArrowUpCircle, ExternalLink, Server, ServerOff, Terminal } from "lucide-react";
+import { Button, DisabledInteractionGuard, ErrorState, LoadingState } from "@/ui";
+import { AppServicesProvider, useOpenExternalLink } from "@/app-facade";
+import { serverSetupDocsUrl } from "@/shared/product-links";
 import type { StartupState, StartupViewModel } from "./useStartup";
 import { ConnectionForm } from "@/shared/connection";
 
@@ -19,7 +20,6 @@ export type StartupGateProps = Readonly<{
 export function StartupGate({ children, startup, frame: Frame = Fragment }: StartupGateProps): ReactElement {
   const state = useAtomValue(startup.state);
   const checking = useAtomValue(startup.checking);
-  const connecting = useAtomValue(startup.connecting);
   const location = useLocation();
   const navigate = useNavigate();
   const updateRequired = state.kind === "error" && state.action === "update";
@@ -47,80 +47,106 @@ export function StartupGate({ children, startup, frame: Frame = Fragment }: Star
 
   return (
     <Frame>
-      <div className="grid h-full min-h-0 w-full overflow-auto">
-        {state.kind === "server-missing" ? (
-          <ServerSetupGuide
-            detail={state.detail}
-            onCheckAgain={startup.retry}
-            connect={startup.connect}
-            checking={checking || connecting}
-          />
-        ) : (
-          <StartupError
-            startup={state}
-            retry={startup.retry}
-            connect={startup.connect}
-            checking={checking}
-            connecting={connecting}
-          />
-        )}
-      </div>
+      <StartupBlocker state={state} checking={checking} startup={startup} />
     </Frame>
   );
 }
 
-function StartupError({
+function StartupBlocker({
   startup,
-  retry,
-  connect,
+  state,
   checking,
-  connecting,
 }: {
-  startup: Exclude<StartupState, { kind: "loading" | "ready" | "server-missing" }>;
-  retry: () => void;
-  connect: StartupViewModel["connect"];
+  startup: StartupViewModel;
+  state: Exclude<StartupState, { kind: "loading" | "ready" }>;
   checking: boolean;
-  connecting: boolean;
 }) {
   const { t } = useTranslation();
+  const openExternalLink = useOpenExternalLink();
+  const [editing, setEditing] = useState(false);
+  if (editing) {
+    return (
+      <ErrorState contentKey="address" icon={Server} title={t("startup.changeServer")}>
+        <ConnectionForm
+          startup={startup.connect}
+          onBack={() => {
+            setEditing(false);
+          }}
+        />
+      </ErrorState>
+    );
+  }
+
+  const presentation = () => {
+    switch (state.kind) {
+      case "server-missing":
+        return {
+          Icon: ServerOff,
+          title: t("serverSetup.title"),
+          body: (
+            <>
+              <p className="m-0">{t("serverSetup.body")}</p>
+              <button
+                type="button"
+                className="inline-flex items-center justify-self-center gap-[var(--space-1)] text-[var(--color-primary)] hover:underline"
+                onClick={() => {
+                  openExternalLink(serverSetupDocsUrl);
+                }}
+              >
+                {t("serverSetup.openDocs")} <ExternalLink size={14} />
+              </button>
+            </>
+          ),
+          action: t("app.retry"),
+        };
+      case "onboarding":
+        return {
+          Icon: Terminal,
+          title: t("startup.onboardingTitle"),
+          body: (
+            <p className="m-0">
+              <Trans
+                i18nKey="startup.onboardingHelp"
+                components={{ command: <code className="font-mono text-[var(--color-on-island)]" /> }}
+              />
+            </p>
+          ),
+          action: t("startup.checkSetup"),
+        };
+      case "error":
+        return {
+          Icon: state.action === "update" ? ArrowUpCircle : Server,
+          title: t(state.titleKey),
+          body: state.body,
+          action: t(state.action === "check" ? "startup.checkSetup" : "app.retry"),
+        };
+    }
+  };
+  const { Icon, title, body, action } = presentation();
   return (
     <ErrorState
-      contentWidth="full"
-      body={
-        startup.kind === "onboarding" ? (
-          <Trans
-            i18nKey="startup.onboardingHelp"
-            components={{
-              command: (
-                <code className="rounded-[var(--radius-s)] bg-[var(--color-island-2)] px-1.5 py-0.5 font-mono" />
-              ),
-            }}
-          />
-        ) : (
-          startup.body
-        )
-      }
-      details={startup.kind === "error" ? startup.details : null}
-      chromePadding
-      reveal={false}
-      title={t(startup.kind === "onboarding" ? "startup.onboardingTitle" : startup.titleKey)}
+      contentKey={state.kind === "error" ? state.titleKey : state.kind}
+      title={title}
+      body={body}
+      icon={Icon}
     >
-      <div className="grid w-[min(28rem,75vw)] gap-[var(--space-6)] pt-[var(--space-2)]">
+      <DisabledInteractionGuard
+        className="flex flex-wrap justify-center gap-[var(--space-2)] pt-[var(--space-2)]"
+        disabled={checking}
+        reason={t("startup.checking")}
+      >
         <Button
-          className="justify-self-center"
-          variant="primary"
-          disabled={checking || connecting}
-          loading={checking && !connecting}
+          disabled={checking}
           onClick={() => {
-            retry();
+            setEditing(true);
           }}
         >
-          {t(
-            startup.kind === "onboarding" || startup.action === "check" ? "startup.checkSetup" : "app.retry",
-          )}
+          {t("startup.changeServer")}
         </Button>
-        <ConnectionForm startup={connect} checking={checking} />
-      </div>
+        <Button variant="primary" disabled={checking} loading={checking} onClick={startup.retry}>
+          {action}
+        </Button>
+      </DisabledInteractionGuard>
     </ErrorState>
   );
 }

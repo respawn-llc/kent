@@ -1,7 +1,7 @@
 import { MutationObserver, type QueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
-import { errorMessage, isProjectMissingError, type ApiService, type WorkflowRecord } from "@/api";
-import { queryAction, queryKeys, type StatusController } from "@/app-facade";
+import { isProjectMissingError, type ApiService, type WorkflowRecord } from "@/api";
+import { queryAction, queryKeys, requestFailureMessage, type StatusController } from "@/app-facade";
 
 export type WorkflowCreateResult = Readonly<{
   workflow: WorkflowRecord;
@@ -47,7 +47,7 @@ export function createWorkflowCreateModel({
           id: "workflow-create-error",
           tone: "danger",
           title: t("workflowLibrary.createFailed"),
-          body: errorMessage(error),
+          body: requestFailureMessage(error, t, t("app.requestFailure.generic")),
         });
         if (isProjectMissingError(error)) submission.onProjectMissing?.();
       },

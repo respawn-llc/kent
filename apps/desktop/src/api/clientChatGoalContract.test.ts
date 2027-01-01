@@ -62,7 +62,7 @@ describe("Desktop Chat Goal Set contract", () => {
       "internal_failure",
       { kind: "internal_failure" as const, operation: "goal.set", cause: "fixture failure" },
     ],
-    ["future_code", { kind: "unknown" as const, code: "future_code" }],
+    ["future_code", { kind: "unknown" as const }],
   ])("rejects a top-level Goal Set failure for %s", async (code, expected) => {
     const transport = new FakeRpcTransport([
       {
@@ -138,11 +138,8 @@ describe("Desktop Chat Goal Set contract", () => {
       .catch((cause: unknown) => cause);
     expect(error).toBeInstanceOf(ChatOperationError);
     expect(error).toMatchObject({
-      detail: {
-        kind: "unknown",
-        code: "future_code",
-        knownDetail: { kind: "internal_failure", operation: "goal.set", cause: "fixture failure" },
-      },
+      code: "future_code",
+      detail: { kind: "unknown" },
     });
     if (!(error instanceof ChatOperationError)) throw new Error("Expected a ChatOperationError.");
     expect(error.data).toEqual(futureError);

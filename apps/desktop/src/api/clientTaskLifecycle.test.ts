@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { create, operationName } from "@app/server-api-contract";
+import { create } from "@app/server-api-contract";
 import * as lifecycle from "@app/server-api-contract/gen/kent/api/workflow_task/lifecycle_pb";
 import { ExecutionTargetMode } from "@app/server-api-contract/gen/kent/api/workflow_definition/workflow_definition_pb";
 import {
@@ -7,7 +7,6 @@ import {
   LockedExecutionTargetCause,
 } from "@app/server-api-contract/gen/kent/api/workflow_task/attention_pb";
 import { ApiClient } from "./client";
-import { errorMessage } from "./errors";
 import { FakeRpcTransport, unexpectedProjectOverflow } from "@/test-support/api";
 
 function moveClient(response: lifecycle.MoveSuccess) {
@@ -59,9 +58,6 @@ describe("task lifecycle client", () => {
       const error = await client
         .startTask({ taskID: "00000000-0000-4000-8000-000000000001" })
         .catch((error: unknown) => error);
-      expect(errorMessage(error)).toBe(
-        cause ?? `${operationName(method)} failed with code internal_failure.`,
-      );
       expect(error).toMatchObject({
         code: "internal_failure",
         detail: { kind: "internal", cause: cause ?? null },
