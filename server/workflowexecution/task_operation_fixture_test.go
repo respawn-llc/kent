@@ -53,23 +53,20 @@ func prepareManualMoveToTerminal(
 	if err != nil {
 		t.Fatalf("GetDefinition: %v", err)
 	}
-	var terminal workflow.NodeID
 	for _, node := range definition.Nodes {
 		if node.Kind() == workflow.NodeKindTerminal {
-			terminal = workflow.NodeIDOf(node)
-			break
+			terminal := workflow.NodeIDOf(node)
+			prepared, err := store.PrepareManualMove(t.Context(), workflowstore.ManualMoveRequest{
+				TaskID: taskID, TargetNodeID: terminal,
+			})
+			if err != nil {
+				t.Fatalf("PrepareManualMove: %v", err)
+			}
+			return prepared, terminal
 		}
 	}
-	if terminal == "" {
-		t.Fatal("Workflow has no Terminal Node")
-	}
-	prepared, err := store.PrepareManualMove(t.Context(), workflowstore.ManualMoveRequest{
-		TaskID: taskID, TargetNodeID: terminal,
-	})
-	if err != nil {
-		t.Fatalf("PrepareManualMove: %v", err)
-	}
-	return prepared, terminal
+	t.Fatal("Workflow has no Terminal Node")
+	panic("unreachable after Fatal")
 }
 
 func newControllerTaskStartFanoutFixture(t *testing.T, branches int) controllerTaskFixture {

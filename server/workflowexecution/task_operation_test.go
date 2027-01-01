@@ -213,26 +213,7 @@ func TestManualMoveWaitsForFinalizingScriptBeforeApplying(t *testing.T) {
 	}
 	source := started.Mutation.Created[0].Reference
 
-	definition, _, err = f.store.GetDefinition(t.Context(), f.task.WorkflowID)
-	if err != nil {
-		t.Fatalf("GetDefinition: %v", err)
-	}
-	var terminal workflow.NodeID
-	for _, node := range definition.Nodes {
-		if node.Kind() == workflow.NodeKindTerminal {
-			terminal = workflow.NodeIDOf(node)
-			break
-		}
-	}
-	if terminal == "" {
-		t.Fatal("workflow has no Terminal Node")
-	}
-	prepared, err := f.store.PrepareManualMove(t.Context(), workflowstore.ManualMoveRequest{
-		TaskID: f.task.ID, TargetNodeID: terminal,
-	})
-	if err != nil {
-		t.Fatalf("PrepareManualMove: %v", err)
-	}
+	prepared, terminal := prepareManualMoveToTerminal(t, f.store, f.task.ID, f.task.WorkflowID)
 
 	finalizeEntered := make(chan struct{})
 	releaseFinalize := make(chan struct{})
