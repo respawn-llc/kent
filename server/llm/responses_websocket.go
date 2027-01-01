@@ -94,13 +94,8 @@ func (t *HTTPTransport) generateWebsocket(ctx context.Context, request Request, 
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	immediate := t.socketGate.TryAcquire(1)
-	if !immediate {
-		// A queued call can overlap a callback from the active generation.
-		request = request.dispatchSnapshot()
-		if err := t.socketGate.Acquire(ctx, 1); err != nil {
-			return result, err
-		}
+	if err := t.socketGate.Acquire(ctx, 1); err != nil {
+		return result, err
 	}
 	defer t.socketGate.Release(1)
 	if err := request.validateDispatchIdentity(); err != nil {
@@ -114,10 +109,6 @@ func (t *HTTPTransport) generateWebsocket(ctx context.Context, request Request, 
 		prior = socket.checkpoint
 	} else {
 		socket = nil
-		if immediate {
-			// Credential resolution may invoke caller-provided code.
-			request = request.dispatchSnapshot()
-		}
 	}
 	controls := request
 	controls.Items = nil
@@ -146,12 +137,6 @@ func (t *HTTPTransport) generateWebsocket(ctx context.Context, request Request, 
 		attempt.transmittedItems = textutil.Value(len(*create.Input.OfResponse))
 	}
 	defer func() { attempt.finish(ctx, handshake, err) }()
-	if err := request.ObserveAttempt.beforeSend(create); err != nil {
-		return result, err
-	}
-	if err := ctx.Err(); err != nil {
-		return result, err
-	}
 	if socket == nil {
 		t.abortGenerationSocket()
 		connection, response, err := t.openResponsesSocket(ctx, request, preparation)
@@ -160,6 +145,15 @@ func (t *HTTPTransport) generateWebsocket(ctx context.Context, request Request, 
 			return result, err
 		}
 		t.socket = &responsesGenerationSocket{Connection: connection, mode: preparation.mode, sessionID: *request.SessionID}
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	if err := request.ObserveAttempt.beforeSend(create); err != nil {
+		return result, err
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
 	}
 	// A send or receive failure leaves the provider's context uncertain.
 	defer func() {

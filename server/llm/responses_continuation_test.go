@@ -224,6 +224,23 @@ func TestResponsesSocketKeepsCompletedChainAcrossUnsentRequests(t *testing.T) {
 				SessionID: textutil.Value("session"),
 				Items:     []ResponseItem{{Raw: json.RawMessage(`{"type":"message","role":"user","content":"start"}`)}},
 			}
+			malformed := request
+			malformed.Items = []ResponseItem{{Raw: json.RawMessage(`{`)}}
+			var detail *ResponsesInputItemPreparationError
+			if _, err := transport.Generate(ctx, malformed, StreamCallbacks{}); !errors.As(err, &detail) || openings.Load() != 0 {
+				t.Fatalf("malformed request: err=%v openings=%d", err, openings.Load())
+			}
+			rejected := request
+			denied := errors.New("attempt rejected locally")
+			rejected.ObserveAttempt = &ProviderAttemptObservation{Dispatch: func([]byte) error {
+				if openings.Load() != 1 {
+					t.Error("dispatch observed before opening the socket")
+				}
+				return denied
+			}}
+			if _, err := transport.Generate(ctx, rejected, StreamCallbacks{}); !errors.Is(err, denied) {
+				t.Fatalf("rejected first dispatch = %v", err)
+			}
 			if _, err := transport.Generate(ctx, request, StreamCallbacks{}); err != nil {
 				t.Fatal(err)
 			}
@@ -232,9 +249,6 @@ func TestResponsesSocketKeepsCompletedChainAcrossUnsentRequests(t *testing.T) {
 			if _, err := transport.Generate(canceled, request, StreamCallbacks{}); !errors.Is(err, context.Canceled) {
 				t.Fatalf("pre-canceled request = %v", err)
 			}
-			rejected := request
-			denied := errors.New("attempt rejected locally")
-			rejected.ObserveAttempt = &ProviderAttemptObservation{Dispatch: func([]byte) error { return denied }}
 			if _, err := transport.Generate(ctx, rejected, StreamCallbacks{}); !errors.Is(err, denied) {
 				t.Fatalf("rejected observer = %v", err)
 			}
@@ -264,12 +278,9 @@ func TestResponsesSocketKeepsCompletedChainAcrossUnsentRequests(t *testing.T) {
 			if _, err := transport.Generate(ctx, tooDeep, StreamCallbacks{}); err == nil {
 				t.Fatal("accepted input that exceeds the nesting limit inside a request")
 			}
-			invalid := request
-			invalid.Items = []ResponseItem{{Raw: json.RawMessage(`{`)}}
 			for _, session := range []string{"session", "other-session"} {
-				invalid.SessionID = textutil.Value(session)
-				var itemErr *ResponsesInputItemPreparationError
-				if _, err := transport.Generate(ctx, invalid, StreamCallbacks{}); !errors.As(err, &itemErr) {
+				malformed.SessionID = textutil.Value(session)
+				if _, err := transport.Generate(ctx, malformed, StreamCallbacks{}); !errors.As(err, &detail) {
 					t.Fatalf("malformed request = %v", err)
 				}
 			}
@@ -327,7 +338,7 @@ func TestResponsesSocketStartsNewSessionWithFullContext(t *testing.T) {
 }
 
 func TestResponsesSocketReplaysCompactionOnceOnTheSameConnection(t *testing.T) {
-	for _, protocol := range []config.ConnectionProtocol{config.ConnectionResponses, config.ConnectionChatGPT, config.ConnectionGrokAPIKey} {
+	for _, protocol := range []config.ConnectionProtocol{config.ConnectionResponses, config.ConnectionChatGPT, config.ConnectionGrokAPIKey, config.ConnectionGrokOAuthAPI} {
 		t.Run(string(protocol), func(t *testing.T) {
 			var openings atomic.Int32
 			frames := make(chan json.RawMessage, 8)
@@ -349,6 +360,7 @@ func TestResponsesSocketReplaysCompactionOnceOnTheSameConnection(t *testing.T) {
 			request := Request{Model: "gpt-6-sol", ReasoningEffort: "high", ToolChoiceMode: ToolChoiceModeAutomatic, SessionID: textutil.Value("session-1"),
 				Items: []ResponseItem{{Type: ResponseItemTypeMessage, Raw: json.RawMessage(`{"type":"message","role":"user","content":"start","extension":{"id":1}}`)}},
 			}
+			var previousItems int
 			send := func(generation int, full bool) {
 				t.Helper()
 				dispatch, err := NewCodexDispatchContext(CodexDispatchFacts{SessionID: "session-1", StepID: "step-1", CompactionGeneration: generation})
@@ -364,17 +376,23 @@ func TestResponsesSocketReplaysCompactionOnceOnTheSameConnection(t *testing.T) {
 				if err := json.Unmarshal(raw, &frame); err != nil {
 					t.Fatal(err)
 				}
-				if !full {
-					if frame.Previous == nil || *frame.Previous != "stored" || frame.Input == nil || len(frame.Input) != 0 {
-						t.Errorf("continuation: %s", raw)
+				want := request.Items
+				if full {
+					if frame.Previous != nil {
+						t.Errorf("continued after replacement: %s", raw)
 					}
+				} else {
+					if frame.Previous == nil || *frame.Previous != "stored" {
+						t.Errorf("lost continuation: %s", raw)
+					}
+					want = want[previousItems:]
+				}
+				previousItems = len(request.Items)
+				if frame.Input == nil || len(frame.Input) != len(want) {
+					t.Errorf("expected %d items: %s", len(want), raw)
 					return
 				}
-				if frame.Previous != nil || len(frame.Input) != len(request.Items) {
-					t.Errorf("expected full replay: %s", raw)
-					return
-				}
-				for i, item := range request.Items {
+				for i, item := range want {
 					if !bytes.Equal(item.Raw, frame.Input[i]) {
 						t.Errorf("changed input at index %d: %s", i, frame.Input[i])
 					}
@@ -382,14 +400,18 @@ func TestResponsesSocketReplaysCompactionOnceOnTheSameConnection(t *testing.T) {
 			}
 			send(0, true)
 			send(0, false)
+			request.Items = append(request.Items, ResponseItem{Type: ResponseItemTypeMessage, Raw: json.RawMessage(`{"type":"message","role":"user","content":"more"}`)})
+			send(0, false)
 			send(1, true)
 			send(1, false)
 			request.Items = append(request.Items, ResponseItem{Type: ResponseItemTypeCompaction, Raw: json.RawMessage(`{"type":"compaction","id":"checkpoint","encrypted_content":"opaque"}`)})
-			send(1, true)
-			send(1, false)
+			send(2, true)
+			send(2, false)
 			request.Items = append(request.Items, ResponseItem{Type: ResponseItemTypeMessage, MessageType: textutil.Value(MessageTypeCompactionSummary), Raw: json.RawMessage(`{"type":"message","role":"user","content":"summary"}`)})
-			send(1, true)
-			send(1, false)
+			// A projected summary alone does not commit a new working context.
+			send(2, false)
+			send(3, true)
+			send(3, false)
 			if openings.Load() != 1 {
 				t.Errorf("opened %d sockets", openings.Load())
 			}

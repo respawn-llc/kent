@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 
+	"core/shared/textutil"
 	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/responses"
 )
@@ -16,22 +17,24 @@ type responsesContinuation struct {
 	items                []json.RawMessage
 	validatedInputs      int
 	settings             []byte
-	compactionGeneration int
+	compactionGeneration *int
 }
 
-func (prior *responsesContinuation) matches(items []ResponseItem, settings []byte, generation int) bool {
-	if prior == nil || generation != prior.compactionGeneration || len(items) < len(prior.items) || !bytes.Equal(settings, prior.settings) {
+// Runtime binds the committed generation for every provider. A replacement
+// can retain the entire previous input, including its exact bytes.
+func (request Request) compactionGeneration() *int {
+	if request.CodexDispatch == nil {
+		return nil
+	}
+	return textutil.Value(request.CodexDispatch.facts.CompactionGeneration)
+}
+
+func (prior *responsesContinuation) matches(items []ResponseItem, settings []byte, generation *int) bool {
+	if prior == nil || !textutil.EqualOptional(generation, prior.compactionGeneration) || len(items) < len(prior.items) || !bytes.Equal(settings, prior.settings) {
 		return false
 	}
 	for i, raw := range prior.items {
 		if !bytes.Equal(items[i].Raw, raw) {
-			return false
-		}
-	}
-	// A compaction can retain every byte of the previous context. Only a
-	// new boundary forces a replay. The next turn can continue from it.
-	for _, item := range items[len(prior.items):] {
-		if item.IsCompactionBoundary() {
 			return false
 		}
 	}
@@ -50,14 +53,10 @@ func (prior *responsesContinuation) prepareCreate(request Request, preparation r
 		return create, nil, err
 	}
 	next := &responsesContinuation{
-		settings:        settings,
-		items:           make([]json.RawMessage, len(request.Items), len(request.Items)+1),
-		validatedInputs: len(request.Items),
-	}
-	if dispatch := request.CodexDispatch; dispatch != nil {
-		next.compactionGeneration = dispatch.facts.CompactionGeneration
-	} else if prior != nil {
-		next.compactionGeneration = prior.compactionGeneration
+		settings:             settings,
+		items:                make([]json.RawMessage, len(request.Items), len(request.Items)+1),
+		validatedInputs:      len(request.Items),
+		compactionGeneration: request.compactionGeneration(),
 	}
 	validated, start := 0, 0
 	if prior.matches(request.Items, settings, next.compactionGeneration) {
