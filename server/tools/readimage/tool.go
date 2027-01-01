@@ -37,6 +37,7 @@ type Tool struct {
 	outsideWorkspaceAudit  OutsideWorkspaceAuditLogger
 	rawImageOriginalDetail func() bool
 	supported              func() bool
+	supportsDocuments      func() bool
 }
 
 type OutsideWorkspaceAudit struct {
@@ -50,6 +51,7 @@ type OutsideWorkspaceAuditLogger func(OutsideWorkspaceAudit)
 type Config struct {
 	Access                 tools.FileAccessPolicyConfig
 	Supported              func() bool
+	SupportsDocuments      func() bool
 	RawImageOriginalDetail func() bool
 	Audit                  OutsideWorkspaceAuditLogger
 }
@@ -84,6 +86,7 @@ func New(config Config) (*Tool, error) {
 		outsideWorkspaceAudit:  config.Audit,
 		rawImageOriginalDetail: config.RawImageOriginalDetail,
 		supported:              config.Supported,
+		supportsDocuments:      config.SupportsDocuments,
 	}, nil
 }
 
@@ -151,6 +154,9 @@ func (t *Tool) prepareAttachment(c tools.Call, resolvedPath string, data []byte,
 	}
 	if int64(len(contentData)) > maxFileSizeBytes {
 		return tools.ErrorResult(c, attachmentSizeMessage(resolvedPath, int64(len(contentData)))), nil
+	}
+	if contentMIME == "application/pdf" && t.supportsDocuments != nil && !t.supportsDocuments() {
+		return tools.ErrorResult(c, fmt.Sprintf("This model does not support PDF attachments. Extract the relevant text from %q or convert the relevant pages to images.", resolvedPath)), nil
 	}
 
 	detail := "auto"
