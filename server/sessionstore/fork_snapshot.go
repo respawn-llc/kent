@@ -97,6 +97,14 @@ func prepareSessionReplay(
 		if !errors.As(err, &missing) {
 			return nil, err
 		}
+		if targetSeq == nil {
+			// An interrupted clone can already have this attachment.
+			if _, err := readWebP(destinationDir, file); err == nil {
+				continue
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return nil, fmt.Errorf("read clone WebP %s: %w", id, err)
+			}
+		}
 		if replay.missing == nil {
 			replay.missing = make(map[uuid.UUID]WebPArtifact)
 		}
