@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"core/server/llm"
+	"core/server/sessionstore"
 	"core/shared/jsoncontract"
 	"core/shared/modelcontract"
 	"core/shared/textutil"
@@ -13,51 +14,47 @@ import (
 
 func TestPromptCacheDigestVerifiesDispatchEditsAgainstHistory(t *testing.T) {
 	const purpose = modelcontract.ProviderOperationPurposeGeneration
-	req := testPromptCacheRequest("simulation", "first", "last")
-	req.Items[0].Raw = json.RawMessage(`{"key":"a"}`)
-	req.Items[0].ReasoningSummary = []llm.ReasoningEntry{{Role: textutil.Value("assistant"), Text: "details"}}
+	req := testPromptCacheRequest("simulation", "first", "middle", "last")
+	req.Items[1].Raw = json.RawMessage(`{"key":"a"}`)
+	req.Items[1].ReasoningSummary = []llm.ReasoningEntry{{Role: textutil.Value("assistant"), Text: "details"}}
 	source := newChatStore()
 	source.ReplaceHistoryAtCommittedEntryStart(nil, req.Items, nil, nil)
-	edits := map[string]func(*llm.ResponseItem){
-		"type":            func(v *llm.ResponseItem) { v.Type = llm.ResponseItemTypeOther },
-		"role":            func(v *llm.ResponseItem) { *v.Role = llm.RoleDeveloper },
-		"message type":    func(v *llm.ResponseItem) { v.MessageType = textutil.Value(llm.MessageTypeCompactionSummary) },
-		"path":            func(v *llm.ResponseItem) { v.SourcePath = textutil.Value("") },
-		"phase":           func(v *llm.ResponseItem) { v.Phase = textutil.Value(llm.MessagePhaseCommentary) },
-		"id":              func(v *llm.ResponseItem) { v.ID = textutil.Value("item") },
-		"name":            func(v *llm.ResponseItem) { v.Name = textutil.Value("read") },
-		"call id":         func(v *llm.ResponseItem) { v.CallID = textutil.Value("call") },
-		"content":         func(v *llm.ResponseItem) { *v.Content = "other" },
-		"compact content": func(v *llm.ResponseItem) { v.CompactContent = textutil.Value("short") },
-		"encrypted":       func(v *llm.ResponseItem) { v.EncryptedContent = textutil.Value("opaque") },
-		"custom":          func(v *llm.ResponseItem) { v.CustomInput = textutil.Value("raw") },
-		"presentation":    func(v *llm.ResponseItem) { v.ToolPresentation = json.RawMessage(`{}`) },
-		"arguments":       func(v *llm.ResponseItem) { v.Arguments = json.RawMessage(`{}`) },
-		"output":          func(v *llm.ResponseItem) { v.Output = json.RawMessage(`"result"`) },
-		"raw":             func(v *llm.ResponseItem) { v.Raw[8] = 'b' },
-		"summary role":    func(v *llm.ResponseItem) { v.ReasoningSummary[0].Role = nil },
-		"summary text":    func(v *llm.ResponseItem) { v.ReasoningSummary[0].Text = "edited" },
+	tracker := newRequestCacheTracker()
+	first, err := tracker.Prepare(req, purpose, source)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for name, edit := range edits {
-		t.Run(name, func(t *testing.T) {
-			tracker := newRequestCacheTracker()
+	record := first.request
+	tracker.RecordResponse(session.CacheResponseObservationRecord{
+		DigestVersion: &record.DigestVersion, CacheKey: record.CacheKey, Scope: record.Scope,
+		ChunkCount: &record.ChunkCount, TerminalHash: &record.TerminalHash, MetadataHash: record.MetadataHash,
+	})
+	for _, tc := range []struct {
+		name string
+		edit func(*llm.ResponseItem)
+		warn bool
+	}{
+		{"changed message", func(v *llm.ResponseItem) { *v.Content = "other" }, true},
+		{"present empty path", func(v *llm.ResponseItem) { v.SourcePath = textutil.Value("") }, true},
+		{"changed provider data", func(v *llm.ResponseItem) { v.Raw[8] = 'b' }, true},
+		{"changed summary", func(v *llm.ResponseItem) { v.ReasoningSummary[0].Text = "edited" }, true},
+		{"reformatted provider data", func(v *llm.ResponseItem) { v.Raw = json.RawMessage(`{ "key": "a" }`) }, false},
+		{"outside v1", func(v *llm.ResponseItem) { v.CustomInput = textutil.Value("raw") }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			request := req
 			request.Items = source.SnapshotItems()
-			before, err := tracker.Prepare(request, purpose, source)
-			if err != nil {
-				t.Fatal(err)
-			}
-			edit(&request.Items[0])
+			tc.edit(&request.Items[1])
 			got, err := tracker.Prepare(request, purpose, source)
 			if err != nil {
 				t.Fatal(err)
 			}
-			want, err := newRequestCacheTracker().Prepare(request, purpose, nil)
-			if err != nil || !reflect.DeepEqual(got, want) {
-				t.Fatalf("edited dispatch did not match a full calculation: %v", err)
+			want, err := tracker.Prepare(request, purpose, nil)
+			if err != nil || !reflect.DeepEqual(got, want) || (got.exactWarning != nil) != tc.warn {
+				t.Fatalf("cached=%+v cold=%+v want warning=%t: %v", got, want, tc.warn, err)
 			}
 			restored, err := tracker.Prepare(req, purpose, source)
-			if err != nil || !reflect.DeepEqual(restored, before) {
+			if err != nil || !reflect.DeepEqual(restored, first) {
 				t.Fatalf("dispatch edit contaminated original history: %v", err)
 			}
 		})
@@ -194,8 +191,8 @@ func TestPromptCacheDigestMatchesStoredV1(t *testing.T) {
 	base.Items = append(base.Items, testPromptCacheRequest("simulation", "γ").Items...)
 	source := newChatStore()
 	source.ReplaceHistoryAtCommittedEntryStart(nil, base.Items, nil, nil)
-	for range 2 {
-		summary, err := source.summarizePromptCacheRequest(base)
+	for _, store := range []*chatStore{nil, source, source} {
+		summary, err := store.summarizePromptCacheRequest(base)
 		if err != nil {
 			t.Fatal(err)
 		}

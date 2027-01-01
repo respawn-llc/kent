@@ -1,14 +1,11 @@
 package runtime
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"slices"
 	"strings"
 
 	"core/server/llm"
-	"core/shared/textutil"
 )
 
 type promptCacheHash [sha256.Size]byte
@@ -30,35 +27,16 @@ func (s promptCacheRequestSummary) HasPrefix(chunkCount int, terminalHash string
 
 // Only the append-only source can vouch for a previously hashed item. A
 // pending output, provider-specific edit or replacement can shorten the match.
-// Compare every field in promptCacheItemFromResponse before reusing v1 data.
-func sameCacheInput(a, b *llm.ResponseItem) bool {
-	return a.Type == b.Type &&
-		textutil.EqualOptional(a.Role, b.Role) &&
-		textutil.EqualOptional(a.MessageType, b.MessageType) &&
-		textutil.EqualOptional(a.SourcePath, b.SourcePath) &&
-		textutil.EqualOptional(a.Phase, b.Phase) &&
-		textutil.EqualOptional(a.ID, b.ID) &&
-		textutil.EqualOptional(a.Name, b.Name) &&
-		textutil.EqualOptional(a.CallID, b.CallID) &&
-		textutil.EqualOptional(a.Content, b.Content) &&
-		textutil.EqualOptional(a.CompactContent, b.CompactContent) &&
-		textutil.EqualOptional(a.EncryptedContent, b.EncryptedContent) &&
-		bytes.Equal(a.ToolPresentation, b.ToolPresentation) &&
-		bytes.Equal(a.Arguments, b.Arguments) &&
-		bytes.Equal(a.Output, b.Output) &&
-		bytes.Equal(a.Raw, b.Raw) &&
-		slices.EqualFunc(a.ReasoningSummary, b.ReasoningSummary, func(x, y llm.ReasoningEntry) bool {
-			return x.Text == y.Text && textutil.EqualOptional(x.Role, y.Role)
-		})
-}
-
 func (s *chatStore) matchingPromptCacheItems(items []llm.ResponseItem) (uint64, []promptCacheHash, int) {
 	s.mu.RLock()
 	source, revision, previous := s.providerItemsSourceLocked(), s.workingSet, s.cachePrefix
 	s.mu.RUnlock()
 	count := 0
 	for i, item := range source.all {
-		if i >= len(items) || !sameCacheInput(item, &items[i]) {
+		if i >= len(items) {
+			break
+		}
+		if _, equal := promptCacheItemFromResponse(item, &items[i]); !equal {
 			break
 		}
 		count++
