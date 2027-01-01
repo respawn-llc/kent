@@ -3,9 +3,25 @@
   overflow-y: auto;
 }
 
+.chat-context-popover :has(> .subscription-usage) {
+  /* Leave room for the popover padding and its two 1px borders. */
+  max-block-size: calc(var(--hover-popover-available-height) - 2 * var(--space-3) - 2px);
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+
 .chat-context-popover .subscription-usage {
+  grid-template-rows: auto minmax(var(--space-2), 1fr);
+  min-block-size: 0;
   border-top: 1px solid var(--color-outline);
   padding-top: var(--space-3);
+}
+
+.chat-context-popover .subscription-usage-viewport {
+  min-block-size: 0;
+}
+
+.chat-context-popover .subscription-usage[data-omitted] {
+  border-color: transparent;
 }
 
 @property --chat-context-angle {
