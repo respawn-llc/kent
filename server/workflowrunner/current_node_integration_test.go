@@ -3798,6 +3798,7 @@ func TestCompactAndContinueResumeRestoresAssignmentAfterPreActivationCompaction(
 	if target.SessionID == nil {
 		t.Fatal("pre-activation target lost retained Session")
 	}
+	f.waitForSessionExecutionQuiescence(t, *target.SessionID)
 	if _, err := f.controller.ResumeTask(context.Background(), task.ID, nil); err != nil {
 		t.Fatalf("resume pre-activation target: %v", err)
 	}
