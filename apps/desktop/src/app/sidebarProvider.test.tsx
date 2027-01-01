@@ -840,7 +840,7 @@ describe("SidebarProvider stack", () => {
       expect(d.back()).toBe("accepted");
     });
     expect(result.current.shell.phase).toBe("closing");
-    expect(lifecycle).resolves.toBe("closed");
+    await expect(lifecycle).resolves.toBe("closed");
   });
 
   it("rejects append Push without capture while leaving the page capability active", () => {

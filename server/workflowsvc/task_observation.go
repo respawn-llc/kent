@@ -25,7 +25,7 @@ func (s *Service) ObserveWorkflowTask(ctx context.Context, req *taskpb.ObserveRe
 		return nil, err
 	}
 	eventTaskID := taskID.String()
-	sub := s.events.subscribe(&req.ProjectId, nil)
+	sub := s.events.Subscribe()
 	defer func() { _ = sub.Close() }()
 
 	for {
@@ -38,7 +38,8 @@ func (s *Service) ObserveWorkflowTask(ctx context.Context, req *taskpb.ObserveRe
 			if err != nil {
 				return nil, normalizeTaskObservationError(err)
 			}
-			if event.Resource == pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_TASK &&
+			if event.ProjectId != nil && *event.ProjectId == req.ProjectId &&
+				event.Resource == pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_TASK &&
 				(event.PrimaryEntityId == eventTaskID || slices.Contains(event.RelatedIds, eventTaskID)) {
 				break
 			}

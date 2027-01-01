@@ -12,12 +12,13 @@ import (
 	"core/server/runtimeview"
 	askquestion "core/server/tools"
 	"core/shared/apicontract"
-	"core/shared/clientui"
 	"core/shared/protoapi"
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
+	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
+	"core/shared/textutil"
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -52,93 +53,70 @@ func (r *RuntimeRegistry) WithAttentionNotifications(broker *attentionnotify.Bro
 	return r
 }
 
-func (r *RuntimeRegistry) SubscribeAttentionNotifications(_ context.Context, req *emptypb.Empty) (apicontract.AttentionNotificationSubscription, error) {
+func (r *RuntimeRegistry) SubscribeAttentionNotifications(_ context.Context, _ *emptypb.Empty) (apicontract.AttentionNotificationSubscription, error) {
 	if r == nil || r.attentionBroker == nil {
 		return nil, fmt.Errorf("attention notification stream is unavailable: %w", serverapi.ErrStreamUnavailable)
 	}
-	sub, err := r.attentionBroker.SubscribeDesktop()
-	if err != nil {
-		return nil, err
-	}
-	return &attentionSubscription{native: sub, registry: r}, nil
+	return r.attentionBroker.Subscribe()
 }
 
-func (r *RuntimeRegistry) SubscribeSessionAttentionNotifications(_ context.Context, req *attentionpb.SubscribeRequest) (serverapi.SessionAttentionNotificationSubscription, error) {
-	if r == nil || r.attentionBroker == nil {
-		return nil, fmt.Errorf("attention notification stream is unavailable: %w", serverapi.ErrStreamUnavailable)
-	}
-	sub, err := r.attentionBroker.SubscribeSession(req.SessionId)
-	if err != nil {
-		return nil, err
-	}
-	return &sessionAttentionSubscription{native: sub, registry: r}, nil
-}
-
-func (r *RuntimeRegistry) attentionSessionShortID(ctx context.Context, raw string) (*int64, error) {
-	id := runtimeids.SessionIDFromProto(raw)
-	identity, err := r.metadata.SessionIdentity(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	return protoapi.SessionShortIDToProto(identity.ShortID), nil
-}
-
-func (r *RuntimeRegistry) publishAttentionPending(entry *authorityRuntimeEntry, sessionID string, snapshot runtimeview.PendingPromptSnapshot, firstBatchQuestion bool) {
-	if r == nil || r.attentionBroker == nil {
-		return
-	}
+func (r *RuntimeRegistry) publishAttentionPending(identity runtimeids.SessionIdentity, snapshot runtimeview.PendingPromptSnapshot) *taskpb.AttentionNotification {
+	sessionID := identity.ID.String()
 	req := snapshot.Request
-	notification, err := r.attentionNotificationFromPrompt(sessionID, snapshot)
+	notification, err := r.attentionNotificationFromPrompt(identity, snapshot)
 	if err != nil {
-		logAttentionNotificationOperationFailure("resolve prompt navigation", sessionID, string(req.ToolCallID), err)
-		return
+		logAttentionNotificationOperationFailure("project pending prompt", sessionID, string(req.ToolCallID), err)
+		return nil
 	}
-	destination := attentionnotify.SessionAndDesktop
-	if snapshot.QuestionBatchNotificationID != nil {
-		destination = attentionnotify.SessionOnly
-	}
-	if err := r.attentionBroker.PublishPendingTo(notification, destination); err != nil {
+	if err := r.attentionBroker.PublishPending(notification); err != nil {
 		logAttentionNotificationOperationFailure("publish pending prompt", sessionID, string(req.ToolCallID), err)
 	}
-	if firstBatchQuestion {
-		batch := entry.batch
-		notification.ID = batch.attentionID()
-		question := *notification.Question
-		question.DisplayCount = batch.roster.Len()
-		notification.Question = &question
-		if err := r.attentionBroker.PublishPendingTo(notification, attentionnotify.DesktopOnly); err != nil {
-			logAttentionNotificationOperationFailure("publish Session Question batch", sessionID, string(req.ToolCallID), err)
-		} else {
-			batch.attentionPublished = true
-		}
-	}
+	return notification
 }
 
 // Publication of batch attention uses the same candidates as the pending
 // Question projection. The caller holds entry.publicationMu.
 func (r *RuntimeRegistry) publishPromptAttention(entry *authorityRuntimeEntry, snapshot runtimeview.PendingPromptSnapshot, firstBatchQuestion bool) {
-	sessionID := entry.ref.SessionID().String()
+	if r.attentionBroker == nil {
+		return
+	}
+	identity := entry.engine.SessionIdentity()
+	sessionID := identity.ID.String()
 	req := snapshot.Request
-	if !isTaskQuestionBatch(req) {
-		r.publishAttentionPending(entry, sessionID, snapshot, firstBatchQuestion)
-		return
-	}
 	batch := entry.batch
-	if r.attentionBroker == nil || batch.attentionPublished {
+	var target *taskpb.AttentionNotificationTarget
+	var count int
+	if isTaskQuestionBatch(req) {
+		if batch.attentionPublished {
+			return
+		}
+		target = attentionnotify.WorkflowTaskTarget(*req.AttentionTarget, identity.ShortID)
+		count = 1 + len(batch.unmaterialized)
+	} else {
+		member := r.publishAttentionPending(identity, snapshot)
+		if !firstBatchQuestion || member == nil {
+			return
+		}
+		target = member.Target
+		count = batch.roster.Len()
+	}
+	displayCount, err := protoapi.Int32(count, "display count")
+	if err != nil {
+		logAttentionNotificationOperationFailure("project question batch", sessionID, string(req.ToolCallID), err)
 		return
 	}
-	notification := clientui.AttentionNotification{
-		ID:         batch.attentionID(),
-		OccurredAt: snapshot.CreatedAt,
+	notification := &taskpb.AttentionNotification{
+		Id:         batch.attentionID(),
+		OccurredAt: timestamppb.New(snapshot.CreatedAt),
 		Revision:   1,
-		Question: &clientui.AttentionNotificationQuestionState{
+		State: &taskpb.AttentionNotification_Question{Question: &attentionpb.QuestionState{
 			Preview:      strings.TrimSpace(req.Question),
-			DisplayCount: 1 + len(batch.unmaterialized),
-		},
-		Target: *req.AttentionTarget,
+			DisplayCount: displayCount,
+		}},
+		Target: target,
 	}
 	if err := r.attentionBroker.PublishPending(notification); err != nil {
-		logAttentionNotificationOperationFailure("publish task question batch", sessionID, string(req.ToolCallID), err)
+		logAttentionNotificationOperationFailure("publish question batch", sessionID, string(req.ToolCallID), err)
 		return
 	}
 	batch.attentionPublished = true
@@ -172,25 +150,27 @@ func (r *RuntimeRegistry) resolveQuestionBatchAttention(entry *authorityRuntimeE
 	}
 	batch.attentionPublished = false
 	sessionID := entry.ref.SessionID().String()
-	id := batch.attentionID()
-	destination := attentionnotify.SessionAndDesktop
-	if batch.notificationID != nil {
-		destination = attentionnotify.DesktopOnly
+	var promptSession *string
+	if batch.notificationID == nil {
+		promptSession = &sessionID
 	}
-	if err := r.attentionBroker.PublishResolvedTo(&sessionID, id, time.Now().UTC(), destination); err != nil {
-		logAttentionNotificationOperationFailure("resolve Question batch", sessionID, id.UUID, err)
+	if err := r.attentionBroker.PublishResolved(promptSession, batch.attentionID(), time.Now().UTC()); err != nil {
+		logAttentionNotificationOperationFailure("resolve question batch", sessionID, batch.stepID, err)
 	}
 }
 
-func (b *pendingQuestionBatch) attentionID() clientui.AttentionNotificationID {
+func (b *pendingQuestionBatch) attentionID() *taskpb.AttentionNotificationID {
 	if b.notificationID != nil {
-		return clientui.AttentionNotificationID{Kind: clientui.AttentionNotificationKindSessionQuestionBatch, UUID: *b.notificationID}
+		return &taskpb.AttentionNotificationID{
+			Kind:  taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_SESSION_QUESTION_BATCH,
+			Value: &taskpb.AttentionNotificationID_BatchUuid{BatchUuid: *b.notificationID},
+		}
 	}
-	return clientui.AttentionNotificationID{Kind: clientui.AttentionNotificationKindQuestion, UUID: b.stepID}
+	return &taskpb.AttentionNotificationID{Kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION, Value: &taskpb.AttentionNotificationID_Uuid{Uuid: b.stepID}}
 }
 
 func isTaskQuestionBatch(req askquestion.AskQuestionRequest) bool {
-	return req.QuestionBatch != nil && req.AttentionTarget != nil && req.AttentionTarget.Kind == clientui.AttentionNotificationTargetWorkflowTask
+	return req.QuestionBatch != nil && req.AttentionTarget != nil
 }
 
 func (r *RuntimeRegistry) publishAttentionResolved(sessionID string, snapshot runtimeview.PendingPromptSnapshot) {
@@ -201,15 +181,8 @@ func (r *RuntimeRegistry) publishAttentionResolved(sessionID string, snapshot ru
 	if isTaskQuestionBatch(req) {
 		return
 	}
-	id := clientui.AttentionNotificationID{
-		Kind: promptNotificationKind(req),
-		UUID: strings.TrimSpace(string(req.ToolCallID)),
-	}
-	destination := attentionnotify.SessionAndDesktop
-	if snapshot.QuestionBatchNotificationID != nil {
-		destination = attentionnotify.SessionOnly
-	}
-	if err := r.attentionBroker.PublishResolvedTo(&sessionID, id, time.Now().UTC(), destination); err != nil {
+	id := promptNotificationID(snapshot)
+	if err := r.attentionBroker.PublishResolved(&sessionID, id, time.Now().UTC()); err != nil {
 		logAttentionNotificationOperationFailure("publish resolved prompt", sessionID, string(req.ToolCallID), err)
 	}
 }
@@ -221,51 +194,61 @@ func logAttentionNotificationOperationFailure(operation string, sessionID string
 	slog.Warn("attention notification operation failed", "operation", operation, "session_id", sessionID, "ask_id", askID, "error", err)
 }
 
-func (r *RuntimeRegistry) attentionNotificationFromPrompt(sessionID string, snapshot runtimeview.PendingPromptSnapshot) (clientui.AttentionNotification, error) {
-	target := clientui.AttentionNotificationTarget{
-		Kind:      clientui.AttentionNotificationTargetSessionPrompt,
-		SessionID: sessionID,
-	}
-	if snapshot.Request.IsTaskScopedApprovalQuestion() && snapshot.Request.AttentionTarget != nil {
-		target = *snapshot.Request.AttentionTarget
+func (r *RuntimeRegistry) attentionNotificationFromPrompt(identity runtimeids.SessionIdentity, snapshot runtimeview.PendingPromptSnapshot) (*taskpb.AttentionNotification, error) {
+	req := snapshot.Request
+	taskApproval := req.IsTaskScopedApprovalQuestion()
+	var target *taskpb.AttentionNotificationTarget
+	if taskApproval {
+		target = attentionnotify.WorkflowTaskTarget(*req.AttentionTarget, identity.ShortID)
 	} else {
+		sessionID := identity.ID.String()
 		binding, err := r.attentionNavigation(context.Background(), sessionID)
 		if err != nil {
-			return clientui.AttentionNotification{}, err
+			return nil, err
 		}
-		target.ProjectID = binding.ProjectId
+		target = &taskpb.AttentionNotificationTarget{
+			Target: &taskpb.AttentionNotificationTarget_SessionPrompt{SessionPrompt: &taskpb.SessionPromptAttentionTarget{
+				ProjectId: binding.ProjectId, SessionId: sessionID, ShortId: protoapi.SessionShortIDToProto(identity.ShortID),
+			}},
+		}
 	}
-	notification := clientui.AttentionNotification{
-		ID: clientui.AttentionNotificationID{
-			Kind: promptNotificationKind(snapshot.Request),
-			UUID: strings.TrimSpace(string(snapshot.Request.ToolCallID)),
-		},
-		OccurredAt: snapshot.CreatedAt,
+	notification := &taskpb.AttentionNotification{
+		Id:         promptNotificationID(snapshot),
+		OccurredAt: timestamppb.New(snapshot.CreatedAt),
 		Revision:   1,
 		Target:     target,
 	}
-	if notification.ID.Kind == clientui.AttentionNotificationKindApproval {
-		notification.Approval = &clientui.AttentionNotificationApprovalState{
-			AccessTargets: append([]clientui.FileAccessTarget(nil), snapshot.Request.AccessTargets...),
-		}
-		if message := strings.TrimSpace(snapshot.Request.Question); message != "" {
-			notification.Approval.Message = &message
-		}
+	if req.IsInternalApproval() {
+		notification.State = &taskpb.AttentionNotification_Approval{Approval: &attentionpb.ApprovalState{
+			AccessTargets: protoapi.FileAccessTargetsToProto(req.AccessTargets),
+			Message:       textutil.OptionalExactString(strings.TrimSpace(req.Question)),
+		}}
 	} else {
-		notification.Question = &clientui.AttentionNotificationQuestionState{
-			Preview:      strings.TrimSpace(snapshot.Request.Question),
+		question := &attentionpb.QuestionState{
+			Preview:      strings.TrimSpace(req.Question),
 			DisplayCount: 1,
 		}
-		if snapshot.Request.IsTaskScopedApprovalQuestion() && len(snapshot.Request.AccessTargets) > 0 {
-			notification.Question.AccessFileCount = new(len(snapshot.Request.AccessTargets))
+		if taskApproval && len(req.AccessTargets) > 0 {
+			count, err := protoapi.Int32(len(req.AccessTargets), "access file count")
+			if err != nil {
+				return nil, err
+			}
+			question.AccessFileCount = &count
 		}
+		notification.State = &taskpb.AttentionNotification_Question{Question: question}
 	}
 	return notification, nil
 }
 
-func promptNotificationKind(req askquestion.AskQuestionRequest) clientui.AttentionNotificationKind {
-	if req.Approval && !req.IsTaskScopedApprovalQuestion() {
-		return clientui.AttentionNotificationKindApproval
+func promptNotificationID(snapshot runtimeview.PendingPromptSnapshot) *taskpb.AttentionNotificationID {
+	req := snapshot.Request
+	kind := taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION
+	if req.IsInternalApproval() {
+		kind = taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_APPROVAL
 	}
-	return clientui.AttentionNotificationKindQuestion
+	return &taskpb.AttentionNotificationID{
+		Kind:                        kind,
+		Value:                       &taskpb.AttentionNotificationID_Uuid{Uuid: strings.TrimSpace(string(req.ToolCallID))},
+		QuestionBatchNotificationId: snapshot.QuestionBatchNotificationID,
+	}
 }

@@ -93,7 +93,7 @@ describe("Desktop Chat Goal Set contract", () => {
       },
     ]);
 
-    expect(
+    await expect(
       new ApiClient(transport, unexpectedProjectOverflow).chat.setGoal(
         { kind: "session", sessionID },
         "ship",

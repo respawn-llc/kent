@@ -7,7 +7,6 @@ import (
 	"core/shared/protoapi"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/google/uuid"
 	"testing"
 )
 
@@ -43,7 +42,6 @@ func testSetActiveAsk(m *uiModel, event *askEvent) {
 	if m == nil {
 		return
 	}
-	m.ask.currentToken = nextNonZeroToken(m.ask.currentToken)
 	m.ask.current = event
 	if event != nil {
 		testInstallCurrentAskProjection(m)
@@ -67,12 +65,7 @@ func testInstallCurrentAskProjection(m *uiModel) {
 			linkPresentation: m.markdownLinks,
 		}
 	}
-	result := projectAskQuestionMarkdown(questionRenderRequest{
-		currentToken:   m.ask.currentToken,
-		operationToken: uuid.MustParse("11111111-1111-4111-8111-111111111111"),
-		identity:       identity,
-		questionSource: identity.questionSource,
-	})
+	result := projectAskQuestionMarkdown(identity)
 	m.ask.activeProjection = &activeQuestionProjection{
 		renderedAt: identity,
 		rows:       result.rows,

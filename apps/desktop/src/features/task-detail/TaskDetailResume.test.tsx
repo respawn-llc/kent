@@ -38,7 +38,7 @@ it("reuses one Task Detail Resume continuation for target selection", async () =
     expect(resume).toHaveBeenCalledTimes(2);
   });
   expect(resume.mock.calls[1]?.[0]).toMatchObject({
-    setupOperationID: firstRequest.setupOperationID,
+    taskID: firstRequest.taskID,
     executionTarget: { mode: "default_branch" },
   });
 });

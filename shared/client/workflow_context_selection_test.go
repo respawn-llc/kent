@@ -10,7 +10,6 @@ import (
 	"core/internal/testharness/httpclient"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/serverapi"
-	"core/shared/worktreecontract"
 	"golang.org/x/net/websocket"
 )
 
@@ -31,7 +30,7 @@ func TestRemoteWorkflowContextSelectionRestriction(t *testing.T) {
 	}
 	defer func() { _ = remote.Close() }()
 	_, err = remote.ResumeWorkflowTask(ctx, &taskpb.ResumeRequest{
-		TaskId: idfixture.UUID("task-restricted"), SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+		TaskId: idfixture.UUID("task-restricted"),
 	})
 	var restriction *serverapi.WorkflowTaskContextSelectionRequiredError
 	if !errors.As(err, &restriction) || restriction.TaskID != idfixture.UUID("task-restricted") {

@@ -102,14 +102,16 @@ func normalizeRuntimeToolInput(arguments string) json.RawMessage {
 	return quoted
 }
 
-func collectMaterializedToolCalls(items []llm.ResponseItem) map[runtimeids.ToolCallID]struct{} {
+func collectMaterializedToolCalls(segments ...[]llm.ResponseItem) map[runtimeids.ToolCallID]struct{} {
 	out := make(map[runtimeids.ToolCallID]struct{})
-	for _, item := range items {
-		if !isToolOutputItem(item.Type) {
-			continue
-		}
-		if id, present := textutil.FirstOptionalTrimmed(item.CallID, item.ID); present {
-			out[runtimeids.ToolCallID(id)] = struct{}{}
+	for _, items := range segments {
+		for _, item := range items {
+			if !isToolOutputItem(item.Type) {
+				continue
+			}
+			if id, present := textutil.FirstOptionalTrimmed(item.CallID, item.ID); present {
+				out[runtimeids.ToolCallID(id)] = struct{}{}
+			}
 		}
 	}
 	return out

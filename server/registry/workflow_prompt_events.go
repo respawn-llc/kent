@@ -8,7 +8,6 @@ import (
 
 	"core/server/runtimeview"
 	"core/server/sessionruntime"
-	"core/shared/clientui"
 	"core/shared/workflowcontract"
 )
 
@@ -62,7 +61,7 @@ func (r *RuntimeRegistry) publishTaskQuestionCleared(sessionID string, snapshot 
 		return nil
 	}
 	target := snapshot.Request.AttentionTarget
-	if target == nil || target.Kind != clientui.AttentionNotificationTargetWorkflowTask {
+	if target == nil {
 		return nil
 	}
 	projectID := strings.TrimSpace(target.ProjectID)

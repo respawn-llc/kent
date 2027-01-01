@@ -5,7 +5,13 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { projectEventsFixture, recordProjectObservers } from "@/test-support/project-events";
 
-import type { ProjectTaskGroupCounts, ProjectTaskGroupDefinition, TaskListInput, TaskListPage } from "@/api";
+import {
+  TransportError,
+  type ProjectTaskGroupCounts,
+  type ProjectTaskGroupDefinition,
+  type TaskListInput,
+  type TaskListPage,
+} from "@/api";
 import { AppServicesProvider, queryKeys } from "@/app-facade";
 import { createTestServices, startupRoutes } from "@/test-support/app-services";
 import {
@@ -731,17 +737,11 @@ describe("Project Task-list data ownership", () => {
     expect(invalidations).toContainEqual(queryKeys.projectTaskListsRoot("project-1"));
 
     invalidations.length = 0;
-    const failure = new Error("subscription unavailable");
     await act(async () => {
       projectEventsFixture(harness.transport).completeWithGap();
     });
-    expect(invalidations).toEqual([]);
-    await act(async () => {
-      state.handlers[0]?.onError(failure);
-    });
-    await Promise.resolve();
     expect(result.current.tasks.map((task) => task.id)).toEqual(["active-0"]);
-    expect(result.current.observation.error).toBe(failure);
+    expect(result.current.observation.error).toBeInstanceOf(TransportError);
     expect(state.handlers).toHaveLength(1);
     expect(invalidations).toEqual([]);
     await act(async () => {

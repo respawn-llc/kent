@@ -1,23 +1,5 @@
 import { act } from "@testing-library/react";
 
-export function finishElapsedAnimations(): void {
-  const elements = [document.body, ...document.body.querySelectorAll("*")];
-  for (const element of elements) {
-    for (const animation of element.getAnimations()) {
-      const currentTime = animation.currentTime;
-      const endTime = animation.effect?.getComputedTiming().endTime;
-      if (
-        animation.playState === "running" &&
-        currentTime !== null &&
-        endTime !== undefined &&
-        Number(currentTime) >= Number(endTime)
-      ) {
-        animation.finish();
-      }
-    }
-  }
-}
-
 export function installAnimationFrameTestSupport(): () => void {
   const originalGlobals = [
     ["requestAnimationFrame", Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame")],

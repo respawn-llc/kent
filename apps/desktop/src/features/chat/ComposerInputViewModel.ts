@@ -13,7 +13,7 @@ import {
   type ChatRuntimeActivity,
   type ChatInputMutationResult,
 } from "@/api";
-import { mutationPendingAtom, queryAtom, type AppServices, type AppLogger } from "@/app-facade";
+import { concurrentQueryAction, type AppServices, type AppLogger } from "@/app-facade";
 import { showStatusToast } from "@/ui";
 import { chatOperationFailureMessage } from "./chatSettingsPresentation";
 import {
@@ -81,10 +81,8 @@ export function createComposerInputViewModel({
   outgoing: OutgoingInputPresentation;
   t: TFunction;
 }>) {
-  const key = ["chat-composer-input", crypto.randomUUID()];
   const observer = new MutationObserver(client, {
     ...composerRequestOptions,
-    mutationKey: key,
     mutationFn: async (input: Request) =>
       dispatchComposerCommand(services.api.chat, input.target, input.command, input.intent),
     onSuccess: async (result, input) => {
@@ -115,12 +113,11 @@ export function createComposerInputViewModel({
       });
     },
   });
-  const requestResult = queryAtom(observer);
+  const { request: requestResult, pending, submit: dispatch } = concurrentQueryAction(client, observer);
   const result = Atom.make((get) => {
     get.mount(outgoing.completion);
     return get(requestResult);
   });
-  const pending = mutationPendingAtom(client, { mutationKey: key });
   const admit = Effect.fnUntraced(function* (
     input: ComposerInputActivation,
     get: Atom.FnContext,
@@ -186,8 +183,8 @@ export function createComposerInputViewModel({
           });
           if (!admitted) return;
         } else if (original !== null) get.set(draft.submit, undefined);
-        const request = Effect.tryPromise(async () =>
-          observer.mutate({
+        const request = Effect.promise(async () =>
+          dispatch({
             ...input,
             target: requestTarget,
             original,
@@ -198,7 +195,7 @@ export function createComposerInputViewModel({
               return outgoingCompletion.resolve(prepared.queueItemID, outcome);
             },
           }),
-        ).pipe(Effect.ignore);
+        );
         if (prepared.kind === "input") {
           const release = Effect.gen(function* () {
             yield* Effect.sleep("2 seconds");

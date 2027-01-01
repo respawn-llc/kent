@@ -51,23 +51,28 @@ it("admits independent Task previews and replaces the dialog with the newest rec
     .mockReturnValueOnce(second.promise);
   const { result } = renderHook(
     () => {
-      const actions = useTaskInitiatingActionController({
+      const options: Parameters<typeof useTaskInitiatingActionController>[0] = {
         execute: async (action, selection) => executeTaskInitiatingAction(services.api, action, selection),
         onApplied: vi.fn(),
         onAppliedError: vi.fn(),
         onError: vi.fn(),
-      });
-      return actions;
+      };
+      return {
+        ...useTaskInitiatingActionController(options),
+        other: useTaskInitiatingActionController(options),
+      };
     },
     { wrapper: ({ children }) => <TestAppProviders services={services}>{children}</TestAppProviders> },
   );
+  const firstID = "00000000-0000-4000-8000-000000000001";
+  const secondID = "00000000-0000-4000-8000-000000000002";
   await act(async () => {
-    for (const taskID of [
-      "00000000-0000-4000-8000-000000000001",
-      "00000000-0000-4000-8000-000000000001",
-      "00000000-0000-4000-8000-000000000002",
-    ]) {
-      result.current.preview({
+    for (const [taskID, controller] of [
+      [firstID, result.current],
+      [firstID, result.current.other],
+      [secondID, result.current],
+    ] as const) {
+      controller.preview({
         taskID,
         targetNodeID: "node-2",
         execute: async () => services.api.previewMoveTask(taskID, "node-2"),
@@ -77,9 +82,8 @@ it("admits independent Task previews and replaces the dialog with the newest rec
     }
   });
   expect(preview).toHaveBeenCalledTimes(2);
-  expect(result.current.pendingStartMoveTaskIDs).toEqual(
-    new Set(["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"]),
-  );
+  expect(result.current.pendingStartMoveTaskIDs).toEqual(new Set([firstID, secondID]));
+  expect(result.current.other.pendingStartMoveTaskIDs).toEqual(new Set([firstID, secondID]));
   const response: TaskMovePreviewResponse = {
     outcome: "transition",
     transition: {
@@ -89,11 +93,11 @@ it("admits independent Task previews and replaces the dialog with the newest rec
   await act(async () => {
     second.resolve(response);
   });
-  expect(result.current.confirmationTaskID).toBe("00000000-0000-4000-8000-000000000002");
+  expect(result.current.confirmationTaskID).toBe(secondID);
   await act(async () => {
     first.resolve(response);
   });
-  expect(result.current.confirmationTaskID).toBe("00000000-0000-4000-8000-000000000001");
+  expect(result.current.confirmationTaskID).toBe(firstID);
   expect(result.current.pendingStartMoveTaskIDs.size).toBe(0);
   act(() => {
     result.current.close();

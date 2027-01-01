@@ -1252,6 +1252,7 @@ LIMIT 2;
 UPDATE tasks
 SET
     managed_worktree_id = sqlc.narg(managed_worktree_id),
+    pending_initial_managed_branch_name = sqlc.narg(pending_initial_managed_branch_name),
     updated_at_unix_ms = sqlc.arg(updated_at_unix_ms)
 WHERE id = sqlc.arg(id);
 

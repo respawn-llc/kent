@@ -62,6 +62,7 @@ func (c uiAskController) acceptEvent(evt askEvent) tea.Cmd {
 	}
 	incomingToolCallID := strings.TrimSpace(transcriptPromptToolCallID(evt.prompt))
 	if m.ask.hasCurrent() && strings.TrimSpace(transcriptPromptToolCallID(m.ask.current.prompt)) == incomingToolCallID {
+		// An in-place refresh keeps the active ask as the destination for pending editor work.
 		m.ask.current.prompt = evt.prompt
 		m.ask.current.statusPreview = evt.statusPreview
 		return m.scheduleCurrentQuestionProjection()
@@ -106,7 +107,6 @@ func (c uiAskController) resolvePrompt(toolCallID string) tea.Cmd {
 	}
 	m.ask.current = nil
 	m.ask.answerAccepted = false
-	m.ask.currentToken = nextNonZeroToken(m.ask.currentToken)
 	m.ask.activeProjection = nil
 	m.ask.latestDesiredProjection = nil
 	m.ask.selectedOption = nil
@@ -503,7 +503,6 @@ func (c uiAskController) setActiveAsk(evt askEvent) {
 	m := c.model
 	c.cancelActiveDelivery()
 	current := evt
-	m.ask.currentToken = nextNonZeroToken(m.ask.currentToken)
 	m.ask.current = &current
 	m.ask.answerAccepted = false
 	m.ask.activeProjection = nil
@@ -540,7 +539,7 @@ func (c uiAskController) cancelActiveDelivery() {
 
 func (c uiAskController) applyDeliveryResult(result promptAnswerDeliveryResultMsg) tea.Cmd {
 	m := c.model
-	if m == nil || !m.ask.activeDelivery.matches(result.key, result.generation) {
+	if m == nil || m.ask.activeDelivery == nil || m.ask.activeDelivery != result.delivery {
 		return nil
 	}
 	c.cancelActiveDelivery()

@@ -3,7 +3,7 @@ import { expect, it, vi } from "bun:test";
 
 import { pendingWorkItemIDFromProto } from "@/api";
 import { createTestServices, TestAppProviders } from "@/test-support/app-services";
-import { finishElapsedAnimations } from "@/test-support/scheduling";
+import { installTextFlightClock } from "@/test-support/text-flight-clock";
 import { row } from "@/test-support/transcript-window";
 import { SharedTextMotion } from "@/ui";
 import { ChatMessageMotion } from "../ChatMessageMotion";
@@ -11,9 +11,7 @@ import type { OutgoingInput } from "../OutgoingInputPresentation";
 import { ChatUserMessage } from "./ChatUserMessage";
 
 it.each([100, 400])("preserves the original text flight when commitment arrives at %ims", async (delay) => {
-  vi.useFakeTimers();
-  const start = Date.now();
-  const clock = vi.spyOn(performance, "now").mockImplementation(() => Date.now() - start);
+  const clock = installTextFlightClock();
   const bounds = vi
     .spyOn(HTMLElement.prototype, "getBoundingClientRect")
     .mockReturnValue(new DOMRect(20, 20, 240, 30));
@@ -54,12 +52,7 @@ it.each([100, 400])("preserves the original text flight when commitment arrives 
     </TestAppProviders>
   );
   const view = render(content(false));
-  const advanceFlight = async (ms: number) => {
-    await act(async () => {
-      vi.advanceTimersByTime(ms);
-      finishElapsedAnimations();
-    });
-  };
+  const advanceFlight = async (ms: number) => act(async () => clock.advance(ms));
   try {
     const text = within(view.container).getByText(input.text);
     const flyingText = screen.getAllByText(input.text).find((element) => element !== text);
@@ -82,7 +75,6 @@ it.each([100, 400])("preserves the original text flight when commitment arrives 
     view.unmount();
     motion.dispose();
     bounds.mockRestore();
-    clock.mockRestore();
-    vi.useRealTimers();
+    clock.restore();
   }
 });

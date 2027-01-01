@@ -28,7 +28,6 @@ import (
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/workflowcontract"
 
-	"core/shared/worktreecontract"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -485,15 +484,13 @@ func TestGatewayExplicitAdmissionInterruptionPersistenceFailureRemainsNonFatal(t
 			if test.resume {
 				method := lifecycle.Methods().ByName("Resume")
 				sendGatewayDescriptor(t, conn, "explicit", method, &taskpb.ResumeRequest{
-					TaskId:           task.Id,
-					SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+					TaskId: task.Id,
 				})
 				requireGatewayResponse(t, conn, "explicit", method, &taskpb.ResumeResult{})
 			} else {
 				method := lifecycle.Methods().ByName("Start")
 				sendGatewayDescriptor(t, conn, "explicit", method, &taskpb.StartRequest{
-					TaskId:           task.Id,
-					SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+					TaskId: task.Id,
 				})
 				requireGatewayResponse(t, conn, "explicit", method, &taskpb.StartResult{})
 			}

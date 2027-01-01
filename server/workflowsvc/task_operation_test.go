@@ -24,7 +24,6 @@ import (
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 
-	"core/shared/worktreecontract"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -106,9 +105,9 @@ func TestTaskUpdateAndDeleteDetachObservationWithoutCancelingAcceptedWork(t *tes
 			go func() {
 				var err error
 				if operation == "update" {
-					_, err = service.UpdateWorkflowTask(caller, &taskpb.UpdateRequest{TaskId: task.Task.Id, Title: proto.String("Updated")})
+					_, err = service.UpdateWorkflowTask(caller, &taskpb.UpdateRequest{TaskId: task.Summary.Id, Title: proto.String("Updated")})
 				} else {
-					_, err = service.DeleteWorkflowTask(caller, &taskpb.DeleteRequest{TaskId: task.Task.Id})
+					_, err = service.DeleteWorkflowTask(caller, &taskpb.DeleteRequest{TaskId: task.Summary.Id})
 				}
 				finished <- err
 			}()
@@ -142,13 +141,13 @@ func TestTaskUpdateAndDeleteDetachObservationWithoutCancelingAcceptedWork(t *tes
 				case <-time.After(3 * time.Second):
 					t.Fatal("accepted Update did not project its committed result")
 				}
-				after, err := detail.GetTask(ctx, idfixture.ParseTaskID(task.Task.Id))
+				after, err := detail.GetTask(ctx, idfixture.ParseTaskID(task.Summary.Id))
 				if err != nil || after.Summary.Title != "Updated" {
 					t.Fatalf("accepted update = %+v, %v", after, err)
 				}
 			} else {
-				err := service.taskMutations.Run(ctx, idfixture.ParseTaskID(task.Task.Id), func(ctx context.Context) error {
-					_, err := detail.GetTask(ctx, idfixture.ParseTaskID(task.Task.Id))
+				err := service.taskMutations.Run(ctx, idfixture.ParseTaskID(task.Summary.Id), func(ctx context.Context) error {
+					_, err := detail.GetTask(ctx, idfixture.ParseTaskID(task.Summary.Id))
 					return err
 				})
 				if !errors.Is(err, sql.ErrNoRows) {
@@ -176,7 +175,7 @@ func TestServiceAcceptedStartPreparesBeforeCutoverAndSurvivesClientCancellation(
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	other := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	taskID := idfixture.ParseTaskID(task.Task.Id)
+	taskID := idfixture.ParseTaskID(task.Summary.Id)
 	before, err := service.store.ListCurrentNodes(ctx, taskID)
 	if err != nil {
 		t.Fatal(err)
@@ -205,7 +204,7 @@ func TestServiceAcceptedStartPreparesBeforeCutoverAndSurvivesClientCancellation(
 	releaseSetup := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(releaseSetup)
 	ref, oid := "HEAD", strings.Repeat("a", 40)
-	root, worktreeID := filepath.Join(t.TempDir(), "managed"), "worktree-"+task.Task.Id
+	root, worktreeID := filepath.Join(t.TempDir(), "managed"), "worktree-"+task.Summary.Id
 	targets := &recordingExecutionTargetInfrastructure{
 		resolution: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeHead, RequestedRef: &ref, CommitOID: &oid, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 		materialize: func(id runtimeids.TaskID) (worktree.TaskWorktreeMaterialization, error) {
@@ -225,7 +224,7 @@ func TestServiceAcceptedStartPreparesBeforeCutoverAndSurvivesClientCancellation(
 	finished := make(chan result, 1)
 	go func() {
 		response, err := service.StartWorkflowTask(clientCtx, &taskpb.StartRequest{
-			TaskId: task.Task.Id, SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+			TaskId:          task.Summary.Id,
 			ExecutionTarget: &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD},
 		})
 		finished <- result{response: response, err: err}
@@ -249,7 +248,7 @@ func TestServiceAcceptedStartPreparesBeforeCutoverAndSurvivesClientCancellation(
 	duplicateFinished := make(chan result, 1)
 	go func() {
 		response, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-			TaskId: task.Task.Id, SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+			TaskId:          task.Summary.Id,
 			ExecutionTarget: &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD},
 		})
 		duplicateFinished <- result{response: response, err: err}
@@ -265,7 +264,7 @@ func TestServiceAcceptedStartPreparesBeforeCutoverAndSurvivesClientCancellation(
 	otherFinished := make(chan result, 1)
 	go func() {
 		response, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-			TaskId: other.Task.Id, SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+			TaskId:          other.Summary.Id,
 			ExecutionTarget: &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE},
 		})
 		otherFinished <- result{response: response, err: err}

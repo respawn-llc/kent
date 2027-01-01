@@ -10170,19 +10170,27 @@ const updateTaskManagedWorktree = `-- name: UpdateTaskManagedWorktree :execrows
 UPDATE tasks
 SET
     managed_worktree_id = ?1,
-    updated_at_unix_ms = ?2
-WHERE id = ?3
+    pending_initial_managed_branch_name = ?2,
+    updated_at_unix_ms = ?3
+WHERE id = ?4
 `
 
 type UpdateTaskManagedWorktreeParams struct {
-	ManagedWorktreeID sql.NullString
-	UpdatedAtUnixMs   int64
-	ID                runtimeids.TaskID
+	ManagedWorktreeID               sql.NullString
+	PendingInitialManagedBranchName sql.NullString
+	UpdatedAtUnixMs                 int64
+	ID                              runtimeids.TaskID
 }
 
 func (q *Queries) UpdateTaskManagedWorktree(ctx context.Context, arg UpdateTaskManagedWorktreeParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, updateTaskManagedWorktree, arg.ManagedWorktreeID, arg.UpdatedAtUnixMs, arg.ID)
-	err = recordQueryError(ctx, err, updateTaskManagedWorktree, 3)
+	result, err := q.db.ExecContext(ctx, updateTaskManagedWorktree,
+		arg.ManagedWorktreeID,
+		arg.PendingInitialManagedBranchName,
+		arg.UpdatedAtUnixMs,
+		arg.ID,
+	)
+	err = recordQueryError(ctx, err, updateTaskManagedWorktree, 4)
+
 	if err != nil {
 		return 0, err
 	}

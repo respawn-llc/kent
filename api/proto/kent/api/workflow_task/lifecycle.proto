@@ -180,10 +180,6 @@ message CreateRequest {
   };
 }
 
-message CreateSuccess {
-  TaskSummary task = 1 [(buf.validate.field).required = true];
-}
-
 message UpdateRequest {
   string task_id = 1 [
     (buf.validate.field).string.uuid = true,
@@ -256,10 +252,6 @@ message StartRequest {
     (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
   optional string invoking_session_id = 2 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
-  string setup_operation_id = 3 [
-    (buf.validate.field).string.uuid = true,
-    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
-  ];
   optional ExecutionTargetSelection execution_target = 4;
   optional string branch_name = 5 [(buf.validate.field).string.min_len = 1];
   bool proceed_despite_dependencies = 6;
@@ -267,6 +259,7 @@ message StartRequest {
 
 message StartApplied {
   repeated AttentionCurrentNode current_nodes = 1 [(buf.validate.field).repeated.min_items = 1];
+  optional kent.api.worktree.RetainedPreviousWorktree retained_previous_worktree = 2;
 }
 
 message StartSuccess {
@@ -294,16 +287,13 @@ message ResumeRequest {
     (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
   optional string invoking_session_id = 2 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
-  string setup_operation_id = 3 [
-    (buf.validate.field).string.uuid = true,
-    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
-  ];
   optional ExecutionTargetSelection execution_target = 4;
   optional string branch_name = 5 [(buf.validate.field).string.min_len = 1];
 }
 
 message ResumeApplied {
   repeated AttentionCurrentNode current_nodes = 1 [(buf.validate.field).repeated.min_items = 1];
+  optional kent.api.worktree.RetainedPreviousWorktree retained_previous_worktree = 2;
 }
 
 message ResumeSuccess {
@@ -1273,7 +1263,7 @@ message ObserveError {
 message CreateResult {
   oneof outcome {
     option (buf.validate.oneof).required = true;
-    CreateSuccess success = 1 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_SUCCESS];
+    TaskDetail success = 1 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_SUCCESS];
     CreateError error = 2 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR];
   }
 }

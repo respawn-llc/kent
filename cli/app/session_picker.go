@@ -89,13 +89,12 @@ type sessionPickerModel struct {
 	headerFactsErr             error
 }
 
+type sessionPickerPageRequest = startupPickerPageRequest[sessionPageRequest]
+
 type sessionPickerPageLoadedMsg struct {
-	category        sessioncontract.SessionCategory
-	generation      uint64
-	requestedOffset int
-	pageRequest     *startupPickerPageRequest
-	response        sessionPageResponse
-	err             error
+	request  *sessionPickerPageRequest
+	response sessionPageResponse
+	err      error
 }
 
 type sessionPickerSpinnerTickMsg struct {
@@ -185,10 +184,13 @@ func (m *sessionPickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.waitCatalogChangeCmd(),
 		)
 	case sessionPickerPageLoadedMsg:
-		cmd := m.applyPageLoaded(message)
-		tab := m.tab(message.category)
+		tab := m.tab(message.request.intent.Category)
+		if tab.request != message.request {
+			return m, nil
+		}
+		cmd := m.applyPageLoaded(tab, message)
 		if tab.refreshPending {
-			cmd = tea.Batch(cmd, m.startBodyRequest(message.category, sessionPickerBodyRequestRetry))
+			cmd = tea.Batch(cmd, m.startBodyRequest(tab.category, sessionPickerBodyRequestRetry))
 		}
 		return m, tea.Batch(cmd, m.reconcileSpinnerTick())
 	case sessionPickerSpinnerTickMsg:
@@ -294,7 +296,7 @@ func (m *sessionPickerModel) switchTab() tea.Cmd {
 	}
 	tab := m.tab(m.activeTab)
 	m.ensureSelectedVisible(tab)
-	if tab.bodyPhase == sessionPickerBodyFailed && tab.bodyRequest == nil {
+	if tab.bodyPhase == sessionPickerBodyFailed {
 		return m.startBodyRequest(m.activeTab, sessionPickerBodyRequestRetry)
 	}
 	return nil
@@ -316,10 +318,6 @@ func (m *sessionPickerModel) moveSelection(delta int) tea.Cmd {
 	if next >= 0 && next < tab.itemCount() {
 		return m.selectTabIndex(tab, next)
 	}
-	if (delta > 0 && tab.nextEdge.request != nil) ||
-		(delta < 0 && tab.previousEdge.request != nil) {
-		return nil
-	}
 	if delta > 0 {
 		if len(tab.segments) == 0 {
 			return nil
@@ -328,14 +326,14 @@ func (m *sessionPickerModel) moveSelection(delta int) tea.Cmd {
 		if nextOffset == nil {
 			return nil
 		}
-		return m.startDirectionalRequest(tab, *nextOffset, delta)
+		return m.startDirectionalRequest(tab, *nextOffset, startupPickerPageNext)
 	}
 	if !tab.containsNewestEdge() {
 		requestedOffset := tab.segments[0].requestedOffset - sessionPickerPageSize
 		if requestedOffset < 0 {
 			requestedOffset = 0
 		}
-		return m.startDirectionalRequest(tab, requestedOffset, delta)
+		return m.startDirectionalRequest(tab, requestedOffset, startupPickerPagePrevious)
 	}
 	return nil
 }
@@ -366,15 +364,11 @@ func (m *sessionPickerModel) moveSelectionPage(direction int) tea.Cmd {
 	if next >= 0 && next < tab.itemCount() {
 		return m.selectTabIndex(tab, next)
 	}
-	if (direction > 0 && tab.nextEdge.request != nil) ||
-		(direction < 0 && tab.previousEdge.request != nil) {
-		return nil
-	}
 	if direction > 0 {
 		if len(tab.segments) > 0 {
 			nextOffset := tab.segments[len(tab.segments)-1].nextOffset
 			if nextOffset != nil {
-				return m.startDirectionalRequest(tab, *nextOffset, direction)
+				return m.startDirectionalRequest(tab, *nextOffset, startupPickerPageNext)
 			}
 		}
 		if tab.itemCount() > 0 {
@@ -387,7 +381,7 @@ func (m *sessionPickerModel) moveSelectionPage(direction int) tea.Cmd {
 		if requestedOffset < 0 {
 			requestedOffset = 0
 		}
-		return m.startDirectionalRequest(tab, requestedOffset, direction)
+		return m.startDirectionalRequest(tab, requestedOffset, startupPickerPagePrevious)
 	}
 	if tab.itemCount() > 0 {
 		return m.selectTabIndex(tab, 0)
@@ -403,65 +397,54 @@ func (m *sessionPickerModel) selectTabIndex(tab *sessionPickerTab, index int) te
 
 func (m *sessionPickerModel) startBodyRequest(category sessioncontract.SessionCategory, kind sessionPickerBodyRequestKind) tea.Cmd {
 	tab := m.tab(category)
-	if tab.bodyRequest != nil || tab.hasPendingRequest() {
+	if tab.hasPendingRequest() {
 		return nil
 	}
 	if kind == sessionPickerBodyRequestRetry {
 		tab.refreshPending = false
-		m.clearPickerFailureForTab(tab, sessionPickerOperationDirectionalPage, tab.generation)
+		m.clearPickerFailureForTab(tab, sessionPickerOperationDirectionalPage)
 		tab.resetForFreshLoad()
 	}
-	tab.generation++
-	request := &sessionPickerBodyRequest{
-		kind:            kind,
-		generation:      tab.generation,
-		requestedOffset: 0,
-	}
-	tab.bodyRequest = request
+	request := m.pageRequest(category, startupPickerPageInitial, 0)
+	tab.request = request
 	tab.bodyPhase = sessionPickerBodyInitialLoading
-	load := m.loadPageCmd(category, request.generation, request.requestedOffset, nil)
+	load := m.loadPageCmd(request)
 	if kind == sessionPickerBodyRequestRetry {
 		return tea.Batch(load, m.reconcileSpinnerTick())
 	}
 	return load
 }
 
-func (m *sessionPickerModel) startDirectionalRequest(tab *sessionPickerTab, requestedOffset int, move int) tea.Cmd {
-	if tab.bodyRequest != nil || tab.hasPendingRequest() {
+func (m *sessionPickerModel) startDirectionalRequest(tab *sessionPickerTab, requestedOffset int, direction startupPickerPageDirection) tea.Cmd {
+	if tab.hasPendingRequest() {
 		return nil
 	}
-	direction := startupPickerPageNext
-	if move < 0 {
-		direction = startupPickerPagePrevious
-	}
-	request, ok := tab.begin(direction, requestedOffset, nil, false, false, 0, 0, move)
-	if !ok {
-		return nil
-	}
+	request := m.pageRequest(tab.category, direction, requestedOffset)
+	tab.request = request
 	return tea.Batch(
-		m.loadPageCmd(tab.category, request.generation, requestedOffset, &request),
+		m.loadPageCmd(request),
 		m.reconcileSpinnerTick(),
 	)
 }
 
-func (m *sessionPickerModel) loadPageCmd(category sessioncontract.SessionCategory, generation uint64, requestedOffset int, pageRequest *startupPickerPageRequest) tea.Cmd {
-	offset := requestedOffset
+func (m *sessionPickerModel) pageRequest(category sessioncontract.SessionCategory, direction startupPickerPageDirection, offset int) *sessionPickerPageRequest {
 	limit := sessionPickerPageSize
-	request := sessionPageRequest{
-		ProjectID: m.loader.ProjectID(),
-		Category:  category,
-		Offset:    &offset,
-		Limit:     &limit,
+	return &sessionPickerPageRequest{
+		direction: direction,
+		intent: sessionPageRequest{
+			ProjectID: m.loader.ProjectID(),
+			Category:  category,
+			Offset:    &offset,
+			Limit:     &limit,
+		},
 	}
+}
+
+func (m *sessionPickerModel) loadPageCmd(request *sessionPickerPageRequest) tea.Cmd {
 	return func() tea.Msg {
-		response, err := m.loader.ListSessionPage(m.requestContext, request)
+		response, err := m.loader.ListSessionPage(m.requestContext, request.intent)
 		return sessionPickerPageLoadedMsg{
-			category:        category,
-			generation:      generation,
-			requestedOffset: requestedOffset,
-			pageRequest:     pageRequest,
-			response:        response,
-			err:             err,
+			request: request, response: response, err: err,
 		}
 	}
 }
@@ -495,70 +478,53 @@ func validateSessionPickerPage(
 	return nil
 }
 
-func (m *sessionPickerModel) applyPageLoaded(message sessionPickerPageLoadedMsg) tea.Cmd {
-	tab := m.tab(message.category)
-	if tab.bodyRequest != nil &&
-		tab.bodyRequest.generation == message.generation &&
-		tab.bodyRequest.requestedOffset == message.requestedOffset {
-		tab.bodyRequest = nil
-		if message.err != nil {
-			tab.resetForFreshLoad()
-			tab.bodyPhase = sessionPickerBodyFailed
-			m.recordPickerFailureForTab(tab, sessionPickerOperationBodyPage, message.generation, sessionPickerFailurePageRequest, message.err)
-			return nil
-		}
-		if err := validateSessionPickerPage(message.response, m.loader.ProjectID(), tab.category); err != nil {
-			tab.resetForFreshLoad()
-			tab.bodyPhase = sessionPickerBodyFailed
-			m.recordPickerFailureForTab(tab, sessionPickerOperationBodyPage, message.generation, sessionPickerFailurePageContract, err)
-			return nil
-		}
-		tab.replaceSegments(message.requestedOffset, message.response)
-		m.clearPickerFailureForTab(tab, sessionPickerOperationBodyPage, message.generation)
-		m.ensureSelectedVisible(tab)
-		return m.maybeCompleteAllEmpty()
+func (m *sessionPickerModel) applyPageLoaded(tab *sessionPickerTab, message sessionPickerPageLoadedMsg) tea.Cmd {
+	request := message.request
+	query := request.intent
+	tab.request = nil
+	operation := sessionPickerOperationDirectionalPage
+	if request.direction == startupPickerPageInitial {
+		operation = sessionPickerOperationBodyPage
 	}
-	if message.pageRequest == nil {
-		return nil
-	}
-	active := tab.requestFor(message.pageRequest.direction)
-	if active == nil || *active != *message.pageRequest {
-		return nil
-	}
-	directional := *active
 	if message.err != nil {
 		tab.resetForFreshLoad()
 		tab.bodyPhase = sessionPickerBodyFailed
-		m.recordPickerFailureForTab(tab, sessionPickerOperationDirectionalPage, message.generation, sessionPickerFailurePageRequest, message.err)
+		m.recordPickerFailureForTab(tab, operation, sessionPickerFailurePageRequest, message.err)
 		return nil
 	}
-	if err := validateSessionPickerPage(message.response, m.loader.ProjectID(), tab.category); err != nil {
+	if err := validateSessionPickerPage(message.response, query.ProjectID, tab.category); err != nil {
 		tab.resetForFreshLoad()
 		tab.bodyPhase = sessionPickerBodyFailed
-		m.recordPickerFailureForTab(tab, sessionPickerOperationDirectionalPage, message.generation, sessionPickerFailurePageContract, err)
+		m.recordPickerFailureForTab(tab, operation, sessionPickerFailurePageContract, err)
 		return nil
 	}
-	tab.complete(directional)
-	segment := newSessionPickerPageSegment(message.requestedOffset, message.response)
-	switch {
-	case directional.move > 0:
+	if request.direction == startupPickerPageInitial {
+		tab.replaceSegments(*query.Offset, message.response)
+		m.clearPickerFailureForTab(tab, operation)
+		m.ensureSelectedVisible(tab)
+		return m.maybeCompleteAllEmpty()
+	}
+	segment := newSessionPickerPageSegment(*query.Offset, message.response)
+	switch request.direction {
+	case startupPickerPageNext:
 		tab.segments = appendBoundedPickerPage(tab.segments, segment)
 		appended := tab.segments[len(tab.segments)-1]
-		if directional.move > 0 && len(appended.sessions) > 0 {
+		if len(appended.sessions) > 0 {
 			tab.selected = newSessionPickerSessionSelection(appended.sessions[0].SessionID)
 		}
-	case directional.move < 0:
+	case startupPickerPagePrevious:
 		tab.segments = prependBoundedPickerPage(tab.segments, segment)
 		prepended := tab.segments[0]
-		if directional.move < 0 && len(prepended.sessions) > 0 {
+		if len(prepended.sessions) > 0 {
 			tab.selected = newSessionPickerSessionSelection(prepended.sessions[len(prepended.sessions)-1].SessionID)
 		}
 	default:
 		err := fmt.Errorf(
-			"session picker directional request requires movement: category=%q generation=%d requested_offset=%d",
+			"session picker directional request has invalid direction: project=%q category=%q direction=%d requested_offset=%d",
+			query.ProjectID,
 			tab.category,
-			directional.generation,
-			directional.offset,
+			request.direction,
+			*query.Offset,
 		)
 		if m.header.Debug {
 			panic(err)
@@ -567,15 +533,14 @@ func (m *sessionPickerModel) applyPageLoaded(message sessionPickerPageLoadedMsg)
 		tab.bodyPhase = sessionPickerBodyFailed
 		m.recordPickerFailureForTab(
 			tab,
-			sessionPickerOperationDirectionalPage,
-			message.generation,
+			operation,
 			sessionPickerFailurePageContract,
 			err,
 		)
 		return nil
 	}
 	tab.bodyPhase = sessionPickerBodyReady
-	m.clearPickerFailureForTab(tab, sessionPickerOperationDirectionalPage, message.generation)
+	m.clearPickerFailureForTab(tab, operation)
 	m.ensureSelectedVisible(tab)
 	return nil
 }
@@ -589,8 +554,7 @@ func (m *sessionPickerModel) maybeCompleteAllEmpty() tea.Cmd {
 }
 
 func (m *sessionPickerModel) hasPendingPageRequest() bool {
-	return m.main.bodyRequest != nil || m.main.hasPendingRequest() ||
-		m.subagents.bodyRequest != nil || m.subagents.hasPendingRequest()
+	return m.main.hasPendingRequest() || m.subagents.hasPendingRequest()
 }
 
 func (m *sessionPickerModel) reconcileSpinnerTick() tea.Cmd {

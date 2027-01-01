@@ -287,12 +287,3 @@ func localCompactionToolCallRetryItems(resp llm.Response) ([]llm.ResponseItem, e
 	}
 	return llm.PrepareResponsesInputItems(items), nil
 }
-
-func isCompactionBoundaryItem(item llm.ResponseItem) bool {
-	if item.Type == llm.ResponseItemTypeCompaction {
-		return true
-	}
-	return item.Type == llm.ResponseItemTypeMessage &&
-		item.MessageType != nil &&
-		*item.MessageType == llm.MessageTypeCompactionSummary
-}

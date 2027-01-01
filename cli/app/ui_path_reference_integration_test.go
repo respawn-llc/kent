@@ -3,6 +3,9 @@ package app
 import (
 	"testing"
 
+	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
+	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
+
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -39,7 +42,7 @@ func TestPathReferenceCompletionKeys(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			m, search := newPathReferenceTestModel("inspect @ab")
-			m = deliverPathReferenceTestMatches(t, m, 1, test.matches)
+			m = deliverPathReferenceTestMatches(t, m, search.requests[0], test.matches)
 			if test.moveDown {
 				m = updateUIModel(t, m, tea.KeyMsg{Type: tea.KeyDown})
 			}
@@ -73,15 +76,15 @@ func TestPathReferenceTabFallsThroughWhenNoMatches(t *testing.T) {
 }
 
 func TestPathReferenceEnterDoesNotSubmitWhileQueryIsPending(t *testing.T) {
-	m, _ := newPathReferenceTestModel("echo @ab")
-	m.pathReference.matches = []uiPathReferenceCandidate{{Path: "stale.go"}}
-	m.pathReference.pending = true
+	m, search := newPathReferenceTestModel("echo @ab")
+	m = deliverPathReferenceTestMatches(t, m, search.requests[0], []uiPathReferenceCandidate{{Path: "stale.go"}})
+	m = updateUIModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
 
 	updated := updateUIModel(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 	if updated.isBusy() {
 		t.Fatal("did not expect enter to submit while path-reference query is still pending")
 	}
-	if testMainInput(updated) != "echo @ab" {
+	if testMainInput(updated) != "echo @abc" {
 		t.Fatalf("input = %q, want unchanged draft", testMainInput(updated))
 	}
 }
@@ -89,8 +92,8 @@ func TestPathReferenceEnterDoesNotSubmitWhileQueryIsPending(t *testing.T) {
 func TestPathReferenceAcceptanceSkipsUnsafeCandidate(t *testing.T) {
 	for _, key := range []tea.KeyType{tea.KeyTab, tea.KeyEnter} {
 		t.Run(key.String(), func(t *testing.T) {
-			m, _ := newPathReferenceTestModel("echo @ab")
-			m = deliverPathReferenceTestMatches(t, m, 1, []uiPathReferenceCandidate{
+			m, search := newPathReferenceTestModel("echo @ab")
+			m = deliverPathReferenceTestMatches(t, m, search.requests[0], []uiPathReferenceCandidate{
 				{Path: "evil\x1b[31mred.go"},
 				{Path: "safe.go"},
 			})
@@ -116,9 +119,9 @@ func TestPathReferenceUIRecoversAfterBuildFailureInSameWorkspace(t *testing.T) {
 	m, search := newPathReferenceTestModel("@ab")
 	initialRequests := len(search.requests)
 
-	updated := updateUIModel(t, m, uiPathReferenceCorpusFailedMsg{WorkspaceRoot: "/tmp/workspace", CorpusGeneration: 1, Err: errPathReferenceWorkspaceUnavailable})
-	if updated.pathReference.pending || updated.pathReference.loading {
-		t.Fatal("expected failed build to clear pending/loading state")
+	updated := updateUIModel(t, m, uiPathReferenceMatchResultMsg{Request: search.requests[0], Err: errPathReferenceWorkspaceUnavailable})
+	if updated.pathReferencePicker().visible {
+		t.Fatal("expected failed build to hide picker")
 	}
 
 	updated = updateUIModel(t, updated, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
@@ -130,12 +133,50 @@ func TestPathReferenceUIRecoversAfterBuildFailureInSameWorkspace(t *testing.T) {
 		t.Fatalf("expected retry query abc, got %+v", last)
 	}
 
-	updated = updateUIModel(t, updated, uiPathReferenceCorpusReadyMsg{WorkspaceRoot: "/tmp/workspace", CorpusGeneration: 2})
-	updated = deliverPathReferenceTestMatches(t, updated, 2, []uiPathReferenceCandidate{{Path: "cli/app/ui.go"}})
-	if updated.pathReference.loading || updated.pathReference.pending {
-		t.Fatal("expected successful retry to clear loading/pending state")
+	updated = deliverPathReferenceTestMatches(t, updated, last, []uiPathReferenceCandidate{{Path: "cli/app/ui.go"}})
+	updated = updateUIModel(t, updated, tea.KeyMsg{Type: tea.KeyTab})
+	if got := testMainInput(updated); got != "@cli/app/ui.go" {
+		t.Fatalf("completion after retry = %q", got)
 	}
-	if len(updated.pathReference.matches) != 1 || updated.pathReference.matches[0].Path != "cli/app/ui.go" {
-		t.Fatalf("expected recovered matches after retry, got %+v", updated.pathReference.matches)
+}
+
+func TestPathReferenceRefreshesUnchangedDraftWhenWorkdirChanges(t *testing.T) {
+	const main = "/workspace"
+	const worktree = "/worktree"
+	client := &runtimeControlFakeClient{}
+	search := newStubUIPathReferenceSearch()
+	model := newProjectedTestUIModel(client, WithUIPathReferenceSearch(search), WithUIStatusConfig(uiStatusConfig{WorkspaceRoot: main}))
+	model.replaceMainInputAtEnd("inspect @ab")
+	oldMain := search.requests[0]
+
+	publishWorkdir := func(root string) {
+		client.mainView = &runtimepb.MainView{
+			Session: &runtimepb.SessionView{
+				ExecutionTarget: &worktreepb.SessionExecutionTarget{WorkspaceRoot: main, EffectiveWorkdir: root},
+			},
+		}
+		model = updateUIModel(t, model, model.startRuntimeMainViewRefresh()())
+	}
+
+	publishWorkdir(worktree)
+	model = deliverPathReferenceTestMatches(t, model, oldMain, []uiPathReferenceCandidate{{Path: "ab-old.go"}})
+	if model.pathReferencePicker().visible {
+		t.Fatal("main workspace suggestions appeared in the worktree")
+	}
+	if len(search.requests) != 2 || search.requests[1].WorkspaceRoot != worktree {
+		t.Fatal("active draft did not search the new worktree")
+	}
+	publishWorkdir(main)
+	model = deliverPathReferenceTestMatches(t, model, search.requests[1], []uiPathReferenceCandidate{{Path: "ab-worktree.go"}})
+	if model.pathReferencePicker().visible {
+		t.Fatal("worktree suggestions appeared after returning to the main workspace")
+	}
+	if len(search.requests) != 3 || search.requests[2].WorkspaceRoot != main {
+		t.Fatal("active draft did not search after returning to the main workspace")
+	}
+	model = deliverPathReferenceTestMatches(t, model, search.requests[2], []uiPathReferenceCandidate{{Path: "ab-current.go"}})
+	model = updateUIModel(t, model, tea.KeyMsg{Type: tea.KeyTab})
+	if got := testMainInput(model); got != "inspect @ab-current.go" {
+		t.Fatalf("completion after returning to the main workspace = %q", got)
 	}
 }

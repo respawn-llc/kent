@@ -152,16 +152,15 @@ func TestServiceCreatesValidatesLinksAndStartsDefaultWorkflowTask(t *testing.T) 
 	}
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowServiceID(t, created.Workflow.Id))
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	if !strings.HasPrefix(task.Task.ShortId, "WOR-1") || task.Task.WorkflowId != created.Workflow.Id {
-		t.Fatalf("task response = %+v", task.Task)
+	if !strings.HasPrefix(task.Summary.ShortId, "WOR-1") || task.Summary.WorkflowId != created.Workflow.Id {
+		t.Fatalf("task response = %+v", task.Summary)
 	}
-	started := startWorkflowServiceTask(t, ctx, service, task.Task.Id)
+	started := startWorkflowServiceTask(t, ctx, service, task.Summary.Id)
 	if len(started.CurrentNodes) != 1 || strings.TrimSpace(started.CurrentNodes[0].NodeId) == "" {
 		t.Fatalf("start response = %+v, want one Current Node", started)
 	}
 	duplicate, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		TaskId:           task.Task.Id,
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+		TaskId: task.Summary.Id,
 	})
 	if err != nil || duplicate.GetApplied() == nil ||
 		!proto.Equal(duplicate.GetApplied(), started) {
@@ -213,8 +212,8 @@ func TestServiceListWorkflowTasksValidatesAndDelegates(t *testing.T) {
 }
 
 func TestServiceCommentMutationsUpdateActivityAndPublishInvalidations(t *testing.T) {
-	ctx, service, projectID, _, taskID := newWorkflowServiceOrdinaryTaskFixture(t)
-	sub, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{ProjectId: proto.String(projectID)})
+	ctx, service, _, _, taskID := newWorkflowServiceOrdinaryTaskFixture(t)
+	sub, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}
@@ -347,7 +346,7 @@ func TestServiceTaskStartValidatesCurrentGraph(t *testing.T) {
 	if err != nil || !saved.Saved {
 		t.Fatalf("SaveWorkflowGraph invalid execution draft = %+v, err = %v", saved, err)
 	}
-	if _, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{SetupOperationId: worktreecontract.NewSetupOperationID().String(), TaskId: taskID}); err == nil {
+	if _, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{TaskId: taskID}); err == nil {
 		t.Fatalf("expected current graph validation error, got %v", err)
 	} else {
 		var validationErr workflowstore.WorkflowValidationError
@@ -361,8 +360,7 @@ func TestServiceTaskStartRequiresSelectionWithoutApplyingAction(t *testing.T) {
 	ctx, service, _, _, taskID := newWorkflowServiceOrdinaryTaskFixture(t)
 
 	response, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
-		TaskId:           taskID,
+		TaskId: taskID,
 	})
 	if err != nil {
 		t.Fatalf("StartWorkflowTask: %v", err)
@@ -389,9 +387,9 @@ func TestServiceCompletedReopenRequestsReplacementWithoutMovingTask(t *testing.T
 				t.Fatal(err)
 			}
 			worktreeID := runtimeids.NewGraphEntityID()
-			bindWorkflowServiceManagedWorktree(t, ctx, metadataStore, binding.WorkspaceID, idfixture.ParseTaskID(task.Task.Id), worktreeID, root, true)
+			bindWorkflowServiceManagedWorktree(t, ctx, metadataStore, binding.WorkspaceID, idfixture.ParseTaskID(task.Summary.Id), worktreeID, root, true)
 			requested, commit := "HEAD", strings.Repeat("a", 40)
-			started, err := service.currentNodeExecution.StartTask(ctx, idfixture.ParseTaskID(task.Task.Id), &workflowstore.ExecutionTargetCandidate{
+			started, err := service.currentNodeExecution.StartTask(ctx, idfixture.ParseTaskID(task.Summary.Id), &workflowstore.ExecutionTargetCandidate{
 				Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeHead, RequestedRef: &requested, CommitOID: &commit, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 				Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: binding.WorkspaceID, SourceWorkspaceRoot: binding.CanonicalRoot, Managed: &workflowstore.ManagedExecutionRoot{WorktreeID: worktreeID, Root: root}},
 			})
@@ -403,25 +401,25 @@ func TestServiceCompletedReopenRequestsReplacementWithoutMovingTask(t *testing.T
 				t.Fatal(err)
 			}
 			terminal := workflowServiceNodeIDByKind(t, definition.Definition, "terminal")
-			if _, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{TaskId: task.Task.Id, TargetNodeId: terminal}); err != nil {
+			if _, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{TaskId: task.Summary.Id, TargetNodeId: terminal}); err != nil {
 				t.Fatal(err)
 			}
 			infrastructure := &recordingExecutionTargetInfrastructure{
 				restoreErr: &serverapi.WorkflowLockedExecutionTargetError{Cause: serverapi.WorkflowLockedExecutionTargetCauseMissingBranch},
 			}
 			service.executionTargets = infrastructure
-			before, err := service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Task.Id))
+			before, err := service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Summary.Id))
 			if err != nil {
 				t.Fatal(err)
 			}
 			response, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
-				TaskId: task.Task.Id, TargetNodeId: string(started.Mutation.Created[0].Reference.NodeID),
+				TaskId: task.Summary.Id, TargetNodeId: string(started.Mutation.Created[0].Reference.NodeID),
 			})
 			if err != nil || response.GetSelectionRequired() == nil ||
 				response.GetSelectionRequired().GetOriginalTargetUnavailable() == nil {
 				t.Fatalf("completed reopen = %+v: %v", response, err)
 			}
-			after, err := service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Task.Id))
+			after, err := service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Summary.Id))
 			if err != nil || !reflect.DeepEqual(before.Task, after.Task) {
 				t.Fatalf("selection changed completed Task: %+v -> %+v: %v", before.Task, after.Task, err)
 			}
@@ -430,7 +428,7 @@ func TestServiceCompletedReopenRequestsReplacementWithoutMovingTask(t *testing.T
 				t.Fatal(err)
 			}
 			move := &taskpb.MoveRequest{
-				TaskId: task.Task.Id, TargetNodeId: string(started.Mutation.Created[0].Reference.NodeID),
+				TaskId: task.Summary.Id, TargetNodeId: string(started.Mutation.Created[0].Reference.NodeID),
 				ExecutionTarget: &taskpb.ExecutionTargetSelection{Mode: modeCode},
 			}
 			if mode == workflowcontract.ExecutionTargetModeCustomRef {
@@ -455,10 +453,10 @@ func TestServiceCompletedReopenRequestsReplacementWithoutMovingTask(t *testing.T
 				!reflect.DeepEqual(reused.Task.ManagedWorktreeID, before.Task.ManagedWorktreeID) {
 				t.Fatalf("reuse changed target: %+v: %v", reused.Task, err)
 			}
-			if _, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{TaskId: task.Task.Id, TargetNodeId: terminal}); err != nil {
+			if _, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{TaskId: task.Summary.Id, TargetNodeId: terminal}); err != nil {
 				t.Fatal(err)
 			}
-			before, err = service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Task.Id))
+			before, err = service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Summary.Id))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -502,7 +500,7 @@ func TestServiceCompletedReopenRequestsReplacementWithoutMovingTask(t *testing.T
 				}
 				infrastructure.materializeErr = nil
 			}
-			after, err = service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Task.Id))
+			after, err = service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Summary.Id))
 			if err != nil || !reflect.DeepEqual(before.Task, after.Task) {
 				t.Fatalf("failed preparation changed Task: %+v -> %+v: %v", before.Task, after.Task, err)
 			}
@@ -510,7 +508,7 @@ func TestServiceCompletedReopenRequestsReplacementWithoutMovingTask(t *testing.T
 			if err != nil || result.GetApplied() == nil {
 				t.Fatalf("replacement Move = %+v: %v", result, err)
 			}
-			after, err = service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Task.Id))
+			after, err = service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Summary.Id))
 			if err != nil || after.Task.ExecutionTarget == nil || after.Task.ExecutionTarget.Mode != mode ||
 				after.Task.Body != before.Task.Body || after.Task.Title != before.Task.Title {
 				t.Fatalf("replacement target/content = %+v: %v", after.Task, err)
@@ -541,7 +539,7 @@ func TestServiceManualMoveExecutableSelectsTargetThenStartsCurrentNode(t *testin
 	service.currentNodeExecution = execution
 
 	selectionRequired, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
-		TaskId:       task.Task.Id,
+		TaskId:       task.Summary.Id,
 		TargetNodeId: targetNodeID,
 	})
 	if err != nil {
@@ -558,7 +556,7 @@ func TestServiceManualMoveExecutableSelectsTargetThenStartsCurrentNode(t *testin
 	}
 
 	applied, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
-		TaskId:       task.Task.Id,
+		TaskId:       task.Summary.Id,
 		TargetNodeId: targetNodeID,
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{
 			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE,
@@ -576,7 +574,7 @@ func TestServiceManualMoveExecutableSelectsTargetThenStartsCurrentNode(t *testin
 	if len(execution.started) != 1 || execution.started[0].NodeID != workflow.NodeID(targetNodeID) {
 		t.Fatalf("execution starts = %+v, want target Current Node", execution.started)
 	}
-	if len(execution.interruptTaskIDs) != 1 || execution.interruptTaskIDs[0] != idfixture.ParseTaskID(task.Task.Id) {
+	if len(execution.interruptTaskIDs) != 1 || execution.interruptTaskIDs[0] != idfixture.ParseTaskID(task.Summary.Id) {
 		t.Fatalf("interruptions after target selection = %v, want selected task", execution.interruptTaskIDs)
 	}
 }
@@ -588,7 +586,7 @@ func TestServicePreviewManualMoveMapsOutcomes(t *testing.T) {
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	execution := newManualMoveExecutionStub(service)
 	service.currentNodeExecution = execution
-	started := startWorkflowServiceTask(t, ctx, service, task.Task.Id)
+	started := startWorkflowServiceTask(t, ctx, service, task.Summary.Id)
 	currentNodeID := started.CurrentNodes[0].NodeId
 	definition, err := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
 	if err != nil {
@@ -598,7 +596,7 @@ func TestServicePreviewManualMoveMapsOutcomes(t *testing.T) {
 	implementID := workflowServiceNodeIDByKey(t, definition.Definition, "implement")
 
 	noOp, err := service.PreviewWorkflowTaskMove(ctx, &taskpb.MovePreviewRequest{
-		TaskId: task.Task.Id, TargetNodeId: currentNodeID,
+		TaskId: task.Summary.Id, TargetNodeId: currentNodeID,
 	})
 	if err != nil {
 		t.Fatalf("PreviewWorkflowTaskMove no-op: %v", err)
@@ -610,7 +608,7 @@ func TestServicePreviewManualMoveMapsOutcomes(t *testing.T) {
 	}
 
 	direct, err := service.PreviewWorkflowTaskMove(ctx, &taskpb.MovePreviewRequest{
-		TaskId: task.Task.Id, TargetNodeId: terminalID,
+		TaskId: task.Summary.Id, TargetNodeId: terminalID,
 	})
 	if err != nil {
 		t.Fatalf("PreviewWorkflowTaskMove direct: %v", err)
@@ -620,7 +618,7 @@ func TestServicePreviewManualMoveMapsOutcomes(t *testing.T) {
 	}
 
 	transition, err := service.PreviewWorkflowTaskMove(ctx, &taskpb.MovePreviewRequest{
-		TaskId: task.Task.Id, TargetNodeId: implementID,
+		TaskId: task.Summary.Id, TargetNodeId: implementID,
 	})
 	if err != nil {
 		t.Fatalf("PreviewWorkflowTaskMove transition: %v", err)
@@ -641,19 +639,17 @@ func TestServiceManualMoveNoOpSkipsInterruptionAttentionAndEvent(t *testing.T) {
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	execution := newManualMoveExecutionStub(service)
 	service.currentNodeExecution = execution
-	started := startWorkflowServiceTask(t, ctx, service, task.Task.Id)
+	started := startWorkflowServiceTask(t, ctx, service, task.Summary.Id)
 	recorder := &workflowAttentionRecorder{}
 	service.attentionFinalizer = recorder
-	subscription, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{
-		ProjectId: proto.String(binding.ProjectID),
-	})
+	subscription, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}
 	defer func() { _ = subscription.Close() }()
 
 	moved, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
-		TaskId: task.Task.Id, TargetNodeId: started.CurrentNodes[0].NodeId,
+		TaskId: task.Summary.Id, TargetNodeId: started.CurrentNodes[0].NodeId,
 	})
 	if err != nil {
 		t.Fatalf("MoveWorkflowTask no-op: %v", err)
@@ -686,7 +682,7 @@ func TestServiceManualMoveStaleFinalRevalidationReturnsNoOpWithoutSideEffects(t 
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	execution := newManualMoveExecutionStub(service)
 	service.currentNodeExecution = execution
-	startWorkflowServiceTask(t, ctx, service, task.Task.Id)
+	startWorkflowServiceTask(t, ctx, service, task.Summary.Id)
 	definition, err := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
 	if err != nil {
 		t.Fatalf("GetWorkflow: %v", err)
@@ -695,16 +691,14 @@ func TestServiceManualMoveStaleFinalRevalidationReturnsNoOpWithoutSideEffects(t 
 	execution.started = nil
 	recorder := &workflowAttentionRecorder{}
 	service.attentionFinalizer = recorder
-	subscription, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{
-		ProjectId: proto.String(binding.ProjectID),
-	})
+	subscription, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}
 	defer func() { _ = subscription.Close() }()
 	execution.interruptHook = func() {
 		if _, err := workflowfixture.MoveTask(t, ctx, metadataStore, service.store, workflowstore.ManualMoveRequest{
-			TaskID:       idfixture.ParseTaskID(task.Task.Id),
+			TaskID:       idfixture.ParseTaskID(task.Summary.Id),
 			TargetNodeID: workflow.NodeID(terminalID),
 		}); err != nil {
 			t.Errorf("stale move setup: %v", err)
@@ -712,7 +706,7 @@ func TestServiceManualMoveStaleFinalRevalidationReturnsNoOpWithoutSideEffects(t 
 	}
 
 	moved, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
-		TaskId: task.Task.Id, TargetNodeId: terminalID,
+		TaskId: task.Summary.Id, TargetNodeId: terminalID,
 	})
 	if err != nil {
 		t.Fatalf("MoveWorkflowTask stale no-op: %v", err)
@@ -754,11 +748,11 @@ func TestServiceManualMoveApprovalAppliesImmediately(t *testing.T) {
 	targetNodeID := workflowServiceNodeIDByKey(t, definition.Definition, "implement")
 	execution := newManualMoveExecutionStub(service)
 	service.currentNodeExecution = execution
-	startWorkflowServiceTask(t, ctx, service, task.Task.Id)
+	startWorkflowServiceTask(t, ctx, service, task.Summary.Id)
 	execution.started = nil
 
 	moved, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
-		TaskId:       task.Task.Id,
+		TaskId:       task.Summary.Id,
 		TargetNodeId: targetNodeID,
 		Values:       []*taskpb.NodeOutputValues{{NodeKey: "plan", Outputs: []*taskpb.NamedValue{{Name: "prior_summary", Value: "manual plan"}}}},
 	})
@@ -776,7 +770,7 @@ func TestServiceManualMoveApprovalAppliesImmediately(t *testing.T) {
 	if len(execution.started) != 1 || execution.started[0].NodeID != workflow.NodeID(targetNodeID) {
 		t.Fatalf("execution starts = %+v, want target Current Node", execution.started)
 	}
-	approvals, err := service.store.ListPendingApprovals(ctx, idfixture.ParseTaskID(task.Task.Id))
+	approvals, err := service.store.ListPendingApprovals(ctx, idfixture.ParseTaskID(task.Summary.Id))
 	if err != nil {
 		t.Fatalf("ListPendingApprovals: %v", err)
 	}
@@ -800,7 +794,7 @@ func TestServiceManualMoveRevalidatesTaskQuiescenceBeforeDurableApply(t *testing
 	service.currentNodeExecution = execution
 
 	_, err = service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
-		TaskId:       task.Task.Id,
+		TaskId:       task.Summary.Id,
 		TargetNodeId: targetNodeID,
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{
 			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE,
@@ -809,14 +803,14 @@ func TestServiceManualMoveRevalidatesTaskQuiescenceBeforeDurableApply(t *testing
 	if !errors.Is(err, workflowexecution.ErrTaskExecutionNotQuiescent) {
 		t.Fatalf("MoveWorkflowTask quiescence error = %v, want %v", err, workflowexecution.ErrTaskExecutionNotQuiescent)
 	}
-	currentNodes, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(task.Task.Id))
+	currentNodes, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(task.Summary.Id))
 	if err != nil {
 		t.Fatalf("ListCurrentNodes: %v", err)
 	}
 	if len(currentNodes) != 1 || currentNodes[0].Reference.NodeID == workflow.NodeID(targetNodeID) {
 		t.Fatalf("current nodes after rejected move = %+v, want original backlog Current Node", currentNodes)
 	}
-	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Task.Id))
+	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Summary.Id))
 	if err != nil {
 		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
 	}
@@ -834,7 +828,7 @@ func TestServiceGraphMutationsUseStoreEditPolicyInsteadOfTaskWideQuiescence(t *t
 	workflowID := createWorkflowServiceValidWorkflow(t, ctx, service)
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	startWorkflowServiceTask(t, ctx, service, task.Task.Id)
+	startWorkflowServiceTask(t, ctx, service, task.Summary.Id)
 
 	definition, err := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
 	if err != nil {
@@ -961,7 +955,7 @@ func TestServiceGraphSaveAndWorkflowDeleteWaitForConcurrentTaskMutation(t *testi
 		if err != nil {
 			t.Fatalf("GetWorkflow: %v", err)
 		}
-		waitForTaskMutationLane(t, service, idfixture.ParseTaskID(task.Task.Id), func() error {
+		waitForTaskMutationLane(t, service, idfixture.ParseTaskID(task.Summary.Id), func() error {
 			_, err := service.SaveWorkflowGraph(ctx, &pb.GraphSaveRequest{
 				WorkflowId:      workflowID.String(),
 				ExpectedVersion: definition.Definition.Workflow.Version,
@@ -1016,7 +1010,7 @@ func TestServiceWorkflowTaskReadDoesNotWaitForRuntimeLifecycleOwnership(t *testi
 	workflowID := createWorkflowServiceValidWorkflow(t, ctx, service)
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	taskID := idfixture.ParseTaskID(task.Task.Id)
+	taskID := idfixture.ParseTaskID(task.Summary.Id)
 	started, err := admitWorkflowServiceTask(ctx, service, taskID)
 	if err != nil {
 		t.Fatalf("StartTask: %v", err)
@@ -1099,7 +1093,7 @@ func TestServiceWorkflowTaskReadDoesNotWaitForRuntimeLifecycleOwnership(t *testi
 
 	readDone := make(chan error, 1)
 	go func() {
-		_, readErr := service.GetWorkflowTask(ctx, &taskpb.GetRequest{TaskId: proto.String(task.Task.Id)})
+		_, readErr := service.GetWorkflowTask(ctx, &taskpb.GetRequest{TaskId: proto.String(task.Summary.Id)})
 		readDone <- readErr
 	}()
 	select {
@@ -1120,8 +1114,7 @@ func TestServiceTaskStartAppliesExplicitNoneSelectionAndLocksTarget(t *testing.T
 	ctx, service, _, _, taskID := newWorkflowServiceOrdinaryTaskFixture(t)
 
 	response, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
-		TaskId:           taskID,
+		TaskId: taskID,
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{
 			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE,
 		},
@@ -1156,11 +1149,11 @@ func TestServiceAffectedStartNodeWithProvisionalWorktreeStartsAndLocksTarget(t *
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	worktreeRoot := filepath.Join(t.TempDir(), "task-worktree")
-	worktreeID := "worktree-" + task.Task.Id
+	worktreeID := "worktree-" + task.Summary.Id
 	requestedRef := "HEAD"
 	resolvedRef := "refs/heads/main"
 	commitOID := strings.Repeat("a", 40)
-	bindWorkflowServiceManagedWorktree(t, ctx, metadataStore, binding.WorkspaceID, idfixture.ParseTaskID(task.Task.Id), worktreeID, worktreeRoot, true)
+	bindWorkflowServiceManagedWorktree(t, ctx, metadataStore, binding.WorkspaceID, idfixture.ParseTaskID(task.Summary.Id), worktreeID, worktreeRoot, true)
 	infrastructure := &recordingExecutionTargetInfrastructure{
 		resolution: workflowstore.ExecutionTargetSnapshot{
 			Mode:         workflowcontract.ExecutionTargetModeHead,
@@ -1176,18 +1169,17 @@ func TestServiceAffectedStartNodeWithProvisionalWorktreeStartsAndLocksTarget(t *
 	}
 	service.executionTargets = infrastructure
 
-	detail, err := service.GetWorkflowTask(ctx, &taskpb.GetRequest{TaskId: proto.String(task.Task.Id)})
+	detail, err := service.GetWorkflowTask(ctx, &taskpb.GetRequest{TaskId: proto.String(task.Summary.Id)})
 	if err != nil || detail.Task.ExecutionTarget != nil || detail.Task.WorktreePath != nil || !detail.Task.Actions.CanStart {
 		t.Fatalf("provisional Task detail = %+v, %v; want hidden target facts and Start action", detail.Task, err)
 	}
 	response, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
-		TaskId:           task.Task.Id,
+		TaskId: task.Summary.Id,
 	})
 	if err != nil || response.GetApplied() == nil {
 		t.Fatalf("StartWorkflowTask = %+v, %v; want applied", response, err)
 	}
-	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Task.Id))
+	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Summary.Id))
 	if err != nil {
 		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
 	}
@@ -1208,7 +1200,7 @@ func TestServiceTaskStartAttemptsSetupOncePerExplicitAction(t *testing.T) {
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	requestedRef := "HEAD"
 	commitOID := strings.Repeat("b", 40)
-	worktreeID := "worktree-" + task.Task.Id
+	worktreeID := "worktree-" + task.Summary.Id
 	worktreeRoot := filepath.Join(t.TempDir(), "task-worktree")
 	firstMaterialization := true
 	setupFailure := errors.New("setup process failed")
@@ -1227,34 +1219,29 @@ func TestServiceTaskStartAttemptsSetupOncePerExplicitAction(t *testing.T) {
 			}
 			result := testMaterialization(worktreeID, worktreeRoot)
 			result.Worktree.GetRegistered().Git.HeadObject = commitOID
-			result.Worktree.GetRegistered().Kent.DisplayName = task.Task.ShortId
-			if attemptFailure == nil {
-				result.SetupResult = worktree.SetupCompleted
-			}
+			result.Worktree.GetRegistered().Kent.DisplayName = task.Summary.ShortId
 			return result, attemptFailure
 		},
 	}
 	service.executionTargets = infrastructure
-	before, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(task.Task.Id))
+	before, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(task.Summary.Id))
 	if err != nil {
 		t.Fatal(err)
 	}
 	response, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
-		TaskId:           task.Task.Id,
-		ExecutionTarget:  &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD},
+		TaskId:          task.Summary.Id,
+		ExecutionTarget: &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD},
 	})
 	if !errors.Is(err, setupFailure) || response.GetApplied() != nil || infrastructure.setupAttempts != 1 {
 		t.Fatalf("failed setup = %+v, %v; attempts %d", response, err, infrastructure.setupAttempts)
 	}
-	after, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(task.Task.Id))
+	after, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(task.Summary.Id))
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatalf("failed setup published execution: %+v, %v", after, err)
 	}
 	attemptFailure = nil
 	_, err = service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
-		TaskId:           task.Task.Id,
+		TaskId: task.Summary.Id,
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{
 			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD,
 		},
@@ -1265,7 +1252,7 @@ func TestServiceTaskStartAttemptsSetupOncePerExplicitAction(t *testing.T) {
 	if infrastructure.setupAttempts != 2 {
 		t.Fatalf("setup attempts = %d, want two", infrastructure.setupAttempts)
 	}
-	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Task.Id))
+	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Summary.Id))
 	if err != nil {
 		t.Fatalf("GetTaskExecutionTargetContext after retry: %v", err)
 	}
@@ -1274,38 +1261,6 @@ func TestServiceTaskStartAttemptsSetupOncePerExplicitAction(t *testing.T) {
 		targetContext.Task.ManagedWorktreeID == nil ||
 		*targetContext.Task.ManagedWorktreeID != worktreeID {
 		t.Fatalf("recovered target = %+v, worktree = %v; want locked retained target", targetContext.Task.ExecutionTarget, targetContext.Task.ManagedWorktreeID)
-	}
-}
-
-func TestTaskSetupObservationPublishesRetryReadyFailure(t *testing.T) {
-	setupOperationID := worktreecontract.NewSetupOperationID()
-	recorder := &workflowTaskSetupEventRecorder{}
-	observation, err := newTaskSetupObservation(
-		setupOperationID,
-		workflow.ExecutionTargetSelection{Mode: workflowcontract.ExecutionTargetModeNone},
-		recorder,
-	)
-	if err != nil {
-		t.Fatalf("newTaskSetupObservation: %v", err)
-	}
-	observation.finish(preparedInitiatingActionTarget{}, errors.New("target preparation failed"))
-	events := recorder.recordedEvents()
-	if len(events) != 1 {
-		t.Fatalf("setup events after preparation finalization = %+v, want one", events)
-	}
-	event := events[0]
-	if err := protoapi.Validate(event); err != nil {
-		t.Fatalf("setup event validation: %v", err)
-	}
-	_, failedPhase := event.Phase.(*worktreepb.SetupEvent_Failed)
-	failed := event.GetFailed()
-	if !failedPhase ||
-		failed == nil ||
-		failed.RetryReadiness != worktreepb.SetupRetryReadiness_WORKTREE_SETUP_RETRY_READY ||
-		failed.Cause.GetTargetPreparation() == nil ||
-		failed.ExecutionTarget == nil ||
-		failed.ExecutionTarget.Mode != pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE {
-		t.Fatalf("setup event = %+v, want retry-ready target preparation failure", event)
 	}
 }
 
@@ -1325,13 +1280,12 @@ func TestServiceTaskStartReturnsConfiguredTargetResolutionFailureBeforeCutover(t
 	}
 
 	response, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
-		TaskId:           task.Task.Id,
+		TaskId: task.Summary.Id,
 	})
 	if err != nil || response.GetSelectionRequired() == nil || response.GetApplied() != nil {
 		t.Fatalf("StartWorkflowTask = %+v, %v; want target selection without cutover", response, err)
 	}
-	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Task.Id))
+	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Summary.Id))
 	if err != nil {
 		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
 	}
@@ -1357,9 +1311,8 @@ func TestServiceTaskStartCanSelectNoneAfterConfiguredTargetFailure(t *testing.T)
 	branchName := "feature/reselect-unavailable"
 
 	response, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		TaskId:           task.Task.Id,
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
-		BranchName:       &branchName,
+		TaskId:     task.Summary.Id,
+		BranchName: &branchName,
 	})
 	if err != nil {
 		t.Fatalf("StartWorkflowTask unavailable target: %v", err)
@@ -1369,7 +1322,7 @@ func TestServiceTaskStartCanSelectNoneAfterConfiguredTargetFailure(t *testing.T)
 		response.GetSelectionRequired().GetConfiguredTargetUnavailable() == nil {
 		t.Fatalf("resume response = %+v, want configured target selection", response)
 	}
-	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Task.Id))
+	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Summary.Id))
 	if err != nil {
 		t.Fatalf("GetTaskExecutionTargetContext before selection: %v", err)
 	}
@@ -1380,8 +1333,7 @@ func TestServiceTaskStartCanSelectNoneAfterConfiguredTargetFailure(t *testing.T)
 
 	service.executionTargets = &recordingExecutionTargetInfrastructure{}
 	response, err = service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		TaskId:           task.Task.Id,
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+		TaskId: task.Summary.Id,
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{
 			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE,
 		},
@@ -1392,7 +1344,7 @@ func TestServiceTaskStartCanSelectNoneAfterConfiguredTargetFailure(t *testing.T)
 	if response.GetApplied() == nil {
 		t.Fatalf("resume response = %+v, want applied", response)
 	}
-	targetContext, err = service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Task.Id))
+	targetContext, err = service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Summary.Id))
 	if err != nil {
 		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
 	}
@@ -1426,8 +1378,7 @@ func TestServiceTaskStartReturnsMaterializationFailure(t *testing.T) {
 	}
 
 	_, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		TaskId:           task.Task.Id,
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+		TaskId: task.Summary.Id,
 	})
 	var preparationErr *worktree.GitRevisionResolutionError
 	if !errors.As(err, &preparationErr) {
@@ -1440,7 +1391,7 @@ func TestServiceTaskResumeNoOpsWhenTaskAlreadyResumed(t *testing.T) {
 	workflowID := createWorkflowServiceValidWorkflow(t, ctx, service)
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	started, err := admitWorkflowServiceTask(ctx, service, idfixture.ParseTaskID(task.Task.Id))
+	started, err := admitWorkflowServiceTask(ctx, service, idfixture.ParseTaskID(task.Summary.Id))
 	if err != nil {
 		t.Fatalf("StartTask: %v", err)
 	}
@@ -1452,8 +1403,7 @@ func TestServiceTaskResumeNoOpsWhenTaskAlreadyResumed(t *testing.T) {
 	}
 
 	response, err := service.ResumeWorkflowTask(ctx, &taskpb.ResumeRequest{
-		TaskId:           task.Task.Id,
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+		TaskId: task.Summary.Id,
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{
 			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE,
 		},
@@ -1472,10 +1422,10 @@ func TestServiceConcurrentTaskResumeKeepsOneAppliedWinner(t *testing.T) {
 	workflowID := createWorkflowServiceValidWorkflow(t, ctx, service)
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	if _, err := admitWorkflowServiceTask(ctx, service, idfixture.ParseTaskID(task.Task.Id)); err != nil {
+	if _, err := admitWorkflowServiceTask(ctx, service, idfixture.ParseTaskID(task.Summary.Id)); err != nil {
 		t.Fatalf("StartTask: %v", err)
 	}
-	initialCurrentNodes, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(task.Task.Id))
+	initialCurrentNodes, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(task.Summary.Id))
 	if err != nil {
 		t.Fatalf("ListCurrentNodes: %v", err)
 	}
@@ -1514,8 +1464,7 @@ func TestServiceConcurrentTaskResumeKeepsOneAppliedWinner(t *testing.T) {
 	})
 	service.currentNodeExecution = controller
 	request := &taskpb.ResumeRequest{
-		TaskId:           task.Task.Id,
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+		TaskId: task.Summary.Id,
 	}
 
 	type resumeResult struct {
@@ -1563,7 +1512,7 @@ func TestServiceConcurrentTaskResumeKeepsOneAppliedWinner(t *testing.T) {
 		)
 	}
 
-	currentNodes, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(task.Task.Id))
+	currentNodes, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(task.Summary.Id))
 	if err != nil {
 		t.Fatalf("ListCurrentNodes after concurrent Resume: %v", err)
 	}
@@ -1575,7 +1524,7 @@ func TestServiceConcurrentTaskResumeKeepsOneAppliedWinner(t *testing.T) {
 		t.Fatalf("current nodes after concurrent Resume = %+v, want original node requeued once", currentNodes)
 	}
 
-	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Task.Id))
+	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Summary.Id))
 	if err != nil {
 		t.Fatalf("GetTaskExecutionTargetContext after concurrent Resume: %v", err)
 	}
@@ -1595,7 +1544,7 @@ func TestServiceTaskResumePromotesConcurrencyQueuedCurrentNodes(t *testing.T) {
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	node := workflow.CurrentNode{
 		Reference: workflow.CurrentNodeReference{
-			TaskID: idfixture.ParseTaskID(task.Task.Id),
+			TaskID: idfixture.ParseTaskID(task.Summary.Id),
 			NodeID: workflow.NodeID("node-queued"),
 		},
 	}
@@ -1607,8 +1556,7 @@ func TestServiceTaskResumePromotesConcurrencyQueuedCurrentNodes(t *testing.T) {
 	service.currentNodeExecution = execution
 
 	response, err := service.ResumeWorkflowTask(ctx, &taskpb.ResumeRequest{
-		TaskId:           task.Task.Id,
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+		TaskId: task.Summary.Id,
 	})
 	if err != nil {
 		t.Fatalf("ResumeWorkflowTask: %v", err)
@@ -1684,8 +1632,7 @@ func assertServiceTaskStartDefaultBranchFailure(
 	}
 
 	response, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
-		TaskId:           taskID,
+		TaskId: taskID,
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{
 			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_DEFAULT_BRANCH,
 		},
@@ -1735,8 +1682,7 @@ func TestServiceTaskStartPropagatesUnexpectedDefaultBranchResolutionError(t *tes
 	service.executionTargets = &recordingExecutionTargetInfrastructure{resolveErr: unexpected}
 
 	response, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
-		TaskId:           taskID,
+		TaskId: taskID,
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{
 			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_DEFAULT_BRANCH,
 		},
@@ -1758,8 +1704,7 @@ func TestServiceTaskStartReturnsTypedErrorForInvalidExplicitCustomRef(t *testing
 	}
 
 	response, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
-		TaskId:           taskID,
+		TaskId: taskID,
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{
 			Mode:      pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_CUSTOM_REF,
 			CustomRef: &customRef,
@@ -1798,7 +1743,7 @@ func TestServiceAllowsInvalidDefaultBacklogButRejectsUnlinkedWorkflow(t *testing
 	}
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowServiceID(t, unlinked.Workflow.Id))
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	if _, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{SetupOperationId: worktreecontract.NewSetupOperationID().String(), TaskId: task.Task.Id}); !errors.Is(err, workflowstore.ErrWorkflowValidationFailed) {
+	if _, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{TaskId: task.Summary.Id}); !errors.Is(err, workflowstore.ErrWorkflowValidationFailed) {
 		t.Fatalf("expected invalid default workflow start error, got %v", err)
 	}
 }
@@ -1874,7 +1819,7 @@ func TestServiceTaskCreateMapsAmbiguousWorkflowSelectionError(t *testing.T) {
 
 func TestServiceCreatesAndListsProjectLabels(t *testing.T) {
 	ctx, service, binding := newWorkflowServiceTestContext(t)
-	sub, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{ProjectId: proto.String(binding.ProjectID)})
+	sub, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}
@@ -1919,7 +1864,7 @@ func TestServiceRenamesAndDeletesProjectLabels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkflowProjectLabel: %v", err)
 	}
-	sub, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{ProjectId: proto.String(binding.ProjectID)})
+	sub, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}
@@ -1979,7 +1924,7 @@ func TestServiceReordersProjectLabelsAndOnlyPublishesChangedOrder(t *testing.T) 
 	if err != nil {
 		t.Fatalf("CreateWorkflowProjectLabel Second: %v", err)
 	}
-	sub, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{ProjectId: proto.String(binding.ProjectID)})
+	sub, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}
@@ -2030,22 +1975,22 @@ func TestServiceGetsAndUpdatesTaskLabels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkflowProjectLabel alpha: %v", err)
 	}
-	sub, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{ProjectId: proto.String(binding.ProjectID)})
+	sub, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}
 	defer func() { _ = sub.Close() }()
 
-	empty, err := service.GetWorkflowTaskLabels(ctx, &taskpb.LabelsGetRequest{TaskId: task.Task.Id})
+	empty, err := service.GetWorkflowTaskLabels(ctx, &taskpb.LabelsGetRequest{TaskId: task.Summary.Id})
 	if err != nil {
 		t.Fatalf("GetWorkflowTaskLabels empty: %v", err)
 	}
-	if empty.Assignment.TaskId != task.Task.Id || len(empty.Assignment.LabelIds) != 0 {
+	if empty.Assignment.TaskId != task.Summary.Id || len(empty.Assignment.LabelIds) != 0 {
 		t.Fatalf("empty assignment = %+v", empty.Assignment)
 	}
 
 	updated, err := service.UpdateWorkflowTaskLabels(ctx, &taskpb.LabelsUpdateRequest{
-		TaskId:      task.Task.Id,
+		TaskId:      task.Summary.Id,
 		AddLabelIds: []string{zulu.Label.Id, alpha.Label.Id},
 	})
 	if err != nil {
@@ -2059,12 +2004,12 @@ func TestServiceGetsAndUpdatesTaskLabels(t *testing.T) {
 		!workflowIDPointerEquals(event.WorkflowId, workflowID) ||
 		event.Resource != pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_TASK ||
 		event.Action != pb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_LABELS_CHANGED ||
-		event.PrimaryEntityId != task.Task.Id ||
+		event.PrimaryEntityId != task.Summary.Id ||
 		len(event.RelatedIds) != 0 {
 		t.Fatalf("event = %+v, want task labels-changed event", event)
 	}
 
-	reloaded, err := service.GetWorkflowTaskLabels(ctx, &taskpb.LabelsGetRequest{TaskId: task.Task.Id})
+	reloaded, err := service.GetWorkflowTaskLabels(ctx, &taskpb.LabelsGetRequest{TaskId: task.Summary.Id})
 	if err != nil {
 		t.Fatalf("GetWorkflowTaskLabels reloaded: %v", err)
 	}
@@ -2094,7 +2039,7 @@ func TestServiceCreatesWorkflowTaskWithAtomicLabels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkflowTask: %v", err)
 	}
-	assignment, err := service.GetWorkflowTaskLabels(ctx, &taskpb.LabelsGetRequest{TaskId: created.Task.Id})
+	assignment, err := service.GetWorkflowTaskLabels(ctx, &taskpb.LabelsGetRequest{TaskId: created.Summary.Id})
 	if err != nil {
 		t.Fatalf("GetWorkflowTaskLabels: %v", err)
 	}
@@ -2176,13 +2121,13 @@ func TestServiceMapsWorkflowTaskLabelScopeFailures(t *testing.T) {
 	}
 
 	if _, err := service.UpdateWorkflowTaskLabels(ctx, &taskpb.LabelsUpdateRequest{
-		TaskId:      task.Task.Id,
+		TaskId:      task.Summary.Id,
 		AddLabelIds: []string{"11111111-1111-4111-8111-111111111111"},
 	}); !errors.Is(err, workflowstore.ErrTaskLabelNotFound) {
 		t.Fatalf("missing label error = %T %v", err, err)
 	}
 	if _, err := service.UpdateWorkflowTaskLabels(ctx, &taskpb.LabelsUpdateRequest{
-		TaskId:      task.Task.Id,
+		TaskId:      task.Summary.Id,
 		AddLabelIds: []string{foreign.Label.Id},
 	}); !errors.Is(err, workflowstore.ErrTaskLabelWrongProject) {
 		t.Fatalf("wrong project error = %T %v", err, err)
@@ -2199,7 +2144,7 @@ func TestServiceMapsWorkflowTaskLabelScopeFailures(t *testing.T) {
 		raw101[index] = "not-a-uuid"
 	}
 	err = protoapi.Validate(&taskpb.LabelsUpdateRequest{
-		TaskId:      task.Task.Id,
+		TaskId:      task.Summary.Id,
 		AddLabelIds: raw101,
 	})
 	if !isWorkflowServiceRequestFieldError(err, "add_label_ids") {
@@ -2218,7 +2163,6 @@ type recordingExecutionTargetInfrastructure struct {
 	restoreTaskID             runtimeids.TaskID
 	restoreRequest            workflow.ExecutionTargetRestoreRequest
 	restoreRequests           chan<- workflow.ExecutionTargetRestoreRequest
-	setupOperationID          *worktreecontract.SetupOperationID
 	setupAttempts             int
 	materialize               func(runtimeids.TaskID) (worktree.TaskWorktreeMaterialization, error)
 	resolveErr                error
@@ -2241,23 +2185,6 @@ type manualMoveExecutionStub struct {
 type workflowAttentionRecorder struct {
 	resolutions []workflowstore.TaskAttentionResolution
 	pending     []workflow.ApprovalID
-}
-
-type workflowTaskSetupEventRecorder struct {
-	mu     sync.Mutex
-	events []*worktreepb.SetupEvent
-}
-
-func (r *workflowTaskSetupEventRecorder) PublishWorkflowTaskSetupEvent(event *worktreepb.SetupEvent) {
-	r.mu.Lock()
-	r.events = append(r.events, event)
-	r.mu.Unlock()
-}
-
-func (r *workflowTaskSetupEventRecorder) recordedEvents() []*worktreepb.SetupEvent {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]*worktreepb.SetupEvent(nil), r.events...)
 }
 
 func (r *workflowAttentionRecorder) FinalizeTaskResolution(resolution workflowstore.TaskAttentionResolution) {
@@ -2458,7 +2385,6 @@ func testMaterialization(id, root string) worktree.TaskWorktreeMaterialization {
 func (i *recordingExecutionTargetInfrastructure) PrepareTaskExecutionRoot(_ context.Context, req worktree.TaskExecutionRootPreparationRequest) (worktree.TaskWorktreeMaterialization, error) {
 	i.materializeTaskID = req.TaskID
 	i.materializeRequest = req
-	i.setupOperationID = req.SetupOperationID
 	i.setupAttempts++
 	var materialization worktree.TaskWorktreeMaterialization
 	if i.materialize != nil {
@@ -2571,16 +2497,11 @@ func TestServiceWorkflowDeletePreviewsBlocksAndPublishesDeletion(t *testing.T) {
 	if workflowServiceID(t, preview.Impact.WorkflowId) != workflowID || preview.Impact.ProjectCount != 1 || preview.Impact.LinkCount != 1 || preview.Impact.TaskCount != 1 {
 		t.Fatalf("delete preview = %+v, want one project/link/task", preview)
 	}
-	sub, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{ProjectId: proto.String(projectID)})
+	sub, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}
 	defer func() { _ = sub.Close() }()
-	workflowSub, err := service.SubscribeWorkflow(ctx, &pb.WorkflowSubscribeRequest{WorkflowId: workflowID.String()})
-	if err != nil {
-		t.Fatalf("SubscribeWorkflow: %v", err)
-	}
-	defer func() { _ = workflowSub.Close() }()
 
 	blocked, err := service.DeleteWorkflow(ctx, &pb.DeleteRequest{WorkflowId: workflowID.String()})
 	if err != nil {
@@ -2604,18 +2525,17 @@ func TestServiceWorkflowDeletePreviewsBlocksAndPublishesDeletion(t *testing.T) {
 	if !deleted.Deleted || len(deleted.Blockers) != 0 {
 		t.Fatalf("confirmed delete = %+v, want deleted without blockers", deleted)
 	}
-	event := nextWorkflowProjectEvent(t, sub)
-	if !stringPointerEquals(event.ProjectId, projectID) || !workflowIDPointerEquals(event.WorkflowId, workflowID) || event.Resource != pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_WORKFLOW || event.Action != pb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_DELETED || event.PrimaryEntityId != workflowID.String() || len(event.RelatedIds) != 0 {
-		t.Fatalf("event = %+v, want workflow deleted event", event)
+	first, second := nextWorkflowProjectEvent(t, sub), nextWorkflowProjectEvent(t, sub)
+	for _, event := range []*pb.ProjectEvent{first, second} {
+		if !workflowIDPointerEquals(event.WorkflowId, workflowID) || event.Resource != pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_WORKFLOW || event.Action != pb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_DELETED || event.PrimaryEntityId != workflowID.String() || len(event.RelatedIds) != 0 {
+			t.Fatalf("event = %+v, want workflow deleted event", event)
+		}
 	}
-	eventCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	workflowEvent, err := workflowSub.Next(eventCtx)
-	if err != nil {
-		t.Fatalf("workflow subscription delete next: %v", err)
+	if first.ProjectId != nil {
+		first, second = second, first
 	}
-	if workflowEvent.ProjectId != nil || !workflowIDPointerEquals(workflowEvent.WorkflowId, workflowID) || workflowEvent.Resource != pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_WORKFLOW || workflowEvent.Action != pb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_DELETED || workflowEvent.PrimaryEntityId != workflowID.String() || len(workflowEvent.RelatedIds) != 0 {
-		t.Fatalf("workflow-scoped delete event = %+v, want projectless workflow delete event", workflowEvent)
+	if first.ProjectId != nil || !stringPointerEquals(second.ProjectId, projectID) {
+		t.Fatalf("delete events = %v, %v; want one projectless event and one for project %s", first, second, projectID)
 	}
 	if _, err := service.GetWorkflowTask(ctx, &taskpb.GetRequest{TaskId: proto.String(taskID)}); err == nil {
 		t.Fatalf("deleted workflow task should not remain readable")
@@ -2641,9 +2561,14 @@ func hasWorkflowDeleteBlocker(blockers []*pb.DeleteBlocker, code string, count i
 }
 
 func TestServiceWorkflowGraphValidatePreviewAndSave(t *testing.T) {
-	ctx, service, binding := newWorkflowServiceTestContext(t)
+	ctx, service, binding, metadataStore := newWorkflowServiceTestContextWithMetadata(t)
 	workflowID := createWorkflowServiceValidWorkflow(t, ctx, service)
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
+	other, err := metadataStore.CreateProjectForWorkspaceWithKey(ctx, t.TempDir(), "Other", "")
+	if err != nil {
+		t.Fatalf("CreateProjectForWorkspace other: %v", err)
+	}
+	linkDefaultWorkflowServiceProject(t, ctx, service, other.ProjectID, workflowID)
 	source, err := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
 	if err != nil {
 		t.Fatalf("GetWorkflow source: %v", err)
@@ -2692,19 +2617,11 @@ func TestServiceWorkflowGraphValidatePreviewAndSave(t *testing.T) {
 		t.Fatalf("preview mutated workflow definition = %+v", afterPreview.Definition)
 	}
 
-	sub, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{ProjectId: proto.String(binding.ProjectID)})
+	sub, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}
 	defer func() { _ = sub.Close() }()
-	workflowSub, err := service.SubscribeWorkflow(ctx, &pb.WorkflowSubscribeRequest{WorkflowId: workflowID.String()})
-	if err != nil {
-		t.Fatalf("SubscribeWorkflow: %v", err)
-	}
-	defer func() { _ = workflowSub.Close() }()
-	if _, err := service.SubscribeWorkflow(ctx, &pb.WorkflowSubscribeRequest{WorkflowId: runtimeids.NewWorkflowID().String()}); err == nil {
-		t.Fatal("SubscribeWorkflow accepted missing workflow")
-	}
 	customRef := "refs/tags/v1"
 	saved, err := service.SaveWorkflowGraph(ctx, &pb.GraphSaveRequest{
 		WorkflowId:      workflowID.String(),
@@ -2742,19 +2659,21 @@ func TestServiceWorkflowGraphValidatePreviewAndSave(t *testing.T) {
 	if workflowServiceTransitionGroupByID(t, saved.Definition, startGroupID).Description != "Start implementation from the backlog." {
 		t.Fatalf("saved response transition description = %q, want edited transition description", workflowServiceTransitionGroupByID(t, saved.Definition, startGroupID).Description)
 	}
-	for _, event := range waitWorkflowProjectActions(t, sub, pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_WORKFLOW, pb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_GRAPH_SAVED) {
-		if !stringPointerEquals(event.ProjectId, binding.ProjectID) || !workflowIDPointerEquals(event.WorkflowId, workflowID) {
-			t.Fatalf("event = %+v, want linked workflow event", event)
+	projectIDs := make(map[string]bool)
+	projectless := 0
+	for range 3 {
+		event := nextWorkflowProjectEvent(t, sub)
+		if !workflowIDPointerEquals(event.WorkflowId, workflowID) || event.Resource != pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_WORKFLOW || event.Action != pb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_GRAPH_SAVED {
+			t.Fatalf("event = %+v, want graph_saved workflow event", event)
+		}
+		if event.ProjectId == nil {
+			projectless++
+		} else {
+			projectIDs[*event.ProjectId] = true
 		}
 	}
-	eventCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	workflowEvent, err := workflowSub.Next(eventCtx)
-	if err != nil {
-		t.Fatalf("workflow subscription next: %v", err)
-	}
-	if workflowEvent.ProjectId != nil || !workflowIDPointerEquals(workflowEvent.WorkflowId, workflowID) || workflowEvent.Resource != pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_WORKFLOW || workflowEvent.Action != pb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_GRAPH_SAVED {
-		t.Fatalf("workflow-scoped event = %+v, want graph_saved workflow event without project scope", workflowEvent)
+	if projectless != 1 || !projectIDs[binding.ProjectID] || !projectIDs[other.ProjectID] {
+		t.Fatalf("graph_saved events: %d without a project, projects %v; want one projectless event and one per linked project", projectless, projectIDs)
 	}
 	canonical, err := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
 	if err != nil {
@@ -2813,7 +2732,7 @@ func TestServiceWorkflowGraphSaveAllowsEmptyPromptButTaskStartRejects(t *testing
 	}
 
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	if _, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{SetupOperationId: worktreecontract.NewSetupOperationID().String(), TaskId: task.Task.Id}); err == nil {
+	if _, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{TaskId: task.Summary.Id}); err == nil {
 		t.Fatalf("StartWorkflowTask empty prompt error = %v, want transition prompt required", err)
 	} else {
 		var validationErr workflowstore.WorkflowValidationError
@@ -3327,7 +3246,7 @@ func newWorkflowServiceOrdinaryTaskFixture(t *testing.T) (context.Context, *Serv
 	workflowID := createWorkflowServiceValidWorkflow(t, ctx, service)
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	return ctx, service, binding.ProjectID, workflowID, task.Task.Id
+	return ctx, service, binding.ProjectID, workflowID, task.Summary.Id
 }
 
 func newWorkflowServiceTestContextWithMetadata(t *testing.T) (context.Context, *Service, metadata.Binding, *metadata.Store) {
@@ -3418,7 +3337,6 @@ func newWorkflowServiceTestServiceWithRoleResolver(t *testing.T, resolver workfl
 		t.Fatalf("workflowsvc.New: %v", err)
 	}
 	service.executionTargets = &recordingExecutionTargetInfrastructure{}
-	service.setupEvents = &workflowTaskSetupEventRecorder{}
 	return service, binding, metadataStore
 }
 
@@ -3560,7 +3478,7 @@ func linkDefaultWorkflowServiceProject(t *testing.T, ctx context.Context, servic
 	})
 }
 
-func createWorkflowServiceTask(t *testing.T, ctx context.Context, service *Service, req *taskpb.CreateRequest) *taskpb.CreateSuccess {
+func createWorkflowServiceTask(t *testing.T, ctx context.Context, service *Service, req *taskpb.CreateRequest) *taskpb.TaskDetail {
 	t.Helper()
 	task, err := service.CreateWorkflowTask(ctx, req)
 	if err != nil {
@@ -3590,7 +3508,7 @@ func setWorkflowServiceExecutionTargetPolicy(t *testing.T, ctx context.Context, 
 	}
 }
 
-func createDefaultWorkflowServiceTask(t *testing.T, ctx context.Context, service *Service, projectID string) *taskpb.CreateSuccess {
+func createDefaultWorkflowServiceTask(t *testing.T, ctx context.Context, service *Service, projectID string) *taskpb.TaskDetail {
 	t.Helper()
 	return createWorkflowServiceTask(t, ctx, service, &taskpb.CreateRequest{ProjectId: projectID, Title: "Task", Body: proto.String("Body")})
 }
@@ -3598,8 +3516,7 @@ func createDefaultWorkflowServiceTask(t *testing.T, ctx context.Context, service
 func startWorkflowServiceTask(t *testing.T, ctx context.Context, service *Service, taskID string) *taskpb.StartApplied {
 	t.Helper()
 	started, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
-		TaskId:           taskID,
+		TaskId: taskID,
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{
 			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE,
 		},

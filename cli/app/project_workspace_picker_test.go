@@ -296,7 +296,7 @@ func TestProjectWorkspacePickerIgnoresStalePrefetchThatWouldEvictAnchors(t *test
 	if updated != model || len(model.segments) != 2 || model.segments[0].offset != 0 || model.segments[1].offset != 50 {
 		t.Fatalf("stale page changed resident window: %+v", model.segments)
 	}
-	if model.selected == nil || model.selected.offset != 0 || model.selected.index != 0 || model.selected.workspace != "workspace-000" {
+	if model.cursor != 0 || model.workspaces()[model.cursor].WorkspaceId != "workspace-000" {
 		t.Fatalf("stale page changed exact selection: %+v", model.selected)
 	}
 }
@@ -311,10 +311,10 @@ func TestProjectWorkspacePickerCrossesPreviousBoundaryOntoNearestRow(t *testing.
 	}
 	model := newProjectWorkspacePickerModel(context.Background(), loader, "project-1", "dark")
 	applyWorkspacePickerCommand(model, model.Init())
-	model.segments = []projectWorkspacePickerPageSegment{
-		{generation: 10, offset: 50, workspaces: cloneProjectWorkspaceCatalogRows(loader.responses[50].Workspaces)},
+	model.segments = []*projectWorkspacePickerPageSegment{
+		{offset: 50, workspaces: cloneProjectWorkspaceCatalogRows(loader.responses[50].Workspaces)},
 	}
-	model.selected = &projectWorkspacePickerOccurrence{generation: 10, offset: 50, index: 0, workspace: "workspace-050"}
+	model.selected = &projectWorkspacePickerOccurrence{page: model.segments[0], index: 0}
 	model.viewport = model.selected
 	model.cursor = 0
 	model.offset = 0
@@ -325,7 +325,7 @@ func TestProjectWorkspacePickerCrossesPreviousBoundaryOntoNearestRow(t *testing.
 	if len(loader.calls) != 2 || loader.calls[1].Offset != 0 {
 		t.Fatalf("previous request calls = %+v", loader.calls)
 	}
-	if model.cursor != projectWorkspacePickerPageSize-1 || model.selected == nil || model.selected.workspace != "workspace-049" {
+	if model.cursor != projectWorkspacePickerPageSize-1 || model.workspaces()[model.cursor].WorkspaceId != "workspace-049" {
 		t.Fatalf("previous crossing cursor/selection = %d/%+v", model.cursor, model.selected)
 	}
 }
@@ -358,8 +358,8 @@ func TestWorkspacePickerStatusProjectsOriginalDiagnostic(t *testing.T) {
 	diagnostic := errors.New("catalog transport failed")
 	status := newStartupPickerStatusModel()
 	status.Record(startupPickerStatusFailure{
-		Operation:  startupPickerWorkspaceOperation{kind: startupPickerWorkspaceOperationNextEdge},
-		Generation: 4, Kind: sessionPickerFailurePageRequest, Diagnostic: diagnostic,
+		Operation: startupPickerWorkspaceOperation{kind: startupPickerWorkspaceOperationNextEdge},
+		Kind:      sessionPickerFailurePageRequest, Diagnostic: diagnostic,
 	})
 	projection := projectStartupPickerStatus(status)
 	if projection.Failure == nil || projection.Failure.Diagnostic != diagnostic {
@@ -369,7 +369,7 @@ func TestWorkspacePickerStatusProjectsOriginalDiagnostic(t *testing.T) {
 	if rendered == nil || rendered.Text != diagnostic.Error() {
 		t.Fatalf("rendered diagnostic = %#v, want diagnostic cause", rendered)
 	}
-	status.ClearWorkspace(startupPickerWorkspaceOperationNextEdge, 4)
+	status.Clear(startupPickerWorkspaceOperation{kind: startupPickerWorkspaceOperationNextEdge})
 	if projectStartupPickerStatus(status).Failure != nil {
 		t.Fatal("successful retry did not clear matching operation failure")
 	}
@@ -384,12 +384,18 @@ func TestProjectWorkspacePickerRetriesFirstPageAndPreservesDiagnostic(t *testing
 		errors: map[int32]error{0: diagnostic},
 	}
 	model := newProjectWorkspacePickerModel(context.Background(), loader, "project-1", "dark")
-	applyWorkspacePickerCommand(model, model.Init())
-	if model.phase != projectWorkspacePickerFirstPageFailed || !errors.Is(model.failure, diagnostic) {
-		t.Fatalf("failure = phase %d diagnostic %v", model.phase, model.failure)
+	first := model.startPageRequest(0, projectWorkspacePickerPageInitial)()
+	model.Update(first)
+	failure := projectStartupPickerStatus(model.startupStatus).Failure
+	if model.phase != projectWorkspacePickerFirstPageFailed || failure == nil || !errors.Is(failure.Diagnostic, diagnostic) {
+		t.Fatalf("failure = phase %d diagnostic %+v", model.phase, failure)
 	}
 	delete(loader.errors, 0)
 	_, retry := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model.Update(first)
+	if model.phase != projectWorkspacePickerInitialLoading {
+		t.Fatal("late first-page completion interrupted retry at the same offset")
+	}
 	applyWorkspacePickerCommand(model, retry)
 	if model.phase != projectWorkspacePickerReady || len(loader.calls) != 2 {
 		t.Fatalf("retry = phase %d calls %d", model.phase, len(loader.calls))
@@ -454,27 +460,26 @@ func TestProjectWorkspacePickerKeepsDirectionalFailuresIndependent(t *testing.T)
 	applyWorkspacePickerCommand(model, model.startPageRequest(50, projectWorkspacePickerPageNext))
 	model.selectIndex(len(model.workspaces()) - 1)
 	applyWorkspacePickerCommand(model, model.startPageRequest(100, projectWorkspacePickerPageNext))
-	model.selected = &projectWorkspacePickerOccurrence{
-		generation: model.segments[0].generation,
-		offset:     model.segments[0].offset,
-		index:      0,
-		workspace:  model.segments[0].workspaces[0].WorkspaceId,
-	}
+	model.selected = &projectWorkspacePickerOccurrence{page: model.segments[0], index: 0}
 	model.viewport = model.selected
 	model.nextEdge.state = projectWorkspacePickerEdgeUnknown
 	applyWorkspacePickerCommand(model, model.requestEdge(projectWorkspacePickerPageNext, true, false, 0))
+	failure := projectStartupPickerStatus(model.startupStatus).Failure
+	if failure == nil || !errors.Is(failure.Diagnostic, nextDiagnostic) {
+		t.Fatalf("next edge diagnostic = %+v", failure)
+	}
 	loader.errors[0] = previousDiagnostic
 	model.previousEdge.state = projectWorkspacePickerEdgeUnknown
 	applyWorkspacePickerCommand(model, model.requestEdge(projectWorkspacePickerPagePrevious, true, false, 0))
 
+	failure = projectStartupPickerStatus(model.startupStatus).Failure
 	if model.nextEdge.state != projectWorkspacePickerEdgeFailed ||
 		model.previousEdge.state != projectWorkspacePickerEdgeFailed ||
-		!errors.Is(model.nextEdge.diagnostic, nextDiagnostic) ||
-		!errors.Is(model.previousEdge.diagnostic, previousDiagnostic) {
+		failure == nil || !errors.Is(failure.Diagnostic, previousDiagnostic) {
 		t.Fatalf("directional failures = next=%+v previous=%+v", model.nextEdge, model.previousEdge)
 	}
 	if model.nextEdge.failedRequest == nil || model.previousEdge.failedRequest == nil ||
-		model.nextEdge.failedRequest.offset == model.previousEdge.failedRequest.offset {
+		model.nextEdge.failedRequest.intent.query.Offset == model.previousEdge.failedRequest.intent.query.Offset {
 		t.Fatalf("directional failed requests were not independent: next=%+v previous=%+v",
 			model.nextEdge.failedRequest, model.previousEdge.failedRequest)
 	}
@@ -800,7 +805,7 @@ func TestProjectWorkspacePickerPageDownKeepsPreTransitionVisibleDistance(t *test
 	visible := model.visiblePageDistance()
 	_, command := model.Update(tea.KeyMsg{Type: tea.KeyPgDown})
 	applyWorkspacePickerCommand(model, command)
-	if model.selected == nil || model.selected.offset != 50 || model.selected.index != visible-1 {
+	if model.selected == nil || model.selected.page.offset != 50 || model.selected.index != visible-1 {
 		t.Fatalf("PageDown selected occurrence = %+v, want next-page index %d", model.selected, visible-1)
 	}
 }
@@ -822,7 +827,7 @@ func TestProjectWorkspacePickerPageDownCrossingPreservesVisibleDistance(t *testi
 	visible := model.visiblePageDistance()
 	_, command := model.Update(tea.KeyMsg{Type: tea.KeyPgDown})
 	applyWorkspacePickerCommand(model, command)
-	if model.selected == nil || model.selected.offset != 50 || model.selected.index != visible-1 {
+	if model.selected == nil || model.selected.page.offset != 50 || model.selected.index != visible-1 {
 		t.Fatalf("PageDown selected occurrence = %+v, want next-page index %d", model.selected, visible-1)
 	}
 }
@@ -844,7 +849,7 @@ func TestProjectWorkspacePickerPageDownAfterWindowAdvancePreservesVisibleDistanc
 	visible := model.visiblePageDistance()
 	_, command := model.Update(tea.KeyMsg{Type: tea.KeyPgDown})
 	applyWorkspacePickerCommand(model, command)
-	if model.selected == nil || model.selected.offset != 100 || model.selected.index != visible-1 {
+	if model.selected == nil || model.selected.page.offset != 100 || model.selected.index != visible-1 {
 		t.Fatalf("PageDown after window advance selected occurrence = %+v, want next-page index %d", model.selected, visible-1)
 	}
 }
@@ -860,12 +865,10 @@ func TestProjectWorkspacePickerPageUpCrossingPreservesVisibleDistance(t *testing
 	model := newProjectWorkspacePickerModel(context.Background(), loader, "project-1", "dark")
 	model.height = 9
 	applyWorkspacePickerCommand(model, model.Init())
-	model.segments = []projectWorkspacePickerPageSegment{
-		{generation: 10, offset: 50, workspaces: cloneProjectWorkspaceCatalogRows(loader.responses[50].Workspaces)},
+	model.segments = []*projectWorkspacePickerPageSegment{
+		{offset: 50, workspaces: cloneProjectWorkspaceCatalogRows(loader.responses[50].Workspaces)},
 	}
-	model.selected = &projectWorkspacePickerOccurrence{
-		generation: 10, offset: 50, index: 0, workspace: "workspace-050",
-	}
+	model.selected = &projectWorkspacePickerOccurrence{page: model.segments[0], index: 0}
 	model.viewport = model.selected
 	model.cursor = 0
 	model.offset = 0
@@ -874,7 +877,7 @@ func TestProjectWorkspacePickerPageUpCrossingPreservesVisibleDistance(t *testing
 	visible := model.visiblePageDistance()
 	_, command := model.Update(tea.KeyMsg{Type: tea.KeyPgUp})
 	applyWorkspacePickerCommand(model, command)
-	if model.selected == nil || model.selected.offset != 0 || model.selected.index != projectWorkspacePickerPageSize-visible {
+	if model.selected == nil || model.selected.page.offset != 0 || model.selected.index != projectWorkspacePickerPageSize-visible {
 		t.Fatalf("PageUp selected occurrence = %+v, want previous-page index %d", model.selected, projectWorkspacePickerPageSize-visible)
 	}
 }

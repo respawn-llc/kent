@@ -27,14 +27,6 @@ const (
 	uiConnectionRemovalCatalogFailed
 )
 
-type uiConnectionRemovalRequest uint8
-
-const (
-	uiConnectionRemovalLoadCatalog uiConnectionRemovalRequest = iota + 1
-	uiConnectionRemovalSubmit
-	uiConnectionRemovalRefreshCatalog
-)
-
 type uiConnectionRemovalChoiceKind uint8
 
 const (
@@ -57,7 +49,6 @@ type uiConnectionRemovalPickerOption struct {
 }
 
 type uiConnectionRemovalState struct {
-	generation  uint64
 	phase       uiConnectionRemovalPhase
 	definitions []config.ConnectionID
 	selectedID  *config.ConnectionID
@@ -71,8 +62,6 @@ type uiConnectionRemovalFeatureState struct {
 }
 
 type uiConnectionRemovalRequestDoneMsg struct {
-	token   uint64
-	request uiConnectionRemovalRequest
 	catalog *authpb.ConnectionCatalog
 	err     error
 }
@@ -91,37 +80,25 @@ func (s uiConnectionRemovalState) isRemoving() bool {
 
 func (c uiInputController) startConnectionRemovalFlowCmd() tea.Cmd {
 	m := c.model
-	state := &m.connectionRemoval
-	state.generation = nextNonZeroToken(state.generation)
-	state.phase = uiConnectionRemovalClosed
-	state.definitions = nil
-	state.selectedID = nil
-	state.picker = nil
-	state.choices = nil
+	m.connectionRemoval = uiConnectionRemovalState{}
 	m.helpVisible = false
 	m.setInputMode(uiInputModeConnectionRemoval)
 	surfaceCmd := m.activateSurface(uiSurfaceConnectionRemoval)
-	catalogCmd := m.requestConnectionRemovalCatalog(uiConnectionRemovalLoadCatalog)
+	catalogCmd := m.requestConnectionRemovalCatalog(uiConnectionRemovalLoading)
 	return tea.Batch(surfaceCmd, catalogCmd, m.reconcileSpinnerTicking(false))
 }
 
-func (m *uiModel) requestConnectionRemovalCatalog(request uiConnectionRemovalRequest) tea.Cmd {
-	state := &m.connectionRemoval
-	state.generation = nextNonZeroToken(state.generation)
-	state.phase = uiConnectionRemovalLoading
-	if request == uiConnectionRemovalRefreshCatalog {
-		state.phase = uiConnectionRemovalRefreshing
-	}
-	token := state.generation
+func (m *uiModel) requestConnectionRemovalCatalog(phase uiConnectionRemovalPhase) tea.Cmd {
+	m.connectionRemoval.phase = phase
 	client := m.connectionManagement
 	return func() tea.Msg {
 		if client == nil {
 			return uiConnectionRemovalRequestDoneMsg{
-				token: token, request: request, err: errors.New("connection management service is required"),
+				err: errors.New("connection management service is required"),
 			}
 		}
 		catalog, err := client.GetConnections(context.Background(), &authpb.GetConnectionsRequest{})
-		return uiConnectionRemovalRequestDoneMsg{token: token, request: request, catalog: catalog, err: err}
+		return uiConnectionRemovalRequestDoneMsg{catalog: catalog, err: err}
 	}
 }
 
@@ -131,20 +108,18 @@ func (m *uiModel) removeSelectedConnectionCmd() tea.Cmd {
 		panic("connection removal confirmation is missing its selected connection")
 	}
 	state.phase = uiConnectionRemovalRemoving
-	state.generation = nextNonZeroToken(state.generation)
-	token := state.generation
 	id := *state.selectedID
 	client := m.connectionManagement
 	return func() tea.Msg {
 		if client == nil {
 			return uiConnectionRemovalRequestDoneMsg{
-				token: token, request: uiConnectionRemovalSubmit, err: errors.New("connection management service is required"),
+				err: errors.New("connection management service is required"),
 			}
 		}
 		_, err := client.ConfigureConnection(context.Background(), &authpb.ConfigureConnectionRequest{
 			Change: &authpb.ConfigureConnectionRequest_RemoveConnectionId{RemoveConnectionId: string(id)},
 		})
-		return uiConnectionRemovalRequestDoneMsg{token: token, request: uiConnectionRemovalSubmit, err: err}
+		return uiConnectionRemovalRequestDoneMsg{err: err}
 	}
 }
 
@@ -154,33 +129,24 @@ func (m *uiModel) reduceConnectionRemovalMessage(msg tea.Msg) uiFeatureUpdateRes
 		return uiFeatureUpdateResult{}
 	}
 	state := &m.connectionRemoval
-	if !state.isOpen() || done.token != state.generation {
-		return handledUIFeatureUpdate(m, nil)
-	}
-
-	switch done.request {
-	case uiConnectionRemovalLoadCatalog, uiConnectionRemovalRefreshCatalog:
-		if !state.isLoading() {
-			return handledUIFeatureUpdate(m, nil)
-		}
+	// Navigation is blocked for the duration of each read or write.
+	switch state.phase {
+	case uiConnectionRemovalLoading, uiConnectionRemovalRefreshing:
 		if err := m.applyConnectionRemovalCatalog(done); err != nil {
 			retry := uiConnectionRemovalRetryCatalog
-			if done.request == uiConnectionRemovalRefreshCatalog {
+			if state.phase == uiConnectionRemovalRefreshing {
 				retry = uiConnectionRemovalRetryRefreshCatalog
 			}
 			m.showConnectionRemovalCatalogFailure(err, retry)
 			return handledUIFeatureUpdate(m, m.reconcileSpinnerTicking(false))
 		}
-		if done.request == uiConnectionRemovalRefreshCatalog && len(state.definitions) == 0 {
+		if state.phase == uiConnectionRemovalRefreshing && len(state.definitions) == 0 {
 			closeCmd := m.closeConnectionRemovalFlow()
 			m.exitAction = UIActionLogout
 			return handledUIFeatureUpdate(m, sequenceCmds(closeCmd, tea.Quit))
 		}
 		m.showConnectionRemovalList(nil)
-	case uiConnectionRemovalSubmit:
-		if state.phase != uiConnectionRemovalRemoving {
-			return handledUIFeatureUpdate(m, nil)
-		}
+	case uiConnectionRemovalRemoving:
 		if done.err != nil {
 			state.phase = uiConnectionRemovalConfirming
 			state.picker.result = startupPickerResult{}
@@ -191,11 +157,11 @@ func (m *uiModel) reduceConnectionRemovalMessage(msg tea.Msg) uiFeatureUpdateRes
 		}
 		state.selectedID = nil
 		return handledUIFeatureUpdate(m, tea.Batch(
-			m.requestConnectionRemovalCatalog(uiConnectionRemovalRefreshCatalog),
+			m.requestConnectionRemovalCatalog(uiConnectionRemovalRefreshing),
 			m.reconcileSpinnerTicking(false),
 		))
 	default:
-		panic(fmt.Sprintf("unknown connection removal request %d", done.request))
+		return handledUIFeatureUpdate(m, nil)
 	}
 	m.layout().syncViewport()
 	return handledUIFeatureUpdate(m, m.reconcileSpinnerTicking(false))
@@ -388,9 +354,9 @@ func (c uiInputController) handleConnectionRemovalKey(msg tea.KeyMsg) (tea.Model
 		case uiConnectionRemovalReturnToChat:
 			return m, m.closeConnectionRemovalFlow()
 		case uiConnectionRemovalRetryCatalog:
-			return m, tea.Batch(m.requestConnectionRemovalCatalog(uiConnectionRemovalLoadCatalog), m.reconcileSpinnerTicking(false))
+			return m, tea.Batch(m.requestConnectionRemovalCatalog(uiConnectionRemovalLoading), m.reconcileSpinnerTicking(false))
 		case uiConnectionRemovalRetryRefreshCatalog:
-			return m, tea.Batch(m.requestConnectionRemovalCatalog(uiConnectionRemovalRefreshCatalog), m.reconcileSpinnerTicking(false))
+			return m, tea.Batch(m.requestConnectionRemovalCatalog(uiConnectionRemovalRefreshing), m.reconcileSpinnerTicking(false))
 		default:
 			panic(fmt.Sprintf("invalid catalog failure choice %d", choice.kind))
 		}
@@ -407,13 +373,7 @@ func (m *uiModel) returnToConnectionRemovalList() tea.Cmd {
 }
 
 func (m *uiModel) closeConnectionRemovalFlow() tea.Cmd {
-	state := &m.connectionRemoval
-	state.generation = nextNonZeroToken(state.generation)
-	state.phase = uiConnectionRemovalClosed
-	state.definitions = nil
-	state.selectedID = nil
-	state.picker = nil
-	state.choices = nil
+	m.connectionRemoval = uiConnectionRemovalState{}
 	m.restorePrimaryInputMode()
 	return tea.Batch(m.restoreTranscriptSurface(), m.reconcileSpinnerTicking(false))
 }

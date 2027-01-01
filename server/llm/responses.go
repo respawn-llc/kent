@@ -12,8 +12,12 @@ import (
 )
 
 func (request Request) dispatchSnapshot() Request {
+	request.SessionID = textutil.Pointer(request.SessionID)
 	request.Items = CloneResponseItems(request.Items)
 	request.Tools = append([]Tool(nil), request.Tools...)
+	for i := range request.Tools {
+		request.Tools[i].Custom = textutil.Pointer(request.Tools[i].Custom)
+	}
 	request.StructuredOutput = textutil.Pointer(request.StructuredOutput)
 	return request
 }
