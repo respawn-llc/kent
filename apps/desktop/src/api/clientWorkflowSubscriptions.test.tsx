@@ -21,7 +21,7 @@ const event = create(pb.ProjectEventSchema, {
   action: pb.ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_QUESTION_WAITING,
   resource: pb.ProjectEventResource.WORKFLOW_PROJECT_EVENT_RESOURCE_TASK,
   occurredAt: { seconds: 0n, nanos: 1_000_000 },
-  primaryEntityId: "task-1",
+  primaryEntityId: "00000000-0000-4000-8000-000000000001",
   projectId: "project-1",
   workflowId: workflowID,
   relatedIds: ["session-1", "ask-1"],
@@ -30,7 +30,7 @@ const projectedEvent: WorkflowProjectEvent = {
   action: "question_waiting",
   resource: "task",
   occurredAtUnixMs: 1,
-  primaryEntityID: "task-1",
+  primaryEntityID: "00000000-0000-4000-8000-000000000001",
   projectID: "project-1",
   workflowID,
   relatedIDs: ["session-1", "ask-1"],
@@ -70,7 +70,7 @@ describe("ApiClient workflow subscriptions", () => {
         create(pb.ProjectEventSchema, {
           ...event,
           action: pb.ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_DEPENDENCIES_CHANGED,
-          relatedIds: ["task-2"],
+          relatedIds: ["00000000-0000-4000-8000-000000000002"],
         }),
       );
     });
@@ -80,7 +80,7 @@ describe("ApiClient workflow subscriptions", () => {
         {
           ...projectedEvent,
           action: "dependencies_changed",
-          relatedIDs: ["task-2"],
+          relatedIDs: ["00000000-0000-4000-8000-000000000002"],
         },
       ]);
     });

@@ -2,6 +2,8 @@ package workflowexecution
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
 	"errors"
 	"os/exec"
 	"sync"
@@ -40,7 +42,7 @@ func (f failingResolutionPromptFeed) PromptResolvedScope(
 func newManualMoveQuestionController(
 	t *testing.T,
 	authority *sessionruntime.Authority,
-) (*CurrentNodeController, *currentNodeControllerStore, workflowstore.ManualMovePreparation, workflow.TaskID) {
+) (*CurrentNodeController, *currentNodeControllerStore, workflowstore.ManualMovePreparation, runtimeids.TaskID) {
 	t.Helper()
 	fixture := newControllerTaskFixture(t, 1)
 	prepared, _ := prepareManualMoveToTerminal(t, fixture.store, fixture.task.ID, fixture.task.WorkflowID)
@@ -213,13 +215,13 @@ func TestCurrentNodeControllerArbitratesPendingApproval(t *testing.T) {
 			feed := &currentNodeApprovalFeed{resolutionStarted: make(chan string, 1), resolutionRelease: make(chan struct{})}
 			t.Cleanup(feed.release)
 			fixture := newCurrentNodeQuestionFixtureWithPromptFeed(t, feed)
-			taskID := workflow.TaskID(test.id)
+			taskID := idfixture.TaskID(test.id)
 			moveController := fixture.controller
 			var movePreparation workflowstore.ManualMovePreparation
 			if test.manualMove {
 				moveController, _, movePreparation, taskID = newManualMoveQuestionController(t, fixture.authority)
 			}
-			reference := currentNodeReferenceForControllerTest(t, string(taskID), "node-approval")
+			reference := currentNodeReferenceForControllerTaskID(t, taskID, "node-approval")
 			request := askquestion.AskQuestionRequest{
 				ToolCallID: runtimeids.ToolCallID("approval-" + test.id), StepID: uuid.NewString(), Question: "Allow access?", Approval: true,
 				ApprovalOptions: []askquestion.AskQuestionApprovalOption{{Decision: askquestion.AskQuestionApprovalDecisionAllowOnce}},
@@ -250,7 +252,7 @@ func TestCurrentNodeControllerArbitratesPendingApproval(t *testing.T) {
 			submitAnswer := func() {
 				results, answerErr := fixture.authority.ResolvePromptBatch(context.Background(), pending.sessionID, stepID, []sessionruntime.PromptAnswerCommand{{
 					ToolCallID: runtimeids.ToolCallID(request.ToolCallID),
-					Payload:    sessionruntime.PromptApprovalAnswerCommand{Answer: askquestion.AskQuestionApproval{Decision: askquestion.AskQuestionApprovalDecisionAllowOnce}},
+					Payload:    askquestion.AskQuestionApproval{Decision: askquestion.AskQuestionApprovalDecisionAllowOnce},
 				}})
 				answerDone <- currentNodeApprovalAnswerResult{results: results, err: answerErr}
 			}
@@ -378,8 +380,8 @@ func TestCurrentNodeControllerManualMoveCancelsWaitingQuestionAndStopsSibling(t 
 	}
 	fixture := newCurrentNodeQuestionFixture(t)
 	controller, manualStore, prepared, taskID := newManualMoveQuestionController(t, fixture.authority)
-	question := currentNodeReferenceForControllerTest(t, string(taskID), "node-question")
-	running := currentNodeReferenceForControllerTest(t, string(taskID), "node-running")
+	question := currentNodeReferenceForControllerTaskID(t, taskID, "node-question")
+	running := currentNodeReferenceForControllerTaskID(t, taskID, "node-running")
 	request := askquestion.AskQuestionRequest{
 		ToolCallID: "ask-manual-move-question",
 		StepID:     uuid.NewString(),
@@ -431,9 +433,9 @@ func TestCurrentNodeControllerManualMoveCleansUpAfterQuestionResolutionPublicati
 		failingResolutionPromptFeed{err: publicationFailure},
 	)
 	controller, manualStore, prepared, taskID := newManualMoveQuestionController(t, fixture.authority)
-	reference := currentNodeReferenceForControllerTest(
+	reference := currentNodeReferenceForControllerTaskID(
 		t,
-		string(taskID),
+		taskID,
 		"node-question",
 	)
 	request := askquestion.AskQuestionRequest{
@@ -523,30 +525,21 @@ func TestCurrentNodeControllerReleasesTaskMutationLaneAfterAcceptingAnswer(t *te
 	reference := currentNodeReferenceForControllerTest(t, "task-question-permit", "node-question")
 	firstID := uuid.NewString()
 	secondID := uuid.NewString()
+	batch, batchErr := askquestion.NewQuestionBatch([]string{firstID, secondID})
+	if batchErr != nil {
+		t.Fatal(batchErr)
+	}
 	stepID := uuid.NewString()
 	first := askquestion.AskQuestionRequest{
-		ToolCallID: runtimeids.ToolCallID(firstID),
-		StepID:     stepID,
-		Origin:     askquestion.AskQuestionOriginModelTool,
-		Question:   "First?",
-		QuestionBatch: &askquestion.AskQuestionBatchMetadata{
-			Origin:           askquestion.AskQuestionOriginModelTool,
-			StepID:           stepID,
-			ToolCallID:       runtimeids.ToolCallID(firstID),
-			BatchToolCallIDs: []string{firstID, secondID},
-			CandidateOrdinal: 0,
-		},
+		ToolCallID:    runtimeids.ToolCallID(firstID),
+		StepID:        stepID,
+		Origin:        askquestion.AskQuestionOriginModelTool,
+		Question:      "First?",
+		QuestionBatch: batch,
 	}
 	second := first
 	second.ToolCallID = runtimeids.ToolCallID(secondID)
 	second.Question = "Second?"
-	second.QuestionBatch = &askquestion.AskQuestionBatchMetadata{
-		Origin:           first.QuestionBatch.Origin,
-		StepID:           stepID,
-		ToolCallID:       runtimeids.ToolCallID(secondID),
-		BatchToolCallIDs: []string{firstID, secondID},
-		CandidateOrdinal: 1,
-	}
 	firstResult := make(chan currentNodePromptResult, 1)
 	secondResult := make(chan currentNodePromptResult, 1)
 	allowSuccessor := make(chan struct{}, 1)
@@ -664,18 +657,16 @@ func TestCurrentNodeControllerReleasesTaskMutationLaneAfterAcceptingAnswer(t *te
 func TestCurrentNodeControllerMalformedPreparedBatchResolvesAwaiterWithInvariantError(t *testing.T) {
 	fixture := newCurrentNodeQuestionFixture(t)
 	reference := currentNodeReferenceForControllerTest(t, "task-question-invalid-batch", "node-question")
+	batch, batchErr := askquestion.NewQuestionBatch([]string{uuid.NewString()})
+	if batchErr != nil {
+		t.Fatal(batchErr)
+	}
 	request := askquestion.AskQuestionRequest{
-		ToolCallID: runtimeids.ToolCallID(uuid.NewString()),
-		StepID:     uuid.NewString(),
-		Origin:     askquestion.AskQuestionOriginModelTool,
-		Question:   "Proceed?",
-		QuestionBatch: &askquestion.AskQuestionBatchMetadata{
-			Origin:           askquestion.AskQuestionOriginModelTool,
-			StepID:           uuid.NewString(),
-			ToolCallID:       runtimeids.ToolCallID(uuid.NewString()),
-			BatchToolCallIDs: []string{uuid.NewString()},
-			CandidateOrdinal: 0,
-		},
+		ToolCallID:    runtimeids.ToolCallID(uuid.NewString()),
+		StepID:        uuid.NewString(),
+		Origin:        askquestion.AskQuestionOriginModelTool,
+		Question:      "Proceed?",
+		QuestionBatch: batch,
 	}
 	pending := fixture.startPendingPrompt(t, reference, request)
 	fixture.waitForPendingPrompt(t, reference.TaskID, string(request.ToolCallID))
@@ -752,15 +743,15 @@ func TestCurrentNodeControllerRejectsOwnershipMismatchWithoutPromptDelivery(t *t
 
 func TestCurrentNodeControllerRejectsAmbiguousPromptScope(t *testing.T) {
 	fixture := newCurrentNodeQuestionFixture(t)
-	taskID := workflow.TaskID("task-question-ambiguous")
+	taskID := idfixture.TaskID("task-question-ambiguous")
 	request := askquestion.AskQuestionRequest{
 		ToolCallID: runtimeids.ToolCallID(uuid.NewString()),
 		StepID:     uuid.NewString(),
 		Question:   "Proceed?",
 	}
-	first := fixture.startPendingPrompt(t, currentNodeReferenceForControllerTest(t, string(taskID), "node-question-a"), request)
+	first := fixture.startPendingPrompt(t, workflow.CurrentNodeReference{TaskID: taskID, NodeID: "node-question-a"}, request)
 	fixture.waitForPendingPrompt(t, taskID, string(request.ToolCallID))
-	second := fixture.startPendingPrompt(t, currentNodeReferenceForControllerTest(t, string(taskID), "node-question-b"), request)
+	second := fixture.startPendingPrompt(t, workflow.CurrentNodeReference{TaskID: taskID, NodeID: "node-question-b"}, request)
 	fixture.waitForAmbiguousPendingPrompt(t, taskID, string(request.ToolCallID))
 
 	if count := fixture.pendingPromptCount(taskID, string(request.ToolCallID)); count != 2 {

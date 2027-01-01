@@ -86,6 +86,26 @@ export const taskStartFailure = create(lifecycle.StartErrorSchema, {
   detail: { case: "internalFailure", value: { cause: "preparation failed" } },
 });
 
+export function taskStartCheckoutFailure(branchName: string, diagnostic: string) {
+  return create(lifecycle.StartResultSchema, {
+    outcome: {
+      case: "error",
+      value: {
+        code: "initial_branch",
+        detail: {
+          case: "initialBranch",
+          value: {
+            reason: lifecycle.InitialBranchErrorReason.LOCAL_COLLISION,
+            branchName,
+            ref: `refs/heads/${branchName}`,
+            diagnostic,
+          },
+        },
+      },
+    },
+  });
+}
+
 export function taskStartNeedsDependencies(count: number) {
   return create(lifecycle.StartResultSchema, {
     outcome: {

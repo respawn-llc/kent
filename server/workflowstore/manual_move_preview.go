@@ -119,13 +119,13 @@ func (s *Store) PreviewManualMove(ctx context.Context, req ManualMoveRequest) (M
 }
 
 func (s *Store) resolveManualMove(ctx context.Context, q *sqlitegen.Queries, req ManualMoveRequest) (ManualMovePreview, error) {
-	if strings.TrimSpace(string(req.TaskID)) == "" {
+	if req.TaskID.IsZero() {
 		return ManualMovePreview{}, errors.New("task id is required")
 	}
 	if strings.TrimSpace(string(req.TargetNodeID)) == "" {
 		return ManualMovePreview{}, errors.New("target node id is required")
 	}
-	task, err := q.GetTask(ctx, string(req.TaskID))
+	task, err := q.GetTask(ctx, req.TaskID)
 	if err != nil {
 		return ManualMovePreview{}, err
 	}
@@ -336,7 +336,7 @@ func (s *Store) manualMoveContextUnavailable(
 	ctx context.Context,
 	q *sqlitegen.Queries,
 	definition workflow.Definition,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	choice ManualMoveTransitionChoice,
 	currentNodes []workflow.CurrentNode,
 ) (bool, error) {
@@ -681,7 +681,7 @@ func (s *Store) manualMoveValueEnvironment(
 	ctx context.Context,
 	q *sqlitegen.Queries,
 	definition workflow.Definition,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	currentNodes []workflow.CurrentNode,
 	targetNodeID workflow.NodeID,
 ) (manualMoveValueEnvironment, error) {
@@ -695,7 +695,7 @@ func (s *Store) manualMoveValueEnvironment(
 	if err := s.addManualMoveArrivedFanoutValues(ctx, q, definition, taskID, &environment); err != nil {
 		return manualMoveValueEnvironment{}, err
 	}
-	rows, err := q.ListTaskPendingApprovals(ctx, string(taskID))
+	rows, err := q.ListTaskPendingApprovals(ctx, taskID)
 	if err != nil {
 		return manualMoveValueEnvironment{}, err
 	}
@@ -719,7 +719,7 @@ func (s *Store) addManualMoveArrivedFanoutValues(
 	ctx context.Context,
 	q *sqlitegen.Queries,
 	definition workflow.Definition,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	environment *manualMoveValueEnvironment,
 ) error {
 	arrivals, _, err := currentFanoutJoinArrivals(ctx, q, taskID, nil)
@@ -734,7 +734,7 @@ func (s *Store) addManualMoveArrivedFanoutValues(
 	}
 	resolution, resolved := workflow.ResolveFanoutJoin(definition, currentFanoutBranchKeys(arrivals))
 	if !resolved {
-		return currentFanoutJoinTopologyError(definition, taskID)
+		return currentFanoutJoinTopologyError(definition, &taskID)
 	}
 	for _, arrival := range arrivals {
 		if len(arrival.Values) == 0 {
@@ -742,7 +742,7 @@ func (s *Store) addManualMoveArrivedFanoutValues(
 		}
 		joinEdge, exists := resolution.BranchJoinEdges[arrival.BranchKey]
 		if !exists {
-			return currentFanoutJoinTopologyError(definition, taskID)
+			return currentFanoutJoinTopologyError(definition, &taskID)
 		}
 		group, err := transitionGroupForEdge(definition, joinEdge)
 		if err != nil {

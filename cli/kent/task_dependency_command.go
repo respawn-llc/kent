@@ -50,9 +50,10 @@ func taskDependencyMutationSubcommand(kind taskDependencyMutationKind, args []st
 		panic(fmt.Sprintf("unsupported task dependency mutation %q", kind))
 	}
 	fs := newCommandFlagSet(config.Command+" task dep "+string(kind), stderr, usage)
-	blockerRef := fs.String("blocker", "", "Blocker Task ID or project-scoped Short ID")
-	blockedRef := fs.String("blocked", "", "Blocked Task ID or project-scoped Short ID")
-	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve Task Short IDs")
+	blockerRef := fs.String("blocker", "", "Blocker Task UUID or whole Short ID")
+	blockedRef := fs.String("blocked", "", "Blocked Task UUID or whole Short ID")
+	var projectRef *string
+	registerOptionalStringFlag(fs, "project", taskProjectFlagHelp, &projectRef)
 	jsonOut := fs.Bool("json", false, "write the typed dependency outcome as JSON")
 	if ok, exitCode := parseCommandFlags(fs, args); !ok {
 		return exitCode
@@ -66,12 +67,12 @@ func taskDependencyMutationSubcommand(kind taskDependencyMutationKind, args []st
 		return 2
 	}
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
-		blockerTaskID, err := resolveWorkflowTaskID(context.Background(), cfg, remote, remote, *projectRef, *blockerRef)
+		blockerTaskID, err := resolveWorkflowTaskID(context.Background(), cfg, remote, remote, projectRef, *blockerRef)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		blockedTaskID, err := resolveWorkflowTaskID(context.Background(), cfg, remote, remote, *projectRef, *blockedRef)
+		blockedTaskID, err := resolveWorkflowTaskID(context.Background(), cfg, remote, remote, projectRef, *blockedRef)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
@@ -114,7 +115,8 @@ func taskDependencyMutationSubcommand(kind taskDependencyMutationKind, args []st
 
 func taskDependencyListSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" task dep list", stderr, taskDependencyListUsage)
-	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
+	var projectRef *string
+	registerOptionalStringFlag(fs, "project", taskProjectFlagHelp, &projectRef)
 	directionRaw := fs.String("direction", "", "relationship direction: blocks or blocked-by")
 	jsonOut := fs.Bool("json", false, "write the complete dependency directions as JSON")
 	positionals, flagArgs := takeLeadingPositionals(args, 1)
@@ -136,7 +138,7 @@ func taskDependencyListSubcommand(args []string, stdout io.Writer, stderr io.Wri
 		return 2
 	}
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
-		taskID, err := resolveWorkflowTaskID(context.Background(), cfg, remote, remote, *projectRef, positionals[0])
+		taskID, err := resolveWorkflowTaskID(context.Background(), cfg, remote, remote, projectRef, positionals[0])
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1

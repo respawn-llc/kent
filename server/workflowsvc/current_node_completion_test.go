@@ -2,6 +2,7 @@ package workflowsvc
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"errors"
@@ -55,7 +56,7 @@ func TestCompleteWorkflowTaskReturnsPendingApprovalWithoutReplacingCurrentNode(t
 		t.Fatalf("agent completion response = %+v", response)
 	}
 	completion := response.GetAgentCompletion()
-	if completion.TaskId != string(source.TaskID) {
+	if completion.TaskId != source.TaskID.String() {
 		t.Fatalf("task id = %q, want %q", completion.TaskId, source.TaskID)
 	}
 	if completion.PendingApprovalId == nil || *completion.PendingApprovalId != approvalID.String() {
@@ -92,7 +93,7 @@ func TestCompleteWorkflowTaskReturnsResultDespitePostCommitDiagnostic(t *testing
 	if err != nil {
 		t.Fatalf("CompleteWorkflowTask: %v", err)
 	}
-	if response.GetAgentCompletion() == nil || response.GetAgentCompletion().TaskId != string(source.TaskID) {
+	if response.GetAgentCompletion() == nil || response.GetAgentCompletion().TaskId != source.TaskID.String() {
 		t.Fatalf("accepted completion response = %+v, want Task %s", response, source.TaskID)
 	}
 }
@@ -103,7 +104,7 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	started := startWorkflowServiceTask(t, ctx, service, task.Task.Id)
-	source := workflowServiceCurrentNodeReference(t, workflow.TaskID(task.Task.Id), started.CurrentNodes[0])
+	source := workflowServiceCurrentNodeReference(t, idfixture.ParseTaskID(task.Task.Id), started.CurrentNodes[0])
 
 	feed := &approvalCompletionFeed{pending: make(chan struct{}, 1), resolutionStarted: make(chan struct{}, 2), resolutionRelease: make(chan struct{})}
 	t.Cleanup(feed.release)
@@ -205,9 +206,9 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 	go func() {
 		results, resolveErr := authority.ResolvePromptBatch(context.Background(), sessionID, stepID, []sessionruntime.PromptAnswerCommand{{
 			ToolCallID: runtimeids.ToolCallID(request.ToolCallID),
-			Payload: sessionruntime.PromptApprovalAnswerCommand{Answer: tools.AskQuestionApproval{
+			Payload: tools.AskQuestionApproval{
 				Decision: tools.AskQuestionApprovalDecisionAllowOnce, Commentary: &commentary,
-			}},
+			},
 		}})
 		answerDone <- approvalCompletionAsync[[]sessionruntime.PromptAnswerResult]{value: results, err: resolveErr}
 	}()
@@ -379,7 +380,7 @@ func currentNodeCompletionStepID(t *testing.T) *runtimeids.StepID {
 
 type currentNodeCompletionUnavailableTaskDetail struct{}
 
-func (currentNodeCompletionUnavailableTaskDetail) GetTask(context.Context, string) (*taskpb.TaskDetail, error) {
+func (currentNodeCompletionUnavailableTaskDetail) GetTask(context.Context, runtimeids.TaskID) (*taskpb.TaskDetail, error) {
 	return &taskpb.TaskDetail{}, errors.New("task detail unavailable")
 }
 
@@ -387,7 +388,7 @@ func (currentNodeCompletionUnavailableTaskDetail) GetTaskByProjectShortID(contex
 	return &taskpb.TaskDetail{}, errors.New("task detail unavailable")
 }
 
-func (currentNodeCompletionUnavailableTaskDetail) ListCurrentNodes(context.Context, string) ([]workflow.CurrentNode, error) {
+func (currentNodeCompletionUnavailableTaskDetail) ListCurrentNodes(context.Context, runtimeids.TaskID) ([]workflow.CurrentNode, error) {
 	return nil, errors.New("current nodes unavailable")
 }
 
@@ -397,7 +398,7 @@ func (currentNodeCompletionUnavailableTaskDetail) GetTaskByShortID(context.Conte
 
 func currentNodeCompletionReference(t *testing.T, taskID, nodeID string) workflow.CurrentNodeReference {
 	t.Helper()
-	reference, err := workflow.NewCurrentNodeReference(workflow.TaskID(taskID), workflow.NodeID(nodeID), nil)
+	reference, err := workflow.NewCurrentNodeReference(idfixture.TaskID(taskID), workflow.NodeID(nodeID), nil)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference: %v", err)
 	}
@@ -417,16 +418,20 @@ type currentNodeCompletionExecutionStub struct {
 	manualMoveAssignments func(context.Context, []workflowstore.CurrentNodeStartContext) ([]workflowstore.PlannedCurrentNodeSession, error)
 }
 
+func (s *currentNodeCompletionExecutionStub) RunTaskResume(ctx context.Context, _ runtimeids.TaskID, operation func(context.Context) error) error {
+	return operation(ctx)
+}
+
 func (s *currentNodeCompletionExecutionStub) PromoteConcurrencyQueuedTask(
 	context.Context,
-	workflow.TaskID,
+	runtimeids.TaskID,
 ) ([]workflow.CurrentNode, bool, error) {
 	return append([]workflow.CurrentNode(nil), s.promoted...), s.promotionHandled, s.promotionErr
 }
 
 func (s *currentNodeCompletionExecutionStub) PreflightTaskResume(
 	_ context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 ) (workflowexecution.TaskResumePreflight, error) {
 	if s.resumePreflight.Outcome == "" {
 		return workflowexecution.TaskResumePreflight{}, errors.New("unexpected task resume preflight")
@@ -441,7 +446,7 @@ func (s *currentNodeCompletionExecutionStub) PreflightTaskResume(
 
 func (s *currentNodeCompletionExecutionStub) StartTask(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	candidate *workflowstore.ExecutionTargetCandidate,
 ) (workflowstore.StartTaskResult, error) {
 	if s.store == nil {
@@ -458,7 +463,7 @@ func (s *currentNodeCompletionExecutionStub) StartTask(
 	return s.store.CommitTaskStart(ctx, plan, sessions)
 }
 
-func (s *currentNodeCompletionExecutionStub) ResumeTask(context.Context, workflow.TaskID, *workflowstore.ExecutionTargetCandidate) (workflowexecution.TaskResumeResult, error) {
+func (s *currentNodeCompletionExecutionStub) ResumeTask(context.Context, runtimeids.TaskID, *workflowstore.ExecutionTargetCandidate) (workflowexecution.TaskResumeResult, error) {
 	return workflowexecution.TaskResumeResult{}, errors.New("unexpected task resume")
 }
 
@@ -497,7 +502,7 @@ func (s *currentNodeCompletionExecutionStub) ManualMove(
 	return workflowstore.ManualMoveResult{}, errors.New("Manual Move requires a real Current Node controller")
 }
 
-func (*currentNodeCompletionExecutionStub) EnsureTaskQuiescent(workflow.TaskID) error {
+func (*currentNodeCompletionExecutionStub) EnsureTaskQuiescent(runtimeids.TaskID) error {
 	return nil
 }
 

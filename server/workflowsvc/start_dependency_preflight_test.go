@@ -2,7 +2,11 @@ package workflowsvc
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
 	"core/shared/protoapi"
+	"core/shared/runtimeids"
+
 	"errors"
 	"testing"
 
@@ -20,7 +24,7 @@ type countingTaskDependencyReadModel struct {
 	unsatisfiedBlocker *int
 }
 
-func (r *countingTaskDependencyReadModel) CountUnsatisfiedBlockers(context.Context, string) (int, error) {
+func (r *countingTaskDependencyReadModel) CountUnsatisfiedBlockers(context.Context, runtimeids.TaskID) (int, error) {
 	r.count++
 	if r.unsatisfiedBlocker != nil {
 		return *r.unsatisfiedBlocker, nil
@@ -28,7 +32,7 @@ func (r *countingTaskDependencyReadModel) CountUnsatisfiedBlockers(context.Conte
 	return 0, errors.New("unexpected dependency count")
 }
 
-func (r *countingTaskDependencyReadModel) ListTaskDependencies(context.Context, string, *taskpb.DependencyDirection) (*taskpb.DependencyListSuccess, error) {
+func (r *countingTaskDependencyReadModel) ListTaskDependencies(context.Context, runtimeids.TaskID, *taskpb.DependencyDirection) (*taskpb.DependencyListSuccess, error) {
 	r.count++
 	return &taskpb.DependencyListSuccess{}, errors.New("unexpected dependency list")
 }
@@ -71,10 +75,10 @@ func TestStartDependencyPreflightWarnsBeforeExecutionTargetWorkAndProceedSkipsRe
 	if err := protoapi.Validate(warning); err != nil {
 		t.Fatalf("warning Validate: %v", err)
 	}
-	if targets.resolveSelection != (workflow.ExecutionTargetSelection{}) || targets.materializeTaskID != "" || targets.restoreTaskID != "" {
+	if targets.resolveSelection != (workflow.ExecutionTargetSelection{}) || !targets.materializeTaskID.IsZero() || !targets.restoreTaskID.IsZero() {
 		t.Fatalf("target infrastructure used during warning: %+v", targets)
 	}
-	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, workflow.TaskID(blocked.Task.Id))
+	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(blocked.Task.Id))
 	if err != nil {
 		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
 	}
@@ -195,7 +199,7 @@ func TestExecutableMoveDependencyPreflightRequiresExplicitProceed(t *testing.T) 
 	if err := protoapi.Validate(warning); err != nil {
 		t.Fatalf("warning Validate: %v", err)
 	}
-	if targets.resolveSelection != (workflow.ExecutionTargetSelection{}) || targets.materializeTaskID != "" {
+	if targets.resolveSelection != (workflow.ExecutionTargetSelection{}) || !targets.materializeTaskID.IsZero() {
 		t.Fatalf("target infrastructure used during dependency warning: %+v", targets)
 	}
 

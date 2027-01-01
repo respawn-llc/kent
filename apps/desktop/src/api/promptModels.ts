@@ -12,6 +12,7 @@ export type FileAccessTarget = Readonly<{ requestedPath: string; resolvedPath: s
 export type OrdinaryQuestionPrompt = PromptIdentity &
   Readonly<{
     kind: "ordinary";
+    questionBatchNotificationID?: string;
     suggestions: readonly string[];
     recommendedOptionIndex: number | null;
   }>;

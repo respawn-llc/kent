@@ -5,7 +5,12 @@ import { useTranslation } from "react-i18next";
 import * as Effect from "effect/Effect";
 
 import { errorMessage } from "@/api";
-import { reportNonCancelledError, useAppServices, useProjectObservation } from "@/app-facade";
+import {
+  reportNonCancelledError,
+  requestFailureMessage,
+  useAppServices,
+  useProjectObservation,
+} from "@/app-facade";
 import { ErrorState, useStableCallback } from "@/ui";
 import { ProjectLabelDataContext } from "./projectLabelContext";
 import { createProjectLabelsModel } from "./ProjectLabelsModel";
@@ -77,7 +82,7 @@ export function ProjectLabelsProvider({
       {error === null ? null : (
         <ErrorState
           fullPage={false}
-          body={errorMessage(error)}
+          body={requestFailureMessage(error, t, t("app.requestFailure.generic"))}
           title={t("labels.loadFailed")}
           onRetry={retry}
           retryLabel={t("app.retry")}

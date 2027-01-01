@@ -1,7 +1,6 @@
 package sessionruntime
 
 import (
-	"errors"
 	"slices"
 	"sync"
 
@@ -23,30 +22,8 @@ func (o *resourceEventObserver) publish(event runtime.Event) {
 	}
 }
 
-// ObserveRuntimeEvents attaches future-only delivery to the current execution
-// of one resource generation, while its caller holds turn admission.
-// Removing this observation has no effect on server-owned execution.
-func (a *Authority) ObserveRuntimeEvents(ref runtimeids.SessionResourceRef, deliver func(runtime.Event)) (func(), error) {
-	if err := ref.Validate(); err != nil {
-		return nil, err
-	}
-	if deliver == nil {
-		return nil, errors.New("runtime event delivery is required")
-	}
-	a.mu.Lock()
-	resource := a.resources[ref.SessionID()]
-	a.mu.Unlock()
-	if resource == nil || resource.ref != ref {
-		return nil, runtimeUnavailableErr(ref.SessionID().String())
-	}
-	observer := &resourceEventObserver{deliver: deliver}
-	resource.mu.Lock()
-	if resource.rejectsNewUseLocked() || resource.current == nil {
-		resource.mu.Unlock()
-		return nil, runtimeUnavailableErr(ref.SessionID().String())
-	}
-	observer.scopeID = resource.current.scope.ID()
-	resource.mu.Unlock()
+func (resource *agentResource) observeExecutionEvents(scopeID runtimeids.ExecutionScopeID, deliver func(runtime.Event)) func() {
+	observer := &resourceEventObserver{deliver: deliver, scopeID: scopeID}
 	resource.eventMu.Lock()
 	resource.eventObservers = append(resource.eventObservers, observer)
 	resource.eventMu.Unlock()
@@ -57,7 +34,7 @@ func (a *Authority) ObserveRuntimeEvents(ref runtimeids.SessionResourceRef, deli
 		resource.eventMu.Lock()
 		resource.eventObservers = slices.DeleteFunc(resource.eventObservers, func(item *resourceEventObserver) bool { return item == observer })
 		resource.eventMu.Unlock()
-	}), nil
+	})
 }
 
 func (r *agentResource) publishObservedEvent(event runtime.Event) {

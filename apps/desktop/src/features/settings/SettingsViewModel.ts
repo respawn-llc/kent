@@ -6,12 +6,12 @@ import {
   queryAction,
   queryAtom,
   queryReadActions,
+  requestFailureMessage,
   requestSettingsRestart,
   type AppServices,
   type SettingsChange,
   type StatusController,
 } from "@/app-facade";
-import { errorMessage } from "@/api";
 
 export function createSettingsViewModel({
   services,
@@ -28,12 +28,16 @@ export function createSettingsViewModel({
 }>) {
   const observer = new QueryObserver(client, desktopSettingsOptions(services));
   const settings = queryAtom(observer);
-  const failure = (error: unknown) => {
+  const failure = (action: "save" | "openConfig", error: unknown) => {
     status.push({
       id: "settings-failed",
       tone: "danger",
-      title: t("settings.title"),
-      body: errorMessage(error),
+      title: t(action === "save" ? "settings.saveFailed" : "settings.openConfigFailed"),
+      body: requestFailureMessage(
+        error,
+        t,
+        t(action === "save" ? "settings.checkStorage" : "settings.checkConfig"),
+      ),
     });
   };
   const change = queryAction(
@@ -41,7 +45,9 @@ export function createSettingsViewModel({
       mutationFn: async (input: SettingsChange) => services.nativeBridge.settings.change(input),
       retry: false,
       networkMode: "always",
-      onError: failure,
+      onError: (error) => {
+        failure("save", error);
+      },
       onSuccess: (saved) => {
         const snapshot = acceptSavedDesktopSettings(client, saved);
         if (snapshot !== undefined) requestSettingsRestart(snapshot, services, status, t);
@@ -68,7 +74,9 @@ export function createSettingsViewModel({
       },
       retry: false,
       networkMode: "always",
-      onError: failure,
+      onError: (error) => {
+        failure("openConfig", error);
+      },
     }),
   );
   return {

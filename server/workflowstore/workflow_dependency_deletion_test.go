@@ -46,10 +46,10 @@ func TestDeleteWorkflowCleansCrossWorkflowDependenciesAndTouchesSurvivors(t *tes
 	if got := taskUpdatedAt(t, store, survivingTask.ID); got != updatedAt.UnixMilli() || got == beforeSurvivor {
 		t.Fatalf("survivor timestamp = %d, want one update at %d after %d", got, updatedAt.UnixMilli(), beforeSurvivor)
 	}
-	if _, err := store.queries.GetTask(ctx, string(deletedTask.ID)); err == nil {
+	if _, err := store.queries.GetTask(ctx, deletedTask.ID); err == nil {
 		t.Fatal("deleted workflow task still exists")
 	}
-	if _, err := store.queries.GetTask(ctx, string(survivingTask.ID)); err != nil {
+	if _, err := store.queries.GetTask(ctx, survivingTask.ID); err != nil {
 		t.Fatalf("surviving task missing: %v", err)
 	}
 }

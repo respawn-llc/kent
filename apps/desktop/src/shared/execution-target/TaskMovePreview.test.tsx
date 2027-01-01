@@ -24,7 +24,7 @@ it("reports a refused move without executing it or opening confirmation", async 
   );
   await act(async () => {
     result.current.preview({
-      taskID: "task-1",
+      taskID: "00000000-0000-4000-8000-000000000001",
       targetNodeID: "node-2",
       execute: async () => ({
         outcome: "blocked",
@@ -62,7 +62,11 @@ it("admits independent Task previews and replaces the dialog with the newest rec
     { wrapper: ({ children }) => <TestAppProviders services={services}>{children}</TestAppProviders> },
   );
   await act(async () => {
-    for (const taskID of ["task-1", "task-1", "task-2"]) {
+    for (const taskID of [
+      "00000000-0000-4000-8000-000000000001",
+      "00000000-0000-4000-8000-000000000001",
+      "00000000-0000-4000-8000-000000000002",
+    ]) {
       result.current.preview({
         taskID,
         targetNodeID: "node-2",
@@ -73,7 +77,9 @@ it("admits independent Task previews and replaces the dialog with the newest rec
     }
   });
   expect(preview).toHaveBeenCalledTimes(2);
-  expect(result.current.pendingStartMoveTaskIDs).toEqual(new Set(["task-1", "task-2"]));
+  expect(result.current.pendingStartMoveTaskIDs).toEqual(
+    new Set(["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"]),
+  );
   const response: TaskMovePreviewResponse = {
     outcome: "transition",
     transition: {
@@ -83,11 +89,11 @@ it("admits independent Task previews and replaces the dialog with the newest rec
   await act(async () => {
     second.resolve(response);
   });
-  expect(result.current.confirmationTaskID).toBe("task-2");
+  expect(result.current.confirmationTaskID).toBe("00000000-0000-4000-8000-000000000002");
   await act(async () => {
     first.resolve(response);
   });
-  expect(result.current.confirmationTaskID).toBe("task-1");
+  expect(result.current.confirmationTaskID).toBe("00000000-0000-4000-8000-000000000001");
   expect(result.current.pendingStartMoveTaskIDs.size).toBe(0);
   act(() => {
     result.current.close();

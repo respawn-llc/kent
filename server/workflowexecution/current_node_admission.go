@@ -2,6 +2,7 @@ package workflowexecution
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -427,7 +428,7 @@ func (c *CurrentNodeController) handleAdmissionFailure(start *currentNodeAdmissi
 
 func (c *CurrentNodeController) recoverCurrentNodeStartFailures(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	starts []*currentNodeAdmission,
 	admitted bool,
 	cause error,

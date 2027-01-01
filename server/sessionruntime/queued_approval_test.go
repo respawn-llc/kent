@@ -90,7 +90,7 @@ func TestQueuedImageApprovalKeepsOwnerWhileCompactionIsBusy(t *testing.T) {
 			}
 			results, err := h.authority.ResolvePromptBatch(h.ctx, h.sessionID, pending.stepID, []PromptAnswerCommand{{
 				ToolCallID: runtimeids.ToolCallID(pending.requestID),
-				Payload:    PromptApprovalAnswerCommand{Answer: tools.AskQuestionApproval{Decision: tools.AskQuestionApprovalDecisionAllowOnce}},
+				Payload:    tools.AskQuestionApproval{Decision: tools.AskQuestionApprovalDecisionAllowOnce},
 			}})
 			if err != nil {
 				t.Fatal(err)

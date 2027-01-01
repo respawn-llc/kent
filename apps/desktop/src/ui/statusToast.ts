@@ -8,6 +8,7 @@ export type StatusNotice = Readonly<{
   tone: ToastTone;
   title: string;
   body?: string;
+  diagnostic?: string;
   actionLabel?: string;
   onAction?: () => void;
   onClick?: () => void;
@@ -39,10 +40,8 @@ function toastOptions(notice: StatusNotice): ExternalToast {
   const duration = requiresAction ? Infinity : notice.durationMs;
   const durationOption = duration !== undefined ? { duration } : {};
   const dismissOption = notice.onDismiss !== undefined ? { onDismiss: notice.onDismiss } : {};
-  const descriptionOption =
-    notice.onClick !== undefined || notice.body === undefined || notice.body.length === 0
-      ? {}
-      : { description: notice.body };
+  const description = noticeDescription(notice);
+  const descriptionOption = notice.onClick !== undefined || description === null ? {} : { description };
   const options: ExternalToast = {
     ...action,
     ...descriptionOption,
@@ -83,8 +82,28 @@ function clickableNoticeTitle(notice: StatusNotice): ReactNode {
       ? null
       : createElement(
           "span",
-          { className: "line-clamp-3 font-normal text-[var(--color-muted)]" },
+          {
+            className: "line-clamp-3 font-normal text-[var(--color-muted)]",
+          },
           notice.body,
         ),
+  );
+}
+
+function noticeDescription(notice: StatusNotice): ReactNode | null {
+  if (notice.diagnostic === undefined) {
+    return notice.body === undefined || notice.body.length === 0 ? null : notice.body;
+  }
+  return createElement(
+    "div",
+    { className: "grid gap-[var(--space-1)]" },
+    notice.body === undefined || notice.body.length === 0
+      ? null
+      : createElement("p", { className: "m-0" }, notice.body),
+    createElement(
+      "div",
+      { className: "max-h-[50vh] overflow-y-auto whitespace-pre-wrap" },
+      notice.diagnostic,
+    ),
   );
 }

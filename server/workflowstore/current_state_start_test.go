@@ -50,7 +50,7 @@ func TestAdmitCurrentNodeRecordsAdmission(t *testing.T) {
 	}
 }
 
-func TestReconcileTaskResumeOnlyChangesSelectedTaskAndPreservesApprovalSources(t *testing.T) {
+func TestReconcileCurrentNodeResumePreservesApprovalSources(t *testing.T) {
 	ctx, store, binding := newTestStoreContext(t)
 	createLinkedValidWorkflow(t, ctx, store, binding.ProjectID)
 	readyTask := createDefaultTask(t, ctx, store, binding.ProjectID)
@@ -89,14 +89,14 @@ func TestReconcileTaskResumeOnlyChangesSelectedTaskAndPreservesApprovalSources(t
 
 	publisher := &recordingCurrentNodeEventPublisher{}
 	store.SetWorkflowEventPublisher(publisher)
-	if err := store.ReconcileTaskResume(ctx, admittedTask.ID); err != nil {
-		t.Fatalf("ReconcileTaskResume: %v", err)
+	if err := store.ReconcileCurrentNodeResume(ctx, admitted.Reference); err != nil {
+		t.Fatalf("ReconcileCurrentNodeResume: %v", err)
 	}
-	if len(publisher.events) != 1 || publisher.events[0].PrimaryEntityID != string(admittedTask.ID) {
+	if len(publisher.events) != 1 || publisher.events[0].PrimaryEntityID != admittedTask.ID.String() {
 		t.Fatalf("task changes after reconciliation = %+v, want selected task change", publisher.events)
 	}
-	if err := store.ReconcileTaskResume(ctx, admittedTask.ID); err != nil {
-		t.Fatalf("repeat ReconcileTaskResume: %v", err)
+	if err := store.ReconcileCurrentNodeResume(ctx, admitted.Reference); err != nil {
+		t.Fatalf("repeat ReconcileCurrentNodeResume: %v", err)
 	}
 	if len(publisher.events) != 1 {
 		t.Fatalf("task changes after repeated reconciliation = %+v, want no duplicate change", publisher.events)
@@ -109,8 +109,8 @@ func TestReconcileTaskResumeOnlyChangesSelectedTaskAndPreservesApprovalSources(t
 		t.Fatalf("unrelated task nodes = %+v, want unchanged scheduling", readyNodes)
 	}
 	for _, expected := range []workflow.CurrentNodeReference{ready.Reference, admitted.Reference} {
-		if err := store.ReconcileTaskResume(ctx, expected.TaskID); err != nil {
-			t.Fatalf("ReconcileTaskResume: %v", err)
+		if err := store.ReconcileCurrentNodeResume(ctx, expected); err != nil {
+			t.Fatalf("ReconcileCurrentNodeResume: %v", err)
 		}
 		nodes, err := store.ListCurrentNodes(ctx, expected.TaskID)
 		if err != nil {
@@ -123,8 +123,8 @@ func TestReconcileTaskResumeOnlyChangesSelectedTaskAndPreservesApprovalSources(t
 			t.Fatalf("current nodes for %q = %+v, want explicit resume interruption", expected.TaskID, nodes)
 		}
 	}
-	if err := store.ReconcileTaskResume(ctx, approvalTask.ID); err != nil {
-		t.Fatalf("ReconcileTaskResume approval task: %v", err)
+	if err := store.ReconcileCurrentNodeResume(ctx, approvalSource.Reference); err != nil {
+		t.Fatalf("ReconcileCurrentNodeResume approval source: %v", err)
 	}
 	approvalNodes, err := store.ListCurrentNodes(ctx, approvalTask.ID)
 	if err != nil {

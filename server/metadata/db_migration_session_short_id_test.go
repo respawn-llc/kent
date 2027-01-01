@@ -26,7 +26,7 @@ func TestSessionShortIDMigrationPreservesUnnumberedSessionOnUse(t *testing.T) {
 	if err := os.WriteFile(eventPath, content, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	payload, err := json.Marshal(sessionMetadataDocument{WorkspaceRoot: workspace, WorkspaceContainer: "old"})
+	payload, err := json.Marshal(map[string]string{"workspace_root": workspace, "workspace_container": "old"})
 	if err != nil {
 		t.Fatal(err)
 	}

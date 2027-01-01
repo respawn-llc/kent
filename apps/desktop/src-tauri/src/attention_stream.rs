@@ -1,4 +1,6 @@
-use crate::attention_contract::kent::api::{connection as cn, shared as pb, workflow_task as at};
+use crate::attention_contract::kent::api::{
+    connection as cn, server::ServerNotReadyReason, shared as pb, workflow_task as at,
+};
 use buffa::{extension::ExtensionSet, Message, MessageName};
 use buffa_descriptor::{
     DescriptorPool, FieldKind, MethodDescriptor, ReflectMessage, Reflectable, SingularKind,
@@ -44,6 +46,8 @@ pub(super) enum FailureReport {
         transcript_close_reason: Option<i32>,
     },
     Start,
+    OnboardingRequired,
+    ActivationFailed,
     Handshake,
     Transport,
     Closed,
@@ -68,7 +72,23 @@ impl End {
                         .map(|reason| reason.to_i32()),
                 }
             }
-            Self::Start(_) => FailureReport::Start,
+            Self::Start(error) => {
+                use at::attention_notification_start_error::Detail;
+                match (error.code.as_str(), error.detail) {
+                    ("server_not_ready", Some(Detail::ServerNotReady(detail))) => {
+                        match detail.reason.as_known() {
+                            Some(ServerNotReadyReason::OnboardingRequired) => {
+                                FailureReport::OnboardingRequired
+                            }
+                            Some(ServerNotReadyReason::ActivationFailed) => {
+                                FailureReport::ActivationFailed
+                            }
+                            _ => FailureReport::Start,
+                        }
+                    }
+                    _ => FailureReport::Start,
+                }
+            }
             Self::Handshake(_) => FailureReport::Handshake,
             Self::Rejected(Rejection::Failure(_)) => FailureReport::Transport,
             Self::Closed(_) => FailureReport::Closed,

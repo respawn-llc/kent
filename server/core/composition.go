@@ -275,7 +275,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 	}
 	runtimeRegistry.WithWorkflowEventPublisher(workflowStore.PublishWorkflowEvent)
 	workflowTaskMutations := workflowexecution.NewTaskMutationCoordinator()
-	workflowRuntimeStarter, err := workflowrunner.NewStarter(cfg.Settings, metadataStore, workflowStore, connections, runtimeRegistry, workflowrunner.StarterOptions{
+	workflowRuntimeStarter, err := workflowrunner.NewStarter(cfg.Settings, metadataStore, workflowStore, connections, workflowrunner.StarterOptions{
 		ConnectionRotation:   connectionRotation,
 		WorkspaceConfig:      workspaceConfigResolver,
 		RuntimeClientFactory: opts.RuntimeClientFactory,
@@ -380,7 +380,9 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 	core.imports = imports
 	core.worktrees = worktreeService
 	runtimeControlService.WithSessionSettingsPublisher(chatSettingsService{core: core})
-	namingConsumer = sessionnaming.NewService(nanoInference, runtimeAuthority, workspaceConfigResolver.Resolve, chatSettingsService{core: core}.PublishSessionSettings,
+	namingConsumer = sessionnaming.NewService(
+		nanoInference, runtimeAuthority, workspaceConfigResolver.Resolve, metadataStore.SessionHasWorkflowTask,
+		chatSettingsService{core: core}.PublishSessionSettings,
 		func(ctx context.Context, id string, cause error) {
 			binding, err := metadataStore.ResolveSessionNavigationBinding(ctx, id)
 			if err == nil {

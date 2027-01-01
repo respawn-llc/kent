@@ -40,9 +40,9 @@ Move destination:
   Example: `kent task move KENT-123 done`.
 
 Task references:
-  Commands accept a task ID or project-scoped short ID such as `KENT-123`.
-  Short IDs use the project selected by `--project`, which defaults to the
-  project attached to the current workspace.
+  Commands accept a Task UUID or a whole Short ID such as `KENT-123`.
+  Short IDs are case-insensitive and match across Projects. If several Tasks
+  share a Short ID, use `--project` or the Task UUID.
 
 Workflow selection:
   Task creation uses `--workflow` when supplied. Otherwise it uses the project

@@ -42,7 +42,7 @@ function useFeeds(client: QueryClient) {
     return createTaskDetailViewModel({
       services,
       client,
-      taskID: "task-1",
+      taskID: "00000000-0000-4000-8000-000000000001",
       enabled: true,
       t: appI18n.t,
       push: vi.fn(),

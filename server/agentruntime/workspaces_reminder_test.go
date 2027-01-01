@@ -176,7 +176,7 @@ func TestProjectWorkspacesReadFailurePreventsModelDispatch(t *testing.T) {
 		t.Fatal("model request succeeded without Project Workspace context facts")
 	}
 	assertModelCallCount(t, client, 0)
-	if reminders := workspaceReminderMessages(engine.transcriptRuntimeState().SnapshotMessages()); len(reminders) != 0 {
+	if reminders := workspaceReminderMessages(engine.transcriptState.SnapshotMessages()); len(reminders) != 0 {
 		t.Fatalf("committed Workspaces reminders after failed preparation = %d, want none", len(reminders))
 	}
 }
@@ -219,7 +219,7 @@ func TestFreshPostCompactionRequestIncludesProjectWorkspacesContext(t *testing.T
 	if reminders := workspaceReminderMessages(requestMessages(client.calls[1])); len(reminders) != 1 {
 		t.Fatalf("first post-compaction request Workspaces reminders = %d, want one", len(reminders))
 	}
-	if reminders := workspaceReminderMessages(engine.transcriptRuntimeState().SnapshotMessages()); len(reminders) != 1 {
+	if reminders := workspaceReminderMessages(engine.transcriptState.SnapshotMessages()); len(reminders) != 1 {
 		t.Fatalf("active post-compaction Workspaces reminders = %d, want one", len(reminders))
 	}
 }
@@ -252,7 +252,7 @@ func TestProjectWorkspacesContextIsReusedForProviderRetry(t *testing.T) {
 	if messageContent(first[0]) != messageContent(retry[0]) {
 		t.Fatal("provider retry refreshed the prepared Workspaces reminder")
 	}
-	if reminders := workspaceReminderMessages(engine.transcriptRuntimeState().SnapshotMessages()); len(reminders) != 1 {
+	if reminders := workspaceReminderMessages(engine.transcriptState.SnapshotMessages()); len(reminders) != 1 {
 		t.Fatalf("active Workspaces reminders after retry = %d, want one", len(reminders))
 	}
 }
@@ -295,7 +295,7 @@ func TestReopenedSessionReusesProjectWorkspacesContext(t *testing.T) {
 	if len(reopened) != 1 || messageContent(reopened[0]) != messageContent(first[0]) {
 		t.Fatalf("reopened request Workspaces context = %+v, want the prepared reminder reused", reopened)
 	}
-	if reminders := workspaceReminderMessages(reopenedEngine.transcriptRuntimeState().SnapshotMessages()); len(reminders) != 1 {
+	if reminders := workspaceReminderMessages(reopenedEngine.transcriptState.SnapshotMessages()); len(reminders) != 1 {
 		t.Fatalf("active Workspaces reminders after reopening = %d, want one", len(reminders))
 	}
 }

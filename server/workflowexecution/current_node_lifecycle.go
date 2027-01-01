@@ -11,13 +11,14 @@ import (
 	"core/server/workflowruntime"
 	"core/server/workflowstore"
 	"core/shared/runtimeids"
+	"core/shared/serverapi"
 )
 
 var ErrManualMoveLifecycleConflict = errors.New("workflow task has a non-interruptible lifecycle conflict")
 
 func (c *CurrentNodeController) StartTask(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	candidate *workflowstore.ExecutionTargetCandidate,
 ) (workflowstore.StartTaskResult, error) {
 	if c == nil {
@@ -99,11 +100,15 @@ func (c *CurrentNodeController) queuePreparedStarts(starts []*currentNodeAdmissi
 		if c.admissions[start.key] != nil {
 			continue
 		}
-		start.stage = currentNodeAdmissionQueued
 		c.admissions[start.key] = start
-		c.explicitQueue = append(c.explicitQueue, start)
+		c.queueExplicitAdmissionLocked(start)
 	}
 	c.wakeAdmissionWorker()
+}
+
+func (c *CurrentNodeController) queueExplicitAdmissionLocked(admission *currentNodeAdmission) {
+	admission.stage = currentNodeAdmissionQueued
+	c.explicitQueue = append(c.explicitQueue, admission)
 }
 
 type TaskResumeOutcome string
@@ -130,8 +135,13 @@ type TaskResumePreflight struct {
 	CurrentNodes []workflow.CurrentNode
 }
 
-func (c *CurrentNodeController) ResumeTask(ctx context.Context, taskID workflow.TaskID, candidate *workflowstore.ExecutionTargetCandidate) (TaskResumeResult, error) {
-	result, _, err := c.resumeTask(ctx, taskID, candidate, nil)
+func (c *CurrentNodeController) ResumeTask(ctx context.Context, taskID runtimeids.TaskID, candidate *workflowstore.ExecutionTargetCandidate) (TaskResumeResult, error) {
+	var result TaskResumeResult
+	err := c.RunTaskResume(ctx, taskID, func(ctx context.Context) error {
+		var err error
+		result, _, err = c.resumeTask(ctx, taskID, candidate, nil, nil)
+		return err
+	})
 	return result, err
 }
 
@@ -167,66 +177,127 @@ func (c *CurrentNodeController) ResolveSessionWorkflow(ctx context.Context, sess
 	return &node.Reference, nil
 }
 
+// AdmitOrdinarySteer shares the Task mutation lane with every Current Node
+// cutover that can reuse this retained Session. First assignments create new
+// Sessions; an ordinary Session cannot acquire a Task owner through reuse.
+func (c *CurrentNodeController) AdmitOrdinarySteer(ctx context.Context, id runtimeids.SessionID, admit func(context.Context) error) error {
+	taskID, err := c.store.TaskIDForSession(ctx, id)
+	if err != nil {
+		return err
+	}
+	if taskID == nil {
+		return admit(ctx)
+	}
+	return c.runTaskMutation(ctx, *taskID, func(ctx context.Context) error {
+		node, err := c.sessionExecutionNode(ctx, id)
+		if err != nil {
+			return err
+		}
+		if node != nil {
+			return serverapi.ErrWorkflowSteerScopeClosed
+		}
+		return admit(ctx)
+	})
+}
+
 func (c *CurrentNodeController) EnsureSessionExecution(
 	ctx context.Context,
 	sessionID runtimeids.SessionID,
-) (sessionruntime.ExecutionHandle, error) {
+) (sessionruntime.WorkflowSessionExecution, error) {
 	node, err := c.sessionExecutionNode(ctx, sessionID)
 	if err != nil || node == nil {
-		return nil, err
+		return sessionruntime.WorkflowSessionExecution{}, err
 	}
-	if handle, err := c.liveResumeExecution(&sessionID, node.Reference); handle != nil || err != nil {
-		return handle, err
-	}
-	result, completion, err := c.resumeTask(
-		ctx,
-		node.Reference.TaskID,
-		nil,
-		&node.Reference,
-	)
+	return c.EnsureSelectedSessionExecution(ctx, sessionID, node.Reference)
+}
+
+func (c *CurrentNodeController) EnsureSelectedSessionExecution(ctx context.Context, sessionID runtimeids.SessionID, selected workflow.CurrentNodeReference) (sessionruntime.WorkflowSessionExecution, error) {
+	var result TaskResumeResult
+	var completion *currentNodeAdmissionCompletion
+	err := c.runTaskResume(ctx, selected.TaskID, &selected, func(ctx context.Context) error {
+		var err error
+		result, completion, err = c.resumeTask(ctx, selected.TaskID, nil, &selected, &sessionID)
+		return err
+	})
 	if err != nil {
-		return nil, err
+		return sessionruntime.WorkflowSessionExecution{}, err
 	}
 	if result.Outcome != TaskResumeApplied && result.Outcome != TaskResumeNoOp {
-		return nil, fmt.Errorf("workflow Session reactivation returned invalid Resume outcome %q", result.Outcome)
+		return sessionruntime.WorkflowSessionExecution{}, fmt.Errorf("workflow Session reactivation returned invalid Resume outcome %q", result.Outcome)
 	}
 	if completion != nil {
 		handle, waitErr := completion.wait(ctx)
 		if waitErr != nil {
-			return nil, fmt.Errorf("reactivate workflow Session %s: %w", sessionID, waitErr)
+			return sessionruntime.WorkflowSessionExecution{}, fmt.Errorf("reactivate workflow Session %s: %w", sessionID, waitErr)
 		}
-		return c.authority.ValidateLiveWorkflowAgentExecution(handle, sessionID, node.Reference)
+		handle, err = c.authority.ValidateLiveWorkflowAgentExecution(handle, sessionID, selected)
+		return sessionruntime.WorkflowSessionExecution{Handle: handle, Resumed: err == nil && result.Outcome == TaskResumeApplied}, err
 	}
-	handle, err := c.liveResumeExecution(&sessionID, node.Reference)
-	if handle == nil && err == nil {
-		return nil, sessionruntime.ErrExecutionNoLongerLive
+	handle, err := c.authority.LiveWorkflowAgentExecution(sessionID, selected)
+	if errors.Is(err, sessionruntime.ErrSessionWorkflowActivationActive) {
+		err = sessionruntime.ErrExecutionNoLongerLive
 	}
-	return handle, err
+	return sessionruntime.WorkflowSessionExecution{Handle: handle}, err
 }
 
-func (c *CurrentNodeController) liveResumeExecution(sessionID *runtimeids.SessionID, ref workflow.CurrentNodeReference) (sessionruntime.ExecutionHandle, error) {
-	if sessionID == nil {
-		return nil, nil
+func (c *CurrentNodeController) SelectWorkflowSteer(ctx context.Context, id runtimeids.SessionID) (*sessionruntime.WorkflowSteerSelection, error) {
+	taskID, err := c.store.TaskIDForSession(ctx, id)
+	if err != nil || taskID == nil {
+		return nil, err
 	}
-	handle, live := c.authority.SessionExecution(*sessionID)
-	if !live {
-		return nil, nil
-	}
-	return c.authority.ValidateLiveWorkflowAgentExecution(handle, *sessionID, ref)
+	return runCurrentNodeTaskMutation(ctx, c, *taskID, func(ctx context.Context) (*sessionruntime.WorkflowSteerSelection, error) {
+		node, err := c.sessionExecutionNode(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if handle, live := c.authority.SessionExecution(id); live {
+			if ref, scoped := handle.Scope().Workflow(); scoped {
+				// A successor may be committed while the outgoing scope is
+				// still closing. Admission must validate that published scope.
+				if node == nil || !ref.CurrentNode.Equal(node.Reference) || node.Scheduling.State != workflow.CurrentNodeSchedulingInterrupted {
+					return &sessionruntime.WorkflowSteerSelection{Reference: ref.CurrentNode, Live: handle}, nil
+				}
+			}
+		}
+		if node == nil {
+			return nil, nil
+		}
+		live, admission, err := c.currentNodeExecution(ctx, *node)
+		if err != nil {
+			return nil, err
+		}
+		if node.Scheduling.State == workflow.CurrentNodeSchedulingInterrupted {
+			return &sessionruntime.WorkflowSteerSelection{Reference: node.Reference, NeedsResume: true}, nil
+		}
+		return &sessionruntime.WorkflowSteerSelection{Reference: node.Reference, Live: live, NeedsResume: live == nil && admission == nil}, nil
+	})
 }
 
-func (c *CurrentNodeController) currentNodeAdmissionLocked(
-	key workflow.CurrentNodeReferenceKey,
-) *currentNodeAdmissionCompletion {
+// A committed Node can be owned by its admission until the execution publishes.
+func (c *CurrentNodeController) currentNodeExecution(ctx context.Context, node workflow.CurrentNode) (sessionruntime.ExecutionHandle, *currentNodeAdmission, error) {
+	key, err := node.Reference.Key()
+	if err != nil {
+		return nil, nil, err
+	}
+	c.mu.Lock()
 	admission := c.admissions[key]
-	if admission == nil {
-		return nil
+	c.mu.Unlock()
+	if admission != nil {
+		return nil, admission, nil
 	}
-	if admission.automaticEntry != nil {
-		c.promoteAdmissionLocked(admission.automaticEntry)
-		c.wakeAdmissionWorker()
+	if node.SessionID != nil {
+		handle, err := c.authority.LiveWorkflowAgentExecution(*node.SessionID, node.Reference)
+		if errors.Is(err, sessionruntime.ErrSessionWorkflowActivationActive) {
+			return nil, nil, nil
+		}
+		return handle, nil, err
 	}
-	return admission.completion
+	scope, err := c.store.TaskExecutionScope(ctx, node.Reference.TaskID)
+	if err != nil {
+		return nil, nil, err
+	}
+	handle, _ := c.authority.ExecutionByCurrentNode(scope.ProjectID, scope.WorkflowID, node.Reference)
+	return handle, nil, nil
 }
 
 func (c *CurrentNodeController) promoteAdmissionLocked(entry *currentNodeAutomaticQueueEntry) {
@@ -240,7 +311,7 @@ func (c *CurrentNodeController) promoteAdmissionLocked(entry *currentNodeAutomat
 // bypasses the automatic concurrency limit.
 func (c *CurrentNodeController) PromoteConcurrencyQueuedTask(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 ) ([]workflow.CurrentNode, bool, error) {
 	if c == nil {
 		return nil, false, errors.New("current node workflow controller is required")
@@ -269,7 +340,7 @@ func (c *CurrentNodeController) PromoteConcurrencyQueuedTask(
 }
 
 type TaskResumeConflictError struct {
-	TaskID workflow.TaskID
+	TaskID runtimeids.TaskID
 }
 
 func (e *TaskResumeConflictError) Error() string {
@@ -278,7 +349,7 @@ func (e *TaskResumeConflictError) Error() string {
 
 func (c *CurrentNodeController) PreflightTaskResume(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 ) (TaskResumePreflight, error) {
 	if c == nil {
 		return TaskResumePreflight{}, errors.New("current node workflow controller is required")
@@ -307,118 +378,151 @@ func (c *CurrentNodeController) PreflightTaskResume(
 type taskResumeClassification struct {
 	resumable      []workflow.CurrentNode
 	alreadyResumed []workflow.CurrentNode
+	admission      *currentNodeAdmission
 	validationErr  error
+}
+
+// RunTaskResume admits the whole operation, including target preparation, once
+// Interrupt has finished. Cleanup needs the same mutation lane to make progress.
+func (c *CurrentNodeController) RunTaskResume(ctx context.Context, taskID runtimeids.TaskID, operation func(context.Context) error) error {
+	return c.runTaskResume(ctx, taskID, nil, operation)
+}
+
+func (c *CurrentNodeController) runTaskResume(ctx context.Context, taskID runtimeids.TaskID, selected *workflow.CurrentNodeReference, operation func(context.Context) error) error {
+	if c == nil {
+		return errors.New("current node workflow controller is required")
+	}
+	active, _ := ctx.Value(taskMutationContextKey{}).(*activeTaskMutation)
+	if active.owns(c.mutations, taskID) {
+		return operation(ctx)
+	}
+	for {
+		var done <-chan struct{}
+		err := c.runTaskMutation(ctx, taskID, func(ctx context.Context) error {
+			c.mu.Lock()
+			if fence := c.interrupts.taskFence(taskID); fence != nil {
+				done = fence.done
+			}
+			c.mu.Unlock()
+			if done == nil {
+				done = c.authority.WorkflowRetirement(taskID, selected)
+			}
+			if done != nil {
+				return nil
+			}
+			return operation(ctx)
+		})
+		if err != nil || done == nil {
+			return err
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		}
+	}
 }
 
 func (c *CurrentNodeController) classifyTaskResume(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	selected *workflow.CurrentNodeReference,
 ) (taskResumeClassification, error) {
 	c.mu.Lock()
-	if err := c.ensureTaskAvailableLocked(taskID); err != nil {
-		c.mu.Unlock()
-		return taskResumeClassification{}, err
-	}
+	err := c.ensureTaskAvailableLocked(taskID)
 	c.mu.Unlock()
-	// Explicit Resume owns reconciliation. Reads and server startup leave saved
-	// admission state untouched; live or queued work must never be reconciled.
-	if err := c.EnsureTaskQuiescent(taskID); err == nil {
-		if err := c.store.ReconcileTaskResume(ctx, taskID); err != nil {
-			return taskResumeClassification{}, err
-		}
-	} else if !errors.Is(err, ErrTaskExecutionNotQuiescent) {
-		return taskResumeClassification{}, err
-	}
-	classifications, err := c.store.PreflightTaskResume(ctx, taskID)
 	if err != nil {
 		return taskResumeClassification{}, err
 	}
-	if len(classifications) == 0 {
-		currentNodes, err := c.store.ListCurrentNodes(ctx, taskID)
+	var targets []workflow.CurrentNodeReference
+	if selected != nil {
+		if c.authority.WorkflowRetirement(taskID, selected) != nil {
+			return taskResumeClassification{}, sessionruntime.ErrExecutionNoLongerLive
+		}
+		targets = append(targets, *selected)
+	}
+	nodes, err := c.store.ListCurrentNodes(ctx, taskID, targets...)
+	if err != nil {
+		return taskResumeClassification{}, err
+	}
+	var result taskResumeClassification
+	var candidates []workflow.CurrentNodeReference
+	for _, node := range nodes {
+		if node.Scheduling == nil {
+			continue
+		}
+		switch node.Scheduling.State {
+		case workflow.CurrentNodeSchedulingReady, workflow.CurrentNodeSchedulingAdmitted, workflow.CurrentNodeSchedulingInterrupted:
+		default:
+			continue
+		}
+		live, admission, err := c.currentNodeExecution(ctx, node)
+		if err != nil {
+			result.validationErr = errors.Join(result.validationErr, err)
+			continue
+		}
+		if live != nil || admission != nil {
+			result.alreadyResumed = append(result.alreadyResumed, node)
+			if selected != nil {
+				result.admission = admission
+			}
+			continue
+		}
+		if node.Scheduling.State != workflow.CurrentNodeSchedulingInterrupted {
+			if err := c.store.ReconcileCurrentNodeResume(ctx, node.Reference); err != nil {
+				return taskResumeClassification{}, err
+			}
+		}
+		candidates = append(candidates, node.Reference)
+	}
+	if len(candidates) != 0 {
+		classifications, err := c.store.PreflightTaskResume(ctx, taskID, candidates...)
 		if err != nil {
 			return taskResumeClassification{}, err
 		}
-		result := taskResumeClassification{}
-		for _, currentNode := range currentNodes {
-			if selected != nil && !currentNode.Reference.Equal(*selected) {
-				continue
-			}
-			if currentNode.Scheduling == nil {
-				continue
-			}
-			switch currentNode.Scheduling.State {
-			case workflow.CurrentNodeSchedulingReady, workflow.CurrentNodeSchedulingAdmitted:
-				if _, err := c.liveResumeExecution(currentNode.SessionID, currentNode.Reference); err != nil {
-					result.validationErr = errors.Join(result.validationErr, err)
-					continue
-				}
-				result.alreadyResumed = append(result.alreadyResumed, currentNode)
+		for _, classification := range classifications {
+			if err := classification.ValidationError(); err != nil {
+				result.validationErr = errors.Join(result.validationErr, err)
+			} else {
+				result.resumable = append(result.resumable, classification.CurrentNode)
 			}
 		}
-		if len(result.alreadyResumed) != 0 || result.validationErr != nil {
-			return result, nil
-		}
-		return taskResumeClassification{}, &TaskResumeConflictError{TaskID: taskID}
 	}
-	result := taskResumeClassification{
-		resumable: make([]workflow.CurrentNode, 0, len(classifications)),
+	if len(result.resumable) != 0 || len(result.alreadyResumed) != 0 || result.validationErr != nil {
+		return result, nil
 	}
-	for _, classification := range classifications {
-		if selected != nil && !classification.CurrentNode.Reference.Equal(*selected) {
-			continue
-		}
-		if result.observeLive(c, classification.CurrentNode) {
-			continue
-		}
-		if validationErr := classification.ValidationError(); validationErr != nil {
-			result.validationErr = errors.Join(result.validationErr, validationErr)
-			continue
-		}
-		result.resumable = append(result.resumable, classification.CurrentNode)
+	if selected != nil {
+		return taskResumeClassification{}, sessionruntime.ErrExecutionNoLongerLive
 	}
-	return result, nil
+	return taskResumeClassification{}, &TaskResumeConflictError{TaskID: taskID}
 }
 
-func (r *taskResumeClassification) observeLive(c *CurrentNodeController, node workflow.CurrentNode) bool {
-	handle, err := c.liveResumeExecution(node.SessionID, node.Reference)
-	if err != nil {
-		r.validationErr = errors.Join(r.validationErr, err)
-		return true
+func (c taskResumeClassification) eligibilityError() error {
+	if len(c.resumable) != 0 {
+		return nil
 	}
-	if handle == nil {
-		return false
-	}
-	r.alreadyResumed = append(r.alreadyResumed, node)
-	return true
+	return c.validationErr
 }
 
 func (c *CurrentNodeController) resumeTask(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	candidate *workflowstore.ExecutionTargetCandidate,
 	watch *workflow.CurrentNodeReference,
+	watchedSession *runtimeids.SessionID,
 ) (TaskResumeResult, *currentNodeAdmissionCompletion, error) {
 	if c == nil {
 		return TaskResumeResult{}, nil, errors.New("current node workflow controller is required")
 	}
 	var watchedCompletion *currentNodeAdmissionCompletion
 	result, err := runCurrentNodeTaskMutation(ctx, c, taskID, func(ctx context.Context) (TaskResumeResult, error) {
-		// A failed admission can still be publishing its interruption. Join
-		// its result even when persistence already offers Resume again.
-		if watch != nil {
-			key, err := watch.Key()
+		if watchedSession != nil {
+			node, err := c.sessionExecutionNode(ctx, *watchedSession)
 			if err != nil {
 				return TaskResumeResult{}, err
 			}
-			c.mu.Lock()
-			err = c.ensureTaskAvailableLocked(taskID)
-			if err == nil {
-				watchedCompletion = c.currentNodeAdmissionLocked(key)
-			}
-			c.mu.Unlock()
-			if err != nil || watchedCompletion != nil {
-				return TaskResumeResult{Outcome: TaskResumeNoOp}, err
+			if node == nil || !node.Reference.Equal(*watch) {
+				return TaskResumeResult{}, sessionruntime.ErrExecutionNoLongerLive
 			}
 		}
 		classification, err := c.classifyTaskResume(ctx, taskID, watch)
@@ -426,63 +530,39 @@ func (c *CurrentNodeController) resumeTask(
 			return TaskResumeResult{}, err
 		}
 		if len(classification.resumable) == 0 && len(classification.alreadyResumed) != 0 {
+			if admission := classification.admission; admission != nil {
+				c.mu.Lock()
+				if admission.automaticEntry != nil {
+					c.promoteAdmissionLocked(admission.automaticEntry)
+					c.wakeAdmissionWorker()
+				}
+				watchedCompletion = admission.completion
+				c.mu.Unlock()
+			}
 			return TaskResumeResult{
 				Outcome:      TaskResumeNoOp,
 				CurrentNodes: classification.alreadyResumed,
 			}, classification.validationErr
 		}
-		eligible := make([]workflow.CurrentNodeReference, 0, len(classification.resumable))
-		seen := make(map[workflow.CurrentNodeReferenceKey]struct{}, len(classification.resumable))
-		for _, currentNode := range classification.resumable {
-			key, keyErr := currentNode.Reference.Key()
-			if keyErr != nil {
-				classification.validationErr = errors.Join(classification.validationErr, keyErr)
-				continue
-			}
-			if classification.observeLive(c, currentNode) {
-				continue
-			}
-			if _, duplicate := seen[key]; duplicate {
-				classification.validationErr = errors.Join(classification.validationErr, fmt.Errorf("resumable current node %v is duplicated", currentNode.Reference))
-				continue
-			}
-			seen[key] = struct{}{}
-			eligible = append(eligible, currentNode.Reference)
-		}
-		c.mu.Lock()
-		if err := c.ensureTaskAvailableLocked(taskID); err != nil {
-			c.mu.Unlock()
-			return TaskResumeResult{}, errors.Join(classification.validationErr, err)
-		}
-		for _, reference := range eligible {
-			key, _ := reference.Key()
-			if c.admissions[key] != nil {
-				c.mu.Unlock()
-				return TaskResumeResult{}, errors.Join(
-					classification.validationErr,
-					fmt.Errorf("current node %v cannot resume while controller ownership remains: %w", reference, ErrTaskExecutionNotQuiescent),
-				)
-			}
-		}
-		c.mu.Unlock()
-
-		if len(eligible) == 0 {
-			if len(classification.alreadyResumed) != 0 {
-				return TaskResumeResult{Outcome: TaskResumeNoOp, CurrentNodes: classification.alreadyResumed}, classification.validationErr
-			}
+		if len(classification.resumable) == 0 {
 			return TaskResumeResult{}, classification.validationErr
+		}
+		resumeErr := classification.validationErr
+		eligible := make([]workflow.CurrentNodeReference, 0, len(classification.resumable))
+		for _, currentNode := range classification.resumable {
+			eligible = append(eligible, currentNode.Reference)
 		}
 		plan, err := c.store.PlanTaskResume(ctx, taskID, eligible, candidate)
 		if err != nil {
-			return TaskResumeResult{}, errors.Join(classification.validationErr, err)
+			return TaskResumeResult{}, errors.Join(resumeErr, err)
 		}
 		starts, sessions, err := c.prepareStarts(ctx, plan.StartContexts(), workflowruntime.TaskPromptDeliveryResume, nil)
 		if err != nil {
-			return TaskResumeResult{}, errors.Join(classification.validationErr, err)
+			return TaskResumeResult{}, errors.Join(resumeErr, err)
 		}
 		resumed, err := c.store.CommitTaskResume(ctx, plan, sessions)
 		if err != nil {
-			return TaskResumeResult{}, errors.Join(classification.validationErr, err)
+			return TaskResumeResult{}, errors.Join(resumeErr, err)
 		}
 		c.finalizeTaskAttentionResolution(resumed.TaskAttentionResolution)
 		c.queuePreparedStarts(starts)
@@ -494,7 +574,7 @@ func (c *CurrentNodeController) resumeTask(
 		return TaskResumeResult{
 			Outcome:      TaskResumeApplied,
 			CurrentNodes: resumed.CurrentNodes,
-		}, classification.validationErr
+		}, resumeErr
 	})
 	return result, watchedCompletion, err
 }
@@ -564,6 +644,12 @@ func (c *CurrentNodeController) applyPendingApproval(
 			return workflowstore.PendingApprovalApplyResult{}, err
 		}
 		starts = preparedStarts
+		c.mu.Lock()
+		for _, start := range starts {
+			start.stage = currentNodeAdmissionAssigning
+			c.admissions[start.key] = start
+		}
+		c.mu.Unlock()
 		return applied, nil
 	})
 	if err != nil {
@@ -574,13 +660,19 @@ func (c *CurrentNodeController) applyPendingApproval(
 			if _, err := start.assignment(ctx); err != nil {
 				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptCleanupTimeout)
 				defer cancel()
-				diagnostic, recoveryErr := c.recoverCurrentNodeStartFailures(cleanupCtx, initial.Source.TaskID, starts, false, err)
-				return applied, errors.Join(err, recoveryErr, diagnostic)
+				return applied, c.failAssignments(cleanupCtx, starts, err)
 			}
 		}
 	}
 	err = c.runTaskMutation(ctx, initial.Source.TaskID, func(context.Context) error {
-		c.queuePreparedStarts(starts)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		for _, start := range starts {
+			if c.admissions[start.key] == start && start.stage == currentNodeAdmissionAssigning {
+				c.queueExplicitAdmissionLocked(start)
+			}
+		}
+		c.wakeAdmissionWorker()
 		return nil
 	})
 	return applied, err
@@ -673,11 +765,11 @@ func (c *CurrentNodeController) applyManualMove(
 // controller owns live, admitted, or automatic work for the Task. Callers
 // hold the Task mutation lane while invoking it and applying the durable
 // replacement.
-func (c *CurrentNodeController) EnsureTaskQuiescent(taskID workflow.TaskID) error {
+func (c *CurrentNodeController) EnsureTaskQuiescent(taskID runtimeids.TaskID) error {
 	if c == nil {
 		return errors.New("current node workflow controller is required")
 	}
-	if taskID == "" {
+	if taskID.IsZero() {
 		return errors.New("workflow task id is required")
 	}
 	live, err := c.authority.HasLiveWorkflowTaskExecution(taskID)
@@ -692,7 +784,7 @@ func (c *CurrentNodeController) EnsureTaskQuiescent(taskID workflow.TaskID) erro
 	return c.ensureTaskQuiescentLocked(taskID)
 }
 
-func (c *CurrentNodeController) ensureTaskQuiescentLocked(taskID workflow.TaskID) error {
+func (c *CurrentNodeController) ensureTaskQuiescentLocked(taskID runtimeids.TaskID) error {
 	if err := c.ensureTaskAvailableLocked(taskID); err != nil {
 		return err
 	}
@@ -702,11 +794,11 @@ func (c *CurrentNodeController) ensureTaskQuiescentLocked(taskID workflow.TaskID
 	return nil
 }
 
-func (c *CurrentNodeController) taskExecutionQuiescentLocked(taskID workflow.TaskID) bool {
+func (c *CurrentNodeController) taskExecutionQuiescentLocked(taskID runtimeids.TaskID) bool {
 	return !c.interrupts.taskActive(taskID) && !c.taskHasAdmissionsLocked(taskID)
 }
 
-func (c *CurrentNodeController) taskHasAdmissionsLocked(taskID workflow.TaskID) bool {
+func (c *CurrentNodeController) taskHasAdmissionsLocked(taskID runtimeids.TaskID) bool {
 	for _, admission := range c.admissions {
 		if admission.reference.TaskID == taskID {
 			return true
@@ -715,7 +807,7 @@ func (c *CurrentNodeController) taskHasAdmissionsLocked(taskID workflow.TaskID) 
 	return false
 }
 
-func (c *CurrentNodeController) ensureTaskAvailableLocked(taskID workflow.TaskID) error {
+func (c *CurrentNodeController) ensureTaskAvailableLocked(taskID runtimeids.TaskID) error {
 	if err := c.ensureAvailableLocked(); err != nil {
 		return err
 	}

@@ -2,7 +2,6 @@ import { useMemo, type ReactNode } from "react";
 import { PictureInPicture } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useBlocker } from "@tanstack/react-router";
-import { errorMessage } from "@/api";
 import type { ChatDestinationOpening } from "./ChatDestinationViewModel";
 import {
   ChatRuntimeProvider,
@@ -28,6 +27,7 @@ import {
 import { ChatTranscriptContent } from "./ChatTranscriptContent";
 import { WorktreeControl } from "./WorktreeControl";
 import { useWorktreeList } from "./useWorktreeList";
+import { worktreeListFailureMessage } from "./worktreeErrorMessage";
 import { ChatProcessesChip } from "./ChatProcessesChip";
 import { chatOperationFailureMessage } from "./chatSettingsPresentation";
 import { useSessionSettingsObservation } from "./useSessionSettingsObservation";
@@ -110,6 +110,13 @@ function ChatDestinationShell({
       : newGoal.kind === "unresolved" && newGoal.ready
         ? { goal: null, availability: newGoal.availability }
         : null;
+  const chromeTitle = chatChromeTitle({
+    target,
+    temporaryName: destination.temporaryName,
+    sessionName,
+    mainView,
+    t,
+  });
   const editModel = useMemo(
     () => createChatMessageEditViewModel({ api: api.chat, client, target, t, push }),
     [api, client, target, t, push],
@@ -159,7 +166,7 @@ function ChatDestinationShell({
     <ChatComposerSurface composer={destination.composer} enabled={!editRequest.isPending}>
       <ChatShell
         selectedSession={destination.target}
-        sessionName={target === null ? destination.temporaryName : sessionName}
+        sessionName={chromeTitle}
         state={state}
         chromeAction={chromeAction}
         content={(_, bottomInset) => (
@@ -223,6 +230,25 @@ function ChatDestinationShell({
   );
 }
 
+function chatChromeTitle({
+  target,
+  temporaryName,
+  sessionName,
+  mainView,
+  t,
+}: Readonly<{
+  target: Extract<ChatDestinationOpening, { kind: "session" }> | null;
+  temporaryName: string | null;
+  sessionName: string | null;
+  mainView: ReturnType<typeof useChatRuntimePresentation>["mainView"];
+  t: TFunction;
+}>): string | null {
+  if (target === null) return temporaryName ?? t("chat.newSessionTitle");
+  if (mainView.kind === "session" && mainView.data?.category === "main" && mainView.data.sessionName === null)
+    return t("chat.newSessionTitle");
+  return sessionName;
+}
+
 function chatReadState(
   destination: ReturnType<typeof useChatDestination>,
   mainView: ReturnType<typeof useChatRuntimePresentation>["mainView"],
@@ -231,8 +257,7 @@ function chatReadState(
 ): ChatShellState {
   const readFailure = (error: unknown, onRetry: () => void): ChatShellState => ({
     kind: "error",
-    diagnostic: chatOperationFailureMessage(t, error, "opening"),
-    details: errorMessage(error),
+    diagnostic: chatOperationFailureMessage(t, error, "opening", "full"),
     onRetry,
   });
   const { settings, composer } = destination;
@@ -249,7 +274,7 @@ function chatReadState(
   if (worktrees.isError)
     return {
       kind: "error",
-      diagnostic: t("chat.worktree.readFailed"),
+      diagnostic: worktreeListFailureMessage(worktrees.error, t, "full"),
       onRetry: worktrees.refresh,
     };
   return { kind: "ready" };
@@ -270,7 +295,7 @@ function workspaceReadFailure(
   return {
     kind: "error",
     diagnostic: catalog.isError
-      ? chatOperationFailureMessage(t, catalog.error, "opening")
+      ? chatOperationFailureMessage(t, catalog.error, "opening", "full")
       : t("chat.defaultWorkspaceMissing"),
     onRetry: () => {
       void catalog.refetch();

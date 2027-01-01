@@ -2,6 +2,8 @@ package workflowexecution
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
 	"errors"
 	"testing"
 
@@ -11,7 +13,7 @@ import (
 )
 
 func TestCurrentNodeControllerResumeEligibilityRejectsTaskWithoutInterruptedExecutableCurrentNodes(t *testing.T) {
-	taskID := workflow.TaskID("task-resume-eligibility-empty")
+	taskID := idfixture.TaskID("task-resume-eligibility-empty")
 	store := &currentNodeControllerStore{}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
 	controller := newCurrentNodeControllerForTest(t, store, &countingCurrentNodeRunner{}, authority, 1)
@@ -34,11 +36,13 @@ func TestCurrentNodeControllerResumeEligibilityRejectsTaskWithoutInterruptedExec
 }
 
 func TestCurrentNodeControllerResumeEligibilityReturnsAllInvalidClassificationErrors(t *testing.T) {
-	taskID := workflow.TaskID("task-resume-eligibility-invalid")
-	reference := currentNodeReferenceForControllerTest(t, string(taskID), "node-review")
+	taskID := idfixture.TaskID("task-resume-eligibility-invalid")
+	reference := currentNodeReferenceForControllerTaskID(t, taskID, "node-review")
+	node := workflow.CurrentNode{Reference: reference, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingInterrupted}}
 	store := &currentNodeControllerStore{
+		interrupted: []workflow.CurrentNode{node},
 		resumeClassifications: []workflowstore.CurrentNodeResumeClassification{{
-			CurrentNode: workflow.CurrentNode{Reference: reference},
+			CurrentNode: node,
 			Diagnostics: []workflowstore.CurrentNodeResumeValidationDiagnostic{{
 				Code:           workflowstore.CurrentNodeResumeParameterNotMaterializedCode,
 				CurrentNode:    reference,
@@ -68,13 +72,16 @@ func TestCurrentNodeControllerResumeEligibilityReturnsAllInvalidClassificationEr
 }
 
 func TestCurrentNodeControllerResumeEligibilityAcceptsMixedValidAndInvalidClassifications(t *testing.T) {
-	taskID := workflow.TaskID("task-resume-eligibility-mixed")
-	invalidReference := currentNodeReferenceForControllerTest(t, string(taskID), "node-invalid")
-	validReference := currentNodeReferenceForControllerTest(t, string(taskID), "node-valid")
+	taskID := idfixture.TaskID("task-resume-eligibility-mixed")
+	invalidReference := currentNodeReferenceForControllerTaskID(t, taskID, "node-invalid")
+	validReference := currentNodeReferenceForControllerTaskID(t, taskID, "node-valid")
+	invalid := workflow.CurrentNode{Reference: invalidReference, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingInterrupted}}
+	valid := workflow.CurrentNode{Reference: validReference, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingInterrupted}}
 	store := &currentNodeControllerStore{
+		interrupted: []workflow.CurrentNode{invalid, valid},
 		resumeClassifications: []workflowstore.CurrentNodeResumeClassification{
 			{
-				CurrentNode: workflow.CurrentNode{Reference: invalidReference},
+				CurrentNode: invalid,
 				Diagnostics: []workflowstore.CurrentNodeResumeValidationDiagnostic{{
 					Code:           workflowstore.CurrentNodeResumeParameterNotMaterializedCode,
 					CurrentNode:    invalidReference,
@@ -82,7 +89,7 @@ func TestCurrentNodeControllerResumeEligibilityAcceptsMixedValidAndInvalidClassi
 					ParameterKey:   "reviewer",
 				}},
 			},
-			{CurrentNode: workflow.CurrentNode{Reference: validReference}},
+			{CurrentNode: valid},
 		},
 	}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
@@ -109,8 +116,8 @@ func TestCurrentNodeControllerResumeEligibilityAcceptsMixedValidAndInvalidClassi
 }
 
 func TestCurrentNodeControllerResumeEligibilityRejectsUnavailableTaskBeforeStorePreflight(t *testing.T) {
-	taskID := workflow.TaskID("task-resume-eligibility-unavailable")
-	reference := currentNodeReferenceForControllerTest(t, string(taskID), "node-review")
+	taskID := idfixture.TaskID("task-resume-eligibility-unavailable")
+	reference := currentNodeReferenceForControllerTaskID(t, taskID, "node-review")
 	key, err := reference.Key()
 	if err != nil {
 		t.Fatalf("Current Node key: %v", err)

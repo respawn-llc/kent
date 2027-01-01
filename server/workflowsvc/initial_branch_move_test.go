@@ -2,7 +2,10 @@ package workflowsvc
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
 	"core/server/worktreeservice"
+	"core/shared/runtimeids"
 	"core/shared/workflowcontract"
 	"database/sql"
 	"errors"
@@ -27,7 +30,7 @@ func TestServiceManualMoveNoOpRejectsExplicitBranchWithoutPendingMutation(t *tes
 	workflowID := createWorkflowServiceChainedWorkflow(t, ctx, service)
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	taskID := workflow.TaskID(task.Task.Id)
+	taskID := idfixture.ParseTaskID(task.Task.Id)
 	service.currentNodeExecution = newRealManualMoveController(t, service, nil)
 	currentNodes, err := service.store.ListCurrentNodes(ctx, taskID)
 	if err != nil {
@@ -68,7 +71,7 @@ func TestServiceManualMoveNonExecutableRejectsExplicitBranchWithoutPendingMutati
 	workflowID := createWorkflowServiceChainedWorkflow(t, ctx, service)
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	taskID := workflow.TaskID(task.Task.Id)
+	taskID := idfixture.ParseTaskID(task.Task.Id)
 	service.currentNodeExecution = newRealManualMoveController(t, service, nil)
 	definition, err := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
 	if err != nil {
@@ -122,7 +125,7 @@ func TestServiceManualMoveCarriesBranchAssertionAndDoesNotApplyOnMismatch(t *tes
 	if err != nil {
 		t.Fatalf("GetWorkflow: %v", err)
 	}
-	beforeNodes, err := service.store.ListCurrentNodes(ctx, workflow.TaskID(task.Task.Id))
+	beforeNodes, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(task.Task.Id))
 	if err != nil {
 		t.Fatalf("ListCurrentNodes before move: %v", err)
 	}
@@ -157,7 +160,7 @@ func TestServiceManualMoveCarriesBranchAssertionAndDoesNotApplyOnMismatch(t *tes
 		*targets.materializeRequest.BranchName != branchName {
 		t.Fatalf("materialization assertion = %v, want %q", targets.materializeRequest.BranchName, branchName)
 	}
-	afterNodes, err := service.store.ListCurrentNodes(ctx, workflow.TaskID(task.Task.Id))
+	afterNodes, err := service.store.ListCurrentNodes(ctx, idfixture.ParseTaskID(task.Task.Id))
 	if err != nil || len(afterNodes) != len(beforeNodes) {
 		t.Fatalf("Current Nodes after branch mismatch = %+v, want unchanged %+v: %v", afterNodes, beforeNodes, err)
 	}
@@ -176,7 +179,7 @@ func TestServiceManualMoveAcceptedBranchReturnsConflictWhenFinalRevalidationBeco
 	})
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	taskID := workflow.TaskID(task.Task.Id)
+	taskID := idfixture.ParseTaskID(task.Task.Id)
 	definition, err := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
 	if err != nil {
 		t.Fatalf("GetWorkflow: %v", err)
@@ -198,7 +201,7 @@ func TestServiceManualMoveAcceptedBranchReturnsConflictWhenFinalRevalidationBeco
 			CommitOID: &commitOID, Provenance: workflowstore.ExecutionTargetProvenanceResolved,
 		},
 	}
-	targets.materialize = func(taskID workflow.TaskID) (worktree.TaskWorktreeMaterialization, error) {
+	targets.materialize = func(taskID runtimeids.TaskID) (worktree.TaskWorktreeMaterialization, error) {
 		targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, taskID)
 		if err != nil {
 			return worktree.TaskWorktreeMaterialization{}, err
@@ -216,7 +219,7 @@ func TestServiceManualMoveAcceptedBranchReturnsConflictWhenFinalRevalidationBeco
 		updated, err := metadataStore.Queries().BindInitialTaskManagedWorktree(ctx, sqlitegen.BindInitialTaskManagedWorktreeParams{
 			ManagedWorktreeID: sql.NullString{String: worktreeID, Valid: true},
 			UpdatedAtUnixMs:   time.Now().UTC().UnixMilli(),
-			TaskID:            string(taskID),
+			TaskID:            taskID,
 		})
 		if err != nil {
 			return worktree.TaskWorktreeMaterialization{}, err

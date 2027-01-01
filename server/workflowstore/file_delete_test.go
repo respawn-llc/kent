@@ -1,6 +1,7 @@
 package workflowstore
 
 import (
+	"core/shared/runtimeids"
 	"testing"
 
 	"core/server/workflow"
@@ -36,7 +37,7 @@ func TestLinkedWorkflowDeletePreservesOtherProjectPendingApproval(t *testing.T) 
 	if err != nil || impact.TaskCount != 1 || impact.PendingApprovalCount != 0 {
 		t.Fatalf("selected link impact: %+v, %v", impact, err)
 	}
-	result, err := store.DeleteLinkedWorkflowTasks(ctx, impact, []string{string(deleted.ID)}, nil)
+	result, err := store.DeleteLinkedWorkflowTasks(ctx, impact, []runtimeids.TaskID{deleted.ID}, nil)
 	if err != nil || result.Blockers.Blocked() {
 		t.Fatalf("selected link deletion: %+v, %v", result, err)
 	}

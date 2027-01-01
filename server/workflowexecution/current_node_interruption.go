@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
+
 	"time"
 
 	"core/server/sessionruntime"
@@ -17,7 +17,7 @@ import (
 const interruptCleanupTimeout = 300 * time.Second
 
 type currentNodeInterruptCleanupState struct {
-	taskID      workflow.TaskID
+	taskID      runtimeids.TaskID
 	stopHandles []sessionruntime.ExecutionHandle
 	references  []workflow.CurrentNodeReference
 	drained     []workflow.CurrentNodeReferenceKey
@@ -219,7 +219,7 @@ func (c *CurrentNodeController) ManualMove(
 		return workflowstore.ManualMoveResult{}, errors.New("current node workflow controller is required")
 	}
 	taskID := prepared.TaskID()
-	if strings.TrimSpace(string(taskID)) == "" {
+	if taskID.IsZero() {
 		return workflowstore.ManualMoveResult{}, errors.New("workflow task id is required")
 	}
 	initialRequiresExecutionTarget := prepared.RequiresExecutionTarget()
@@ -406,7 +406,7 @@ func (c *CurrentNodeController) ManualMove(
 }
 
 func (c *CurrentNodeController) drainQueuedAdmissionsLocked(
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	fence *currentNodeInterruptFence,
 	references *[]workflow.CurrentNodeReference,
 ) []workflow.CurrentNodeReferenceKey {
