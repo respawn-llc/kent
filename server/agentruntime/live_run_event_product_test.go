@@ -209,18 +209,26 @@ func TestPauseBeforeHeadlessUserCompletionRefusesProgress(t *testing.T) {
 }
 
 func TestStopBeforeHeadlessStepPublicationDiscardsGoalContinuation(t *testing.T) {
-	t.Run("before decision", func(t *testing.T) { testStopAtResponse(t, EventAssistantMessage) })
-	t.Run("after decision", func(t *testing.T) { testStopAtResponse(t, EventRunResponseAccepted) })
+	t.Run("before decision", func(t *testing.T) { testStopAtResponse(t, EventAssistantMessage, finalTextResponse("answer")) })
+	t.Run("after decision", func(t *testing.T) { testStopAtResponse(t, EventRunResponseAccepted, finalTextResponse("answer")) })
 }
 
-func testStopAtResponse(t *testing.T, stopAt EventKind) {
+func TestHeadlessStopKeepsCommittedCommentary(t *testing.T) {
+	response := commentaryResponse("checking")
+	response.EndTurn = new(false)
+	testStopAtResponse(t, EventAssistantMessage, response)
+}
+
+func testStopAtResponse(t *testing.T, stopAt EventKind, response llm.Response) {
 	store := mustCreateTestSession(t)
 	owner := leases.New()
 	t.Cleanup(owner.Close)
 	owner.Claim(store.Identity(), "held", leases.Options{})
 	client := newScriptedGoalLoopClient()
 	client.releaseCall(1)
-	client.response = func(int, llm.Request) llm.Response { return finalTextResponse("answer") }
+	client.response = func(int, llm.Request) llm.Response { return response }
+	commentary := messagePhaseIs(response.Assistant, llm.MessagePhaseCommentary)
+	var progress int
 	var engine *Engine
 	stopDone := make(chan bool, 1)
 	var terminal RunStatus
@@ -231,6 +239,9 @@ func testStopAtResponse(t *testing.T, stopAt EventKind) {
 				terminal = event.RunState.Status
 			}
 			if event.Kind == stopAt {
+				if !event.RunProgressDeferred && messagePhaseIs(event.Message, llm.MessagePhaseCommentary) {
+					progress++
+				}
 				handle, err := engine.CaptureActiveRunResult()
 				if err != nil {
 					t.Fatal(err)
@@ -246,8 +257,10 @@ func testStopAtResponse(t *testing.T, stopAt EventKind) {
 			}
 		},
 	})
-	if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "work", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
-		t.Fatal(err)
+	if !commentary {
+		if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "work", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
+			t.Fatal(err)
+		}
 	}
 	err := engine.SubmitHeadlessPrompt(t.Context(), "continue", nil, nil)
 	if err != nil && !errors.Is(err, context.Canceled) {
@@ -255,6 +268,9 @@ func testStopAtResponse(t *testing.T, stopAt EventKind) {
 	}
 	stopped := <-stopDone
 	waitEngineLifecycleTasks(t, engine)
+	if commentary && progress != 1 {
+		t.Fatalf("committed commentary delivered %d times", progress)
+	}
 	if terminal != RunStatusInterrupted {
 		t.Fatalf("Step status after Stop = %v", terminal)
 	}

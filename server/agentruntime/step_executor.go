@@ -29,6 +29,7 @@ const (
 )
 
 type preparedCompletedResponse struct {
+	path                    responsePath
 	next                    completedResponseNext
 	phaseTurn               phaseProtocolTurn
 	assistant               llm.Message
@@ -264,7 +265,7 @@ func (e *Engine) runStepLoopWithOptions(ctx context.Context, stepID string, opti
 		assistantProvenance := cloneTranscriptCommittedRowProvenance(prepared.assistantProvenance)
 		assistantEventEmitted := prepared.assistantEventPublished
 		silentFinalAnswer := prepared.silentFinalAnswer
-		effect, decision, err := e.applyCompletedResponse(ctx, stepID, resp, prepared, assistantProvenance, &patchEditsApplied)
+		effect, decision, err := e.applyCompletedResponse(ctx, stepID, resp, prepared, &patchEditsApplied)
 		if err != nil {
 			return stepLoopResult{}, err
 		}
@@ -334,41 +335,58 @@ const (
 	responseWorkflowFinal
 )
 
+type responsePath uint8
+
+const (
+	responseMayFinish responsePath = iota
+	responseContinueAfterTools
+	responseContinueAtBoundary
+	responseMissingPhase
+	responseRequireFinalPhase
+	responseMissingContent
+)
+
+// Decide fixed continuations before publishing the committed message. Only
+// possible finishes need to wait for the Step's Run disposition.
+func (e *Engine) responsePath(resp llm.Response, assistant llm.Message, phase phaseProtocolTurn, calls acceptedResponseCalls) responsePath {
+	ordinary := !e.goalActive() && !e.currentNodeExecutionActive()
+	ended := ordinary && resp.EndTurn != nil && *resp.EndTurn
+	switch {
+	case calls.hasCalls() && (ended && len(calls.local) > 0 ||
+		!ended && (assistant.NativeResponse == nil || !responseCompletesAfterTools(assistant, phase, calls))):
+		return responseContinueAfterTools
+	case ordinary && resp.EndTurn != nil && !*resp.EndTurn ||
+		!ended && assistant.Content == nil && responseContainsProgress(resp):
+		return responseContinueAtBoundary
+	case !ended && assistant.Content == nil:
+		return responseMissingContent
+	case phase.MissingAssistantPhase:
+		return responseMissingPhase
+	case phase.EnforcePhaseProtocol && !messagePhaseIs(assistant, llm.MessagePhaseFinal):
+		return responseRequireFinalPhase
+	default:
+		return responseMayFinish
+	}
+}
+
 func (e *Engine) applyCompletedResponse(
 	ctx context.Context, stepID string, resp llm.Response, prepared preparedCompletedResponse,
-	provenance *TranscriptCommittedRowProvenance, patchEditsApplied *bool,
+	patchEditsApplied *bool,
 ) (completedResponseEffect, headlessFinishDecision, error) {
-	phase, assistant, calls := prepared.phaseTurn, prepared.assistant, prepared.acceptedCalls
-	ordinary := !e.goalActive() && !e.currentNodeExecutionActive()
-	ordinaryTurnEnded := ordinary && resp.EndTurn != nil && *resp.EndTurn
-	toolContinuation := calls.hasCalls() && (ordinaryTurnEnded && len(calls.local) > 0 ||
-		!ordinaryTurnEnded && (assistant.NativeResponse == nil || !responseCompletesAfterTools(assistant, phase, calls)))
-
-	resolve := func(effect completedResponseEffect) (completedResponseEffect, headlessFinishDecision, error) {
-		silent := prepared.silentFinalAnswer || !e.currentNodeExecutionActive() && isBlankFinalAnswer(assistant)
-		decision, err := e.stepLifecycle.resolveResponse(stepID, assistant, provenance, effect == responseEndTurn, silent)
-		if decision == headlessFinishRefused {
-			effect = responseContinue
-		}
-		return effect, decision, err
-	}
-	if toolContinuation {
-		// A local tool can block on a Question. Deliver an already accepted
-		// response before executing the continuing tool.
-		if _, _, err := resolve(responseContinue); err != nil {
-			return responseContinue, headlessFinishUndecided, err
-		}
-	}
-	effect, err := e.executeCompletedResponse(ctx, stepID, resp, prepared, patchEditsApplied, ordinaryTurnEnded, toolContinuation)
-	if err != nil || toolContinuation {
+	effect, err := e.executeCompletedResponse(ctx, stepID, resp, prepared, patchEditsApplied)
+	if err != nil {
 		return effect, headlessFinishUndecided, err
 	}
-	return resolve(effect)
+	decision, err := e.stepLifecycle.resolveResponse(stepID, prepared, effect == responseEndTurn)
+	if decision == headlessFinishRefused {
+		effect = responseContinue
+	}
+	return effect, decision, err
 }
 
 func (e *Engine) executeCompletedResponse(
 	ctx context.Context, stepID string, resp llm.Response, prepared preparedCompletedResponse,
-	patchEditsApplied *bool, ordinaryTurnEnded, toolContinuation bool,
+	patchEditsApplied *bool,
 ) (completedResponseEffect, error) {
 	phase, assistant, calls := prepared.phaseTurn, prepared.assistant, prepared.acceptedCalls
 	if !prepared.silentFinalAnswer && phase.MissingAssistantPhase {
@@ -390,17 +408,16 @@ func (e *Engine) executeCompletedResponse(
 			e.cascadeCompleteActiveGoalOnWorkflowCompletion(stepID)
 			return responseWorkflowFinished, nil
 		}
-		if toolContinuation {
+		if prepared.path == responseContinueAfterTools {
 			return responseContinue, nil
 		}
 	}
 
 	e.submitSessionNaming(resp)
-	if resp.EndTurn != nil && !*resp.EndTurn && !e.goalActive() && !e.currentNodeExecutionActive() ||
-		!ordinaryTurnEnded && assistant.Content == nil && responseContainsProgress(resp) {
+	if prepared.path == responseContinueAtBoundary {
 		return responseContinue, e.stepLifecycle.CompleteAgentStepBoundary(ctx)
 	}
-	if !ordinaryTurnEnded && assistant.Content == nil {
+	if prepared.path == responseMissingContent {
 		return responseContinue, errors.New("provider contract violation: response contained no final content, tool calls, reasoning, or commentary")
 	}
 
@@ -415,10 +432,10 @@ func (e *Engine) executeCompletedResponse(
 			return responseContinue, err
 		}
 	}
-	if phase.MissingAssistantPhase {
+	if prepared.path == responseMissingPhase {
 		return responseContinue, nil
 	}
-	if phase.EnforcePhaseProtocol && !messagePhaseIs(assistant, llm.MessagePhaseFinal) {
+	if prepared.path == responseRequireFinalPhase {
 		return responseContinue, e.steer(stepID, steering.ModelFeedback[*outputReducer](commentaryWithoutToolCallsWarning))
 	}
 	if e.messageFlow.HasPendingUserSteers() || e.backgroundFlow.HasPendingNotices() {
@@ -638,11 +655,13 @@ func (e *Engine) prepareCompletedResponse(ctx context.Context, stepID string, re
 			return preparedCompletedResponse{}, err
 		}
 	}
+	path := e.responsePath(resp, assistantMsg, phaseTurn, acceptedCalls)
 	assistantCommitResult := steeringAssistantCommitResult{}
 	if err := e.steer(
 		stepID,
 		steering.AssistantCommit[*outputReducer](steering.AssistantResponse{
-			NativeResponse: assistantMsg.NativeResponse, Content: assistantMsg.Content,
+			RunProgressDeferred: path == responseMayFinish && e.liveRun.headless(stepID),
+			NativeResponse:      assistantMsg.NativeResponse, Content: assistantMsg.Content,
 			Phase: assistantMsg.Phase, ToolCalls: assistantMsg.ToolCalls, ReasoningItems: assistantMsg.ReasoningItems,
 		}, &assistantCommitResult),
 	); err != nil {
@@ -658,6 +677,7 @@ func (e *Engine) prepareCompletedResponse(ctx context.Context, stepID string, re
 		e.markAgentStepBoundary(stepID)
 	}
 	return preparedCompletedResponse{
+		path:                    path,
 		next:                    completedResponseNextAccepted,
 		assistantEventPublished: assistantCommitResult.assistantEventPublished,
 		phaseTurn:               phaseTurn,

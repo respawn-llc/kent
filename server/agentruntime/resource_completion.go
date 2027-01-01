@@ -30,8 +30,10 @@ const (
 
 // A successful Step owns its successor. Prepare it before taking the Step
 // gate, then commit it against the same Step that Stop can interrupt.
-func (s *defaultExclusiveStepLifecycle) resolveResponse(stepID string, message llm.Message, provenance *TranscriptCommittedRowProvenance, ending, silent bool) (headlessFinishDecision, error) {
+func (s *defaultExclusiveStepLifecycle) resolveResponse(stepID string, prepared preparedCompletedResponse, ending bool) (headlessFinishDecision, error) {
 	e := s.engine
+	message, provenance := prepared.assistant, prepared.assistantProvenance
+	silent := prepared.silentFinalAnswer || !e.currentNodeExecutionActive() && isBlankFinalAnswer(message)
 	var prerequisiteErr, goalErr error
 	if ending {
 		if run := s.Snapshot(); run != nil && run.StepID == stepID && run.ActiveKind == ActiveKindUserTurn {
@@ -63,7 +65,7 @@ func (s *defaultExclusiveStepLifecycle) resolveResponse(stepID string, message l
 	if refusal != nil {
 		return headlessFinishRefused, e.liveRun.warnHeadlessFinish(stepID, refusal)
 	}
-	if progress {
+	if progress && prepared.path == responseMayFinish {
 		// A terminal response can carry a provider commentary phase. Only
 		// the Run progress projection uses the accepted turn disposition.
 		if ending && message.Phase != nil {
