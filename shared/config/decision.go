@@ -6,10 +6,13 @@ import (
 	"strings"
 )
 
+const defaultDecisionConcurrency = 8
+
 type DecisionSettings struct {
 	Connection   *ConnectionSelection
 	Model        *string
 	Window       *int
+	Concurrency  int
 	NanoFallback bool
 	Enabled      bool
 	Threshold    float64
@@ -50,6 +53,9 @@ func validateDecision(state settingsState, sources map[string]Origin) error {
 	}
 	if d.Window != nil && *d.Window < 1 {
 		return configurationValidationError(fmt.Errorf("decision window must be positive"), sources, "decision.model_context_window")
+	}
+	if d.Concurrency < 1 {
+		return configurationValidationError(fmt.Errorf("decision concurrency must be positive"), sources, "decision.concurrency")
 	}
 	if d.Connection == nil && d.Model == nil {
 		return nil

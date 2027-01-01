@@ -58,6 +58,44 @@ enabled = true
 	}
 }
 
+func TestDecisionConcurrencyDefaults(t *testing.T) {
+	_, _, app := loadConfigTestFileApp(t, "", LoadOptions{})
+	if app.Settings.Decision.Concurrency != 8 {
+		t.Fatalf("decision concurrency = %d, want 8", app.Settings.Decision.Concurrency)
+	}
+}
+
+func TestDecisionConcurrencyGlobalOverrideWithoutTarget(t *testing.T) {
+	_, workspace, globalPath := newConfigTestFile(t)
+	writeConfigTestFile(t, globalPath, "[decision]\nconcurrency = 3\n")
+	settings := loadConfigTestApp(t, workspace, LoadOptions{}).Settings
+	if settings.Decision.Concurrency != 3 {
+		t.Fatalf("decision concurrency = %d, want 3", settings.Decision.Concurrency)
+	}
+	if settings.Decision.Connection != nil || settings.Decision.Model != nil {
+		t.Fatal("decision concurrency configured a Decision target")
+	}
+}
+
+func TestDecisionConcurrencyRejectsNonpositiveValues(t *testing.T) {
+	for _, value := range []string{"0", "-1"} {
+		t.Run(value, func(t *testing.T) {
+			if err := loadConfigTestFileError(t, "[decision]\nconcurrency = "+value+"\n", LoadOptions{}); err == nil {
+				t.Fatal("nonpositive decision concurrency accepted")
+			}
+		})
+	}
+}
+
+func TestDecisionConcurrencyCannotBeOverriddenByWorkspace(t *testing.T) {
+	_, workspace, globalPath := newConfigTestFile(t)
+	writeConfigTestFile(t, globalPath, "[decision]\nconcurrency = 3\n")
+	writeConfigTestFile(t, filepath.Join(workspace, ConfigDirName, "config.toml"), "[decision]\nconcurrency = 2\n")
+	if _, err := Load(workspace, workspace, LoadOptions{}); err == nil {
+		t.Fatal("workspace decision concurrency accepted")
+	}
+}
+
 func TestDecisionCompactionSettingsLayering(t *testing.T) {
 	_, workspace, app := loadConfigTestFileApp(t, `
 [connections.decider]

@@ -22,6 +22,7 @@ import (
 	"core/server/workflowruntime"
 	"core/shared/invariant"
 	"core/shared/runtimeids"
+	"golang.org/x/sync/semaphore"
 )
 
 var ErrAuthorityClosed = errors.New("session runtime authority is closed")
@@ -30,6 +31,7 @@ var ErrAgentRuntimePlanRequired = errors.New("agent runtime plan is required")
 
 type AuthorityOptions struct {
 	AdmitNano                     llm.NanoAdmission
+	DecisionPermits               *semaphore.Weighted
 	SubmitSessionNaming           func(runtimeids.SessionID, string, runtime.SessionNamingInput)
 	ConnectionRotation            *launch.ConnectionRotation
 	ConnectionResolver            *authservice.ConnectionResolver

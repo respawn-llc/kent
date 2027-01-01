@@ -33,6 +33,7 @@ import (
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeinput"
 	"core/shared/sessioncontract"
+	"golang.org/x/sync/semaphore"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -410,7 +411,8 @@ model_context_window = 16000
 		FilesystemContext: runtimewirefixture.FilesystemContext(t, root), MainWorkspaceRoot: root,
 		Client: client,
 	}, runtimewire.RuntimeDependencies{
-		Store: store, EventLog: log, ConnectionResolver: resolver, AdmitNano: admit, OnEvent: delivery.onEvent,
+		Store: store, EventLog: log, ConnectionResolver: resolver, AdmitNano: admit,
+		DecisionPermits: semaphore.NewWeighted(int64(app.Settings.Decision.Concurrency)), OnEvent: delivery.onEvent,
 		WorkspaceMembership: metadata, ProjectWorkspaceContextReader: metadata,
 	})
 	if err != nil {

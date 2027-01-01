@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	"core/prompts"
@@ -134,34 +135,54 @@ func (e *Engine) selectInstructions(ctx context.Context, step string, messages [
 		}
 		return selected, nil
 	}
-	var evaluate func([]decisionQuestion) error
-	evaluate = func(questions []decisionQuestion) error {
+	selectionCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	keepMessage := make([]bool, len(messages))
+	var workers sync.WaitGroup
+	var submit func([]decisionQuestion) error
+	submit = func(questions []decisionQuestion) error {
+		if err := d.Permits.Acquire(selectionCtx, 1); err != nil {
+			return err
+		}
+		if err := selectionCtx.Err(); err != nil {
+			d.Permits.Release(1)
+			return err
+		}
 		batch := llm.DecisionBatch{State: llm.DecisionState{Policy: prompts.CompactionDecisionPolicy}, Questions: make(map[string]string, len(questions))}
 		for _, q := range questions {
 			batch.State.Messages = append(batch.State.Messages, q.candidate)
 			batch.Questions[q.candidate.Name] = q.instructions
 		}
-		result, nativeOverflow, err := e.decideBatch(ctx, step, batch)
-		if nativeOverflow {
-			if len(questions) == 1 {
-				return nil
+		workers.Go(func() {
+			result, nativeOverflow, err := e.decideBatch(selectionCtx, step, batch)
+			if nativeOverflow {
+				d.Permits.Release(1)
+				if len(questions) == 1 {
+					return
+				}
+				mid := len(questions) / 2
+				if err := submit(questions[:mid]); err != nil {
+					cancel(err)
+					return
+				}
+				if err := submit(questions[mid:]); err != nil {
+					cancel(err)
+				}
+				return
 			}
-			mid := len(questions) / 2
-			if err := evaluate(questions[:mid]); err != nil {
-				return err
+			if err != nil {
+				cancel(err)
+				d.Permits.Release(1)
+				return
 			}
-			return evaluate(questions[mid:])
-		}
-		if err != nil {
-			return err
-		}
-		for _, q := range questions {
-			if result.Answers[q.candidate.Name] >= d.Target.Threshold {
-				selected = append(selected, messages[q.index])
+			for _, q := range questions {
+				keepMessage[q.index] = result.Answers[q.candidate.Name] >= d.Target.Threshold
 			}
-		}
+			d.Permits.Release(1)
+		})
 		return nil
 	}
+	var submissionErr error
 	for len(eligible) > 0 {
 		n, state, sum, largest := 0, 0, 0, 0
 		for _, q := range eligible {
@@ -173,10 +194,24 @@ func (e *Engine) selectInstructions(ctx context.Context, step string, messages [
 			}
 			n++
 		}
-		if err := evaluate(eligible[:n]); err != nil {
-			return nil, err
+		if err := submit(eligible[:n]); err != nil {
+			submissionErr = err
+			break
 		}
 		eligible = eligible[n:]
 	}
-	return selected, nil
+	workers.Wait()
+	if cause := context.Cause(selectionCtx); cause != nil {
+		return nil, cause
+	}
+	if submissionErr != nil {
+		return nil, submissionErr
+	}
+	selectedMessages := make([]session.PreservedInstruction, 0, len(messages))
+	for index, keep := range keepMessage {
+		if keep {
+			selectedMessages = append(selectedMessages, messages[index])
+		}
+	}
+	return selectedMessages, nil
 }

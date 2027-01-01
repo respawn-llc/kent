@@ -123,6 +123,7 @@ Supervisor settings use the `[reviewer]` table. Omitted model controls inherit t
 | `decision.connection`                    | string | required             | One connection with `protocol = "system_one"`.                             |
 | `decision.model`                         | string | required             | Decision model ID served by the connection.                                |
 | `decision.model_context_window`          | int    | model context window | Token limit. Required for models outside Kent's catalog. Must be positive. |
+| `decision.concurrency`                   | int    | `8`                  | Simultaneous decision requests across workspaces. Set only in global configuration. Must be positive. |
 | `decision.nano_fallback`                 | bool   | `false`              | Send the request to the configured nano model if the decision model fails. |
 | `decision.features.compaction.enabled`   | bool   | `true`               | Carry selected user instructions across compactions.                       |
 | `decision.features.compaction.threshold` | float  | `0.65`               | Minimum confidence score for selection, from `0` to `1` inclusive.         |

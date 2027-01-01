@@ -7,8 +7,10 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"core/server/llm"
@@ -18,7 +20,453 @@ import (
 	"core/shared/config"
 	"core/shared/textutil"
 	"core/shared/transcriptmodel"
+	"golang.org/x/sync/semaphore"
 )
+
+func TestDecisionCapacitySharedAcrossSessionSelections(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		permits := semaphore.NewWeighted(1)
+		type pendingBatch struct {
+			release chan struct{}
+		}
+		requests := make(chan pendingBatch, 2)
+		request := func(_ context.Context, batch llm.DecisionBatch, _ func([]byte) error) (llm.DecisionResult, error) {
+			release := make(chan struct{})
+			requests <- pendingBatch{release: release}
+			<-release
+			answers := make(map[string]float64, len(batch.Questions))
+			for name := range batch.Questions {
+				answers[name] = 1
+			}
+			return llm.DecisionResult{Answers: answers}, nil
+		}
+
+		firstDecision, secondDecision := testCompactionDecision(), testCompactionDecision()
+		setDecisionTestTarget(firstDecision)
+		setDecisionTestTarget(secondDecision)
+		firstDecision.Permits, secondDecision.Permits = permits, permits
+		firstDecision.Request, secondDecision.Request = request, request
+		first := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Decision: firstDecision})
+		second := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Decision: secondDecision})
+		input := []session.PreservedInstruction{{Text: "one"}, {Text: "two"}, {Text: "three"}}
+		results := make(chan error, 2)
+		selectFor := func(engine *Engine, step string) {
+			_, err := engine.selectInstructions(t.Context(), step, input)
+			results <- err
+		}
+
+		go selectFor(first, "00000000-0000-4000-8000-000000000001")
+		firstBatch := <-requests
+		go selectFor(second, "00000000-0000-4000-8000-000000000002")
+		synctest.Wait()
+		select {
+		case secondBatch := <-requests:
+			close(firstBatch.release)
+			close(secondBatch.release)
+			for range 2 {
+				if err := <-results; err != nil {
+					t.Fatalf("select instructions: %v", err)
+				}
+			}
+			t.Fatal("second Session dispatched while the shared capacity was occupied")
+		default:
+		}
+
+		close(firstBatch.release)
+		secondBatch := <-requests
+		close(secondBatch.release)
+		for range 2 {
+			if err := <-results; err != nil {
+				t.Fatalf("select instructions: %v", err)
+			}
+		}
+	})
+}
+
+func TestCompactionDecisionRunsIndependentBatchesConcurrentlyInInputOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const batchSize = 20
+		maxQuestions := batchSize
+		decision := testCompactionDecision()
+		setDecisionTestTarget(decision)
+		decision.Target.Limits.MaxQuestions = &maxQuestions
+		decision.Permits = semaphore.NewWeighted(5)
+
+		input := make([]session.PreservedInstruction, 100)
+		nameToIndex := make(map[string]int, len(input))
+		firstTextToGroup := make(map[string]int, len(input)/batchSize)
+		for index := range input {
+			text := "instruction " + strconv.Itoa(index)
+			input[index] = session.PreservedInstruction{Text: text}
+			nameToIndex["m"+strconv.Itoa(index+1)] = index
+			if index%batchSize == 0 {
+				firstTextToGroup[text] = index / batchSize
+			}
+		}
+
+		type pendingBatch struct {
+			batch   llm.DecisionBatch
+			release chan struct{}
+		}
+		requests := make(chan pendingBatch, 5)
+		completions := make(chan int, 5)
+		decision.Request = func(ctx context.Context, batch llm.DecisionBatch, _ func([]byte) error) (llm.DecisionResult, error) {
+			release := make(chan struct{})
+			requests <- pendingBatch{batch: batch, release: release}
+			select {
+			case <-ctx.Done():
+				return llm.DecisionResult{}, ctx.Err()
+			case <-release:
+			}
+
+			group, ok := firstTextToGroup[batch.State.Messages[0].Text]
+			if !ok {
+				return llm.DecisionResult{}, errors.New("request did not start at an original batch boundary")
+			}
+			answers := make(map[string]float64, len(batch.Questions))
+			for _, candidate := range batch.State.Messages {
+				index := nameToIndex[candidate.Name]
+				if index%batchSize == group {
+					answers[candidate.Name] = 1
+				} else {
+					answers[candidate.Name] = 0
+				}
+			}
+			completions <- group
+			return llm.DecisionResult{Answers: answers}, nil
+		}
+
+		engine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Decision: decision})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		type selection struct {
+			messages []session.PreservedInstruction
+			err      error
+		}
+		result := make(chan selection, 1)
+		go func() {
+			messages, err := engine.selectInstructions(ctx, "00000000-0000-4000-8000-000000000003", input)
+			result <- selection{messages: messages, err: err}
+		}()
+
+		pending := []pendingBatch{<-requests}
+		synctest.Wait()
+	collect:
+		for len(pending) < 5 {
+			select {
+			case request := <-requests:
+				pending = append(pending, request)
+			default:
+				break collect
+			}
+		}
+		releasePending := func() {
+			cancel()
+			for _, request := range pending {
+				close(request.release)
+			}
+			<-result
+		}
+		if len(pending) != 5 {
+			releasePending()
+			t.Fatalf("admitted batches = %d, want five before releasing any", len(pending))
+		}
+
+		batchesByGroup := make(map[int]pendingBatch, len(pending))
+		for _, request := range pending {
+			if len(request.batch.State.Messages) != batchSize || len(request.batch.Questions) != batchSize {
+				releasePending()
+				t.Fatalf("batch has %d messages and %d questions, want %d each", len(request.batch.State.Messages), len(request.batch.Questions), batchSize)
+			}
+			group, ok := firstTextToGroup[request.batch.State.Messages[0].Text]
+			if !ok || group < 0 || group >= 5 || batchesByGroup[group].release != nil {
+				releasePending()
+				t.Fatalf("unexpected or duplicate request group starting with %q", request.batch.State.Messages[0].Text)
+			}
+			for offset, candidate := range request.batch.State.Messages {
+				index := group*batchSize + offset
+				if candidate.Text != input[index].Text || candidate.Name != "m"+strconv.Itoa(index+1) {
+					releasePending()
+					t.Fatalf("group %d message %d = (%q, %q), want (%q, %q)", group, offset, candidate.Text, candidate.Name, input[index].Text, "m"+strconv.Itoa(index+1))
+				}
+			}
+			batchesByGroup[group] = request
+		}
+
+		for group := 4; group >= 0; group-- {
+			close(batchesByGroup[group].release)
+			if completed := <-completions; completed != group {
+				t.Fatalf("completed group = %d, want %d", completed, group)
+			}
+		}
+		got := <-result
+		if got.err != nil {
+			t.Fatalf("select instructions: %v", got.err)
+		}
+		want := make([]session.PreservedInstruction, 0, 5)
+		for group := range 5 {
+			want = append(want, input[group*batchSize+group])
+		}
+		if !slices.Equal(got.messages, want) {
+			t.Fatalf("selected messages = %v, want %v", got.messages, want)
+		}
+	})
+}
+
+func TestCompactionDecisionFailureCancelsActiveAndWaitingBatches(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const batchSize = 20
+		maxQuestions := batchSize
+		decision := testCompactionDecision()
+		setDecisionTestTarget(decision)
+		decision.Target.Limits.MaxQuestions = &maxQuestions
+		decision.Permits = semaphore.NewWeighted(2)
+		input := make([]session.PreservedInstruction, 80)
+		firstTextToGroup := make(map[string]int, len(input)/batchSize)
+		for index := range input {
+			text := "instruction " + strconv.Itoa(index)
+			input[index] = session.PreservedInstruction{Text: text}
+			if index%batchSize == 0 {
+				firstTextToGroup[text] = index / batchSize
+			}
+		}
+		type pendingBatch struct {
+			group   int
+			release chan struct{}
+		}
+		requests := make(chan pendingBatch, 4)
+		completed := make(chan int, 1)
+		cancelled := make(chan int, 1)
+		decision.Request = func(ctx context.Context, batch llm.DecisionBatch, _ func([]byte) error) (llm.DecisionResult, error) {
+			group, ok := firstTextToGroup[batch.State.Messages[0].Text]
+			if !ok {
+				return llm.DecisionResult{}, llm.ErrInvalidRequest
+			}
+			release := make(chan struct{})
+			requests <- pendingBatch{group: group, release: release}
+			select {
+			case <-ctx.Done():
+				cancelled <- group
+				return llm.DecisionResult{}, ctx.Err()
+			case <-release:
+			}
+			if group == 1 {
+				return llm.DecisionResult{}, llm.ErrInvalidRequest
+			}
+			answers := make(map[string]float64, len(batch.Questions))
+			for question := range batch.Questions {
+				answers[question] = 1
+			}
+			if group == 0 {
+				completed <- group
+			}
+			return llm.DecisionResult{Answers: answers}, nil
+		}
+
+		engine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Decision: decision})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		type selection struct {
+			messages []session.PreservedInstruction
+			err      error
+		}
+		result := make(chan selection, 1)
+		go func() {
+			messages, err := engine.selectInstructions(ctx, "00000000-0000-4000-8000-000000000005", input)
+			result <- selection{messages: messages, err: err}
+		}()
+
+		started := []pendingBatch{<-requests}
+		synctest.Wait()
+	collect:
+		for len(started) < 2 {
+			select {
+			case request := <-requests:
+				started = append(started, request)
+			default:
+				break collect
+			}
+		}
+		releaseStarted := func() {
+			cancel()
+			for _, request := range started {
+				close(request.release)
+			}
+			<-result
+		}
+		if len(started) != 2 {
+			releaseStarted()
+			t.Fatalf("active batches = %d, want two", len(started))
+		}
+		byGroup := map[int]pendingBatch{}
+		for _, request := range started {
+			byGroup[request.group] = request
+		}
+		if byGroup[0].release == nil || byGroup[1].release == nil {
+			releaseStarted()
+			t.Fatalf("initial active groups = %v, want 0 and 1", byGroup)
+		}
+
+		close(byGroup[0].release)
+		if group := <-completed; group != 0 {
+			t.Fatalf("successful batch = %d, want group 0", group)
+		}
+		third := <-requests
+		if third.group != 2 {
+			t.Fatalf("next admitted batch = %d, want group 2", third.group)
+		}
+		synctest.Wait()
+		select {
+		case extra := <-requests:
+			close(extra.release)
+			close(byGroup[1].release)
+			cancel()
+			<-result
+			t.Fatalf("batch %d reached the provider while both permits were occupied", extra.group)
+		default:
+		}
+
+		close(byGroup[1].release)
+		if group := <-cancelled; group != 2 {
+			t.Fatalf("cancelled active sibling = %d, want group 2", group)
+		}
+		got := <-result
+		if !errors.Is(got.err, llm.ErrInvalidRequest) || len(got.messages) != 0 {
+			t.Fatalf("selection after terminal failure = (%v, %v), want no partial messages and invalid request", got.messages, got.err)
+		}
+		synctest.Wait()
+		select {
+		case extra := <-requests:
+			t.Fatalf("cancelled waiting batch %d reached the provider", extra.group)
+		default:
+		}
+	})
+}
+
+func TestCompactionDecisionInterruptionWaitsForActiveBatches(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const batchSize = 20
+		maxQuestions := batchSize
+		decision := testCompactionDecision()
+		setDecisionTestTarget(decision)
+		decision.Target.Limits.MaxQuestions = &maxQuestions
+		decision.Permits = semaphore.NewWeighted(2)
+		input := make([]session.PreservedInstruction, 60)
+		firstTextToGroup := make(map[string]int, len(input)/batchSize)
+		for index := range input {
+			text := "instruction " + strconv.Itoa(index)
+			input[index] = session.PreservedInstruction{Text: text}
+			if index%batchSize == 0 {
+				firstTextToGroup[text] = index / batchSize
+			}
+		}
+		started := make(chan int, 3)
+		cancelObserved := make(chan int, 3)
+		stop := []chan struct{}{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+		decision.Request = func(ctx context.Context, batch llm.DecisionBatch, _ func([]byte) error) (llm.DecisionResult, error) {
+			group, ok := firstTextToGroup[batch.State.Messages[0].Text]
+			if !ok {
+				return llm.DecisionResult{}, llm.ErrInvalidRequest
+			}
+			started <- group
+			select {
+			case <-ctx.Done():
+				cancelObserved <- group
+				<-stop[group]
+				return llm.DecisionResult{}, ctx.Err()
+			case <-stop[group]:
+				return llm.DecisionResult{}, errors.New("controlled Decision request stopped")
+			}
+		}
+
+		engine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Decision: decision})
+		ctx, cancel := context.WithCancel(t.Context())
+		type selection struct {
+			messages []session.PreservedInstruction
+			err      error
+		}
+		result := make(chan selection, 1)
+		go func() {
+			messages, err := engine.selectInstructions(ctx, "00000000-0000-4000-8000-000000000006", input)
+			result <- selection{messages: messages, err: err}
+		}()
+
+		active := []int{<-started}
+		synctest.Wait()
+	collect:
+		for {
+			select {
+			case group := <-started:
+				active = append(active, group)
+			default:
+				break collect
+			}
+		}
+		stopped := map[int]bool{}
+		stopActive := func() {
+			cancel()
+			for _, group := range active {
+				if !stopped[group] {
+					close(stop[group])
+					stopped[group] = true
+				}
+			}
+			<-result
+		}
+		if len(active) != 2 || active[0] == active[1] {
+			stopActive()
+			t.Fatalf("active batches = %v, want two distinct groups", active)
+		}
+		cancel()
+		cancelled := map[int]bool{}
+		synctest.Wait()
+	drain:
+		for {
+			select {
+			case group := <-cancelObserved:
+				cancelled[group] = true
+			default:
+				break drain
+			}
+		}
+		if len(cancelled) != len(active) {
+			stopActive()
+			t.Fatalf("active providers observing cancellation = %v, want batches %v", cancelled, active)
+		}
+		select {
+		case got := <-result:
+			for _, group := range active {
+				if !stopped[group] {
+					close(stop[group])
+					stopped[group] = true
+				}
+			}
+			t.Fatalf("selection returned before active provider requests stopped: %+v", got)
+		default:
+		}
+		select {
+		case group := <-started:
+			active = append(active, group)
+			stopActive()
+			t.Fatalf("waiting batch %d reached the provider after interruption", group)
+		default:
+		}
+		for _, group := range active {
+			close(stop[group])
+			stopped[group] = true
+		}
+		got := <-result
+		if !errors.Is(got.err, context.Canceled) || len(got.messages) != 0 {
+			t.Fatalf("interrupted selection = (%v, %v), want no partial messages and cancellation", got.messages, got.err)
+		}
+		synctest.Wait()
+		select {
+		case group := <-started:
+			t.Fatalf("cancelled waiting batch %d reached the provider", group)
+		default:
+		}
+	})
+}
 
 func TestPreservedReminderGroupsOriginalTimes(t *testing.T) {
 	today := time.Date(2026, 12, 29, 9, 5, 0, 0, time.Local)
@@ -295,32 +743,125 @@ func TestDecisionRetriesThenUsesConfiguredNano(t *testing.T) {
 }
 
 func TestCompactionDecisionSplitsOverflow(t *testing.T) {
-	d := testCompactionDecision()
-	var batches [][]string
-	d.Request = func(_ context.Context, b llm.DecisionBatch, _ func([]byte) error) (llm.DecisionResult, error) {
-		var texts []string
-		for _, v := range b.State.Messages {
-			texts = append(texts, v.Text)
+	synctest.Test(t, func(t *testing.T) {
+		decision := testCompactionDecision()
+		setDecisionTestTarget(decision)
+		decision.Permits = semaphore.NewWeighted(3)
+		type pendingBatch struct {
+			name    string
+			texts   []string
+			release chan struct{}
 		}
-		batches = append(batches, texts)
-		if len(b.State.Messages) > 2 || slices.Contains(texts, "oversize") {
-			return llm.DecisionResult{}, &llm.ProviderAPIError{Code: llm.UnifiedErrorCodeContextLengthOverflow}
+		requests := make(chan pendingBatch, 5)
+		completions := make(chan string, 3)
+		decision.Request = func(ctx context.Context, batch llm.DecisionBatch, _ func([]byte) error) (llm.DecisionResult, error) {
+			texts := make([]string, len(batch.State.Messages))
+			for index, candidate := range batch.State.Messages {
+				texts[index] = candidate.Text
+			}
+			name := ""
+			switch {
+			case slices.Equal(texts, []string{"first", "oversize", "third", "fourth"}):
+				name = "root"
+			case slices.Equal(texts, []string{"first", "oversize"}):
+				name = "left"
+			case slices.Equal(texts, []string{"third", "fourth"}):
+				name = "right"
+			case slices.Equal(texts, []string{"first"}):
+				name = "first"
+			case slices.Equal(texts, []string{"oversize"}):
+				name = "oversize"
+			default:
+				return llm.DecisionResult{}, llm.ErrInvalidRequest
+			}
+			release := make(chan struct{})
+			requests <- pendingBatch{name: name, texts: texts, release: release}
+			if name == "root" || name == "left" {
+				return llm.DecisionResult{}, &llm.ProviderAPIError{Code: llm.UnifiedErrorCodeContextLengthOverflow}
+			}
+			select {
+			case <-ctx.Done():
+				return llm.DecisionResult{}, ctx.Err()
+			case <-release:
+			}
+			completions <- name
+			if name == "oversize" {
+				return llm.DecisionResult{}, &llm.ProviderAPIError{Code: llm.UnifiedErrorCodeContextLengthOverflow}
+			}
+			answers := make(map[string]float64, len(batch.Questions))
+			for question := range batch.Questions {
+				answers[question] = 1
+			}
+			return llm.DecisionResult{Answers: answers}, nil
 		}
-		a := map[string]float64{}
-		for _, v := range b.State.Messages {
-			a[v.Name] = 1
+
+		engine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Decision: decision})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		type selection struct {
+			messages []session.PreservedInstruction
+			err      error
 		}
-		return llm.DecisionResult{Answers: a}, nil
-	}
-	setDecisionTestTarget(d)
-	eng := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Decision: d})
-	step, done := holdActiveTestRun(t, eng, ActiveKindUserTurn)
-	defer done()
-	input := []session.PreservedInstruction{{Text: "first"}, {Text: "oversize"}, {Text: "third"}, {Text: "fourth"}}
-	got, err := eng.selectInstructions(t.Context(), step, input)
-	if err != nil || !slices.Equal(got, []session.PreservedInstruction{input[0], input[2], input[3]}) || len(batches) != 5 {
-		t.Fatalf("batches=%v got=%v err=%v", batches, got, err)
-	}
+		result := make(chan selection, 1)
+		input := []session.PreservedInstruction{{Text: "first"}, {Text: "oversize"}, {Text: "third"}, {Text: "fourth"}}
+		go func() {
+			messages, err := engine.selectInstructions(ctx, "00000000-0000-4000-8000-000000000004", input)
+			result <- selection{messages: messages, err: err}
+		}()
+
+		requestsSeen := []pendingBatch{<-requests}
+		synctest.Wait()
+	collect:
+		for len(requestsSeen) < 5 {
+			select {
+			case request := <-requests:
+				requestsSeen = append(requestsSeen, request)
+			default:
+				break collect
+			}
+		}
+		releasePending := func() {
+			cancel()
+			for _, request := range requestsSeen {
+				close(request.release)
+			}
+			<-result
+		}
+		if len(requestsSeen) != 5 {
+			releasePending()
+			t.Fatalf("provider calls admitted while sibling replies were held = %d, want five", len(requestsSeen))
+		}
+		byName := make(map[string]pendingBatch, len(requestsSeen))
+		for _, request := range requestsSeen {
+			if _, exists := byName[request.name]; exists {
+				releasePending()
+				t.Fatalf("duplicate Decision batch %q", request.name)
+			}
+			byName[request.name] = request
+		}
+		for _, name := range []string{"root", "left", "right", "first", "oversize"} {
+			if _, exists := byName[name]; !exists {
+				releasePending()
+				t.Fatalf("missing Decision batch %q", name)
+			}
+		}
+		if !slices.Equal(byName["right"].texts, []string{"third", "fourth"}) {
+			releasePending()
+			t.Fatalf("held sibling batch = %v", byName["right"].texts)
+		}
+
+		for _, name := range []string{"oversize", "first", "right"} {
+			close(byName[name].release)
+			if completed := <-completions; completed != name {
+				t.Fatalf("completed batch = %q, want %q", completed, name)
+			}
+		}
+		got := <-result
+		want := []session.PreservedInstruction{input[0], input[2], input[3]}
+		if got.err != nil || !slices.Equal(got.messages, want) {
+			t.Fatalf("selected=%v err=%v, want=%v", got.messages, got.err, want)
+		}
+	})
 }
 
 func setDecisionTestTarget(d *CompactionDecision) {

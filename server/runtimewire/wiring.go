@@ -21,6 +21,7 @@ import (
 	"core/shared/config"
 	"core/shared/textutil"
 	"core/shared/toolspec"
+	"golang.org/x/sync/semaphore"
 )
 
 type RuntimeWiring struct {
@@ -57,6 +58,7 @@ type RuntimeDependencies struct {
 	ConnectionResolver            *authservice.ConnectionResolver
 	ConnectionRotation            *launch.ConnectionRotation
 	AdmitNano                     llm.NanoAdmission
+	DecisionPermits               *semaphore.Weighted
 	Logger                        Logger
 	Background                    *shelltool.Manager
 	Context                       context.Context
@@ -215,9 +217,12 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 	}
 	var decision *runtime.CompactionDecision
 	if decisionTarget != nil {
+		if deps.DecisionPermits == nil {
+			return nil, errors.New("Decision request capacity is required")
+		}
 		usageObserver := connectionUsageObserver(deps.Context, deps.ConnectionRotation, decisionTarget.ID)
 		timeout := time.Duration(active.Timeouts.ModelRequestSeconds) * time.Second
-		decision = &runtime.CompactionDecision{Target: *decisionTarget, Request: func(ctx context.Context, batch llm.DecisionBatch, dispatch func([]byte) error) (llm.DecisionResult, error) {
+		decision = &runtime.CompactionDecision{Target: *decisionTarget, Permits: deps.DecisionPermits, Request: func(ctx context.Context, batch llm.DecisionBatch, dispatch func([]byte) error) (llm.DecisionResult, error) {
 			def, auth, err := resolver.ResolveDecision(ctx, decisionTarget.ID)
 			if err != nil {
 				return llm.DecisionResult{}, err
