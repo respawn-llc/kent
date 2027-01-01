@@ -1,7 +1,6 @@
 package transcript
 
 import (
-	"fmt"
 	"testing"
 )
 
@@ -38,29 +37,7 @@ func TestValidateCommittedAtUnixMsRejectsOutsideJavaScriptDateRange(t *testing.T
 	}
 }
 
-func TestDecodeCommittedAtUnixMsFieldRejectsNullRegardlessOfJSONFieldCasing(t *testing.T) {
-	for _, data := range []string{
-		`{"committed_at_unix_ms":null}`,
-		`{"COMMITTED_AT_UNIX_MS":null}`,
-		`{"Committed_At_Unix_Ms":null}`,
-		`{"committed_at_unix_ms":1,"COMMITTED_AT_UNIX_MS":null}`,
-		`{"COMMITTED_AT_UNIX_MS":null,"committed_at_unix_ms":1}`,
-	} {
-		if _, _, err := DecodeCommittedAtUnixMsField([]byte(data), "committed_at_unix_ms"); err == nil {
-			t.Fatalf("accepted malformed committed time field: %s", data)
-		}
-	}
-	value, present, err := DecodeCommittedAtUnixMsField(
-		[]byte(`{"COMMITTED_AT_UNIX_MS":0}`),
-		"committed_at_unix_ms",
-	)
-	if err != nil || !present || value == nil || value.UnixMs() != 0 {
-		t.Fatalf("decoded present zero = value=%v present=%t err=%v", value, present, err)
-	}
-}
-
 func TestCommittedAtUnixMsJSONDecodingIsStructuralAndValidateOwnsRange(t *testing.T) {
-	outOfRange := MaxCommittedAtUnixMs + 1
 	var decoded CommittedAtUnixMs
 	if err := decoded.UnmarshalJSON([]byte(` ` + "9223372036854775807" + ` `)); err != nil {
 		t.Fatalf("structural timestamp decode failed: %v", err)
@@ -70,12 +47,5 @@ func TestCommittedAtUnixMsJSONDecodingIsStructuralAndValidateOwnsRange(t *testin
 	}
 	if err := decoded.Validate(); err == nil {
 		t.Fatal("Validate accepted out-of-range timestamp")
-	}
-	value, present, err := DecodeCommittedAtUnixMsField(
-		[]byte(fmt.Sprintf(`{"committed_at_unix_ms":%d}`, outOfRange)),
-		"committed_at_unix_ms",
-	)
-	if err != nil || !present || value == nil || value.UnixMs() != outOfRange {
-		t.Fatalf("decoded out-of-range field = value=%v present=%t err=%v", value, present, err)
 	}
 }

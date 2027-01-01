@@ -454,7 +454,7 @@ func TestManualCompactionReinjectsOnlyActiveHeadlessState(t *testing.T) {
 
 			headlessCount := 0
 			exitCount := 0
-			messages := eng.transcriptRuntimeState().SnapshotMessages()
+			messages := eng.transcriptState.SnapshotMessages()
 			for _, message := range messages {
 				if message.MessageType == nil {
 					continue

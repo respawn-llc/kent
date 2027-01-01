@@ -11,18 +11,22 @@ import (
 	"core/server/tools"
 	"core/server/tools/readimage"
 	"core/shared/runtimeids"
-	"core/shared/textutil"
 	"core/shared/toolspec"
 )
 
-func webpPresentationOutcome(attachment *session.WebPAttachment) *tools.WebPOutcome {
-	if attachment == nil {
-		return nil
+func applyWebPResult(completion *storedToolCompletion) {
+	if completion.WebP == nil {
+		return
 	}
-	if attachment.File != nil {
-		return textutil.Value(tools.WebPSaved)
+	if completion.WebP.File != nil {
+		_, completion.ViewedImageKind = tools.ViewedRasterImage()
+		return
 	}
-	return textutil.Value(tools.WebPUnavailable)
+	result := tools.ErrorResult(tools.Call{ID: completion.CallID, Name: completion.Name}, "Image unavailable.")
+	completion.IsError = result.IsError
+	completion.Output = result.Output
+	completion.Summary = result.Summary
+	completion.ViewedImageKind = nil
 }
 
 func validateCompactionWebPReplacement(input, output []llm.ResponseItem, files map[runtimeids.ToolCallID]session.WebPArtifact) error {
@@ -136,25 +140,28 @@ func (e *Engine) restoreToolCompletion(record session.ToolCompletionRecord) erro
 		}
 		var data []byte
 		if file := completion.WebP.File; file != nil {
-			data, err = e.store.ReadWebP(*file)
+			data, err = e.store.RestoreWebP(*file, e.cfg.WebPRecovery)
 			if err != nil {
 				return err
+			}
+			if data == nil {
+				completion.WebP = &session.WebPAttachment{}
+				applyWebPResult(&completion)
 			}
 		}
 		if err := projectWebPCompletion(&completion, data); err != nil {
 			return err
 		}
 	}
-	e.transcriptRuntimeState().RecordStoredToolCompletion(completion)
+	e.transcriptState.RecordStoredToolCompletion(completion)
 	return nil
 }
 
 func projectWebPCompletion(completion *storedToolCompletion, data []byte) error {
-	var err error
 	if file := completion.WebP.File; file != nil {
+		var err error
 		completion.Output, err = readimage.WebPOutput(data, file.Detail)
-	} else {
-		completion.Output, err = json.Marshal(tools.UnavailableImageMessage)
+		return err
 	}
-	return err
+	return nil
 }

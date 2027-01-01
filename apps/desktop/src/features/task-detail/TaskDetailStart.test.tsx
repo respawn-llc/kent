@@ -1,6 +1,7 @@
 import { expect, it, vi } from "bun:test";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Toaster } from "sonner";
 
 import { appI18n } from "@/i18n";
 import { RpcError } from "@/api";
@@ -9,6 +10,7 @@ import {
   backlogTaskFixture,
   taskStartRoute,
   taskStartApplied,
+  taskStartCheckoutFailure,
   taskStartFailure,
   taskStartNeedsDependencies,
   mountTaskDetailSurface,
@@ -50,6 +52,18 @@ it("keeps Start pending and restores the action after failure", async () => {
   });
 });
 
+it("shows the Git checkout cause after Start fails and lets the operator try again", async () => {
+  const diagnostic = "git-lfs filter-process: command not found";
+  mountTaskDetailSurface(backlogTaskFixture(taskDetailResponse), {
+    routes: [taskStartRoute(() => taskStartCheckoutFailure("task-1", diagnostic))],
+  });
+  render(<Toaster />);
+  const start = await screen.findByRole("button", { name: appI18n.t("task.start") });
+  await userEvent.click(start);
+  expect(await screen.findByText((text) => text.endsWith(diagnostic))).toBeVisible();
+  expect(start).toBeEnabled();
+});
+
 it("starts the persisted Task without submitting a dirty title or description draft", async () => {
   const services = mountTaskDetailSurface(backlogTaskFixture(taskDetailResponse), {
     routes: [taskStartRoute(taskStartApplied)],
@@ -73,7 +87,7 @@ it("starts the persisted Task without submitting a dirty title or description dr
   });
   expect(update).not.toHaveBeenCalled();
   expect(start.mock.calls[0]?.[0]).toMatchObject({
-    taskID: "task-1",
+    taskID: "00000000-0000-4000-8000-000000000001",
     proceedDespiteDependencies: false,
   });
 });

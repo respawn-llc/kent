@@ -31,7 +31,6 @@ type sessionTransitionResolveRequest struct {
 	Store            *session.Store
 	Transition       sessionTransition
 	ForkTarget       launch.InteractiveForkTarget
-	ForkWebPRecovery session.ForkWebPRecovery
 	ForkStoreOptions []session.StoreOption
 }
 
@@ -97,7 +96,7 @@ func resolveForkRollback(req sessionTransitionResolveRequest) (*sessionlaunchpb.
 	if err != nil {
 		return &sessionlaunchpb.SessionDirective{}, err
 	}
-	forkedStore, forkOrdinal, err := session.ForkAtUserMessage(eventLog, req.Transition.ForkUserMessageSeq, baseName, sessioncontract.SessionCategoryMain, req.ForkTarget.Thinking, req.ForkWebPRecovery, req.ForkStoreOptions...)
+	forkedStore, forkOrdinal, err := session.ForkAtUserMessage(eventLog, req.Transition.ForkUserMessageSeq, baseName, sessioncontract.SessionCategoryMain, req.ForkTarget.Thinking, req.ForkStoreOptions...)
 	if err != nil {
 		return &sessionlaunchpb.SessionDirective{}, err
 	}

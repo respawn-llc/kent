@@ -17,8 +17,8 @@ type WorkspaceMembership interface {
 	FindContainingProjectWorkspace(context.Context, string, string) (*sqlitegen.Workspace, error)
 }
 
-func NewWorkspacePermissions(metadata WorkspaceMembership, debug bool) *tools.WorkspacePermissions {
-	return tools.NewWorkspacePermissions(func(ctx context.Context, projectID, path string) (*tools.FilesystemRoot, error) {
+func workspaceRootLookup(metadata WorkspaceMembership, debug bool) tools.WorkspaceRootLookup {
+	return func(ctx context.Context, projectID, path string) (*tools.FilesystemRoot, error) {
 		if metadata == nil {
 			return nil, errors.New("Workspace membership authority is required")
 		}
@@ -42,5 +42,5 @@ func NewWorkspacePermissions(metadata WorkspaceMembership, debug bool) *tools.Wo
 			return nil, err
 		}
 		return &root, nil
-	})
+	}
 }

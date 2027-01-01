@@ -45,7 +45,7 @@ func TestManualRemoteCompactionRebuildsCanonicalPrefixOrder(t *testing.T) {
 		newTestToolRegistry(t, tools.HandlerRegistration{
 			ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand},
 		}),
-		Config{Model: "gpt-6-sol", GlobalConfigDir: globalConfigDir, HeadlessMode: true},
+		Config{Decision: testCompactionDecision(), Model: "gpt-6-sol", GlobalConfigDir: globalConfigDir, HeadlessMode: true},
 	)
 	if err := store.SetHeadlessActive(true); err != nil {
 		t.Fatalf("enable headless context: %v", err)
@@ -60,7 +60,7 @@ func TestManualRemoteCompactionRebuildsCanonicalPrefixOrder(t *testing.T) {
 		stepID,
 		compactionModeManual,
 		compactionInstructionsInput{},
-		modelRequestRetriesAllowed,
+		llm.RetryOrdinary,
 	)
 	restoreStep()
 	if err != nil || !receipt.Committed {
@@ -210,7 +210,7 @@ func assertCompactionReplacementOrder(t *testing.T, items []llm.ResponseItem, wa
 
 func compactionReplacementItems(t *testing.T, engine *Engine) []llm.ResponseItem {
 	t.Helper()
-	items, replacementEnd := engine.transcriptRuntimeState().SnapshotRequestItems()
+	items, replacementEnd := engine.transcriptState.SnapshotRequestItems()
 	if replacementEnd == nil {
 		t.Fatal("compaction replacement boundary is absent")
 	}

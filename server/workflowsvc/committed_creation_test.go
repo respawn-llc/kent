@@ -2,7 +2,10 @@ package workflowsvc
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
+	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"errors"
 	"testing"
@@ -13,7 +16,7 @@ type failingCreationDetail struct {
 	cause error
 }
 
-func (d failingCreationDetail) GetTask(context.Context, string) (*taskpb.TaskDetail, error) {
+func (d failingCreationDetail) GetTask(context.Context, runtimeids.TaskID) (*taskpb.TaskDetail, error) {
 	return nil, d.cause
 }
 
@@ -32,7 +35,7 @@ func TestCreationFailureCarriesCommittedIdentity(t *testing.T) {
 	if committed.ProjectID != binding.ProjectID {
 		t.Fatalf("%+v", committed)
 	}
-	task, err := detail.GetTask(ctx, committed.TaskID)
+	task, err := detail.GetTask(ctx, idfixture.ParseTaskID(committed.TaskID))
 	if err != nil || task.Summary.ShortId != committed.ShortID {
 		t.Fatalf("%+v %v", task, err)
 	}

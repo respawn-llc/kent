@@ -3,6 +3,7 @@ package transcriptrender
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"core/cli/internal/pathdisplay"
 	"core/shared/config"
@@ -27,18 +28,10 @@ func renderToolRowWithLinkPresentation(
 	meta := projectedToolMeta(row.GetToolName(), row.Presentation)
 	meta.syntax = syntax
 	meta.IsError = row.IsError || shellExitFailed(meta)
-	role := toolRole(meta)
-	if row.GetViewedImageKind() == transcriptpb.ViewedImageKind_VIEWED_IMAGE_KIND_UNAVAILABLE {
-		const unavailable = "Image unavailable"
-		preview, ok := viewImageDisplayText(meta)
-		if !ok {
-			return renderTextBlockWithInlineMeta(role, unavailable, "", width, mode, meta)
-		}
-		if mode == ModeDetailExpanded {
-			return renderDetailedToolTextBlock(role, preview, unavailable, width, meta)
-		}
-		return renderTextBlockWithInlineMeta(role, preview, unavailable, width, mode, meta)
+	if meta.ShellSessionID != nil && (mode == ModeOngoingFull || mode == ModeOngoingStable) {
+		mode = ModeOngoingCollapsed
 	}
+	role := toolRole(meta)
 	if lines, ok := renderAnsweredQuestion(row, meta, width, mode, linkPresentation); ok {
 		return lines
 	}
@@ -304,6 +297,18 @@ func joinToolInlineMetadata(items ...string) string {
 }
 
 func compactToolText(meta toolMeta, fallback string) string {
+	if id := meta.ShellSessionID; id != nil {
+		if meta.ShellInput != nil {
+			input := projectTerminalControls(*meta.ShellInput, flattenTerminalLines)
+			return fmt.Sprintf("Sent to shell %d: %s", *id, input)
+		}
+		if ms := meta.ShellPollMs; ms != nil {
+			if *ms == 0 {
+				return fmt.Sprintf("Polled shell %d", *id)
+			}
+			return fmt.Sprintf("Polled shell %d for %s", *id, time.Duration(*ms)*time.Millisecond)
+		}
+	}
 	if text, ok := viewImageDisplayText(meta); ok {
 		return text
 	}

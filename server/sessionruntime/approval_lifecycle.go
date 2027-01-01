@@ -108,7 +108,7 @@ func (s *executionPromptStore) finishApprovalLocked(entry *executionPromptEntry,
 		s.mu.Lock()
 		if s.removePromptEntryLocked(string(entry.snapshot.Request.ToolCallID), entry) {
 			if a.claim != nil {
-				s.resolvePromptFollowUpLocked(a.claim.stepID, entry.snapshot.Request.ToolCallID, a.claim.questionBatch)
+				s.resolvePromptFollowUpLocked(*a.claim)
 			}
 			a.publicationErr = s.publishResolved(entry.snapshot)
 		} else {

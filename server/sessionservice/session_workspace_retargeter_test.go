@@ -15,6 +15,7 @@ import (
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
 	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/runtimewire"
@@ -48,7 +49,7 @@ func TestSessionWorkspaceRetargeterRejectsInvalidDestinationBeforeScheduling(t *
 			client := &selfRetargetRuntimeClient{}
 			engine := f.openRuntimeWithClient(t, client)
 			workflowID := uuid.New()
-			linkID, taskID := uuid.NewString(), uuid.NewString()
+			linkID, taskID := uuid.NewString(), runtimeids.NewTaskID()
 			for _, seed := range []struct {
 				query string
 				args  []any
@@ -130,7 +131,11 @@ func (o *blockingSessionMetadataObserver) Arm() {
 	o.block = true
 }
 
-func (o *blockingSessionMetadataObserver) ObservePersistedStore(ctx context.Context, snapshot session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
+func (o *blockingSessionMetadataObserver) ObservePersistedStore(
+	ctx context.Context,
+	publication session.PersistedStorePublication,
+) (session.CommitReceipt, error) {
+	snapshot := publication.Snapshot
 	o.mu.Lock()
 	block := o.block
 	o.block = false
@@ -295,14 +300,6 @@ func (f realSessionRetargetFixture) runtimePlan(t *testing.T, client llm.Client,
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
 		RuntimeInputs: runtimewire.RuntimeInputs{
 			MainWorkspaceRoot: f.sourceBinding.CanonicalRoot,
-			EnabledTools:      enabled,
-			Settings: testsetup.WriteProviderSettings(t, f.metadata.PersistenceRoot(), config.Settings{
-				Model:    "gpt-6-sol",
-				Reviewer: config.ReviewerSettings{Frequency: "off"},
-				Shell:    config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
-			}),
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
 			FilesystemContext: func() tools.FilesystemContext {
 				context, err := runtimewire.NewFilesystemContext(f.sourceBinding.CanonicalRoot, f.sourceBinding.CanonicalRoot, f.sourceBinding.ProjectID)
 				if err != nil {
@@ -315,6 +312,16 @@ func (f realSessionRetargetFixture) runtimePlan(t *testing.T, client llm.Client,
 				return context
 			}(),
 			Client: client,
+			RuntimeSettings: launch.RuntimeSettings{
+				EnabledTools: enabled,
+				ActiveSettings: testsetup.WriteProviderSettings(t, f.metadata.PersistenceRoot(), config.Settings{
+					Model:    "gpt-6-sol",
+					Reviewer: config.ReviewerSettings{Frequency: "off"},
+					Shell:    config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
+				}),
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
 		},
 	})
 	if err != nil {
@@ -754,13 +761,13 @@ func TestSessionWorkspaceRetargeterPublishesFailureBeforeQueuedModelWorkResumes(
 			case <-time.After(3 * time.Second):
 				t.Fatal("self-rebind was not scheduled")
 			}
-			_, _, accepted, err := engine.QueueUserMessageForActiveRun(
-				context.Background(), runtimeids.NewQueueItemID().String(), "continue after the failed move",
+			_, err := engine.QueueSteerForActiveRun(
+				context.Background(), runtimeids.NewQueueItemID().String(), "continue after the failed move", nil, runtime.QueueInputOwner{},
 				nil,
 			)
 			close(client.releaseFirst)
-			if err != nil || !accepted {
-				t.Fatalf("queue successor accepted=%t error=%v", accepted, err)
+			if err != nil {
+				t.Fatalf("queue successor: %v", err)
 			}
 			if err := <-firstDone; err != nil {
 				t.Fatalf("originating Agent Step: %v", err)
@@ -1327,7 +1334,7 @@ func TestSessionWorkspaceRetargeterPreservesSameProjectWorkspaceSnapshot(t *test
 
 	var rebound tools.FilesystemContext
 	if err := fixture.authority.RunSessionMaintenance(context.Background(), fixture.childID.String(), func(_ context.Context, _ *session.Store, maintenance *sessionruntime.ActiveRuntimeMaintenance) error {
-		rebound = maintenance.PreviousFilesystemContext.Clone()
+		rebound = maintenance.PreviousFilesystemContext
 		return nil
 	}); err != nil {
 		t.Fatalf("inspect same-project filesystem context: %v", err)
@@ -1363,7 +1370,7 @@ func TestSessionWorkspaceRetargeterRestoresArtifactOwnershipAndRuntimeWorkdirAft
 	beforeWorkdir := fixture.runtimeWorkdir(t)
 	var beforeContext tools.FilesystemContext
 	if err := fixture.authority.RunSessionMaintenance(context.Background(), fixture.childID.String(), func(_ context.Context, _ *session.Store, maintenance *sessionruntime.ActiveRuntimeMaintenance) error {
-		beforeContext = maintenance.PreviousFilesystemContext.Clone()
+		beforeContext = maintenance.PreviousFilesystemContext
 		return nil
 	}); err != nil {
 		t.Fatalf("inspect pre-failure filesystem context: %v", err)
@@ -1386,7 +1393,7 @@ func TestSessionWorkspaceRetargeterRestoresArtifactOwnershipAndRuntimeWorkdirAft
 	}
 	var afterContext tools.FilesystemContext
 	if err := fixture.authority.RunSessionMaintenance(context.Background(), fixture.childID.String(), func(_ context.Context, _ *session.Store, maintenance *sessionruntime.ActiveRuntimeMaintenance) error {
-		afterContext = maintenance.PreviousFilesystemContext.Clone()
+		afterContext = maintenance.PreviousFilesystemContext
 		return nil
 	}); err != nil {
 		t.Fatalf("inspect post-failure filesystem context: %v", err)

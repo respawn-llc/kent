@@ -3,10 +3,11 @@ package transport
 import (
 	"errors"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
+	"core/internal/testharness/httpclient"
 	"core/shared/client"
+	"core/shared/protocol"
 	"core/shared/sessioncontract"
 )
 
@@ -18,7 +19,7 @@ func TestSessionAttachmentReportsMissingSessionThroughRPC(t *testing.T) {
 	}
 	server := httptest.NewServer(gateway.Handler())
 	defer server.Close()
-	remote, err := client.DialRemoteURLForSession(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http")+"/rpc", "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
+	remote, err := client.DialRemoteForSession(t.Context(), client.WebSocketTarget(httpclient.WebSocketURL(t, server.URL+protocol.RPCPath)), "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
 	if remote != nil {
 		_ = remote.Close()
 	}
@@ -38,7 +39,7 @@ func TestSessionAttachmentKeepsInternalFailuresDistinctFromMissingSession(t *tes
 	if err := fixture.appCore.MetadataStore().Close(); err != nil {
 		t.Fatal(err)
 	}
-	remote, err := client.DialRemoteURLForSession(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http")+"/rpc", fixture.ownSessionID)
+	remote, err := client.DialRemoteForSession(t.Context(), client.WebSocketTarget(httpclient.WebSocketURL(t, server.URL+protocol.RPCPath)), fixture.ownSessionID)
 	if remote != nil {
 		_ = remote.Close()
 	}

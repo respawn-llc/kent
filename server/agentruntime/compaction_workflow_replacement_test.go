@@ -2,9 +2,12 @@ package runtime
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -17,8 +20,11 @@ import (
 	"core/server/workflow"
 	"core/server/workflowruntime"
 	"core/shared/runtimeids"
+	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/toolspec"
+
+	"github.com/google/uuid"
 )
 
 func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest(t *testing.T) {
@@ -35,12 +41,14 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 		mustCreateFileTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID:        scopeID,
-			CompletionMode: workflowruntime.CompletionModeTool,
-			Controller:     &externallyCompletedWorkflowController{},
-			Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+				Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
+			},
+			ScopeID:    scopeID,
+			Controller: &externallyCompletedWorkflowController{},
 		},
-		Config{Model: "gpt-6-sol"},
+		Config{Decision: testCompactionDecision(), Model: "gpt-6-sol"},
 	)
 	workflowIdentity := workflowruntime.CurrentNodePromptIdentity(currentNode)
 	if err := seedActiveMessages(t, engine, steeringMessageEventDefault, llm.Message{
@@ -62,13 +70,13 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 		t.Fatalf("persist terminal output: %v", err)
 	}
 
-	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindCompaction)
 	_, receipt, err := engine.compactNow(
 		context.Background(),
 		stepID,
 		compactionModeWorkflowPostCompletion,
 		compactionInstructionsInput{},
-		modelRequestRetriesAllowed,
+		llm.RetryOrdinary,
 	)
 	restoreStep()
 	if err != nil || !receipt.Committed {
@@ -97,7 +105,7 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 
 	workflowModes := 0
 	compactionReminders := 0
-	for _, item := range engine.transcriptRuntimeState().SnapshotItems() {
+	for _, item := range engine.transcriptState.SnapshotItems() {
 		if item.Type != llm.ResponseItemTypeMessage || item.MessageType == nil {
 			continue
 		}
@@ -111,7 +119,7 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 	if workflowModes != 0 || compactionReminders != 0 {
 		t.Fatalf("dormant replacement retained workflow assignment meta: workflow_modes=%d reminders=%d", workflowModes, compactionReminders)
 	}
-	if _, err := engine.buildRequest(context.Background(), runtimeTestStepID("outgoing"), true); err == nil {
+	if _, err := engine.buildRequest(context.Background(), nil, true); err == nil {
 		t.Fatal("an unfinished workflow generation reached request assembly")
 	}
 
@@ -192,10 +200,35 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 	fixture.client.compactionResponses = []llm.CompactionResponse{
 		remoteCompactionReplacement(1_000, 100, 200_000),
 	}
+	if err := fixture.engine.Close(); err != nil {
+		t.Fatalf("close source engine before configuring Thinking history: %v", err)
+	}
+	update := llm.PrepareResponsesInputItems([]llm.ResponseItem{{
+		Type: llm.ResponseItemTypeConfigurationUpdate, ConfigurationEffort: textutil.Value("high"),
+	}})[0]
+	log := mustMaterializeTestEventLog(t, fixture.store)
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.ConfigurationUpdateRecord{
+		Item: sessionProviderHistoryItemFromLLM(update),
+	}); err != nil {
+		t.Fatalf("persist native Thinking update: %v", err)
+	}
+	fixture.engine = mustNewTestEngine(t, fixture.store, fixture.client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	commitNotice := func(id string) {
+		receipt, err := fixture.engine.steerRuntimeWithCommitReceipt(
+			steering.BackgroundNotice[*outputReducer](BackgroundShellEvent{
+				Type: BackgroundShellEventCompleted, ID: id, ActivityID: uuid.New(),
+			}),
+		)
+		if err != nil || !receipt.Committed {
+			t.Fatalf("commit passive Background Notice: receipt=%+v error=%v", receipt, err)
+		}
+	}
+	commitNotice("before")
+	fixture.client.onCompact = func() { commitNotice("during") }
 
 	var receipt session.CommitReceipt
 	var stepID string
-	err := withActiveTestRun(t, fixture.engine, ActiveKindUserTurn, func(_ context.Context, activeStepID string) error {
+	err := withActiveTestRun(t, fixture.engine, ActiveKindCompaction, func(_ context.Context, activeStepID string) error {
 		stepID = activeStepID
 
 		var compactErr error
@@ -204,7 +237,7 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 			stepID,
 			compactionModeWorkflowPostCompletion,
 			compactionInstructionsInput{},
-			modelRequestRetriesAllowed,
+			llm.RetryOrdinary,
 		)
 		return compactErr
 	})
@@ -214,19 +247,79 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 	if !fixture.engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("committed post-completion replacement did not expose a boundary")
 	}
+	commitNotice("after")
+	if !fixture.engine.compaction.WorkflowPostCompletionBoundary() {
+		t.Fatal("passive Background Notice consumed the live post-completion boundary")
+	}
+	if err := steerInActiveTestRun(t, fixture.engine, steering.CacheRequest[*outputReducer](session.CacheRequestObservationRecord{
+		DigestVersion: session.CacheDigestV1,
+		CacheKey:      textutil.Value(fixture.engine.SessionID()), Scope: textutil.Value(session.CacheScopeConversation),
+		ChunkCount: 1, TerminalHash: strings.Repeat("a", 64),
+	})); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := fixture.engine.Close(); err != nil {
 		t.Fatalf("close source engine: %v", err)
 	}
 	reopenedStore := mustOpenFileTestSession(t, fixture.store.Dir())
+	clone, err := session.CloneSession(mustMaterializeTestEventLog(t, reopenedStore), new("workflow clone"),
+		sessioncontract.SessionCategoryMain, session.ForkThinking{Desired: "medium", PreserveNativeUpdates: false})
+	if err != nil {
+		t.Fatalf("clone pending workflow handoff: %v", err)
+	}
+	var clonedThinkingUpdates int
+	if err := walkFixtureRecords(mustMaterializeTestEventLog(t, clone), func(record session.EventRecord) error {
+		payload, err := record.Payload()
+		if err != nil {
+			return err
+		}
+		if _, ok := payload.(session.ConfigurationUpdateRecord); ok {
+			clonedThinkingUpdates++
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("inspect cloned Thinking history: %v", err)
+	}
+	if clonedThinkingUpdates != 0 {
+		t.Fatalf("cloned native Thinking updates = %d, want none", clonedThinkingUpdates)
+	}
 	reopened := mustNewTestEngine(t, reopenedStore, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	if !reopened.compaction.WorkflowPostCompletionBoundary() {
-		t.Fatal("unconsumed post-completion boundary was not restored from active segment")
+		t.Fatal("passive Background Notice consumed the restored post-completion boundary")
 	}
 	if !reopened.compaction.ApplyWorkflowPostCompletionActivity(workflowPostCompletionDurableActivity) ||
 		reopened.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("restored boundary did not have one successful consumption")
 	}
+	checkNotices := func(t *testing.T, engine *Engine) {
+		t.Helper()
+		resumedRequest := buildActiveTurnRequestForTest(t, engine, nil, true)
+		var backgroundNotices []string
+		preparedSummaries := 0
+		for _, item := range resumedRequest.Items {
+			if item.Type == llm.ResponseItemTypeMessage && item.MessageType != nil &&
+				*item.MessageType == llm.MessageTypeBackgroundNotice {
+				backgroundNotices = append(backgroundNotices, *item.Name)
+			}
+			if item.Type == llm.ResponseItemTypeCompaction ||
+				item.Type == llm.ResponseItemTypeMessage && item.MessageType != nil &&
+					*item.MessageType == llm.MessageTypeCompactionSummary {
+				preparedSummaries++
+			}
+		}
+		if !reflect.DeepEqual(backgroundNotices, []string{"during", "after"}) || preparedSummaries != 1 {
+			t.Fatalf(
+				"request has background notices=%v and prepared summaries=%d, want both in order and one summary",
+				backgroundNotices,
+				preparedSummaries,
+			)
+		}
+	}
+	checkNotices(t, reopened)
+	t.Run("cloned generation", func(t *testing.T) {
+		checkNotices(t, mustNewTestEngine(t, clone, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"}))
+	})
 
 	stepID = runtimeTestStepID("ordinary-replacement")
 	stepID, restoreStep := holdActiveTestRun(t, reopened, ActiveKindUserTurn)
@@ -376,19 +469,19 @@ func TestWorkflowResumeRestoresAssignmentAfterActualWorkflowCompaction(t *testin
 		t.Fatalf("persist terminal output: %v", err)
 	}
 
-	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindCompaction)
 	_, receipt, err := engine.compactNow(
 		context.Background(),
 		stepID,
 		compactionModeWorkflowPostCompletion,
 		compactionInstructionsInput{},
-		modelRequestRetriesAllowed,
+		llm.RetryOrdinary,
 	)
 	restoreStep()
 	if err != nil || !receipt.Committed {
 		t.Fatalf("actual workflow compaction: receipt=%+v error=%v", receipt, err)
 	}
-	if assignment, err := engine.store.ActiveWorkflowAssignmentProjection(); err != nil {
+	if assignment, err := engine.store.ActiveWorkflowAssignmentIdentity(); err != nil {
 		t.Fatalf("load assignment after compaction: %v", err)
 	} else if assignment != nil {
 		t.Fatalf("assignment after post-completion compaction = %+v, want absent", assignment)
@@ -407,22 +500,18 @@ func TestWorkflowResumeRestoresAssignmentAfterActualWorkflowCompaction(t *testin
 	}
 }
 
-func workflowAssignmentForCompactionTest() WorkflowAssignment {
+func workflowAssignmentForCompactionTest() workflowruntime.PromptContract {
 	reference := workflow.CurrentNodeReference{
-		TaskID: "task-assignment-receipt",
+		TaskID: idfixture.TaskID("task-assignment-receipt"),
 		NodeID: "node-assignment-receipt",
 	}
-	return WorkflowAssignment{
-		ContextMode:    workflow.ContextModeNewSession,
+	return workflowruntime.PromptContract{
 		CompletionMode: workflowruntime.CompletionModeTool,
-		Prompt: workflowruntime.PromptContract{
-			Identity:       workflowruntime.CurrentNodePromptIdentity(reference),
-			CompletionMode: workflowruntime.CompletionModeTool,
-			Instructions: workflowruntime.TaskInstructions{
-				CurrentNode:      reference,
-				WorkflowID:       runtimeids.NewWorkflowID(),
-				TransitionPrompt: "Perform the assigned workflow step.",
-			},
+		Instructions: workflowruntime.TaskInstructions{
+			ContextMode:      string(workflow.ContextModeNewSession),
+			CurrentNode:      reference,
+			WorkflowID:       runtimeids.NewWorkflowID(),
+			TransitionPrompt: "Perform the assigned workflow step.",
 		},
 	}
 }
@@ -435,12 +524,14 @@ func TestWorkflowPostCompletionBoundarySurvivesFailedWorkflowRequest(t *testing.
 		mustCreateFileTestSession(t),
 		&fakeClient{errors: []error{requestErr}},
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID:        runtimeids.NewExecutionScopeID(),
-			CompletionMode: workflowruntime.CompletionModeTool,
-			Controller:     &externallyCompletedWorkflowController{},
-			Instructions: workflowruntime.TaskInstructions{
-				CurrentNode: mustTestCurrentNodeReference(t, "task", "node", nil),
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+				Instructions: workflowruntime.TaskInstructions{
+					CurrentNode: mustTestCurrentNodeReference(t, "task", "node", nil),
+				},
 			},
+			ScopeID:    runtimeids.NewExecutionScopeID(),
+			Controller: &externallyCompletedWorkflowController{},
 		},
 		Config{Model: "gpt-6-sol"},
 	)
@@ -574,15 +665,17 @@ func TestWorkflowContinuationPreservesBoundaryAcrossFailedCACAttempt(t *testing.
 		mustCreateFileTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID: runtimeids.NewExecutionScopeID(),
-			Contract: workflowruntime.CompletionContract{
-				Transitions: []workflowruntime.CompletionTransition{{ID: "done"}},
+			PromptContract: workflowruntime.PromptContract{
+				Contract: workflowruntime.CompletionContract{
+					Transitions: []workflow.CompletionTransition{{ID: "done"}},
+				},
+				CompletionMode: workflowruntime.CompletionModeUnstructuredOutput,
+				Instructions: workflowruntime.TaskInstructions{
+					CurrentNode: mustTestCurrentNodeReference(t, "task", "node", nil),
+				},
 			},
-			CompletionMode: workflowruntime.CompletionModeUnstructuredOutput,
-			Controller:     &externallyCompletedWorkflowController{},
-			Instructions: workflowruntime.TaskInstructions{
-				CurrentNode: mustTestCurrentNodeReference(t, "task", "node", nil),
-			},
+			ScopeID:    runtimeids.NewExecutionScopeID(),
+			Controller: &externallyCompletedWorkflowController{},
 		},
 		Config{Model: "gpt-6-sol"},
 	)
@@ -609,26 +702,6 @@ func TestWorkflowContinuationPreservesBoundaryAcrossFailedCACAttempt(t *testing.
 	}
 }
 
-func TestWorkflowPostCompletionRestoreIgnoresCacheRequestObservation(t *testing.T) {
-	t.Parallel()
-	state := &compactionRuntimeState{}
-	mode := session.CompactionModeWorkflowPostCompletion
-	if err := state.SetHistoryReplacementMode(mode); err != nil {
-		t.Fatalf("set post-completion replacement mode: %v", err)
-	}
-
-	activity := workflowPostCompletionActivityForSessionRecord(session.CacheRequestObservationRecord{})
-	if activity != workflowPostCompletionNoActivity {
-		t.Fatalf("cache request observation activity = %d, want no activity", activity)
-	}
-	if state.ApplyWorkflowPostCompletionActivity(activity) {
-		t.Fatal("cache request observation consumed the post-completion boundary")
-	}
-	if !state.WorkflowPostCompletionBoundary() {
-		t.Fatal("cache request observation removed the post-completion boundary")
-	}
-}
-
 func TestWorkflowPostCompletionBoundarySurvivesLocalDiagnosticUntilGoalNotice(t *testing.T) {
 	t.Parallel()
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
@@ -643,7 +716,7 @@ func TestWorkflowPostCompletionBoundarySurvivesLocalDiagnosticUntilGoalNotice(t 
 	if !engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("local diagnostic steering consumed the post-completion boundary")
 	}
-	receipt, err := engine.steerRuntimeWithCommitReceipt(steering.GoalNoticeAndStatus[*outputReducer](GoalNoticeClear, GoalStatusUpdate{Cleared: true}))
+	receipt, err := engine.steerRuntimeWithCommitReceipt(steering.GoalNoticeAndStatus[*outputReducer](GoalNoticeClear, GoalStatusUpdate{}))
 	if err != nil || !receipt.Committed || engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatalf("goal notice should consume the boundary: receipt=%+v err=%v", receipt, err)
 	}
@@ -670,6 +743,7 @@ func TestWorkflowPostCompletionActivityPolicyPreservesMetaAndConsumesActivity(t 
 		llm.MessageTypeHeadlessMode,
 		llm.MessageTypeHeadlessModeExit,
 		llm.MessageTypeActiveGoalContinuation,
+		llm.MessageTypeBackgroundNotice,
 		llm.MessageTypeWorkflowMode,
 		llm.MessageTypeWorktreeMode,
 		llm.MessageTypeWorktreeModeExit,
@@ -731,7 +805,7 @@ func TestWorkflowPostCompletionCompactionUsesLocalGenerateClient(t *testing.T) {
 		mustCreateFileTestSession(t),
 		client,
 		tools.NewRegistry(),
-		Config{Model: "gpt-6-sol", CompactionMode: "local"},
+		Config{Decision: testCompactionDecision(), Model: "gpt-6-sol", CompactionMode: "local"},
 	)
 	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("local workflow carryover")}); err != nil {
 		t.Fatalf("persist local workflow carryover prompt: %v", err)
@@ -763,14 +837,14 @@ func TestWorkflowPostCompletionCompactionUsesLocalGenerateClient(t *testing.T) {
 
 func commitWorkflowPostCompletionTestSummary(t *testing.T, engine *Engine) {
 	t.Helper()
-	err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, _ string) error {
+	err := withActiveTestRun(t, engine, ActiveKindCompaction, func(_ context.Context, stepID string) error {
 		output := compactionOutput{
 			summary: llm.ItemsFromMessages([]llm.Message{{
 				Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeCompactionSummary),
 				Content: textutil.Value("completed assignment"),
 			}}),
 		}
-		_, err := engine.replaceCompactedHistory(runtimeTestStepID("post-completion"), string(session.CompactionEngineLocal), compactionModeWorkflowPostCompletion, output)
+		_, err := engine.replaceCompactedHistory(stepID, string(session.CompactionEngineLocal), compactionModeWorkflowPostCompletion, output)
 		return err
 	})
 	if err != nil {
@@ -827,11 +901,13 @@ func TestRemoteCompactionRefreshesWorkflowTaskAwareness(t *testing.T) {
 		mustCreateFileTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+				Instructions:   workflowruntime.TaskInstructions{CurrentNode: mustTestCurrentNodeReference(t, "task", "node", &branchKey)},
+			},
 			ScopeID:             scopeID,
-			CompletionMode:      workflowruntime.CompletionModeTool,
 			Controller:          &externallyCompletedWorkflowController{},
 			TaskAwarenessSource: source,
-			Instructions:        workflowruntime.TaskInstructions{CurrentNode: mustTestCurrentNodeReference(t, "task", "node", &branchKey)},
 		},
 		Config{Model: "gpt-6-sol"},
 	)
@@ -848,7 +924,7 @@ func TestRemoteCompactionRefreshesWorkflowTaskAwareness(t *testing.T) {
 	}
 
 	compactionStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
-	if _, _, err := engine.compactNow(context.Background(), compactionStepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed); err != nil {
+	if _, _, err := engine.compactNow(context.Background(), compactionStepID, compactionModeManual, compactionInstructionsInput{}, llm.RetryOrdinary); err != nil {
 		t.Fatalf("compact workflow context: %v", err)
 	}
 	restoreStep()
@@ -857,7 +933,7 @@ func TestRemoteCompactionRefreshesWorkflowTaskAwareness(t *testing.T) {
 		mustTestCurrentNodeReference(t, "task", "node", &branchKey),
 	)
 	workflowModes := 0
-	for _, item := range engine.transcriptRuntimeState().SnapshotItems() {
+	for _, item := range engine.transcriptState.SnapshotItems() {
 		if item.Type == llm.ResponseItemTypeMessage &&
 			item.MessageType != nil &&
 			*item.MessageType == llm.MessageTypeWorkflowMode {
@@ -943,19 +1019,21 @@ func TestWorkflowRequestAfterCompactionUsesOneCurrentAssignmentPrompt(t *testing
 				mustCreateFileTestSession(t),
 				client,
 				&workflowruntime.CurrentNodeExecutionConfig{
-					ScopeID: scopeID,
-					Contract: workflowruntime.CompletionContract{
-						Transitions: []workflowruntime.CompletionTransition{{
-							ID:         "done",
-							Parameters: []workflow.Parameter{{Key: "summary"}},
-						}},
+					PromptContract: workflowruntime.PromptContract{
+						Contract: workflowruntime.CompletionContract{
+							Transitions: []workflow.CompletionTransition{{
+								ID:         "done",
+								Parameters: []workflow.Parameter{{Key: "summary"}},
+							}},
+						},
+						CompletionMode: workflowruntime.CompletionModeTool,
+						Instructions: workflowruntime.TaskInstructions{
+							CurrentNode: mustTestCurrentNodeReference(t, "task", "node", &currentBranchKey),
+							TaskShortID: "KENT-42", TransitionPrompt: "Continue the current assignment.",
+						},
 					},
-					CompletionMode: workflowruntime.CompletionModeTool,
-					Controller:     controller,
-					Instructions: workflowruntime.TaskInstructions{
-						CurrentNode: mustTestCurrentNodeReference(t, "task", "node", &currentBranchKey),
-						TaskShortID: "KENT-42", TransitionPrompt: "Continue the current assignment.",
-					},
+					ScopeID:    scopeID,
+					Controller: controller,
 				},
 				Config{Model: "gpt-6-sol", OnEvent: func(event Event) {
 					if event.Kind == EventCompactionCompleted {
@@ -997,6 +1075,7 @@ func TestWorkflowRequestAfterCompactionUsesOneCurrentAssignmentPrompt(t *testing
 					t.Fatal(err)
 				}
 			}
+			completeManualEligibilityAgentStep(t, engine)
 			if err := test.compact(context.Background(), engine); err != nil {
 				t.Fatalf("compact workflow context: %v", err)
 			}
@@ -1067,6 +1146,7 @@ func TestWorkflowResumeDoesNotTreatDormantManualSummaryAsInProgressAssignment(t 
 	}...); err != nil {
 		t.Fatal(err)
 	}
+	completeManualEligibilityAgentStep(t, source)
 	if err := requestManualCompaction(source, t.Context(), ""); err != nil {
 		t.Fatal(err)
 	}
@@ -1084,10 +1164,13 @@ func TestWorkflowResumeDoesNotTreatDormantManualSummaryAsInProgressAssignment(t 
 	})}}
 	target := mustNewWorkflowTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client,
 		&workflowruntime.CurrentNodeExecutionConfig{
+			PromptContract: workflowruntime.PromptContract{
+				Instructions:   instructions,
+				CompletionMode: workflowruntime.CompletionModeTool,
+				Contract:       workflowruntime.CompletionContract{Transitions: []workflow.CompletionTransition{{ID: "done"}}},
+			},
 			ScopeID: runtimeids.NewExecutionScopeID(), TaskPromptDelivery: workflowruntime.TaskPromptDeliveryResume,
-			Instructions: instructions, Controller: &fakeWorkflowController{}, CompletionMode: workflowruntime.CompletionModeTool,
-			Contract: workflowruntime.CompletionContract{Transitions: []workflowruntime.CompletionTransition{{ID: "done"}}},
-		}, Config{Model: "gpt-6-sol", CompactionMode: "native"})
+			Controller: &fakeWorkflowController{}}, Config{Model: "gpt-6-sol", CompactionMode: "native"})
 	if _, err := target.SubmitWorkflowContinuationTurn(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -1127,15 +1210,17 @@ func TestWorkflowHandoffRequestDeliversOneAssignmentAndWorktreeContext(t *testin
 		}),
 	}}
 	engine := mustNewWorkflowTestEngine(t, store, client, &workflowruntime.CurrentNodeExecutionConfig{
-		ScopeID:        runtimeids.NewExecutionScopeID(),
-		CompletionMode: workflowruntime.CompletionModeTool,
-		Controller:     &fakeWorkflowController{},
-		Contract: workflowruntime.CompletionContract{
-			Transitions: []workflowruntime.CompletionTransition{{ID: "done"}},
+		PromptContract: workflowruntime.PromptContract{
+			CompletionMode: workflowruntime.CompletionModeTool,
+			Contract: workflowruntime.CompletionContract{
+				Transitions: []workflow.CompletionTransition{{ID: "done"}},
+			},
+			Instructions: workflowruntime.TaskInstructions{
+				CurrentNode: reference, TaskShortID: "KENT-42", TransitionPrompt: "Continue the active assignment.",
+			},
 		},
-		Instructions: workflowruntime.TaskInstructions{
-			CurrentNode: reference, TaskShortID: "KENT-42", TransitionPrompt: "Continue the active assignment.",
-		},
+		ScopeID:    runtimeids.NewExecutionScopeID(),
+		Controller: &fakeWorkflowController{},
 	}, Config{Model: "gpt-6-sol", CompactionMode: "local"})
 	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: new("seed")}); err != nil {
 		t.Fatal(err)
@@ -1164,6 +1249,7 @@ func TestWorkflowHandoffRequestDeliversOneAssignmentAndWorktreeContext(t *testin
 
 func TestWorkflowCompactionResetsProtocolViolationBudget(t *testing.T) {
 	t.Parallel()
+	scopeID := runtimeids.NewExecutionScopeID()
 	controller := &workflowProtocolBudgetController{}
 	client := &fakeCompactionClient{compactionResponses: []llm.CompactionResponse{
 		remoteCompactionReplacement(1_000, 100, 200_000),
@@ -1173,8 +1259,10 @@ func TestWorkflowCompactionResetsProtocolViolationBudget(t *testing.T) {
 		mustCreateFileTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID:                      runtimeids.NewExecutionScopeID(),
-			CompletionMode:               workflowruntime.CompletionModeTool,
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+			},
+			ScopeID:                      scopeID,
 			MaxInvalidCompletionAttempts: 3,
 			Controller:                   controller,
 		},
@@ -1186,7 +1274,6 @@ func TestWorkflowCompactionResetsProtocolViolationBudget(t *testing.T) {
 	for want := int64(1); want <= 2; want++ {
 		violation, err := engine.recordWorkflowProtocolViolation(
 			context.Background(),
-			workflowruntime.ViolationKindInvalidCompletion,
 			"invalid completion",
 		)
 		if err != nil || violation.Count != want {
@@ -1200,19 +1287,18 @@ func TestWorkflowCompactionResetsProtocolViolationBudget(t *testing.T) {
 		stepID,
 		compactionModeManual,
 		compactionInstructionsInput{},
-		modelRequestRetriesAllowed,
+		llm.RetryOrdinary,
 	)
 	restoreStep()
 	if err != nil || !receipt.Committed {
 		t.Fatalf("compact workflow context: receipt=%+v error=%v", receipt, err)
 	}
-	if controller.resetSessionID == nil || controller.resetSessionID.String() != engine.SessionID() {
-		t.Fatalf("workflow protocol budget reset Session = %v, want %s", controller.resetSessionID, engine.SessionID())
+	if controller.resetScope != scopeID {
+		t.Fatalf("workflow protocol budget reset scope = %v, want %s", controller.resetScope, scopeID)
 	}
 
 	violation, err := engine.recordWorkflowProtocolViolation(
 		context.Background(),
-		workflowruntime.ViolationKindInvalidCompletion,
 		"invalid completion",
 	)
 	if err != nil || violation.Count != 1 {
@@ -1225,7 +1311,7 @@ type workflowTaskAwarenessProbe struct {
 	calls     atomic.Int32
 }
 
-func (p *workflowTaskAwarenessProbe) TaskAwareness(context.Context, workflow.TaskID) (workflowruntime.TaskAwareness, error) {
+func (p *workflowTaskAwarenessProbe) TaskAwareness(context.Context, runtimeids.TaskID) (workflowruntime.TaskAwareness, error) {
 	p.calls.Add(1)
 	return p.awareness, nil
 }
@@ -1233,7 +1319,7 @@ func (p *workflowTaskAwarenessProbe) TaskAwareness(context.Context, workflow.Tas
 type workflowProtocolBudgetController struct {
 	externallyCompletedWorkflowController
 	violationCount atomic.Int64
-	resetSessionID *runtimeids.SessionID
+	resetScope     runtimeids.ExecutionScopeID
 }
 
 func (c *workflowProtocolBudgetController) RecordProtocolViolation(
@@ -1243,11 +1329,8 @@ func (c *workflowProtocolBudgetController) RecordProtocolViolation(
 	return workflowruntime.ViolationResult{Count: c.violationCount.Add(1)}, nil
 }
 
-func (c *workflowProtocolBudgetController) ResetProtocolViolationBudget(
-	_ context.Context,
-	request workflowruntime.ViolationResetRequest,
-) error {
-	c.resetSessionID = request.SessionID
+func (c *workflowProtocolBudgetController) ResetProtocolViolationBudget(scopeID runtimeids.ExecutionScopeID) error {
+	c.resetScope = scopeID
 	c.violationCount.Store(0)
 	return nil
 }

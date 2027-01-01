@@ -169,7 +169,7 @@ func TestNamingResumeAndGoalInput(t *testing.T) {
 			default:
 			}
 			if useGoal {
-				if _, err := engine.SetGoal(t.Context(), "Original invoice task", session.GoalActorUser); err != nil {
+				if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "Original invoice task", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 					t.Fatal(err)
 				}
 			}

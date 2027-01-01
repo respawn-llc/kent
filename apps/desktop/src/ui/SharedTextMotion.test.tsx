@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "bun:test";
 import { installVirtualizedScrollGeometry } from "@/test-support/resize-observer";
+import { installTextFlightClock } from "@/test-support/text-flight-clock";
 import { SharedTextMotion } from "./SharedTextMotion";
 
 let restoreMatchMedia: (() => void) | undefined;
@@ -44,24 +45,9 @@ async function layoutSettled() {
   await new Promise(requestAnimationFrame);
 }
 
-function flightClock() {
-  vi.useFakeTimers();
-  const start = Date.now();
-  const clock = vi.spyOn(performance, "now").mockImplementation(() => Date.now() - start);
-  return {
-    async advance(ms: number) {
-      vi.advanceTimersByTime(ms);
-      await Promise.resolve();
-    },
-    restore: () => {
-      clock.mockRestore();
-    },
-  };
-}
-
 it.each([50, 900])("keeps a tall-chat flight at 350ms with a %ims theme duration", async (duration) => {
   document.documentElement.style.setProperty("--motion-text-handoff", `${String(duration)}ms`);
-  const clock = flightClock();
+  const clock = installTextFlightClock();
   const motion = new SharedTextMotion();
   try {
     const source = textElement(window.innerHeight - 60);
@@ -173,7 +159,7 @@ it("keeps automatic scrolling independent of delivery and retires a consumed pen
 });
 
 it("reveals the live destination without freezing its opening layout", async () => {
-  const clock = flightClock();
+  const clock = installTextFlightClock();
   const motion = new SharedTextMotion();
   try {
     const source = textElement(100);
@@ -238,7 +224,7 @@ it("expires composer snapshots and bounds the retained source count", () => {
 });
 
 it("finishes a single flight at 350ms even when frames are sparse and its destination moves", async () => {
-  const clock = flightClock();
+  const clock = installTextFlightClock();
   const motion = new SharedTextMotion();
   try {
     const composer = textElement(600);
@@ -261,7 +247,7 @@ it("finishes a single flight at 350ms even when frames are sparse and its destin
 });
 
 it("starts a new delivery flight after text has settled in pending work", async () => {
-  const clock = flightClock();
+  const clock = installTextFlightClock();
   const motion = new SharedTextMotion();
   try {
     const composer = textElement(600);
@@ -285,7 +271,7 @@ it("starts a new delivery flight after text has settled in pending work", async 
 });
 
 it("keeps an interrupted pending flight within its original 350ms deadline", async () => {
-  const clock = flightClock();
+  const clock = installTextFlightClock();
   const bounds = vi
     .spyOn(HTMLElement.prototype, "getBoundingClientRect")
     .mockReturnValue(new DOMRect(20, 100, 240, 30));
@@ -315,7 +301,7 @@ it("keeps an interrupted pending flight within its original 350ms deadline", asy
 });
 
 it("continues a rich-text flight through pending removal under deep CSS ancestry", async () => {
-  const clock = flightClock();
+  const clock = installTextFlightClock();
   const bounds = vi
     .spyOn(HTMLElement.prototype, "getBoundingClientRect")
     .mockReturnValue(new DOMRect(20, 100, 240, 30));

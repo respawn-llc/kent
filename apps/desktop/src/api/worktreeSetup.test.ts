@@ -4,15 +4,9 @@ import { unexpectedProjectOverflow } from "@/test-support/api";
 import { FakeRpcTransport } from "@/test-support/api";
 import { create } from "@app/server-api-contract";
 import {
-  TaskLifecycleService,
-  StartResultSchema,
-  MoveResultSchema,
-} from "@app/server-api-contract/gen/kent/api/workflow_task/lifecycle_pb";
-import {
   SetupCompletionSchema,
   SetupEventSchema,
   SetupFailureCauseSchema,
-  SetupNotRequiredReason,
   SetupRetryReadiness,
   SetupRecoveryDisposition,
   SetupService,
@@ -21,7 +15,7 @@ import {
 } from "@app/server-api-contract/gen/kent/api/worktree/worktree_pb";
 
 import { ApiClient } from "./client";
-import { newSetupOperationID, SetupOperationID } from "./setupOperationID";
+import { SetupOperationID } from "./setupOperationID";
 const setupIDWire = "123e4567-e89b-42d3-a456-426614174000";
 const setupID = SetupOperationID.fromProto(setupIDWire);
 const startedSetupEvent = create(SetupEventSchema, {
@@ -39,15 +33,6 @@ const completedSetupEvent = create(SetupEventSchema, {
   setupOperationId: setupIDWire,
   phase: { case: "completed", value: {} },
 });
-const notRequiredSetupEvent = create(SetupEventSchema, {
-  setupOperationId: setupIDWire,
-  phase: {
-    case: "notRequired",
-    value: {
-      reason: SetupNotRequiredReason.WORKTREE_SETUP_NOT_REQUIRED_REASON_NO_CONFIGURED_SCRIPT,
-    },
-  },
-});
 const failedSetupEvent = create(SetupEventSchema, {
   setupOperationId: setupIDWire,
   phase: {
@@ -64,70 +49,6 @@ const failedSetupEvent = create(SetupEventSchema, {
 });
 
 describe("worktree setup API", () => {
-  it("uses caller-provided setup operation ids only for asynchronous workflow lifecycle mutations", async () => {
-    const transport = new FakeRpcTransport([
-      setupSubscriptionRoute(),
-      {
-        descriptor: TaskLifecycleService.method.start,
-        result: create(StartResultSchema, {
-          outcome: {
-            case: "success",
-            value: {
-              outcome: { case: "applied", value: { currentNodes: [{ nodeId: "node-1" }] } },
-            },
-          },
-        }),
-      },
-      {
-        descriptor: TaskLifecycleService.method.move,
-        result: create(MoveResultSchema, {
-          outcome: {
-            case: "success",
-            value: {
-              outcome: { case: "applied", value: { currentNodes: [{ nodeId: "node-1" }] } },
-            },
-          },
-        }),
-      },
-    ]);
-    const client = new ApiClient(transport, unexpectedProjectOverflow);
-    const startSetupID = newSetupOperationID();
-
-    client.subscribeWorktreeSetup(startSetupID, {
-      onEvent() {
-        return;
-      },
-      onComplete() {
-        return;
-      },
-      onError(error) {
-        throw error;
-      },
-    });
-    await client.startTask({ taskID: "task-1", setupOperationID: startSetupID });
-    await client.moveTask({
-      taskID: "task-1",
-      targetNodeID: "node-1",
-    });
-
-    expect(transport.descriptorSubscriptionStarts).toContainEqual({
-      descriptor: SetupService.method.subscribe,
-      request: create(SetupService.method.subscribe.input, {
-        setupOperationId: startSetupID.toJSONValue(),
-      }),
-    });
-    const startCall = transport.descriptorCalls.find(
-      (entry) => entry.descriptor === TaskLifecycleService.method.start,
-    );
-    expect(startCall?.options).toEqual({ timeoutMs: null });
-    expect(startCall?.request).toMatchObject({ setupOperationId: startSetupID.toJSONValue() });
-    const moveCall = transport.descriptorCalls.find(
-      (entry) => entry.descriptor === TaskLifecycleService.method.move,
-    );
-    expect(moveCall?.options).toEqual({ timeoutMs: null });
-    expect(moveCall?.request).not.toHaveProperty("setupOperationId");
-  });
-
   it("subscribes to typed worktree setup events and rejects malformed setup ids", () => {
     const transport = successfulTransport();
     const client = new ApiClient(transport, unexpectedProjectOverflow);
@@ -159,7 +80,7 @@ describe("worktree setup API", () => {
   });
 
   it("forwards one terminal outcome or error and closes once", () => {
-    for (const terminal of [completedSetupEvent, notRequiredSetupEvent, failedSetupEvent]) {
+    for (const terminal of [completedSetupEvent, failedSetupEvent]) {
       const transport = successfulTransport();
       const observed = observe(new ApiClient(transport, unexpectedProjectOverflow));
       transport.openDescriptor(SetupService.method.subscribe);

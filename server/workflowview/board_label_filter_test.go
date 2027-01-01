@@ -46,7 +46,7 @@ func newCurrentNodeLabelFilterFixture(t *testing.T) currentNodeLabelFilterFixtur
 			t.Fatalf("CreateTask %s: %v", title, createErr)
 		}
 		current.startExistingTask(t, task)
-		return string(task.ID)
+		return task.ID.String()
 	}
 	return currentNodeLabelFilterFixture{
 		currentNodeViewFixture: current,

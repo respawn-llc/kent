@@ -12,6 +12,7 @@ import (
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
 	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/runtimewire"
 	"core/server/sessionruntime"
@@ -124,12 +125,8 @@ func exerciseQuestionResolution(t *testing.T, answer, delayedSupervisor bool) {
 	}
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
 		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot:     filesystem.Access.ExecutionTargetRoot.LexicalPath,
-			Settings:              settings,
-			FilesystemContext:     filesystem,
-			EnabledTools:          []toolspec.ID{toolspec.ToolAskQuestion},
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(false),
+			MainWorkspaceRoot: filesystem.Access.ExecutionTargetRoot.LexicalPath,
+			FilesystemContext: filesystem,
 			Client: &questionDeadlockClient{generate: func(_ context.Context, call int32) (llm.Response, error) {
 				response := questionDeadlockResponse(call, questionCall)
 				if delayedSupervisor && call > questionCall {
@@ -137,7 +134,7 @@ func exerciseQuestionResolution(t *testing.T, answer, delayedSupervisor bool) {
 				}
 				return response, nil
 			}},
-			ReviewerClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+			ReviewerClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 				return &questionDeadlockClient{generate: func(ctx context.Context, _ int32) (llm.Response, error) {
 					select {
 					case <-releaseReviewer:
@@ -152,7 +149,13 @@ func exerciseQuestionResolution(t *testing.T, answer, delayedSupervisor bool) {
 						return llm.Response{}, context.Cause(ctx)
 					}
 				}}, nil
-			}),
+			},
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        settings,
+				EnabledTools:          []toolspec.ID{toolspec.ToolAskQuestion},
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: false,
+			},
 		},
 	})
 	if err != nil {
@@ -239,9 +242,7 @@ func exerciseQuestionResolution(t *testing.T, answer, delayedSupervisor bool) {
 			}
 			answers, err := authority.ResolvePromptBatch(t.Context(), id, stepID, []sessionruntime.PromptAnswerCommand{{
 				ToolCallID: runtimeids.ToolCallID(prompt.GetQuestion().ToolCallId),
-				Payload: sessionruntime.PromptQuestionAnswerCommand{
-					Answer: tools.AskQuestionAnswer{Freeform: textutil.Value("Native steering")},
-				},
+				Payload:    tools.AskQuestionAnswer{Freeform: textutil.Value("Native steering")},
 			}})
 			if err != nil || len(answers) != 1 || answers[0].Outcome != sessionruntime.PromptAnswerOutcomeResolved {
 				t.Fatalf("resolve question: answers=%+v err=%v", answers, err)

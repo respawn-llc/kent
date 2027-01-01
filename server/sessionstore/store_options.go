@@ -1,18 +1,25 @@
 package session
 
 import (
+	"context"
 	"time"
 )
 
 type StoreOption func(*storeOptions)
 
 type storeOptions struct {
-	observer          PersistenceObserver
-	reconciler        EventLogReconciliationObserver
-	resolver          PersistedSessionResolver
-	contextFactWriter SessionContextFactWriter
-	records           RecordStorage
-	now               func() time.Time
+	observer           PersistenceObserver
+	reconciler         EventLogReconciliationObserver
+	resolver           PersistedSessionResolver
+	resolveAppendState func(context.Context, string) (AppendState, error)
+	contextFactWriter  SessionContextFactWriter
+	records            RecordStorage
+	now                func() time.Time
+	webpRecovery       WebPRecovery
+}
+
+func WithWebPRecovery(recoverOriginal WebPRecovery) StoreOption {
+	return func(options *storeOptions) { options.webpRecovery = recoverOriginal }
 }
 
 func WithPersistenceObserver(observer PersistenceObserver) StoreOption {
@@ -27,6 +34,13 @@ func WithPersistenceObserver(observer PersistenceObserver) StoreOption {
 func WithPersistedSessionResolver(resolver PersistedSessionResolver) StoreOption {
 	return func(options *storeOptions) {
 		options.resolver = resolver
+	}
+}
+
+// WithAppendStateResolver supplies the authoritative directory and revision read under the append lock.
+func WithAppendStateResolver(resolve func(context.Context, string) (AppendState, error)) StoreOption {
+	return func(options *storeOptions) {
+		options.resolveAppendState = resolve
 	}
 }
 

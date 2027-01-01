@@ -22,6 +22,9 @@ type WebPAttachment struct {
 	File *WebPArtifact `json:"file,omitempty"`
 }
 
+// A nil image means the original is unavailable under the current read policy.
+type WebPRecovery func(WebPArtifact) ([]byte, error)
+
 type WebPArtifact struct {
 	ID           uuid.UUID `json:"id"`
 	OriginalPath string    `json:"original_path"`
@@ -105,10 +108,31 @@ func (s *Store) ReleaseWebP(artifact WebPArtifact) error {
 	return fileinstall.Cleanup(webpArtifactPath(dir, artifact.ID))
 }
 
-func (s *Store) ReadWebP(artifact WebPArtifact) ([]byte, error) {
-	data, err := readWebP(s.Dir(), artifact)
+func (s *Store) RestoreWebP(artifact WebPArtifact, recoverOriginal WebPRecovery) ([]byte, error) {
+	dir := s.Dir()
+	data, err := readWebP(dir, artifact)
+	if errors.Is(err, os.ErrNotExist) {
+		return recoverWebP(dir, artifact, recoverOriginal)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read Session WebP %s: %w", artifact.ID, err)
+	}
+	return data, nil
+}
+
+func recoverWebP(dir string, artifact WebPArtifact, recoverOriginal WebPRecovery) ([]byte, error) {
+	if recoverOriginal == nil {
+		return nil, nil
+	}
+	data, err := recoverOriginal(artifact)
+	if err != nil || data == nil {
+		return nil, err
+	}
+	if !artifact.Matches(data) {
+		return nil, nil
+	}
+	if err := installWebP(dir, artifact.ID, data, fileinstall.Replace); err != nil {
+		return nil, fmt.Errorf("save recovered WebP %s: %w", artifact.ID, err)
 	}
 	return data, nil
 }

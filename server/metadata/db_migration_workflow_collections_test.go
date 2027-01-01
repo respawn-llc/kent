@@ -103,21 +103,21 @@ func TestPendingApprovalMigrationPreservesUnresolvedWorkAndUsesCurrentBranches(t
 	}
 	execSeed(t, db, "project", `INSERT INTO projects (id, display_name, created_at_unix_ms, updated_at_unix_ms) VALUES ('approval-project', 'Project', 1000, 1000)`)
 	seedWorkflowGraph(t, db, "approval-project", 1000)
-	execSeed(t, db, "task", workflowSeedTaskSQL, "approval-task", "link-1", 1, "Task", 1000, 1000)
-	insertTaskCurrentNode(t, db, "approval-task", "node-agent", nil)
+	execSeed(t, db, "task", workflowSeedTaskSQL, "task-1f86b522-46a9-4856-a4b2-9f2d423d6cac", "link-1", 1, "Task", 1000, 1000)
+	insertTaskCurrentNode(t, db, "task-1f86b522-46a9-4856-a4b2-9f2d423d6cac", "node-agent", nil)
 	sourceID := workflowGraphSeedID(t, db, "node-agent")
 	groupID := workflowGraphSeedIDText(t, db, "group-done")
 	edgeID := workflowGraphSeedIDText(t, db, "edge-done-1")
 	targetID := workflowGraphSeedIDText(t, db, "node-done")
-	execSeed(t, db, "pending work", `INSERT INTO task_pending_approvals (id, source_task_id, source_node_id, workflow_version, transition_snapshot_json, materialized_values_json, created_at_unix_ms) VALUES ('pending-choice', 'approval-task', ?, 10, json_object('id', ?, 'commentary', 'Keep commentary'), '{"summary":"Keep submitted value"}', 1000)`, sourceID, groupID)
+	execSeed(t, db, "pending work", `INSERT INTO task_pending_approvals (id, source_task_id, source_node_id, workflow_version, transition_snapshot_json, materialized_values_json, created_at_unix_ms) VALUES ('pending-choice', 'task-1f86b522-46a9-4856-a4b2-9f2d423d6cac', ?, 10, json_object('id', ?, 'commentary', 'Keep commentary'), '{"summary":"Keep submitted value"}', 1000)`, sourceID, groupID)
 	execSeed(t, db, "pending branch", `INSERT INTO task_pending_approval_branches (approval_id, transition_branch_key, target_snapshot_json, effective_edge_configuration_json, context_source_resolution_json) VALUES ('pending-choice', 'done', json_object('node_id', ?, 'entered_by_edge_id', ?, 'prior_values', json('{"transition_parameters":{}}')), json_object('id', ?), '{}')`, targetID, edgeID, edgeID)
 	execSeed(t, db, "changed branch key and order", `UPDATE workflow_edges SET edge_key = 'alpha', sort_order = 1 WHERE id = ?`, workflowGraphSeedID(t, db, "edge-done-1"))
 	execSeed(t, db, "additional branch", `INSERT INTO workflow_edges (id, transition_group_id, edge_key, target_node_id, context_mode, sort_order) VALUES (randomblob(16), ?, 'zulu', ?, 'new_session', 0)`, workflowGraphSeedID(t, db, "group-done"), workflowGraphSeedID(t, db, "node-done"))
-	before := optionalNodeLabelMigrationRows(t, db, `SELECT id, source_task_id, source_node_id, source_transition_branch_key, source_session_id, materialized_values_json, created_at_unix_ms FROM task_pending_approvals`)
+	before := optionalNodeLabelMigrationRows(t, db, `SELECT id, source_node_id, source_transition_branch_key, source_session_id, materialized_values_json, created_at_unix_ms FROM task_pending_approvals`)
 	if err := runMigrations(db); err != nil {
 		t.Fatal(err)
 	}
-	if after := optionalNodeLabelMigrationRows(t, db, `SELECT id, source_task_id, source_node_id, source_transition_branch_key, source_session_id, materialized_values_json, created_at_unix_ms FROM task_pending_approvals`); !reflect.DeepEqual(before, after) {
+	if after := optionalNodeLabelMigrationRows(t, db, `SELECT id, source_node_id, source_transition_branch_key, source_session_id, materialized_values_json, created_at_unix_ms FROM task_pending_approvals`); !reflect.DeepEqual(before, after) {
 		t.Fatalf("lost pending work: %v -> %v", before, after)
 	}
 	got := optionalNodeLabelMigrationRows(t, db, `SELECT transition_group_id, commentary FROM task_pending_approvals`)

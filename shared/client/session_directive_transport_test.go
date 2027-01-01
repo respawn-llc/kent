@@ -6,6 +6,8 @@ import (
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
 	"golang.org/x/net/websocket"
 	"google.golang.org/protobuf/proto"
+
+	"core/internal/testharness/httpclient"
 )
 
 func TestSessionLifecycleResultRemoteRoundTrip(t *testing.T) {
@@ -23,7 +25,7 @@ func TestSessionLifecycleResultRemoteRoundTrip(t *testing.T) {
 			Outcome: &sessionlaunchpb.SessionResolveTransitionResult_Success{Success: want},
 		})
 	})
-	remote, err := DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(t.Context(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -281,7 +281,7 @@ func TestForkAndCloneLeaveContextFactsAbsent(t *testing.T) {
 		t.Fatalf("append fork target: %v", err)
 	}
 
-	forked, _, err := ForkAtUserMessage(log, target.Seq(), "fork", testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, nil)
+	forked, _, err := ForkAtUserMessage(log, target.Seq(), "fork", testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
 	if err != nil {
 		t.Fatalf("ForkAtUserMessage: %v", err)
 	}

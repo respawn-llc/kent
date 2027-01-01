@@ -1,13 +1,14 @@
 package app
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"core/cli/tui/transcriptrender"
-	"core/shared/clientui"
 
 	xansi "github.com/charmbracelet/x/ansi"
 )
@@ -148,39 +149,41 @@ func newBellHooks(notifier terminalNotifier, title func() string, focused ...fun
 	return &bellHooks{notifier: notifier, title: title, focused: focusedProvider}
 }
 
-func (h *bellHooks) OnAttentionNotification(evt clientui.AttentionNotificationEvent) {
-	h.onAttentionNotification(evt, nil)
-}
-
 func (h *bellHooks) OnSessionTurnEnd(content string) {
 	h.notifyIfUnfocused(turnCompletionNotificationMessage(content))
 }
 
-func (h *bellHooks) onAttentionNotification(evt clientui.AttentionNotificationEvent, projectedBody *string) {
+func (h *bellHooks) onPrompt(approval bool, preview string, batchCount *int) {
 	if h == nil {
 		return
 	}
-	if !tuiAcceptsAttentionNotification(evt) {
-		return
+	title, fallback := "Question", "question from agent"
+	if approval {
+		title, fallback = "Action required", "action required"
 	}
-	notification := evt.Pending
-	body := ""
-	if projectedBody != nil {
-		body = strings.TrimSpace(*projectedBody)
-	} else {
-		body = notificationMarkdownPreview(
-			attentionNotificationBody(*notification),
-			currentTerminalCapabilities().MarkdownLinks,
-		)
-	}
+	body := strings.TrimSpace(preview)
 	if body == "" {
-		body = attentionNotificationFallbackBody(*notification)
+		body = fallback
 	}
-	message := h.formatMessage(attentionNotificationTitle(*notification) + ": " + body)
 	if h.focusedForAttention() {
 		h.notifier.Bell()
 		return
 	}
+	if batchCount != nil {
+		description := fmt.Sprintf("%s: %d questions", title, *batchCount)
+		title := terminalNotificationSingleLine(h.notificationSessionTitle())
+		if title == "" {
+			title = defaultSessionTitle
+		}
+		title = truncateNotificationText(title, terminalNotificationPreviewLimit-utf8.RuneCountInString(": "+description))
+		message := title + ": " + description
+		if available := terminalNotificationPreviewLimit - utf8.RuneCountInString(message+" · "); available > 3 {
+			message += " · " + truncateNotificationText(terminalNotificationSingleLine(body), available)
+		}
+		h.notifier.Notify(message)
+		return
+	}
+	message := h.formatMessage(title + ": " + body)
 	h.notifier.Notify(message)
 }
 
@@ -195,54 +198,6 @@ func projectedQuestionNotificationPreview(rows []string) string {
 		return normalized
 	}
 	return string(runes[:terminalNotificationPreviewLimit-3]) + "..."
-}
-
-func attentionNotificationTitle(notification clientui.AttentionNotification) string {
-	if notification.ID.Kind == clientui.AttentionNotificationKindApproval ||
-		notification.ID.Kind == clientui.AttentionNotificationKindWorkflowApproval {
-		return "Action required"
-	}
-	return "Question"
-}
-
-func attentionNotificationBody(notification clientui.AttentionNotification) string {
-	for _, candidate := range []string{
-		attentionNotificationQuestionPreview(notification),
-		attentionNotificationApprovalMessage(notification),
-	} {
-		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
-}
-
-func attentionNotificationFallbackBody(notification clientui.AttentionNotification) string {
-	if notification.ID.Kind == clientui.AttentionNotificationKindApproval ||
-		notification.ID.Kind == clientui.AttentionNotificationKindWorkflowApproval {
-		return "action required"
-	}
-	return "question from agent"
-}
-
-func attentionNotificationQuestionPreview(notification clientui.AttentionNotification) string {
-	if notification.Question == nil {
-		return ""
-	}
-	return notification.Question.Preview
-}
-
-func attentionNotificationApprovalMessage(notification clientui.AttentionNotification) string {
-	if notification.Approval != nil {
-		if notification.Approval.Message != nil {
-			return *notification.Approval.Message
-		}
-		return clientui.FormatFileAccessApprovalMarkdown(notification.Approval.AccessTargets)
-	}
-	if notification.WorkflowApproval != nil {
-		return notification.WorkflowApproval.Message
-	}
-	return ""
 }
 
 const compactionCompletionNotificationMessage = "Compaction finished"
@@ -282,11 +237,14 @@ func notificationMarkdownPreview(
 }
 
 func (h *bellHooks) formatMessage(message string) string {
-	title := defaultSessionTitle
+	return formatTerminalNotificationMessage(h.notificationSessionTitle(), message)
+}
+
+func (h *bellHooks) notificationSessionTitle() string {
 	if h != nil && h.title != nil {
-		title = h.title()
+		return h.title()
 	}
-	return formatTerminalNotificationMessage(title, message)
+	return defaultSessionTitle
 }
 
 func formatTerminalNotificationMessage(title, message string) string {
@@ -295,11 +253,15 @@ func formatTerminalNotificationMessage(title, message string) string {
 		title = defaultSessionTitle
 	}
 	composed := terminalNotificationSingleLine(title + ": " + message)
-	runes := []rune(composed)
-	if len(runes) <= terminalNotificationPreviewLimit {
-		return composed
+	return truncateNotificationText(composed, terminalNotificationPreviewLimit)
+}
+
+func truncateNotificationText(text string, limit int) string {
+	runes := []rune(text)
+	if len(runes) <= limit {
+		return text
 	}
-	return string(runes[:terminalNotificationPreviewLimit-3]) + "..."
+	return string(runes[:limit-3]) + "..."
 }
 
 func terminalNotificationSingleLine(text string) string {

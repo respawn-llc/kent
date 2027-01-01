@@ -154,7 +154,7 @@ func TestStreamedForkAndCloneRequireAndPersistCategory(t *testing.T) {
 		parentLog,
 		target.Seq(),
 		"interactive fork",
-		sessioncontract.SessionCategoryMain, ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, nil)
+		sessioncontract.SessionCategoryMain, ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
 
 	if err != nil {
 		t.Fatalf("fork session: %v", err)
@@ -196,7 +196,7 @@ func TestForkAtUserMessageStreamsPrefixAcrossChunks(t *testing.T) {
 		}
 		expected = append(expected, record)
 	}
-	child, ordinal, err := ForkAtUserMessage(parentLog, forkSeq, "fork", testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, nil)
+	child, ordinal, err := ForkAtUserMessage(parentLog, forkSeq, "fork", testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
 	if err != nil {
 		t.Fatalf("fork at user message: %v", err)
 	}
@@ -216,7 +216,7 @@ func TestForkAtUserMessageOutOfRangeCleansUpChild(t *testing.T) {
 	parentLog := materializedForkEventLog(t, parent)
 	appendForkTestRecords(t, parentLog, 2, 4)
 
-	if _, _, err := ForkAtUserMessage(parentLog, 999999, "fork", testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, nil); err == nil {
+	if _, _, err := ForkAtUserMessage(parentLog, 999999, "fork", testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true}); err == nil {
 		t.Fatal("expected out-of-range fork to fail")
 	}
 	assertOnlyForkParentSessionDir(t, root, parent)
@@ -346,7 +346,7 @@ func TestForkAtUserMessageRebasesTypedHistoryReplacementRollbackCandidate(t *tes
 		t.Fatalf("append fork target: %v", err)
 	}
 
-	child, _, err := ForkAtUserMessage(parentLog, target.Seq(), "fork", testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, nil)
+	child, _, err := ForkAtUserMessage(parentLog, target.Seq(), "fork", testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
 	if err != nil {
 		t.Fatalf("fork session: %v", err)
 	}
@@ -376,9 +376,6 @@ func TestForkAtUserMessageRebasesTypedHistoryReplacementRollbackCandidate(t *tes
 			childRecords[0],
 			reminderWindow.EndOffset,
 		)
-	}
-	if child.Meta().CompactionSoonReminderIssued {
-		t.Fatal("history replacement must clear replay-derived compaction reminder state")
 	}
 }
 
@@ -414,7 +411,7 @@ func TestForkRebasesLatestCandidateAcrossMultipleCandidatesAndFiller(t *testing.
 		parentLog,
 		appended[len(appended)-1].Seq(),
 		"fork",
-		testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, nil)
+		testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
 
 	if err != nil {
 		t.Fatalf("fork session: %v", err)
@@ -454,7 +451,7 @@ func TestForkRebasesLatestCandidateAcrossMultipleCandidatesAndFiller(t *testing.
 	}
 }
 
-func TestCloneSessionDerivesLatestHeadlessAndReminderState(t *testing.T) {
+func TestCloneSessionDerivesLatestHeadlessStateAndKeepsReminderEvidence(t *testing.T) {
 	parent := newSessionTestStore(t)
 	parentLog := materializedForkEventLog(t, parent)
 	payloads := []EventRecordPayload{
@@ -494,8 +491,22 @@ func TestCloneSessionDerivesLatestHeadlessAndReminderState(t *testing.T) {
 	if child.Meta().HeadlessActive {
 		t.Fatal("headless exit was not reflected in cloned state")
 	}
-	if !child.Meta().CompactionSoonReminderIssued {
-		t.Fatal("post-compaction reminder was not reflected in cloned state")
+	window, err := materializedForkEventLog(t, child).ReadNewestSegmentBackward(func(record EventRecord) bool {
+		_, ok := mustEventRecordPayload(record).(HistoryReplacementRecord)
+		return ok
+	})
+	if err != nil {
+		t.Fatalf("read cloned active segment: %v", err)
+	}
+	reminders := 0
+	for _, record := range window.Records {
+		message, ok := mustEventRecordPayload(record).(MessageRecord)
+		if ok && message.MessageType != nil && *message.MessageType == MessageTypeCompactionSoonReminder {
+			reminders++
+		}
+	}
+	if reminders != 1 {
+		t.Fatalf("cloned active segment reminder records = %d, want one", reminders)
 	}
 }
 

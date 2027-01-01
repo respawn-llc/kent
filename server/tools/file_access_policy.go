@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"core/shared/clientui"
 	"core/shared/config"
@@ -27,11 +28,6 @@ type FileAccessRequest struct {
 
 type FileAccessTarget = clientui.FileAccessTarget
 
-type FileAccessApprovalRequest struct {
-	WorkingDirectory string
-	Targets          []FileAccessTarget
-}
-
 type FileAccessApprovalKind uint8
 
 const (
@@ -48,7 +44,7 @@ type FileAccessApproval struct {
 
 type FileAccessApprover interface {
 	SessionAllowed() bool
-	Approve(context.Context, FileAccessApprovalRequest) (FileAccessApproval, error)
+	Approve(context.Context, []FileAccessTarget) (FileAccessApproval, error)
 }
 
 type FileAccessOutcomeKind uint8
@@ -112,17 +108,9 @@ func ValidateFileAccessScope(scope FileAccessScope) error {
 	return nil
 }
 
-func (s FileAccessScope) Clone() FileAccessScope {
-	return s
-}
-
 type FilesystemContext struct {
 	Access          FileAccessScope
 	ManagedWorktree *ManagedWorktreePathContext
-}
-
-func (c FilesystemContext) Clone() FilesystemContext {
-	return FilesystemContext{Access: c.Access.Clone(), ManagedWorktree: c.ManagedWorktree}
 }
 
 func (c FilesystemContext) Equal(other FilesystemContext) bool {
@@ -146,68 +134,52 @@ func sameFilesystemRoot(left, right FilesystemRoot) bool {
 }
 
 type FileAccessPolicy struct {
-	permissions           *WorkspacePermissions
-	context               FilesystemContext
-	mode                  FileAccessMode
-	allowOutsideWorkspace bool
-	approver              FileAccessApprover
-	pathDenyPolicy        PathDenyPolicy
+	mode   FileAccessMode
+	config FileAccessPolicyConfig
 }
 
 type FileAccessPolicyConfig struct {
 	Permissions           *WorkspacePermissions
 	Context               FilesystemContext
-	Mode                  FileAccessMode
 	AllowOutsideWorkspace bool
 	Approver              FileAccessApprover
 	PathDenyPolicy        PathDenyPolicy
 }
 
-func NewFileAccessPolicy(config FileAccessPolicyConfig) (*FileAccessPolicy, error) {
+func NewFileAccessPolicy(mode FileAccessMode, config FileAccessPolicyConfig) (*FileAccessPolicy, error) {
 	if err := ValidateFileAccessScope(config.Context.Access); err != nil {
 		return nil, fmt.Errorf("validate file access scope: %w", err)
 	}
-	if config.Mode != FileAccessRead && config.Mode != FileAccessMutation {
-		return nil, fmt.Errorf("unsupported file access mode %d", config.Mode)
+	if mode != FileAccessRead && mode != FileAccessMutation {
+		return nil, fmt.Errorf("unsupported file access mode %d", mode)
 	}
-	if config.Mode == FileAccessRead && len(config.PathDenyPolicy.rules) > 0 {
+	if mode == FileAccessRead && len(config.PathDenyPolicy.rules) > 0 {
 		return nil, errors.New("read file access policy cannot contain mutation path-deny rules")
 	}
-	return &FileAccessPolicy{
-		permissions:           config.Permissions,
-		context:               config.Context.Clone(),
-		mode:                  config.Mode,
-		allowOutsideWorkspace: config.AllowOutsideWorkspace,
-		approver:              config.Approver,
-		pathDenyPolicy:        config.PathDenyPolicy,
-	}, nil
+	return &FileAccessPolicy{mode: mode, config: config}, nil
 }
 
 type FileAccessCall struct {
 	policy      *FileAccessPolicy
-	prepared    bool
-	disclosures map[string]preparedFileAccessTarget
+	disclosures map[string]string
 	grants      map[string]FileAccessReason
 }
 
-type preparedFileAccessTarget struct {
-	target   FileAccessTarget
-	identity string
-}
-
-func (p *FileAccessPolicy) BeginCall() *FileAccessCall {
-	return &FileAccessCall{
-		policy:      p,
-		disclosures: make(map[string]preparedFileAccessTarget),
-		grants:      make(map[string]FileAccessReason),
+// PrepareCall returns an access handle only after every target has been approved.
+func (p *FileAccessPolicy) PrepareCall(ctx context.Context, targets []FileAccessTarget) (*FileAccessCall, FileAccessOutcome) {
+	call := &FileAccessCall{policy: p}
+	outcome := call.prepare(ctx, targets)
+	if !outcome.IsAllowed() {
+		return nil, outcome
 	}
+	return call, outcome
 }
 
 func (p *FileAccessPolicy) WorkingDirectory() FilesystemRoot {
 	if p == nil {
 		return FilesystemRoot{}
 	}
-	return p.context.Access.WorkingDirectory
+	return p.config.Context.Access.WorkingDirectory
 }
 
 func (p *FileAccessPolicy) CheckMutationTarget(requestedPath string, resolvedPath string) FileAccessOutcome {
@@ -218,13 +190,13 @@ func (p *FileAccessPolicy) CheckMutationTarget(requestedPath string, resolvedPat
 	if p.mode != FileAccessMutation {
 		return FileAccessOutcome{Kind: FileAccessPolicyFailed, Request: req, Cause: errors.New("mutation target check requires mutation file access policy")}
 	}
-	if p.context.ManagedWorktree != nil && p.context.ManagedWorktree.IsForeignManagedWorktreePath(resolvedPath) {
+	if p.config.Context.ManagedWorktree != nil && p.config.Context.ManagedWorktree.IsForeignManagedWorktreePath(resolvedPath) {
 		return FileAccessOutcome{Kind: FileAccessDeniedForeignManagedWorktree, Request: req}
 	}
-	match, denied, err := p.pathDenyPolicy.Check(PathDenyCheck{
+	match, denied, err := p.config.PathDenyPolicy.Check(PathDenyCheck{
 		RequestedPath:        requestedPath,
 		ResolvedPath:         resolvedPath,
-		WorkingDirectoryReal: p.context.Access.WorkingDirectory.RealPath,
+		WorkingDirectoryReal: p.config.Context.Access.WorkingDirectory.RealPath,
 	})
 	if err != nil {
 		return FileAccessOutcome{Kind: FileAccessPolicyFailed, Request: req, Cause: err}
@@ -243,63 +215,25 @@ func (p *FileAccessPolicy) ValidateMutationTarget(resolvedPath string) error {
 	if p.mode != FileAccessMutation {
 		return errors.New("mutation target validation requires mutation file access policy")
 	}
-	if p.context.ManagedWorktree != nil && p.context.ManagedWorktree.IsForeignManagedWorktreePath(resolvedPath) {
+	if p.config.Context.ManagedWorktree != nil && p.config.Context.ManagedWorktree.IsForeignManagedWorktreePath(resolvedPath) {
 		return ErrForeignManagedWorktreeEdit
 	}
 	return nil
 }
 
-func (c *FileAccessCall) Authorize(ctx context.Context, requestedPath string, resolvedPath string) FileAccessOutcome {
-	if c == nil || c.policy == nil {
-		return FileAccessOutcome{
-			Kind:    FileAccessPolicyFailed,
-			Request: FileAccessRequest{RequestedPath: requestedPath, ResolvedPath: resolvedPath},
-			Cause:   errors.New("file access call is required"),
-		}
-	}
-	if !c.prepared {
-		outcome := c.Prepare(ctx, []FileAccessTarget{{
-			RequestedPath: requestedPath,
-			ResolvedPath:  resolvedPath,
-		}})
-		if !outcome.IsAllowed() {
-			return outcome
-		}
-		if authorized := c.authorizePrepared(requestedPath, resolvedPath); !authorized.IsAllowed() {
-			return authorized
-		}
-		return outcome
-	}
-	return c.authorizePrepared(requestedPath, resolvedPath)
-}
-
-// Prepare freezes the complete path set for one tool call and presents at most
-// one Approval for all outside-workspace targets.
-func (c *FileAccessCall) Prepare(ctx context.Context, targets []FileAccessTarget) FileAccessOutcome {
-	if c == nil || c.policy == nil {
+func (c *FileAccessCall) prepare(ctx context.Context, targets []FileAccessTarget) FileAccessOutcome {
+	if c.policy == nil {
 		return FileAccessOutcome{Kind: FileAccessPolicyFailed, Cause: errors.New("file access call is required")}
-	}
-	if c.prepared {
-		return FileAccessOutcome{Kind: FileAccessPolicyFailed, Cause: errors.New("file access call is already prepared")}
 	}
 	if len(targets) == 0 {
 		return FileAccessOutcome{Kind: FileAccessPolicyFailed, Cause: errors.New("file access preparation requires at least one target")}
 	}
 
 	p := c.policy
-	ordered := make([]FileAccessTarget, 0, len(targets))
 	outside := make([]FileAccessTarget, 0, len(targets))
-	disclosures := make(map[string]preparedFileAccessTarget, len(targets))
-	grants := make(map[string]FileAccessReason, len(targets))
-	var cacheRoots []FilesystemRoot
-	cacheRootsLoaded := false
-	loadCacheRoots := func() []FilesystemRoot {
-		if !cacheRootsLoaded {
-			cacheRoots = nativeFileCacheRoots()
-			cacheRootsLoaded = true
-		}
-		return cacheRoots
-	}
+	c.disclosures = make(map[string]string, len(targets))
+	c.grants = make(map[string]FileAccessReason, len(targets))
+	loadCacheRoots := sync.OnceValue(nativeFileCacheRoots)
 	for _, target := range targets {
 		req := p.request(target.RequestedPath, target.ResolvedPath)
 		if strings.TrimSpace(target.RequestedPath) == "" || strings.TrimSpace(target.ResolvedPath) == "" {
@@ -317,8 +251,8 @@ func (c *FileAccessCall) Prepare(ctx context.Context, targets []FileAccessTarget
 				Cause:   fmt.Errorf("resolve file access identity for %q: %w", target.RequestedPath, err),
 			}
 		}
-		if existing, ok := disclosures[target.RequestedPath]; ok {
-			if existing.identity != identity {
+		if existing, ok := c.disclosures[target.RequestedPath]; ok {
+			if existing != identity {
 				return FileAccessOutcome{
 					Kind:    FileAccessPolicyFailed,
 					Request: req,
@@ -333,43 +267,31 @@ func (c *FileAccessCall) Prepare(ctx context.Context, targets []FileAccessTarget
 				return outcome
 			}
 		}
-		prepared := preparedFileAccessTarget{
-			target: FileAccessTarget{
-				RequestedPath: target.RequestedPath,
-				ResolvedPath:  target.ResolvedPath,
-			},
-			identity: identity,
-		}
-		disclosures[target.RequestedPath] = prepared
-		ordered = append(ordered, prepared.target)
+		c.disclosures[target.RequestedPath] = identity
 
 		reason, err := c.authorizationReason(target.ResolvedPath, identity, loadCacheRoots)
 		if err != nil {
-			return FileAccessOutcome{Kind: FileAccessPolicyFailed, Request: p.request(target.RequestedPath, target.ResolvedPath), Cause: err}
+			return FileAccessOutcome{Kind: FileAccessPolicyFailed, Request: req, Cause: err}
 		}
 		if reason == nil {
-			if p.permissions != nil {
-				learned, err := p.permissions.Learn(ctx, p.context.Access.ProjectID, target.ResolvedPath)
+			if p.config.Permissions != nil {
+				learned, err := p.config.Permissions.Learn(ctx, p.config.Context.Access.ProjectID, target.ResolvedPath)
 				if err != nil {
 					return FileAccessOutcome{Kind: FileAccessPolicyFailed, Request: req, Cause: err}
 				}
 				if learned {
-					grants[identity] = FileAccessReasonTrustedRoot
+					c.grants[identity] = FileAccessReasonTrustedRoot
 					continue
 				}
 			}
-			outside = append(outside, prepared.target)
+			outside = append(outside, target)
 			continue
 		}
-		grants[identity] = *reason
+		c.grants[identity] = *reason
 	}
-	c.disclosures = disclosures
-	c.grants = grants
-	c.prepared = true
-
-	first := ordered[0]
+	first := targets[0]
 	if len(outside) == 0 {
-		reason, ok := c.grants[disclosures[first.RequestedPath].identity]
+		reason, ok := c.grants[c.disclosures[first.RequestedPath]]
 		if !ok {
 			return FileAccessOutcome{
 				Kind:    FileAccessPolicyFailed,
@@ -386,7 +308,14 @@ func (c *FileAccessCall) Prepare(ctx context.Context, targets []FileAccessTarget
 	return c.requestApproval(ctx, outside)
 }
 
-func (c *FileAccessCall) authorizePrepared(requestedPath string, resolvedPath string) FileAccessOutcome {
+func (c *FileAccessCall) Authorize(requestedPath string, resolvedPath string) FileAccessOutcome {
+	if c == nil || c.policy == nil || c.disclosures == nil {
+		return FileAccessOutcome{
+			Kind:    FileAccessPolicyFailed,
+			Request: FileAccessRequest{RequestedPath: requestedPath, ResolvedPath: resolvedPath},
+			Cause:   errors.New("prepared file access call is required"),
+		}
+	}
 	p := c.policy
 	req := p.request(requestedPath, resolvedPath)
 	if p.mode == FileAccessMutation {
@@ -411,7 +340,7 @@ func (c *FileAccessCall) authorizePrepared(requestedPath string, resolvedPath st
 			Cause:   fmt.Errorf("resolve file access identity for %q: %w", requestedPath, err),
 		}
 	}
-	if identity != prepared.identity {
+	if identity != prepared {
 		return FileAccessOutcome{
 			Kind:    FileAccessPolicyFailed,
 			Request: req,
@@ -428,10 +357,10 @@ func (c *FileAccessCall) requestApproval(ctx context.Context, targets []FileAcce
 	p := c.policy
 	first := targets[0]
 	req := p.request(first.RequestedPath, first.ResolvedPath)
-	if p.approver == nil {
+	if p.config.Approver == nil {
 		return FileAccessOutcome{Kind: FileAccessDeniedOutsideWorkspace, Request: req}
 	}
-	approval, err := p.approver.Approve(ctx, p.approvalRequest(targets))
+	approval, err := p.config.Approver.Approve(ctx, append([]FileAccessTarget(nil), targets...))
 	if err != nil {
 		return FileAccessOutcome{Kind: FileAccessApprovalFailed, Request: req, Cause: err}
 	}
@@ -444,7 +373,7 @@ func (c *FileAccessCall) requestApproval(ctx context.Context, targets []FileAcce
 			reason = FileAccessReasonSessionAllow
 		}
 		for _, target := range targets {
-			c.grants[c.disclosures[target.RequestedPath].identity] = reason
+			c.grants[c.disclosures[target.RequestedPath]] = reason
 		}
 		outcomeReason := reason
 		if approval.Kind == FileAccessApprovalAllowOnce {
@@ -472,7 +401,7 @@ func (c *FileAccessCall) authorizationReason(
 	loadCacheRoots func() []FilesystemRoot,
 ) (*FileAccessReason, error) {
 	p := c.policy
-	insideWorkspace, err := p.isWithinTrustedRoot(resolvedPath)
+	insideWorkspace, err := p.config.Context.Access.ExecutionTargetRoot.Contains(resolvedPath)
 	if err != nil {
 		return nil, fmt.Errorf("workspace boundary check: %w", err)
 	}
@@ -485,11 +414,11 @@ func (c *FileAccessCall) authorizationReason(
 	if nativeCachePathWithinRoots(identity, loadCacheRoots()) {
 		return fileAccessReason(FileAccessReasonCacheAllow), nil
 	}
-	if p.allowOutsideWorkspace {
+	if p.config.AllowOutsideWorkspace {
 		return fileAccessReason(FileAccessReasonConfiguredAllow), nil
 	}
-	if p.permissions != nil {
-		inside, err := p.permissions.Contains(resolvedPath)
+	if p.config.Permissions != nil {
+		inside, err := p.config.Permissions.Contains(resolvedPath)
 		if err != nil {
 			return nil, err
 		}
@@ -497,7 +426,7 @@ func (c *FileAccessCall) authorizationReason(
 			return fileAccessReason(FileAccessReasonTrustedRoot), nil
 		}
 	}
-	if p.approver != nil && p.approver.SessionAllowed() {
+	if p.config.Approver != nil && p.config.Approver.SessionAllowed() {
 		return fileAccessReason(FileAccessReasonSessionAllow), nil
 	}
 	return nil, nil
@@ -510,7 +439,7 @@ func fileAccessReason(reason FileAccessReason) *FileAccessReason {
 func (p *FileAccessPolicy) request(requestedPath string, resolvedPath string) FileAccessRequest {
 	workingDirectory := ""
 	if p != nil {
-		workingDirectory = p.context.Access.WorkingDirectory.LexicalPath
+		workingDirectory = p.config.Context.Access.WorkingDirectory.LexicalPath
 	}
 	return FileAccessRequest{
 		RequestedPath:    requestedPath,
@@ -519,49 +448,28 @@ func (p *FileAccessPolicy) request(requestedPath string, resolvedPath string) Fi
 	}
 }
 
-func (p *FileAccessPolicy) approvalRequest(targets []FileAccessTarget) FileAccessApprovalRequest {
-	workingDirectory := ""
-	if p != nil {
-		workingDirectory = p.context.Access.WorkingDirectory.LexicalPath
-	}
-	return FileAccessApprovalRequest{
-		WorkingDirectory: workingDirectory,
-		Targets:          append([]FileAccessTarget(nil), targets...),
-	}
+func (p *FileAccessPolicy) LexicalPath(requestedPath string) (string, error) {
+	return lexicalPath(p.config.Context.Access.WorkingDirectory.LexicalPath, requestedPath)
 }
 
-// LexicalPathForDenyPolicy resolves a requested tool path for deny-policy
-// matching without following symlinks below the workspace root.
-func LexicalPathForDenyPolicy(workspaceRootReal string, requestedPath string) (string, error) {
+func lexicalPath(base string, requestedPath string) (string, error) {
 	if strings.TrimSpace(requestedPath) == "" {
 		return "", errors.New("path is required")
 	}
 	path := requestedPath
 	if !filepath.IsAbs(path) {
-		path = filepath.Join(workspaceRootReal, path)
+		path = filepath.Join(base, path)
 	}
 	return filepath.Clean(path), nil
 }
 
-func (p *FileAccessPolicy) isWithinTrustedRoot(real string) (bool, error) {
-	return filesystemRootContains(p.context.Access.ExecutionTargetRoot, real)
-}
-
-// FilesystemRootContains reports whether real is inside root using the same
-// identity-aware containment rules as native file-access authorization.
-func FilesystemRootContains(root FilesystemRoot, real string) (bool, error) {
-	return filesystemRootContains(root, real)
-}
-
-func filesystemRootContains(root FilesystemRoot, real string) (bool, error) {
+func (root FilesystemRoot) Contains(real string) (bool, error) {
 	if root.RealPath == "" {
 		return false, nil
 	}
 	rel, relErr := filepath.Rel(root.RealPath, real)
-	if relErr == nil {
-		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
-			return true, nil
-		}
+	if relErr == nil && relativePathIsWithinRoot(rel) {
+		return true, nil
 	}
 
 	if root.Info == nil {

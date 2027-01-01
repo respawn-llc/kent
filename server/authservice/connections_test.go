@@ -264,7 +264,7 @@ endpoint = "https://compatible.example/v1"
 		})
 	}
 	send := func(id config.ConnectionID) error {
-		request := llm.ResponsesRequest{Model: "gpt-6-sol", SessionID: textutil.Value(string(id)), ToolChoiceMode: llm.ToolChoiceModeAutomatic, ReasoningEffort: "high"}
+		request := llm.Request{Model: "gpt-6-sol", SessionID: textutil.Value(string(id)), ToolChoiceMode: llm.ToolChoiceModeAutomatic, ReasoningEffort: "high"}
 		if id == "work" || id == "personal" {
 			var err error
 			request.CodexDispatch, err = llm.NewCodexDispatchContext(llm.CodexDispatchFacts{
@@ -383,7 +383,7 @@ endpoint = "http://127.0.0.1:1/v1"
 			t.Error("missing key reached the network")
 			return nil, context.Canceled
 		})}
-		_, err = transport.Generate(t.Context(), llm.ResponsesRequest{
+		_, err = transport.Generate(t.Context(), llm.Request{
 			Model: "local-model", SessionID: textutil.Value("session"), ToolChoiceMode: llm.ToolChoiceModeAutomatic,
 		}, llm.StreamCallbacks{})
 		if err == nil {
@@ -453,7 +453,7 @@ endpoint = %q
 		t.Fatal(err)
 	}
 	transport.Client = endpoint.Client()
-	_, err = transport.Generate(t.Context(), llm.ResponsesRequest{
+	_, err = transport.Generate(t.Context(), llm.Request{
 		Model: "operator-model", SessionID: textutil.Value("session"), ToolChoiceMode: llm.ToolChoiceModeAutomatic,
 	}, llm.StreamCallbacks{})
 	var providerErr *llm.ProviderAPIError

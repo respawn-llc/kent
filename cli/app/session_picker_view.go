@@ -73,7 +73,7 @@ func (m *sessionPickerModel) View() string {
 		out.WriteString(m.renderRow(tab, 0, false))
 	case sessionPickerBodyReady:
 		visible := m.visibleRowsFromOffset(tab, tab.offset)
-		if tab.previousEdge.request != nil {
+		if tab.loadingPage(startupPickerPagePrevious) {
 			out.WriteString(m.styles.row.Render(pendingToolSpinnerFrame(m.spinnerFrame) + " Loading newer sessions"))
 			if len(visible) > 0 {
 				out.WriteByte('\n')
@@ -85,7 +85,7 @@ func (m *sessionPickerModel) View() string {
 			}
 			out.WriteString(m.renderRow(tab, row.Index, row.ShowPreview))
 		}
-		if tab.nextEdge.request != nil {
+		if tab.loadingPage(startupPickerPageNext) {
 			if len(visible) > 0 {
 				out.WriteByte('\n')
 			}

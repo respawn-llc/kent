@@ -31,10 +31,7 @@ func TestThinkingForkPortability(t *testing.T) {
 				update := llm.PrepareResponsesInputItems([]llm.ResponseItem{{
 					Type: llm.ResponseItemTypeConfigurationUpdate, ConfigurationEffort: textutil.Value("high"),
 				}})[0]
-				history, err := sessionProviderHistoryItemFromLLM(0, update)
-				if err != nil {
-					t.Fatal(err)
-				}
+				history := sessionProviderHistoryItemFromLLM(update)
 				var payload session.EventRecordPayload = session.ConfigurationUpdateRecord{Item: history}
 				if checkpoint {
 					payload = session.HistoryReplacementRecord{
@@ -62,8 +59,8 @@ func TestThinkingForkPortability(t *testing.T) {
 					t.Fatal(err)
 				}
 				before := parent.Meta()
-				child, _, err := session.ForkAtUserMessage(log, target.Seq(), "child", sessioncontract.SessionCategoryMain, session.ForkThinking{Desired: "low", PreserveNativeUpdates: supported}, nil)
-
+				child, _, err := session.ForkAtUserMessage(log, target.Seq(), "child", sessioncontract.SessionCategoryMain,
+					session.ForkThinking{Desired: "low", PreserveNativeUpdates: supported})
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -1,14 +1,18 @@
 package postprocess
 
 import (
+	"bufio"
 	"context"
+	"io"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"core/server/tools"
 	"core/shared/toolspec"
 
 	xansi "github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/ansi/parser"
 )
 
 type sanitizerProcessor struct{}
@@ -141,16 +145,65 @@ func SanitizeOutput(s string) string {
 		return s
 	}
 
-	stripped := xansi.Strip(s)
-	normalized := strings.ReplaceAll(stripped, "\r\n", "\n")
-	normalized = strings.ReplaceAll(normalized, "\r", "\n")
-
 	var b strings.Builder
-	b.Grow(len(normalized))
-	for _, r := range normalized {
-		if r == '\n' || r == '\t' || !unicode.IsControl(r) {
-			b.WriteRune(r)
-		}
+	b.Grow(len(s))
+	write := normalizedOutput(&b)
+	for _, r := range xansi.Strip(s) {
+		write(r)
 	}
 	return b.String()
+}
+
+// CopySanitizedOutput carries ANSI, UTF-8 and CRLF state across log reads.
+func CopySanitizedOutput(dst io.Writer, src io.Reader) error {
+	out := bufio.NewWriter(dst)
+	write := normalizedOutput(out)
+	p := xansi.NewParser()
+	reader := bufio.NewReader(src)
+	var encoded [utf8.UTFMax]byte
+	n := 0
+	for {
+		b, err := reader.ReadByte()
+		if err != nil && err != io.EOF {
+			return err
+		}
+		if err == nil {
+			action := p.Advance(b)
+			if n == 0 && p.State() != parser.Utf8State {
+				if action == parser.PrintAction || action == parser.ExecuteAction {
+					write(rune(b))
+				}
+				continue
+			}
+			encoded[n] = b
+			n++
+			if p.State() == parser.Utf8State {
+				continue
+			}
+		}
+		// Like ansi.Strip, preserve every byte of the parser's UTF-8 group.
+		// A malformed group can contain printable characters after RuneError.
+		for _, r := range string(encoded[:n]) {
+			write(r)
+		}
+		if err == io.EOF {
+			return out.Flush()
+		}
+		n = 0
+	}
+}
+
+func normalizedOutput(dst interface{ WriteRune(rune) (int, error) }) func(rune) {
+	var prevCR bool
+	return func(r rune) {
+		skipLF := prevCR && r == '\n'
+		prevCR = r == '\r'
+		if prevCR {
+			r = '\n'
+		}
+		if !skipLF && (r == '\n' || r == '\t' || !unicode.IsControl(r)) {
+			// strings.Builder always succeeds; bufio.Writer reports errors on Flush.
+			_, _ = dst.WriteRune(r)
+		}
+	}
 }

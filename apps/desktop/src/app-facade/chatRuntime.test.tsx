@@ -116,7 +116,6 @@ describe("Chat Main View admission", () => {
       Command: "sleep 10",
       Workdir: "/workspace",
       UserRequestedKill: false,
-      NoticeSuppressed: false,
     };
     await act(async () => {
       fixture.handlers[0]?.onEvent({
@@ -384,7 +383,7 @@ describe("Chat Main View query and page execution", () => {
     });
     const options = chatMainViewQueryOptions(fixture.api, target, (read) => read.mainView);
 
-    expect(queryClient.fetchQuery(options)).rejects.toThrow("unavailable");
+    await expect(queryClient.fetchQuery(options)).rejects.toThrow("unavailable");
     expect(fixture.getMainView).toHaveBeenCalledTimes(1);
     expect(options).toMatchObject({
       enabled: false,
@@ -578,7 +577,7 @@ describe("mounted Chat Runtime owner", () => {
     });
     expect(owner.snapshot.transcript.older).toEqual({ kind: "idle", cursor: 29 });
     replacementPage.resolve(transcriptPage(null));
-    expect(explicitPage).resolves.toEqual(transcriptPage(null));
+    await expect(explicitPage).resolves.toEqual(transcriptPage(null));
     owner.dispose();
   });
 
@@ -859,7 +858,7 @@ describe("mounted Chat Runtime owner", () => {
       newerCursor: 17,
       hasMoreBelow: true,
     });
-    expect(pendingPage).resolves.toMatchObject({ newerCursor: 17 });
+    await expect(pendingPage).resolves.toMatchObject({ newerCursor: 17 });
     const reattached = requireValue(fixture.handlers[1]);
     await act(async () => {
       reattached.onOpen?.();

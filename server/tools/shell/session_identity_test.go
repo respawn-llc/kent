@@ -36,7 +36,7 @@ func TestExecCommandAllowsSessionWithoutShortID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := tools.WithExecutionIdentity(context.Background(), tools.ExecutionIdentity{
+	ctx, _ := tools.BeginExecution(context.Background(), tools.ExecutionIdentity{
 		StepID: uuid.NewString(), ToolCallID: "missing-session",
 	})
 	result, err := tool.Call(ctx, tools.Call{

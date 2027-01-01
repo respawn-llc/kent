@@ -42,11 +42,14 @@ export function DesktopPreferences({ children }: Readonly<{ children: ReactNode 
           ),
           Effect.catch((error) =>
             Effect.sync(() => {
+              void services.logger.append("warn", "Desktop settings refresh failed.", {
+                error: errorMessage(error.cause),
+              });
               push({
                 id: "desktop-settings-observation",
                 tone: "danger",
-                title: t("settings.title"),
-                body: errorMessage(error),
+                title: t("settings.refreshFailed"),
+                body: t("settings.checkStorage"),
                 actionLabel: t("app.retry"),
                 onAction: () => {
                   get.refreshSelf();

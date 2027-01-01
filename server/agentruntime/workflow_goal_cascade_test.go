@@ -33,7 +33,7 @@ func TestWorkflowTerminalCascadeRacesUserGoalMutationWithoutDeadlock(t *testing.
 	eng := mustNewWorkflowTestEngine(t, store, client, testWorkflowConfig(controller, config.WorkflowCompletionModeUnstructured), Config{
 		EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
 	})
-	if _, err := eng.SetGoal(t.Context(), "race objective", session.GoalActorUser); err != nil {
+	if _, err := eng.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "race objective", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
 
@@ -50,7 +50,7 @@ func TestWorkflowTerminalCascadeRacesUserGoalMutationWithoutDeadlock(t *testing.
 
 	mutateDone := make(chan struct{})
 	go func() {
-		_, _ = eng.SetGoalStatus(t.Context(), session.GoalStatusPaused, session.GoalActorUser)
+		_, _ = eng.ApplyGoal(t.Context(), CurrentGoalStatus{Status: session.GoalStatusPaused, Actor: session.GoalActorUser}, GoalPreserveRuntime)
 		close(mutateDone)
 	}()
 	releaseRun()
@@ -77,7 +77,7 @@ func TestWorkflowToolModeCascadeSkipsGoalPausedDuringRace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
-	if _, _, _, err := store.SetGoalStatus(session.GoalStatusPaused, session.GoalActorUser); err != nil {
+	if _, _, err := store.SetGoalStatus(session.GoalStatusPaused); err != nil {
 		t.Fatalf("pause: %v", err)
 	}
 	controller := &fakeWorkflowController{}
@@ -120,7 +120,7 @@ func TestWorkflowToolModeCascadeEmitsGoalCompletionAfterHostedToolResult(t *test
 		EnabledTools:  []toolspec.ID{toolspec.ToolWebSearch, toolspec.ToolAskQuestion},
 		HeadlessMode:  true,
 	})
-	if _, err := eng.SetGoal(t.Context(), "finish via tool completion with web search", session.GoalActorUser); err != nil {
+	if _, err := eng.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "finish via tool completion with web search", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
 	if _, err := eng.SubmitWorkflowTurn(context.Background()); err != nil {
@@ -144,7 +144,7 @@ func TestWorkflowToolModeCascadeEmitsGoalCompletionAfterHostedToolResult(t *test
 	if got := controller.completed.Load(); got != 1 {
 		t.Fatalf("completions = %d, want 1", got)
 	}
-	if terminal := eng.WorkflowTerminalState(); !terminal.Completed || terminal.Source != WorkflowCompletionSourceTool {
+	if terminal := eng.workflowCompletion(); terminal == nil {
 		t.Fatalf("terminal state = %+v, want tool completion", terminal)
 	}
 	if goal := eng.Goal(); goal == nil || goal.Status != session.GoalStatusComplete {

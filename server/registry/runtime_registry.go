@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -40,7 +41,6 @@ type RuntimeRegistry struct {
 	blockingActivitySessions   map[*authorityRuntimeEntry]struct{}
 	attentionBroker            *attentionnotify.Broker
 	attentionNavigation        func(context.Context, string) (*sessionlaunchpb.SessionNavigationBinding, error)
-	questionBatches            *attentionnotify.QuestionBatchTracker
 	workflowEventPublisher     func(context.Context, workflowcontract.Event) error
 	executionTargetResolver    func(context.Context, string) (*worktreepb.SessionExecutionTarget, error)
 	backgroundProcessSnapshots func() []shelltool.Snapshot
@@ -57,7 +57,7 @@ type authorityRuntimeEntry struct {
 	// readers can observe the current phase during a slow publication.
 	publicationMu sync.Mutex
 	phase         atomic.Uint32
-	pending       atomic.Pointer[map[string]runtimeview.PendingPromptSnapshot]
+	pending       atomic.Pointer[pendingPrompts]
 	batch         *pendingQuestionBatch
 }
 
@@ -146,11 +146,12 @@ func (r *RuntimeRegistry) ResourceDraining(_ context.Context, resource sessionru
 	entry.mainView.Store(nil)
 	pending := entry.prompts()
 	entry.pending.Store(nil)
+	r.resolveQuestionBatchAttention(entry)
 	entry.batch = nil
 	entry.publicationMu.Unlock()
 
 	sessionID := ref.SessionID().String()
-	for _, snapshot := range listPendingPrompts(pending) {
+	for _, snapshot := range pending {
 		r.publishPromptResolution(entry, sessionID, snapshot)
 	}
 	activityErr := r.publishCurrentRuntimeActivity(entry)
@@ -357,10 +358,10 @@ func (r *RuntimeRegistry) publishRuntimeEvent(entry *authorityRuntimeEntry, evt 
 		var err error
 		if entry.ready() {
 			if batch := evt.PreparedQuestionBatch; batch != nil {
-				if evt.StepID == nil || *evt.StepID != batch.StepID {
-					err = fmt.Errorf("prepared Question batch has a mismatched Step")
+				if evt.StepID == nil {
+					err = fmt.Errorf("prepared Question batch has no Step")
 				} else {
-					err = entry.prepareBatch(batch.StepID, batch.BatchToolCallIDs)
+					err = entry.prepareBatch(*evt.StepID, batch)
 					changed = err == nil
 				}
 			} else if evt.StepID == nil || evt.FinishedQuestionCandidate == nil {
@@ -371,10 +372,17 @@ func (r *RuntimeRegistry) publishRuntimeEvent(entry *authorityRuntimeEntry, evt 
 		}
 		if changed {
 			r.publishQuestionBatchPending(entry, *evt.StepID)
+			r.finishQuestionBatchIfIdle(entry)
 		}
 		entry.publicationMu.Unlock()
 		if err != nil {
 			return err
+		}
+	}
+	if evt.Kind == runtime.EventRunStateChanged && evt.StepID != nil && evt.RunState != nil {
+		switch evt.RunState.Status {
+		case runtime.RunStatusCompleted, runtime.RunStatusInterrupted, runtime.RunStatusFailed:
+			r.finishStepQuestionBatch(entry, *evt.StepID)
 		}
 	}
 	if evt.Kind == runtime.EventRuntimeActivityChanged {
@@ -408,9 +416,27 @@ func (r *RuntimeRegistry) publishRuntimeEvent(entry *authorityRuntimeEntry, evt 
 	return nil
 }
 
+func (r *RuntimeRegistry) finishStepQuestionBatch(entry *authorityRuntimeEntry, stepID string) {
+	entry.publicationMu.Lock()
+	defer entry.publicationMu.Unlock()
+	batch := entry.batch
+	if batch == nil || batch.stepID != stepID {
+		return
+	}
+	if batch.notificationID != nil {
+		r.resolveQuestionBatchAttention(entry)
+	}
+	if len(batch.unmaterialized) > 0 {
+		clear(batch.unmaterialized)
+		entry.storePrompts(slices.Clone(entry.prompts()))
+		r.publishQuestionBatchPending(entry, stepID)
+	}
+	r.finishQuestionBatchIfIdle(entry)
+}
+
 func (r *RuntimeRegistry) publishQuestionBatchPending(entry *authorityRuntimeEntry, stepID string) {
 	id := entry.ref.SessionID().String()
-	for _, pending := range listPendingPrompts(entry.prompts()) {
+	for _, pending := range entry.prompts() {
 		if pending.Request.StepID == stepID {
 			publishPendingPrompt(entry.sessionFeed, id, pending, pendingPromptEventPending)
 		}
@@ -702,7 +728,6 @@ func (r *RuntimeRegistry) PromptPendingScope(scope sessionruntime.ExecutionScope
 	if !ok {
 		panic(fmt.Sprintf("workflow prompt scope %s has no session resource", scope.ID()))
 	}
-	id := resource.SessionID().String()
 	entry := r.authorityEntryByRef(resource)
 	if entry == nil {
 		return fmt.Errorf(
@@ -718,15 +743,9 @@ func (r *RuntimeRegistry) PromptPendingScope(scope sessionruntime.ExecutionScope
 	entry.publicationMu.Lock()
 	projected := false
 	if entry.ready() {
-		snapshot, projected = entry.beginPrompt(scope.ID(), req, createdAt)
+		snapshot, projected = r.projectPendingPrompt(entry, scope.ID(), req, createdAt)
 	}
 	if projected {
-		if req.QuestionBatch != nil {
-			r.publishQuestionBatchPending(entry, req.StepID)
-		} else {
-			publishPendingPrompt(entry.sessionFeed, id, snapshot, pendingPromptEventPending)
-		}
-		r.publishAttentionPending(id, snapshot)
 		wakeErr = r.publishTaskQuestionWaitingForScope(scope, snapshot)
 	}
 	entry.publicationMu.Unlock()
@@ -746,6 +765,20 @@ func (r *RuntimeRegistry) PromptPendingScope(scope sessionruntime.ExecutionScope
 	return nil
 }
 
+func (r *RuntimeRegistry) projectPendingPrompt(entry *authorityRuntimeEntry, scopeID runtimeids.ExecutionScopeID, req askquestion.AskQuestionRequest, createdAt time.Time) (runtimeview.PendingPromptSnapshot, bool) {
+	snapshot, projected, firstBatchQuestion := entry.beginPrompt(scopeID, req, createdAt)
+	if projected {
+		id := entry.ref.SessionID().String()
+		if req.QuestionBatch != nil {
+			r.publishQuestionBatchPending(entry, req.StepID)
+		} else {
+			publishPendingPrompt(entry.sessionFeed, id, snapshot, pendingPromptEventPending)
+		}
+		r.publishPromptAttention(entry, snapshot, firstBatchQuestion)
+	}
+	return snapshot, projected
+}
+
 func (r *RuntimeRegistry) PromptResolvedScope(scope sessionruntime.ExecutionScope, requestID string) error {
 	if r == nil {
 		return nil
@@ -763,11 +796,7 @@ func (r *RuntimeRegistry) PromptResolvedScope(scope sessionruntime.ExecutionScop
 	entry.publicationMu.Lock()
 	resolved := false
 	if entry.ready() {
-		snapshot, resolved = entry.completePrompt(scope.ID(), requestID)
-	}
-	if resolved {
-		publishPendingPrompt(entry.sessionFeed, id, snapshot, pendingPromptEventResolved)
-		r.publishAttentionResolved(id, snapshot)
+		snapshot, resolved = r.projectResolvedPrompt(entry, scope.ID(), requestID)
 	}
 	entry.publicationMu.Unlock()
 	if resolved {
@@ -775,6 +804,20 @@ func (r *RuntimeRegistry) PromptResolvedScope(scope sessionruntime.ExecutionScop
 		return r.publishTaskQuestionCleared(id, snapshot)
 	}
 	return nil
+}
+
+func (r *RuntimeRegistry) projectResolvedPrompt(entry *authorityRuntimeEntry, scopeID runtimeids.ExecutionScopeID, requestID string) (runtimeview.PendingPromptSnapshot, bool) {
+	snapshot, resolved := entry.completePrompt(scopeID, requestID)
+	if resolved {
+		r.publishResolvedPrompt(entry, entry.ref.SessionID().String(), snapshot)
+		r.finishQuestionBatchIfIdle(entry)
+	}
+	return snapshot, resolved
+}
+
+func (r *RuntimeRegistry) publishResolvedPrompt(entry *authorityRuntimeEntry, sessionID string, snapshot runtimeview.PendingPromptSnapshot) {
+	publishPendingPrompt(entry.sessionFeed, sessionID, snapshot, pendingPromptEventResolved)
+	r.publishAttentionResolved(sessionID, snapshot)
 }
 
 func (r *RuntimeRegistry) publishPromptActivity(entry *authorityRuntimeEntry) {
@@ -787,8 +830,7 @@ func (r *RuntimeRegistry) publishPromptResolution(entry *authorityRuntimeEntry, 
 	if r == nil || entry == nil {
 		return
 	}
-	publishPendingPrompt(entry.sessionFeed, sessionID, snapshot, pendingPromptEventResolved)
-	r.publishAttentionResolved(sessionID, snapshot)
+	r.publishResolvedPrompt(entry, sessionID, snapshot)
 	if err := r.publishTaskQuestionCleared(sessionID, snapshot); err != nil {
 		logAttentionNotificationOperationFailure(
 			"publish workflow prompt resolution event",
@@ -800,7 +842,7 @@ func (r *RuntimeRegistry) publishPromptResolution(entry *authorityRuntimeEntry, 
 }
 
 func (r *RuntimeRegistry) ListPendingPrompts(sessionID string) []runtimeview.PendingPromptSnapshot {
-	return listPendingPrompts(r.authorityEntryBySession(sessionID).prompts())
+	return r.authorityEntryBySession(sessionID).prompts().clone()
 }
 
 func (r *RuntimeRegistry) SetSleepObserver(observer func(active bool)) {

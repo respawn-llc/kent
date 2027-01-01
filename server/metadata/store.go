@@ -82,26 +82,6 @@ type Store struct {
 	goalObservations *goalObservationBroker
 }
 
-type sessionMetadataDocument struct {
-	ImageStorageLayout              *session.ImageStorageLayout            `json:"image_storage_layout,omitempty"`
-	WorkflowSnapshot                *session.WorkflowSnapshot              `json:"workflow_snapshot,omitempty"`
-	ConnectionID                    *config.ConnectionID                   `json:"connection_id"`
-	WorkspaceRoot                   string                                 `json:"workspace_root"`
-	WorkspaceContainer              string                                 `json:"workspace_container"`
-	ChatSettings                    *session.ChatSettingsOverrides         `json:"chat_settings,omitempty"`
-	OriginalThinkingEffort          *string                                `json:"original_thinking_effort,omitempty"`
-	RetainedToolSelection           *config.ToolSelection                  `json:"retained_tool_selection,omitempty"`
-	ConversationEstablished         bool                                   `json:"conversation_established"`
-	HeadlessActive                  bool                                   `json:"headless_active"`
-	CompactionSoonReminderIssued    bool                                   `json:"compaction_soon_reminder_issued"`
-	GeneratedRecoveredWarningIssued bool                                   `json:"generated_recovered_warning_issued"`
-	WorktreeReminder                *session.WorktreeReminderState         `json:"worktree_reminder"`
-	RebindReminder                  *session.SessionRebindReminder         `json:"rebind_reminder,omitempty"`
-	Goal                            *session.GoalState                     `json:"goal"`
-	ActiveWorkflowAssignment        *session.MessageRecord                 `json:"active_workflow_assignment,omitempty"`
-	ActiveWorkflowAssignmentState   *session.ActiveWorkflowAssignmentState `json:"active_workflow_assignment_state,omitempty"`
-}
-
 var (
 	ErrInvalidProjectKey      = errors.New("invalid project key")
 	ErrProjectKeyAlreadyInUse = errors.New("project key already in use")
@@ -188,7 +168,7 @@ func (s *Store) DB() *sql.DB {
 	return s.db
 }
 
-func (s *Store) ListProjectTaskIDs(ctx context.Context, projectID string) ([]string, error) {
+func (s *Store) ListProjectTaskIDs(ctx context.Context, projectID string) ([]runtimeids.TaskID, error) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		return nil, errors.New("project id is required")
@@ -296,6 +276,7 @@ func (s *Store) sessionStoreOptions(observer sessionObserver) []session.StoreOpt
 	return []session.StoreOption{
 		session.WithPersistenceObserver(observer),
 		session.WithPersistedSessionResolver(s),
+		session.WithAppendStateResolver(s.resolveSessionAppendState),
 		session.WithSessionContextFactWriter(s),
 		session.WithRecordStorage(s.sessionRecords),
 	}
@@ -650,18 +631,24 @@ func updateSessionExecutionTarget(ctx context.Context, q *sqlitegen.Queries, upd
 		}
 		expectedWorktreeID = sql.NullString{String: *update.ExpectedWorktreeID, Valid: true}
 	}
-	reminderJSON, err := encodeWorktreeReminder(update.WorktreeReminder)
+	reminder, err := sessionWorktreeSwitch(trimmedSessionID, update.WorktreeReminder)
 	if err != nil {
 		return err
 	}
 	params := sqlitegen.UpdateSessionExecutionTargetByIDParams{
-		WorkspaceID:          workspaceID,
-		WorktreeID:           worktreeID,
-		CwdRelpath:           normalizeSessionCwdRelpath(update.CwdRelpath),
-		SessionID:            trimmedSessionID,
-		ExpectedWorktreeID:   expectedWorktreeID,
-		WorktreeReminderJson: reminderJSON,
-		UpdatedAtUnixMs:      time.Now().UTC().UnixMilli(),
+		WorkspaceID:                   workspaceID,
+		WorktreeID:                    worktreeID,
+		CwdRelpath:                    normalizeSessionCwdRelpath(update.CwdRelpath),
+		SessionID:                     trimmedSessionID,
+		ExpectedWorktreeID:            expectedWorktreeID,
+		UpdateWorktreeReminder:        boolToInt64(update.WorktreeReminder != nil),
+		WorktreeReminderMode:          reminder.WorktreeReminderMode,
+		WorktreeReminderContextID:     reminder.WorktreeReminderContextID,
+		WorktreeReminderBranch:        reminder.WorktreeReminderBranch,
+		WorktreeReminderWorktreePath:  reminder.WorktreeReminderWorktreePath,
+		WorktreeReminderWorkspaceRoot: reminder.WorktreeReminderWorkspaceRoot,
+		WorktreeReminderEffectiveCwd:  reminder.WorktreeReminderEffectiveCwd,
+		UpdatedAtUnixMs:               time.Now().UTC().UnixMilli(),
 	}
 	rows, err := q.UpdateSessionExecutionTargetByID(ctx, params)
 	if err != nil {
@@ -1093,7 +1080,7 @@ func (s *Store) UnlinkProjectWorkspaceWithRuntimeBlockers(ctx context.Context, p
 		}
 		return blockers, nil
 	}
-	if !StringSetsEqual(preparedSessionIDs, commitSessionIDs) {
+	if !SetsEqual(preparedSessionIDs, commitSessionIDs) {
 		return nil, &serverapi.WorkspaceDetachConflictError{
 			ProjectID:   trimmedProjectID,
 			WorkspaceID: trimmedWorkspaceID,
@@ -1101,6 +1088,12 @@ func (s *Store) UnlinkProjectWorkspaceWithRuntimeBlockers(ctx context.Context, p
 	}
 	if err := PreserveWorkflowPaths(ctx, q, trimmedProjectID, &trimmedWorkspaceID); err != nil {
 		return nil, err
+	}
+	if err := q.PreserveDetachedSessionLocations(ctx, sqlitegen.PreserveDetachedSessionLocationsParams{
+		WorkspaceID:           sql.NullString{String: workspace.ID, Valid: true},
+		DetachedWorkspaceRoot: optionalNonemptySessionFact(workspace.CanonicalRootPath),
+	}); err != nil {
+		return nil, fmt.Errorf("preserve detached session locations: %w", err)
 	}
 	rows, err := q.DeleteWorkspaceBindingByID(ctx, sqlitegen.DeleteWorkspaceBindingByIDParams{ProjectID: trimmedProjectID, WorkspaceID: trimmedWorkspaceID})
 	if err != nil {
@@ -1172,11 +1165,14 @@ func workspaceUnlinkBlockersWithQueries(ctx context.Context, q *sqlitegen.Querie
 			missingSnapshots--
 		}
 	}
-	missingSessionSnapshots, err := q.CountSessionsMissingWorkspaceSnapshot(ctx, workspace.ID)
-	if err != nil {
-		return nil, fmt.Errorf("count missing session workspace snapshots: %w", err)
+	if strings.TrimSpace(workspace.CanonicalRootPath) == "" {
+		missingSessionLocations, err := q.CountWorkspaceSessions(ctx, workspaceID)
+		if err != nil {
+			return nil, fmt.Errorf("count sessions missing workspace location: %w", err)
+		}
+		missingSnapshots += missingSessionLocations
 	}
-	addCountBlocker("missing_history_snapshot", missingSnapshots+missingSessionSnapshots)
+	addCountBlocker("missing_history_snapshot", missingSnapshots)
 	return blockers, nil
 }
 
@@ -1844,7 +1840,7 @@ func (s *Store) ResolveOptionalSessionExecutionTarget(ctx context.Context, sessi
 	if err != nil {
 		return nil, err
 	}
-	if !row.ExecutionTargetWorkspaceBinding.Valid && !row.WorktreeID.Valid {
+	if !row.WorkspaceID.Valid && !row.WorktreeID.Valid {
 		return nil, nil
 	}
 	return sessionExecutionTargetFromRow(row)
@@ -1857,7 +1853,7 @@ func (s *Store) ResolveSessionNavigationBinding(ctx context.Context, sessionID s
 	}
 	binding := &sessionlaunchpb.SessionNavigationBinding{
 		ProjectId:   strings.TrimSpace(row.ProjectID),
-		WorkspaceId: strings.TrimSpace(row.WorkspaceID),
+		WorkspaceId: strings.TrimSpace(row.WorkspaceID.String),
 	}
 	if err := protoapi.Validate(binding); err != nil {
 		return &sessionlaunchpb.SessionNavigationBinding{}, err
@@ -1885,7 +1881,7 @@ func (s *Store) SessionHasWorkflowTask(ctx context.Context, sessionID string) (b
 
 // WorkflowTaskIDForSession resolves the direct workflow Task ownership of a
 // Session. A Session without Task ownership returns nil.
-func (s *Store) WorkflowTaskIDForSession(ctx context.Context, sessionID string) (*string, error) {
+func (s *Store) WorkflowTaskIDForSession(ctx context.Context, sessionID string) (*runtimeids.TaskID, error) {
 	if s == nil || s.queries == nil {
 		return nil, errors.New("metadata store is required")
 	}
@@ -1900,11 +1896,10 @@ func (s *Store) WorkflowTaskIDForSession(ctx context.Context, sessionID string) 
 	if len(taskIDs) == 0 {
 		return nil, nil
 	}
-	if len(taskIDs) != 1 || !taskIDs[0].Valid || strings.TrimSpace(taskIDs[0].String) == "" {
+	if len(taskIDs) != 1 || taskIDs[0] == nil {
 		return nil, fmt.Errorf("session %q has invalid workflow task ownership", id)
 	}
-	taskID := taskIDs[0].String
-	return &taskID, nil
+	return taskIDs[0], nil
 }
 
 func (s *Store) SessionWorkflowStatus(
@@ -1923,7 +1918,7 @@ func (s *Store) SessionWorkflowStatus(
 		return nil, fmt.Errorf("Session workflow Task %q has no Workflow ID", *taskID)
 	}
 	return &runtimepb.WorkflowSessionStatus{
-		TaskId:     *taskID,
+		TaskId:     taskID.String(),
 		WorkflowId: task.WorkflowID.String(),
 	}, nil
 }
@@ -1947,37 +1942,86 @@ func (s *Store) resolveSessionExecutionTargetRow(ctx context.Context, sessionID 
 }
 
 func (s *Store) ResolvePersistedSession(ctx context.Context, sessionID string) (session.PersistedSessionRecord, error) {
-	if s == nil || s.queries == nil {
-		return session.PersistedSessionRecord{}, errors.New("metadata store is required")
+	record, err := s.resolveSessionRecord(ctx, sessionID)
+	return record.PersistedSessionRecord, err
+}
+
+func (s *Store) resolveSessionAppendState(ctx context.Context, sessionID string) (session.AppendState, error) {
+	row, err := s.queries.GetSessionAppendState(ctx, sessionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return session.AppendState{}, fmt.Errorf("%w: %q", session.ErrSessionNotFound, sessionID)
 	}
-	row, err := s.queries.GetSessionRecordByID(ctx, strings.TrimSpace(sessionID))
+	if err != nil {
+		return session.AppendState{}, fmt.Errorf("get Session append state: %w", err)
+	}
+	dir, err := sessionArtifactPathWithinRoot(s.persistenceRoot, row.ArtifactRelpath)
+	if err != nil {
+		return session.AppendState{}, err
+	}
+	return session.AppendState{SessionDir: dir, LastSequence: row.LastSequence}, nil
+}
+
+type sessionRecord struct {
+	session.PersistedSessionRecord
+	launchVisible bool
+}
+
+func (s *Store) resolveSessionRecord(ctx context.Context, sessionID string) (sessionRecord, error) {
+	if s == nil || s.queries == nil {
+		return sessionRecord{}, errors.New("metadata store is required")
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return sessionRecord{}, fmt.Errorf("begin Session read transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	record, err := s.readSessionRecord(ctx, s.queries.WithTx(tx), sessionID)
+	if err != nil {
+		return sessionRecord{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return sessionRecord{}, fmt.Errorf("finish Session read transaction: %w", err)
+	}
+	return record, nil
+}
+
+func (s *Store) readSessionRecord(ctx context.Context, q *sqlitegen.Queries, sessionID string) (sessionRecord, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	row, err := q.GetSessionRecordByID(ctx, sessionID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return session.PersistedSessionRecord{}, fmt.Errorf("%w: %q", session.ErrSessionNotFound, strings.TrimSpace(sessionID))
+			return sessionRecord{}, fmt.Errorf("%w: %q", session.ErrSessionNotFound, sessionID)
 		}
-		return session.PersistedSessionRecord{}, fmt.Errorf("get session record: %w", err)
+		return sessionRecord{}, fmt.Errorf("get session record: %w", err)
 	}
-	meta, err := sessionMetaFromRecordRow(row)
+	tools, err := q.ListSessionTools(ctx, sessionID)
 	if err != nil {
-		return session.PersistedSessionRecord{}, err
+		return sessionRecord{}, fmt.Errorf("list session tools: %w", err)
+	}
+	meta, err := sessionMetaFromRecordRow(row, tools)
+	if err != nil {
+		return sessionRecord{}, err
 	}
 	sessionDir, err := sessionArtifactPathWithinRoot(s.persistenceRoot, row.ArtifactRelpath)
 	if err != nil {
-		return session.PersistedSessionRecord{}, err
+		return sessionRecord{}, err
 	}
 	shortID, err := sessionShortID(row.ShortID)
 	if err != nil {
-		return session.PersistedSessionRecord{}, err
+		return sessionRecord{}, err
 	}
-	return session.PersistedSessionRecord{
-		SessionDir: sessionDir,
-		ShortID:    shortID,
-		Meta:       &meta,
-		ContextFacts: session.SessionContextFacts{
-			CompletedCompactionCount: optionalContextFactInt(row.CompletedCompactionCount),
-			ManualCompactEligible:    optionalContextFactBool(row.ManualCompactEligible),
-			LastAgentActivityAt:      optionalActivityTime(row.LastAgentActivityAtUnixMs),
+	return sessionRecord{
+		PersistedSessionRecord: session.PersistedSessionRecord{
+			SessionDir: sessionDir,
+			ShortID:    shortID,
+			Meta:       &meta,
+			ContextFacts: session.SessionContextFacts{
+				CompletedCompactionCount: optionalContextFactInt(row.CompletedCompactionCount),
+				ManualCompactEligible:    optionalContextFactBool(row.ManualCompactEligible),
+				LastAgentActivityAt:      optionalActivityTime(row.LastAgentActivityAtUnixMs),
+			},
 		},
+		launchVisible: row.LaunchVisible != 0,
 	}, nil
 }
 
@@ -2082,7 +2126,12 @@ func boolToInt64(value bool) int64 {
 }
 
 func (s *Store) ImportSessionSnapshot(ctx context.Context, snapshot session.PersistedStoreSnapshot) error {
-	return s.upsertSessionSnapshot(ctx, snapshot, nil)
+	snapshot.PriorCommittedMeta = nil
+	return s.upsertSessionPublication(
+		ctx,
+		session.PersistedStorePublication{Snapshot: snapshot},
+		nil,
+	)
 }
 
 func (s *Store) reconcileSessionEventLog(ctx context.Context, reconciliation session.PersistedEventLogReconciliation) error {
@@ -2139,7 +2188,11 @@ func (s *Store) reconcileSessionEventLog(ctx context.Context, reconciliation ses
 	return nil
 }
 
-func (s *Store) upsertSessionSnapshot(ctx context.Context, snapshot session.PersistedStoreSnapshot, projectID *string) error {
+func (s *Store) upsertSessionPublication(
+	ctx context.Context,
+	publication session.PersistedStorePublication,
+	projectID *string,
+) error {
 	if s == nil || s.queries == nil {
 		return session.DefinitelyUncommittedMutation(errors.New("metadata store is required"))
 	}
@@ -2151,7 +2204,7 @@ func (s *Store) upsertSessionSnapshot(ctx context.Context, snapshot session.Pers
 	expected, err := s.upsertSessionSnapshotWithQueries(
 		ctx,
 		s.queries.WithTx(tx),
-		snapshot,
+		publication,
 		projectID,
 	)
 	if err != nil {
@@ -2172,197 +2225,109 @@ func (s *Store) upsertSessionSnapshot(ctx context.Context, snapshot session.Pers
 	return nil
 }
 
+type sessionWriteIntent struct {
+	facts   sessionFacts
+	changes sessionFactChanges
+	insert  bool
+}
+
 func (s *Store) upsertSessionSnapshotWithQueries(
 	ctx context.Context,
 	q *sqlitegen.Queries,
-	snapshot session.PersistedStoreSnapshot,
+	publication session.PersistedStorePublication,
 	projectID *string,
-) (sqlitegen.UpsertSessionParams, error) {
+) (sessionWriteIntent, error) {
+	snapshot := publication.Snapshot
 	if _, err := q.AcquireWorkspaceRegistrationLock(ctx); err != nil {
-		return sqlitegen.UpsertSessionParams{}, fmt.Errorf("lock session snapshot import: %w", err)
+		return sessionWriteIntent{}, fmt.Errorf("lock Session snapshot write: %w", err)
 	}
-	existingTarget, targetErr := q.GetSessionExecutionTargetByID(ctx, strings.TrimSpace(snapshot.Meta.SessionID))
-	if targetErr != nil && !errors.Is(targetErr, sql.ErrNoRows) {
-		return sqlitegen.UpsertSessionParams{}, fmt.Errorf("get existing session execution target: %w", targetErr)
-	}
-	binding := Binding{}
-	worktreeID := sql.NullString{}
-	cwdRelpath := "."
-	if targetErr == nil {
-		if projectID != nil && existingTarget.ProjectID != *projectID {
-			return sqlitegen.UpsertSessionParams{}, fmt.Errorf("Session %q does not belong to Project %q", snapshot.Meta.SessionID, *projectID)
+	target, err := q.GetSessionExecutionTargetByID(sqlitegen.WithExpectedNoRows(ctx), strings.TrimSpace(snapshot.Meta.SessionID))
+	if err == nil {
+		if projectID != nil && target.ProjectID != *projectID {
+			return sessionWriteIntent{}, fmt.Errorf("Session %q does not belong to Project %q", snapshot.Meta.SessionID, *projectID)
 		}
-		binding.ProjectID = existingTarget.ProjectID
-		binding.WorkspaceID = existingTarget.WorkspaceID
-		authoritativeRoot := strings.TrimSpace(existingTarget.WorkspaceRoot)
-		if authoritativeRoot == "" {
-			return sqlitegen.UpsertSessionParams{}, fmt.Errorf("session %q: %w", snapshot.Meta.SessionID, errSessionWorkspaceRootRequired)
-		}
-		sameRoot, err := canonicalWorkspaceRootsEqual(snapshot.Meta.WorkspaceRoot, authoritativeRoot)
-		if err != nil {
-			return sqlitegen.UpsertSessionParams{}, err
-		}
-		if !sameRoot {
-			snapshot.Meta.WorktreeReminder = nil
-		}
-		snapshot.Meta.WorkspaceRoot = authoritativeRoot
-		snapshot.Meta.WorkspaceContainer = strings.TrimSpace(existingTarget.WorkspaceSnapshotName)
-		if snapshot.Meta.WorkspaceContainer == "" {
-			return sqlitegen.UpsertSessionParams{}, fmt.Errorf("session %q: %w", snapshot.Meta.SessionID, errSessionWorkspaceContainerRequired)
-		}
-		worktreeID = existingTarget.WorktreeID
-		cwdRelpath = normalizeSessionCwdRelpath(existingTarget.CwdRelpath)
-	} else {
-		var err error
-		if projectID == nil {
-			binding, err = lookupWorkspaceBindingWithQueries(ctx, q, snapshot.Meta.WorkspaceRoot)
-		} else {
-			canonicalRoot, canonicalErr := config.CanonicalWorkspaceRoot(snapshot.Meta.WorkspaceRoot)
-			if canonicalErr != nil {
-				return sqlitegen.UpsertSessionParams{}, canonicalErr
+		prior := snapshot.PriorCommittedMeta
+		if prior == nil {
+			record, err := s.readSessionRecord(ctx, q, snapshot.Meta.SessionID)
+			if err != nil {
+				return sessionWriteIntent{}, err
 			}
-			binding, err = lookupProjectWorkspaceBindingWithQueries(ctx, q, *projectID, canonicalRoot)
+			prior = record.Meta
 		}
-		if errors.Is(err, sql.ErrNoRows) {
-			return sqlitegen.UpsertSessionParams{}, serverapi.ErrWorkspaceNotRegistered
+		workspaceRoot := target.WorkspaceRoot
+		if !target.WorkspaceID.Valid {
+			workspaceRoot = target.DetachedWorkspaceRoot
 		}
-		if errors.Is(err, serverapi.ErrWorkspaceBindingAmbiguous) {
-			invariant.NewPolicy(invariant.WithSink(invariant.SinkFunc(func(diagnostic invariant.Diagnostic) {
-				log.Printf("Session creation lost its Project scope: %+v", diagnostic)
-			}))).Check(false, invariant.FailureDiagnostic(invariant.ScopeSessionPersistence, "create_session_without_project_scope", err))
+		if strings.TrimSpace(workspaceRoot.String) == "" {
+			return sessionWriteIntent{}, fmt.Errorf("session %q: %w", snapshot.Meta.SessionID, errSessionWorkspaceRootRequired)
 		}
+		if !target.WorkspaceID.Valid && strings.TrimSpace(sessionWorkspaceContainer(workspaceRoot.String, target.DetachedWorkspaceContainer)) == "" {
+			return sessionWriteIntent{}, fmt.Errorf("session %q: %w", snapshot.Meta.SessionID, errSessionWorkspaceContainerRequired)
+		}
+		priorFacts, err := normalizeSessionFacts(*prior)
 		if err != nil {
-			return sqlitegen.UpsertSessionParams{}, err
+			return sessionWriteIntent{}, err
 		}
+		next, err := sessionEditFacts(snapshot.Meta, workspaceRoot)
+		if err != nil {
+			return sessionWriteIntent{}, err
+		}
+		changes := sessionEditChanges(priorFacts, next)
+		if err := changes.write(ctx, q, next); err != nil {
+			return sessionWriteIntent{}, err
+		}
+		return sessionWriteIntent{facts: next, changes: changes}, nil
 	}
-	params, err := s.serializeSessionSnapshot(snapshot)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return sessionWriteIntent{}, fmt.Errorf("get existing session execution target: %w", err)
+	}
+	if snapshot.PriorCommittedMeta != nil {
+		return sessionWriteIntent{}, session.ErrSessionNotFound
+	}
+	var binding Binding
+	if projectID == nil {
+		binding, err = lookupWorkspaceBindingWithQueries(ctx, q, snapshot.Meta.WorkspaceRoot)
+	} else {
+		canonicalRoot, canonicalErr := config.CanonicalWorkspaceRoot(snapshot.Meta.WorkspaceRoot)
+		if canonicalErr != nil {
+			return sessionWriteIntent{}, canonicalErr
+		}
+		binding, err = lookupProjectWorkspaceBindingWithQueries(ctx, q, *projectID, canonicalRoot)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return sessionWriteIntent{}, serverapi.ErrWorkspaceNotRegistered
+	}
+	if errors.Is(err, serverapi.ErrWorkspaceBindingAmbiguous) {
+		invariant.NewPolicy(invariant.WithSink(invariant.SinkFunc(func(diagnostic invariant.Diagnostic) {
+			log.Printf("Session creation lost its Project scope: %+v", diagnostic)
+		}))).Check(false, invariant.FailureDiagnostic(invariant.ScopeSessionPersistence, "create_session_without_project_scope", err))
+	}
 	if err != nil {
-		return sqlitegen.UpsertSessionParams{}, err
+		return sessionWriteIntent{}, err
 	}
-	expected := params
-	params.ProjectID = binding.ProjectID
-	params.WorkspaceID = sql.NullString{String: binding.WorkspaceID, Valid: binding.WorkspaceID != ""}
-	params.WorktreeID = worktreeID
-	params.CwdRelpath = cwdRelpath
-	if err := persistSessionWithShortID(ctx, q, params); err != nil {
-		return sqlitegen.UpsertSessionParams{}, fmt.Errorf("upsert session snapshot: %w", err)
+	insert, err := s.prepareSessionInsert(
+		snapshot, ".", binding.ProjectID, sql.NullString{String: binding.WorkspaceID, Valid: true}, sql.NullString{},
+	)
+	if err != nil {
+		return sessionWriteIntent{}, err
 	}
-	return expected, nil
+	if err := insert.write(ctx, q, publication.CreationName); err != nil {
+		return sessionWriteIntent{}, err
+	}
+	return sessionWriteIntent{facts: insert.facts, changes: allSessionFacts, insert: true}, nil
 }
 
-func (s *Store) serializeSessionSnapshot(snapshot session.PersistedStoreSnapshot) (sqlitegen.UpsertSessionParams, error) {
-	if snapshot.Meta.ConnectionID != nil {
-		if _, err := config.ParseConnectionID(string(*snapshot.Meta.ConnectionID)); err != nil {
-			return sqlitegen.UpsertSessionParams{}, err
-		}
-	}
-	category, err := nullableSessionCategory(snapshot.Meta.SessionID, snapshot.Meta.Category)
-	if err != nil {
-		return sqlitegen.UpsertSessionParams{}, err
-	}
-	if snapshot.Meta.Continuation != nil {
-		continuation, err := session.NormalizeContinuationContext(*snapshot.Meta.Continuation)
+func sessionEditFacts(meta session.Meta, workspaceRoot sql.NullString) (sessionFacts, error) {
+	if meta.WorktreeReminder != nil && workspaceRoot.Valid && meta.WorkspaceRoot != workspaceRoot.String {
+		sameRoot, err := canonicalWorkspaceRootsEqual(meta.WorkspaceRoot, workspaceRoot.String)
 		if err != nil {
-			return sqlitegen.UpsertSessionParams{}, fmt.Errorf("validate session continuation: %w", err)
+			return sessionFacts{}, err
 		}
-		snapshot.Meta.Continuation = continuation
-	}
-	chatSettings, err := session.NormalizeChatSettingsOverrides(snapshot.Meta.ChatSettings)
-	if err != nil {
-		return sqlitegen.UpsertSessionParams{}, fmt.Errorf("validate session Chat settings: %w", err)
-	}
-	snapshot.Meta.ChatSettings = chatSettings
-	if err := session.ValidateWorkflowSnapshot(snapshot.Meta.WorkflowSnapshot); err != nil {
-		return sqlitegen.UpsertSessionParams{}, err
-	}
-	if err := session.ValidateOriginalThinkingEffort(snapshot.Meta.OriginalThinkingEffort); err != nil {
-		return sqlitegen.UpsertSessionParams{}, err
-	}
-	if err := session.ValidateRetainedToolSelection(snapshot.Meta.RetainedToolSelection); err != nil {
-		return sqlitegen.UpsertSessionParams{}, err
-	}
-	if snapshot.Meta.WorktreeReminder != nil {
-		reminder, err := session.NormalizeWorktreeReminderState(*snapshot.Meta.WorktreeReminder)
-		if err != nil {
-			return sqlitegen.UpsertSessionParams{}, fmt.Errorf("validate session worktree reminder: %w", err)
+		if !sameRoot {
+			meta.WorktreeReminder = nil
 		}
-		snapshot.Meta.WorktreeReminder = &reminder
 	}
-	if snapshot.Meta.RebindReminder != nil {
-		rebindReminder, err := session.NormalizeSessionRebindReminder(*snapshot.Meta.RebindReminder)
-		if err != nil {
-			return sqlitegen.UpsertSessionParams{}, fmt.Errorf("validate session rebind reminder: %w", err)
-		}
-		snapshot.Meta.RebindReminder = &rebindReminder
-	}
-	relpath, err := relativePathWithinRoot(s.persistenceRoot, snapshot.SessionDir)
-	if err != nil {
-		return sqlitegen.UpsertSessionParams{}, err
-	}
-	continuationJSON, err := marshalJSON(snapshot.Meta.Continuation)
-	if err != nil {
-		return sqlitegen.UpsertSessionParams{}, err
-	}
-	lockedJSON, err := marshalJSON(snapshot.Meta.Locked)
-	if err != nil {
-		return sqlitegen.UpsertSessionParams{}, err
-	}
-	usageStateJSON, err := marshalJSON(snapshot.Meta.UsageState)
-	if err != nil {
-		return sqlitegen.UpsertSessionParams{}, err
-	}
-	metadataJSON, err := marshalJSON(sessionMetadataDocument{
-		ImageStorageLayout:              snapshot.Meta.ImageStorageLayout,
-		WorkflowSnapshot:                snapshot.Meta.WorkflowSnapshot,
-		ConnectionID:                    snapshot.Meta.ConnectionID,
-		WorkspaceRoot:                   snapshot.Meta.WorkspaceRoot,
-		WorkspaceContainer:              snapshot.Meta.WorkspaceContainer,
-		ChatSettings:                    snapshot.Meta.ChatSettings,
-		OriginalThinkingEffort:          snapshot.Meta.OriginalThinkingEffort,
-		RetainedToolSelection:           snapshot.Meta.RetainedToolSelection,
-		ConversationEstablished:         snapshot.Meta.ConversationEstablished,
-		HeadlessActive:                  snapshot.Meta.HeadlessActive,
-		CompactionSoonReminderIssued:    snapshot.Meta.CompactionSoonReminderIssued,
-		GeneratedRecoveredWarningIssued: snapshot.Meta.GeneratedRecoveredWarningIssued,
-		WorktreeReminder:                snapshot.Meta.WorktreeReminder,
-		RebindReminder:                  snapshot.Meta.RebindReminder,
-		Goal:                            snapshot.Meta.Goal,
-		ActiveWorkflowAssignment:        snapshot.Meta.ActiveWorkflowAssignment,
-		ActiveWorkflowAssignmentState:   snapshot.Meta.ActiveWorkflowAssignmentState,
-	})
-	if err != nil {
-		return sqlitegen.UpsertSessionParams{}, err
-	}
-	launchVisible := int64(0)
-	if sessionLaunchVisible(snapshot.Meta) {
-		launchVisible = 1
-	}
-	var protectedInputDraft sql.NullString
-	if snapshot.Meta.ProtectedInputDraft != nil {
-		protectedInputDraft = sql.NullString{String: *snapshot.Meta.ProtectedInputDraft, Valid: true}
-	}
-	return sqlitegen.UpsertSessionParams{
-		ID:                       snapshot.Meta.SessionID,
-		ArtifactRelpath:          relpath,
-		Name:                     NullableString(snapshot.Meta.Name),
-		FirstPromptPreview:       snapshot.Meta.FirstPromptPreview,
-		InputDraft:               snapshot.Meta.InputDraft,
-		ProtectedInputDraft:      protectedInputDraft,
-		PreviousSessionID:        nullableSessionID(snapshot.Meta.PreviousSessionID),
-		ParentAgentSessionID:     nullableSessionID(snapshot.Meta.ParentAgentSessionID),
-		Category:                 category,
-		CreatedAtUnixMs:          snapshot.Meta.CreatedAt.UTC().UnixMilli(),
-		UpdatedAtUnixMs:          snapshot.Meta.UpdatedAt.UTC().UnixMilli(),
-		LastSequence:             snapshot.Meta.LastSequence,
-		ModelRequestCount:        snapshot.Meta.ModelRequestCount,
-		LaunchVisible:            launchVisible,
-		ContinuationJson:         continuationJSON,
-		LockedJson:               lockedJSON,
-		UsageStateJson:           usageStateJSON,
-		MetadataJson:             metadataJSON,
-		CompletedCompactionCount: nullableContextFactInt(snapshot.ContextFacts.CompletedCompactionCount),
-		ManualCompactEligible:    nullableContextFactBool(snapshot.ContextFacts.ManualCompactEligible),
-	}, nil
+	return normalizeSessionFacts(meta)
 }
 
 func nullableContextFactInt(value *int) sql.NullInt64 {
@@ -2444,129 +2409,12 @@ func sessionLaunchVisible(meta session.Meta) bool {
 	return meta.ModelRequestCount > 0
 }
 
-func marshalJSON(v any) (string, error) {
-	if v == nil {
-		return "{}", nil
-	}
-	body, err := json.Marshal(v)
-	if err != nil {
-		return "", fmt.Errorf("marshal metadata json: %w", err)
-	}
-	if string(body) == "null" {
-		return "{}", nil
-	}
-	return string(body), nil
-}
-
 func defaultJSONObject(value string) string {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" {
 		return "{}"
 	}
 	return trimmed
-}
-
-func sessionMetaFromRecordRow(row sqlitegen.GetSessionRecordByIDRow) (session.Meta, error) {
-	category, err := sessionCategoryFromStored(row.ID, row.Category)
-	if err != nil {
-		return session.Meta{}, err
-	}
-	metadataPayload := sessionMetadataDocument{}
-	if err := unmarshalStoredJSON(row.MetadataJson, &metadataPayload); err != nil {
-		return session.Meta{}, fmt.Errorf("decode session metadata json: %w", err)
-	}
-	if metadataPayload.ConnectionID != nil {
-		if _, err := config.ParseConnectionID(string(*metadataPayload.ConnectionID)); err != nil {
-			return session.Meta{}, err
-		}
-	}
-	chatSettings, err := session.NormalizeChatSettingsOverrides(metadataPayload.ChatSettings)
-	if err != nil {
-		return session.Meta{}, fmt.Errorf("validate session Chat settings: %w", err)
-	}
-	if err := session.ValidateOriginalThinkingEffort(metadataPayload.OriginalThinkingEffort); err != nil {
-		return session.Meta{}, err
-	}
-	if err := session.ValidateWorkflowSnapshot(metadataPayload.WorkflowSnapshot); err != nil {
-		return session.Meta{}, fmt.Errorf("validate session Workflow snapshot: %w", err)
-	}
-	if err := session.ValidateRetainedToolSelection(metadataPayload.RetainedToolSelection); err != nil {
-		return session.Meta{}, err
-	}
-	var decodedContinuation session.ContinuationContext
-	if err := unmarshalStoredJSON(row.ContinuationJson, &decodedContinuation); err != nil {
-		return session.Meta{}, fmt.Errorf("decode continuation json: %w", err)
-	}
-	continuation, err := session.NormalizeContinuationContext(decodedContinuation)
-	if err != nil {
-		return session.Meta{}, fmt.Errorf("validate continuation json: %w", err)
-	}
-	locked := &session.LockedContract{}
-	if err := unmarshalStoredJSON(row.LockedJson, locked); err != nil {
-		return session.Meta{}, fmt.Errorf("decode locked json: %w", err)
-	}
-	if locked.LockedAt.IsZero() && strings.TrimSpace(locked.Model) == "" && len(locked.EnabledTools) == 0 && locked.ProviderContract.ProviderID == "" {
-		locked = nil
-	}
-	usageState := &session.UsageState{}
-	if err := unmarshalStoredJSON(row.UsageStateJson, usageState); err != nil {
-		return session.Meta{}, fmt.Errorf("decode usage state json: %w", err)
-	}
-	if *usageState == (session.UsageState{}) {
-		usageState = nil
-	}
-	// An attached workspace row is authoritative; detached sessions use the
-	// structured metadata payload owned by SQLite.
-	workspaceRoot := strings.TrimSpace(row.WorkspaceRoot)
-	if workspaceRoot == "" && strings.TrimSpace(metadataPayload.WorkspaceRoot) != "" {
-		workspaceRoot = strings.TrimSpace(metadataPayload.WorkspaceRoot)
-	}
-	workspaceContainer := strings.TrimSpace(metadataPayload.WorkspaceContainer)
-	if workspaceContainer == "" {
-		workspaceContainer = filepath.Base(filepath.Clean(workspaceRoot))
-	}
-	previousSessionID, err := optionalSessionID(row.ID, "previous_session_id", row.PreviousSessionID)
-	if err != nil {
-		return session.Meta{}, err
-	}
-	parentAgentSessionID, err := optionalSessionID(row.ID, "parent_agent_session_id", row.ParentAgentSessionID)
-	if err != nil {
-		return session.Meta{}, err
-	}
-	return session.Meta{
-		SessionID:                       row.ID,
-		Category:                        category,
-		Name:                            OptionalString(row.Name),
-		FirstPromptPreview:              row.FirstPromptPreview,
-		InputDraft:                      row.InputDraft,
-		ProtectedInputDraft:             OptionalString(row.ProtectedInputDraft),
-		PreviousSessionID:               previousSessionID,
-		ParentAgentSessionID:            parentAgentSessionID,
-		WorkspaceRoot:                   workspaceRoot,
-		WorkspaceContainer:              workspaceContainer,
-		Continuation:                    continuation,
-		ConnectionID:                    metadataPayload.ConnectionID,
-		ChatSettings:                    chatSettings,
-		WorkflowSnapshot:                metadataPayload.WorkflowSnapshot,
-		OriginalThinkingEffort:          metadataPayload.OriginalThinkingEffort,
-		RetainedToolSelection:           metadataPayload.RetainedToolSelection,
-		CreatedAt:                       timeFromStoredTimestamp(row.CreatedAtUnixMs),
-		UpdatedAt:                       timeFromStoredTimestamp(row.UpdatedAtUnixMs),
-		LastSequence:                    row.LastSequence,
-		ConversationEstablished:         metadataPayload.ConversationEstablished,
-		ModelRequestCount:               row.ModelRequestCount,
-		HeadlessActive:                  metadataPayload.HeadlessActive,
-		CompactionSoonReminderIssued:    metadataPayload.CompactionSoonReminderIssued,
-		GeneratedRecoveredWarningIssued: metadataPayload.GeneratedRecoveredWarningIssued,
-		WorktreeReminder:                metadataPayload.WorktreeReminder,
-		RebindReminder:                  metadataPayload.RebindReminder,
-		Goal:                            metadataPayload.Goal,
-		ActiveWorkflowAssignment:        metadataPayload.ActiveWorkflowAssignment,
-		ActiveWorkflowAssignmentState:   metadataPayload.ActiveWorkflowAssignmentState,
-		ImageStorageLayout:              metadataPayload.ImageStorageLayout,
-		UsageState:                      usageState,
-		Locked:                          locked,
-	}, nil
 }
 
 func nullableSessionCategory(sessionID string, category *sessioncontract.SessionCategory) (sql.NullString, error) {
@@ -2645,45 +2493,43 @@ func projectHomeSummaryFromRow(row sqlitegen.ListProjectHomeSummariesRow) server
 }
 
 func sessionExecutionTargetFromRow(row sqlitegen.GetSessionExecutionTargetByIDRow) (*worktreepb.SessionExecutionTarget, error) {
-	workspaceName := displayNameForPath(row.WorkspaceRoot)
-	if strings.TrimSpace(row.WorkspaceID) == "" && strings.TrimSpace(row.WorkspaceSnapshotName) != "" {
-		workspaceName = strings.TrimSpace(row.WorkspaceSnapshotName)
+	location := sessionLocation{
+		workspaceRoot: row.WorkspaceRoot.String,
+		worktreeRoot:  row.WorktreeRoot.String,
+		cwdRelpath:    normalizeSessionCwdRelpath(row.CwdRelpath),
 	}
-	baseRoot := strings.TrimSpace(row.WorkspaceRoot)
 	var worktree *worktreepb.SessionExecutionWorktreeTarget
 	if row.WorktreeID.Valid {
-		worktreeRoot := ""
-		if row.WorktreeRoot.Valid {
-			worktreeRoot = row.WorktreeRoot.String
-		}
-		availability, err := protoapi.ProjectAvailabilityToProto(clientui.ProjectAvailability(availabilityForOptionalPath(worktreeRoot)))
+		availability, err := protoapi.ProjectAvailabilityToProto(clientui.ProjectAvailability(availabilityForOptionalPath(location.worktreeRoot)))
 		if err != nil {
 			return nil, err
 		}
 		worktree = &worktreepb.SessionExecutionWorktreeTarget{
 			Id:           row.WorktreeID.String,
-			Name:         displayNameForPath(worktreeRoot),
-			Root:         worktreeRoot,
+			Name:         displayNameForPath(location.worktreeRoot),
+			Root:         location.worktreeRoot,
 			Availability: availability,
 		}
-		if strings.TrimSpace(worktreeRoot) != "" {
-			baseRoot = strings.TrimSpace(worktreeRoot)
-		}
 	}
-	cwdRelpath := normalizeSessionCwdRelpath(row.CwdRelpath)
-	effectiveWorkdir := effectiveWorkdirWithinRoot(baseRoot, cwdRelpath)
-	availability, err := protoapi.ProjectAvailabilityToProto(clientui.ProjectAvailability(availabilityForOptionalPath(row.WorkspaceRoot)))
+	workspaceAvailability := clientui.ProjectAvailabilityUnlinked
+	if row.WorkspaceID.Valid {
+		workspaceAvailability = clientui.ProjectAvailability(availabilityForOptionalPath(location.workspaceRoot))
+	} else {
+		// The read model carries the last known location for detached Session history.
+		location.workspaceRoot = row.DetachedWorkspaceRoot.String
+	}
+	availability, err := protoapi.ProjectAvailabilityToProto(workspaceAvailability)
 	if err != nil {
 		return nil, err
 	}
 	return &worktreepb.SessionExecutionTarget{
-		WorkspaceId:           textutil.OptionalExactString(row.WorkspaceID),
-		WorkspaceName:         workspaceName,
-		WorkspaceRoot:         row.WorkspaceRoot,
+		WorkspaceId:           OptionalString(row.WorkspaceID),
+		WorkspaceName:         sessionWorkspaceContainer(location.workspaceRoot, row.DetachedWorkspaceContainer),
+		WorkspaceRoot:         location.workspaceRoot,
 		WorkspaceAvailability: availability,
 		Worktree:              worktree,
-		CwdRelpath:            cwdRelpath,
-		EffectiveWorkdir:      effectiveWorkdir,
+		CwdRelpath:            location.cwdRelpath,
+		EffectiveWorkdir:      location.effectiveCwd(),
 	}, nil
 }
 
@@ -2821,13 +2667,14 @@ type sessionObserver struct {
 	projectID *string
 }
 
-func (o sessionObserver) ObservePersistedStore(ctx context.Context, snapshot session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
-	if o.store == nil {
-		return session.CommitReceipt{}, session.DefinitelyUncommittedMutation(errors.New("metadata store is required"))
-	}
-	if err := o.store.upsertSessionSnapshot(ctx, snapshot, o.projectID); err != nil {
+func (o sessionObserver) ObservePersistedStore(
+	ctx context.Context,
+	publication session.PersistedStorePublication,
+) (session.CommitReceipt, error) {
+	if err := o.store.upsertSessionPublication(ctx, publication, o.projectID); err != nil {
 		return session.CommitReceipt{}, err
 	}
+	snapshot := publication.Snapshot
 	status, err := goalProjection(&snapshot.Meta)
 	if err != nil {
 		log.Printf("publish Goal observation for Session %q: %v", snapshot.Meta.SessionID, err)
@@ -2837,21 +2684,23 @@ func (o sessionObserver) ObservePersistedStore(ctx context.Context, snapshot ses
 	return session.CommitReceipt{Committed: true}, nil
 }
 
-func (s *Store) resolveSessionCommit(ctx context.Context, expected sqlitegen.UpsertSessionParams) (session.CommitReceipt, error) {
-	record, err := s.ResolvePersistedSession(ctx, expected.ID)
+func (s *Store) resolveSessionCommit(ctx context.Context, expected sessionWriteIntent) (session.CommitReceipt, error) {
+	record, err := s.resolveSessionRecord(ctx, expected.facts.Identity.SessionID)
 	if errors.Is(err, session.ErrSessionNotFound) {
 		return session.CommitReceipt{}, nil
 	}
 	if err != nil {
 		return session.CommitReceipt{}, err
 	}
-	persisted, err := s.serializeSessionSnapshot(session.PersistedStoreSnapshot{
-		SessionDir: record.SessionDir, Meta: *record.Meta, ContextFacts: record.ContextFacts,
-	})
+	persisted, err := normalizeSessionFacts(*record.Meta)
 	if err != nil {
 		return session.CommitReceipt{}, err
 	}
-	return session.CommitReceipt{Committed: persisted == expected}, nil
+	persisted.LaunchVisible = record.launchVisible
+	if expected.insert {
+		return session.CommitReceipt{Committed: changedSessionFacts(persisted, expected.facts)&expected.changes == 0}, nil
+	}
+	return session.CommitReceipt{Committed: sessionEditChanges(persisted, expected.facts)&expected.changes == 0}, nil
 }
 
 func (o sessionObserver) ObserveEventLogReconciliation(ctx context.Context, reconciliation session.PersistedEventLogReconciliation) error {

@@ -2,8 +2,10 @@ package runtime
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"os"
@@ -20,7 +22,6 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/sessioncontract"
 	"core/shared/toolspec"
-	"core/shared/transcriptmodel"
 
 	webpencoder "github.com/deepteams/webp"
 )
@@ -56,13 +57,138 @@ func TestSessionResumesWithSavedWebP(t *testing.T) {
 		t.Fatal("reopening the Session lost its WebP storage layout")
 	}
 	next := &fakeClient{responses: []llm.Response{finalOutputItemResponse("Done")}}
-	engine := mustNewTestEngine(t, reopened, next, tools.NewRegistry(), Config{Model: "gpt-6-luna"})
+	engine := mustNewTestEngine(t, reopened, next, tools.NewRegistry(), Config{
+		Model: "gpt-6-luna", WebPRecovery: func(session.WebPArtifact) ([]byte, error) {
+			t.Fatal("resume accessed the original despite having a valid saved copy")
+			return nil, nil
+		},
+	})
 	if _, err := engine.SubmitUserMessage(t.Context(), "continue"); err != nil {
 		t.Fatal(err)
 	}
 	got := modelWebP(t, next.calls[0])
 	if got.detail != want.detail || !bytes.Equal(got.bytes, want.bytes) {
 		t.Fatal("resumed WebP differs from first attachment")
+	}
+}
+
+func TestResumeAndCloneRecoverMissingWebP(t *testing.T) {
+	for _, action := range []string{"resume", "clone"} {
+		for _, originalAvailable := range []bool{true, false} {
+			name := action + "-missing-original"
+			if originalAvailable {
+				name = action + "-matching-original"
+			}
+			t.Run(name, func(t *testing.T) {
+				workspace := t.TempDir()
+				source := createRuntimeTestSession(t, runtimeTestSessionPersistence, workspace, "ws", workspace)
+				original := filepath.Join(workspace, "image.webp")
+				writeTestWebP(t, original)
+				client, _ := runImageTurn(t, source, workspace, filepath.Base(original), "view-call")
+				want := modelWebP(t, client.calls[1])
+				if err := os.Rename(filepath.Join(source.Dir(), "webp"), filepath.Join(t.TempDir(), "discarded")); err != nil {
+					t.Fatal(err)
+				}
+				if !originalAvailable {
+					if err := os.Remove(original); err != nil {
+						t.Fatal(err)
+					}
+				}
+				recoverOriginal := webpRecoveryForTest(t, filepath.Dir(original))
+				cfg := Config{Model: "gpt-6-luna", WebPRecovery: recoverOriginal}
+				store := mustOpenFileTestSession(t, source.Dir())
+				if action == "clone" {
+					options := append(runtimeTestSessionPersistence.Options(), session.WithWebPRecovery(recoverOriginal))
+					record := session.PersistedSessionRecord{SessionDir: source.Dir(), Meta: new(source.Meta())}
+					plan, err := session.PrepareClone(session.CreationTarget{
+						SessionID: runtimeids.NewSessionID(), ContainerDir: filepath.Dir(source.Dir()), ContainerName: "ws",
+						WorkspaceRoot: filepath.Dir(original), Category: sessioncontract.SessionCategorySubagent,
+					}, record, nil, session.ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, options...)
+					if err != nil {
+						t.Fatal(err)
+					}
+					store, err = session.MaterializeClone(t.Context(), plan, mustMaterializeTestEventLog(t, store), options...)
+					if err != nil {
+						t.Fatal(err)
+					}
+					cfg.WebPRecovery = func(session.WebPArtifact) ([]byte, error) {
+						t.Fatal("clone left recovery to runtime activation")
+						return nil, nil
+					}
+				}
+				next := &fakeClient{responses: []llm.Response{finalOutputItemResponse("Done")}}
+				engine := mustNewTestEngine(t, store, next, tools.NewRegistry(), cfg)
+				if _, err := engine.SubmitUserMessage(t.Context(), "continue"); err != nil {
+					t.Fatal(err)
+				}
+				assertModelCallCount(t, next, 1)
+				if !originalAvailable {
+					assertUnavailableWebP(t, next.calls[0])
+					return
+				}
+				got := modelWebP(t, next.calls[0])
+				if got.detail != want.detail || !bytes.Equal(got.bytes, want.bytes) || !bytes.Equal(savedSessionWebP(t, store), want.bytes) {
+					t.Fatal("missing WebP was not restored and saved with exact bytes and detail")
+				}
+			})
+		}
+	}
+}
+
+func TestWebPRestoreDistinguishesCancellationAndCacheErrors(t *testing.T) {
+	workspace := t.TempDir()
+	store := createRuntimeTestSession(t, runtimeTestSessionPersistence, workspace, "ws", workspace)
+	writeTestWebP(t, filepath.Join(workspace, "image.webp"))
+	runImageTurn(t, store, workspace, "image.webp", "view-call")
+	cache := filepath.Join(store.Dir(), "webp")
+	if err := os.Rename(cache, filepath.Join(t.TempDir(), "discarded")); err != nil {
+		t.Fatal(err)
+	}
+	resume := func(recoverOriginal session.WebPRecovery) error {
+		reopened := mustOpenFileTestSession(t, store.Dir())
+		engine, err := New(reopened, mustMaterializeTestEventLog(t, reopened), &fakeClient{}, tools.NewRegistry(), Config{
+			Model: "gpt-6-luna", WebPRecovery: recoverOriginal,
+		})
+		if err == nil {
+			t.Fatalf("expected resume to report the failure, engine close: %v", engine.Close())
+		}
+		return err
+	}
+	if err := resume(func(session.WebPArtifact) ([]byte, error) { return nil, context.Canceled }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("resume discarded cancellation: %v", err)
+	}
+	if err := os.WriteFile(cache, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := resume(func(session.WebPArtifact) ([]byte, error) {
+		t.Fatal("resume tried original recovery after a cache error")
+		return nil, nil
+	}); errors.Is(err, context.Canceled) {
+		t.Fatalf("cache error reported as cancellation: %v", err)
+	}
+}
+
+func writeTestWebP(t *testing.T, path string) {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, 32, 32))
+	img.SetNRGBA(0, 0, color.NRGBA{R: 255, A: 255})
+	var encoded bytes.Buffer
+	if err := webpencoder.Encode(&encoded, img, webpencoder.OptionsForPreset(webpencoder.PresetPicture, 85)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, encoded.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func webpRecoveryForTest(t *testing.T, workspace string) session.WebPRecovery {
+	t.Helper()
+	read, err := readimage.NewWebPRecovery(tools.FileAccessPolicyConfig{Context: runtimewirefixture.FilesystemContext(t, workspace)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(file session.WebPArtifact) ([]byte, error) {
+		return read(t.Context(), file.OriginalPath, file.Raw)
 	}
 }
 
@@ -131,24 +257,10 @@ func TestForkRecoversExpiredWebP(t *testing.T) {
 				}()
 			}
 			if name == "changed" {
-				image := image.NewNRGBA(image.Rect(0, 0, 32, 32))
-				image.SetNRGBA(0, 0, color.NRGBA{R: 255, A: 255})
-				var changed bytes.Buffer
-				if err := webpencoder.Encode(&changed, image, webpencoder.OptionsForPreset(webpencoder.PresetPicture, 85)); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(original, changed.Bytes(), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			read, err := readimage.NewWebPRecovery(runtimewirefixture.FilesystemContext(t, filepath.Dir(original)), nil, false)
-			if err != nil {
-				t.Fatal(err)
+				writeTestWebP(t, original)
 			}
 			child, _, err := session.ForkAtUserMessage(log, cut, "Child", sessioncontract.SessionCategoryMain,
-				session.ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, func(file session.WebPArtifact) ([]byte, error) {
-					return read(t.Context(), file.OriginalPath, file.Raw)
-				})
+				session.ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, session.WithWebPRecovery(webpRecoveryForTest(t, filepath.Dir(original))))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -185,8 +297,8 @@ func continueWebPSession(t *testing.T, store *session.Store, unavailable bool) l
 	if unavailable {
 		page := mustEngineNewestSegmentPage(t, engine)
 		fact := findToolFact(t, TranscriptCommittedRowFactsFromSnapshot(page.Snapshot), "view-call")
-		if kind := fact.Tool.ViewedImageKind; kind == nil || *kind != transcript.ViewedImageUnavailable || fact.Tool.Text != "" {
-			t.Fatal("unavailable image must be typed transcript data without model-facing text")
+		if !fact.Tool.IsError || fact.Tool.ViewedImageKind != nil {
+			t.Fatal("unavailable image must be an ordinary tool error")
 		}
 	}
 	if _, err := engine.SubmitUserMessage(t.Context(), "continue"); err != nil {
@@ -208,9 +320,11 @@ func assertUnavailableWebP(t *testing.T, req llm.Request) {
 		if item.Type != llm.ResponseItemTypeFunctionCallOutput || item.CallID == nil || *item.CallID != "view-call" {
 			continue
 		}
-		var output string
-		if err := json.Unmarshal(item.Output, &output); err != nil || output != tools.UnavailableImageMessage {
-			t.Fatalf("fork request did not report the unavailable image: %v", err)
+		var output struct {
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(item.Output, &output); err != nil || output.Error == "" {
+			t.Fatalf("request did not report the unavailable image: %v", err)
 		}
 		return
 	}
@@ -222,9 +336,9 @@ func TestInlineWebPSessionResumesWithoutConversion(t *testing.T) {
 	store := mustCreateFileTestSession(t, workspace)
 	meta := store.Meta()
 	meta.ImageStorageLayout = nil
-	if _, err := runtimeTestSessionPersistence.ObservePersistedStore(t.Context(), session.PersistedStoreSnapshot{
+	if _, err := runtimeTestSessionPersistence.ObservePersistedStore(t.Context(), session.PersistedStorePublication{Snapshot: session.PersistedStoreSnapshot{
 		SessionDir: store.Dir(), Meta: meta,
-	}); err != nil {
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	store = mustOpenFileTestSession(t, store.Dir())
@@ -285,7 +399,9 @@ func runViewImage(t *testing.T, store *session.Store, workspace, name, callID st
 
 func runImageTurn(t *testing.T, store *session.Store, workspace, name, callID string) (*fakeClient, string) {
 	t.Helper()
-	tool, err := readimage.New(runtimewirefixture.FilesystemContext(t, workspace), func() bool { return true })
+	tool, err := readimage.New(readimage.Config{
+		Access: tools.FileAccessPolicyConfig{Context: runtimewirefixture.FilesystemContext(t, workspace)}, Supported: func() bool { return true },
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -103,35 +103,25 @@ type uiPathReferenceSearchService struct {
 }
 
 type uiPathReferenceBuildDone struct {
-	workspaceRoot string
-	generation    uint64
-	snapshot      uiPathReferenceCorpusSnapshot
-	err           error
+	snapshot uiPathReferenceCorpusSnapshot
+	err      error
 }
 
-type uiPathReferencePendingSearch struct {
-	req        uiPathReferenceSearchRequest
-	generation uint64
+type uiPathReferenceIndex struct {
+	workspaceRoot *string
+	build         <-chan uiPathReferenceBuildDone
+	cancelBuild   context.CancelFunc
+	snapshot      *uiPathReferenceCorpusSnapshot
+	queued        *uiPathReferenceSearchRequest
+	matching      <-chan uiPathReferenceMatchResultMsg
 }
 
-type uiPathReferenceMatchDone struct {
-	search  uiPathReferencePendingSearch
-	matches []uiPathReferenceCandidate
-}
-
-type uiPathReferenceLoadingElapsed struct {
-	search uiPathReferencePendingSearch
-}
-
-type uiPathReferenceSearchState struct {
-	workspaceRoot          string
-	readyGeneration        uint64
-	pendingBuildGeneration uint64
-	snapshot               *uiPathReferenceCorpusSnapshot
-	building               bool
-	failed                 bool
-	pendingSearch          *uiPathReferencePendingSearch
-	runningSearch          *uiPathReferencePendingSearch
+func (i *uiPathReferenceIndex) stopBuild() {
+	if i.cancelBuild != nil {
+		i.cancelBuild()
+		i.cancelBuild = nil
+	}
+	i.build = nil
 }
 
 func newUIPathReferenceSearch() uiPathReferenceSearch {
@@ -163,9 +153,8 @@ func (s *uiPathReferenceSearchService) StartPrewarm(workspaceRoot string) {
 	select {
 	case <-s.stop:
 		return
-	default:
+	case s.requests <- uiPathReferencePrewarmRequest{workspaceRoot: strings.TrimSpace(workspaceRoot)}:
 	}
-	s.requests <- uiPathReferencePrewarmRequest{workspaceRoot: strings.TrimSpace(workspaceRoot)}
 }
 
 func (s *uiPathReferenceSearchService) Search(req uiPathReferenceSearchRequest) {
@@ -176,9 +165,10 @@ func (s *uiPathReferenceSearchService) Search(req uiPathReferenceSearchRequest) 
 	select {
 	case <-s.stop:
 		return
-	default:
+	case <-req.Context.Done():
+		return
+	case s.requests <- req:
 	}
-	s.requests <- req
 }
 
 func (s *uiPathReferenceSearchService) Stop() {
@@ -193,80 +183,56 @@ func (s *uiPathReferenceSearchService) Stop() {
 
 func (s *uiPathReferenceSearchService) run() {
 	defer close(s.stopped)
-	buildDone := make(chan uiPathReferenceBuildDone, 8)
-	matchDone := make(chan uiPathReferenceMatchDone, 8)
-	loadingDone := make(chan uiPathReferenceLoadingElapsed, 16)
-	state := uiPathReferenceSearchState{}
+	defer close(s.events)
+	index := &uiPathReferenceIndex{}
+	defer func() { index.stopBuild() }()
 	for {
 		select {
 		case <-s.stop:
 			return
 		case raw := <-s.requests:
-			if raw == nil {
-				continue
-			}
 			switch msg := raw.(type) {
 			case uiPathReferencePrewarmRequest:
-				state.ensureWorkspace(msg.workspaceRoot)
-				s.ensureCorpus(&state, buildDone)
-			case uiPathReferenceSearchRequest:
-				state.ensureWorkspace(msg.WorkspaceRoot)
-				generation := s.ensureCorpus(&state, buildDone)
-				search := uiPathReferencePendingSearch{req: msg, generation: generation}
-				state.pendingSearch = &search
-				go s.armLoadingDelay(search, loadingDone)
-				s.startPendingSearch(&state, matchDone)
-			}
-		case msg := <-buildDone:
-			if msg.workspaceRoot != state.workspaceRoot || msg.generation != state.pendingBuildGeneration {
-				continue
-			}
-			state.building = false
-			state.pendingBuildGeneration = 0
-			if msg.err != nil {
-				state.failed = true
-				state.snapshot = nil
-				s.events <- uiPathReferenceCorpusFailedMsg{WorkspaceRoot: msg.workspaceRoot, CorpusGeneration: msg.generation, Err: msg.err}
-				continue
-			}
-			state.failed = false
-			state.readyGeneration = msg.generation
-			snapshot := msg.snapshot
-			state.snapshot = &snapshot
-			s.events <- uiPathReferenceCorpusReadyMsg{WorkspaceRoot: msg.workspaceRoot, CorpusGeneration: msg.generation}
-			s.startPendingSearch(&state, matchDone)
-		case msg := <-matchDone:
-			if !matchesPendingSearch(state.runningSearch, &msg.search) {
-				continue
-			}
-			state.runningSearch = nil
-			s.events <- uiPathReferenceMatchResultMsg{
-				WorkspaceRoot:    msg.search.req.WorkspaceRoot,
-				CorpusGeneration: msg.search.generation,
-				DraftToken:       msg.search.req.DraftToken,
-				QueryToken:       msg.search.req.QueryToken,
-				NormalizedQuery:  msg.search.req.NormalizedQuery,
-				Matches:          msg.matches,
-			}
-			if matchesPendingSearch(state.pendingSearch, &msg.search) {
-				state.pendingSearch = nil
-			}
-			s.startPendingSearch(&state, matchDone)
-		case msg := <-loadingDone:
-			if matchesPendingSearch(state.pendingSearch, &msg.search) || matchesPendingSearch(state.runningSearch, &msg.search) {
-				s.events <- uiPathReferenceLoadingDelayMsg{
-					WorkspaceRoot:    msg.search.req.WorkspaceRoot,
-					CorpusGeneration: msg.search.generation,
-					DraftToken:       msg.search.req.DraftToken,
-					QueryToken:       msg.search.req.QueryToken,
-					NormalizedQuery:  msg.search.req.NormalizedQuery,
+				// Prewarm seeds the cache. An editor search chooses the actual Workspace.
+				if index.workspaceRoot == nil {
+					index.workspaceRoot = &msg.workspaceRoot
+					s.ensureCorpus(index)
 				}
+			case uiPathReferenceSearchRequest:
+				if msg.Context.Err() != nil {
+					continue
+				}
+				if index.workspaceRoot == nil || *index.workspaceRoot != msg.WorkspaceRoot {
+					index.stopBuild()
+					index = &uiPathReferenceIndex{workspaceRoot: &msg.WorkspaceRoot}
+				}
+				index.queued = &msg
+				go s.armLoadingDelay(msg)
+				s.ensureCorpus(index)
+				s.startQueuedSearch(index)
+			case uiPathReferenceLoadingDelayMsg:
+				s.publishSearchEvent(msg.Request.Context, msg)
 			}
+		case msg := <-index.build:
+			index.stopBuild()
+			if msg.err != nil {
+				if index.queued != nil {
+					s.publishSearchEvent(index.queued.Context, uiPathReferenceMatchResultMsg{Request: *index.queued, Err: msg.err})
+					index.queued = nil
+				}
+				continue
+			}
+			index.snapshot = &msg.snapshot
+			s.startQueuedSearch(index)
+		case msg := <-index.matching:
+			index.matching = nil
+			s.publishSearchEvent(msg.Request.Context, msg)
+			s.startQueuedSearch(index)
 		}
 	}
 }
 
-func (s *uiPathReferenceSearchService) armLoadingDelay(search uiPathReferencePendingSearch, done chan<- uiPathReferenceLoadingElapsed) {
+func (s *uiPathReferenceSearchService) armLoadingDelay(req uiPathReferenceSearchRequest) {
 	if s.loadingDelay <= 0 {
 		return
 	}
@@ -275,47 +241,50 @@ func (s *uiPathReferenceSearchService) armLoadingDelay(search uiPathReferencePen
 	select {
 	case <-s.stop:
 		return
+	case <-req.Context.Done():
+		return
 	case <-timer.C:
 	}
 	select {
 	case <-s.stop:
-		return
-	case done <- uiPathReferenceLoadingElapsed{search: search}:
+	case <-req.Context.Done():
+	case s.requests <- uiPathReferenceLoadingDelayMsg{Request: req}:
 	}
 }
 
-func (s *uiPathReferenceSearchService) ensureCorpus(state *uiPathReferenceSearchState, buildDone chan<- uiPathReferenceBuildDone) uint64 {
-	if state.snapshot != nil {
-		return state.readyGeneration
-	}
-	if state.building {
-		return state.pendingBuildGeneration
-	}
-	state.building = true
-	state.pendingBuildGeneration = nextNonZeroToken(max(state.readyGeneration, state.pendingBuildGeneration))
-	workspaceRoot := state.workspaceRoot
-	generation := state.pendingBuildGeneration
-	go s.buildCorpus(workspaceRoot, generation, buildDone)
-	return generation
-}
-
-func (s *uiPathReferenceSearchService) buildCorpus(workspaceRoot string, generation uint64, done chan<- uiPathReferenceBuildDone) {
-	if workspaceRoot == "" {
-		done <- uiPathReferenceBuildDone{workspaceRoot: workspaceRoot, generation: generation, err: errPathReferenceWorkspaceUnavailable}
+func (s *uiPathReferenceSearchService) publishSearchEvent(ctx context.Context, event uiPathReferenceSearchEvent) {
+	if ctx.Err() != nil {
 		return
 	}
-	ctx := context.Background()
-	var cancel context.CancelFunc
-	if s.buildTimeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, s.buildTimeout)
-		defer cancel()
-	}
-	snapshot, err := s.loadCorpusSnapshot(ctx, workspaceRoot)
 	select {
 	case <-s.stop:
-		return
-	case done <- uiPathReferenceBuildDone{workspaceRoot: workspaceRoot, generation: generation, snapshot: snapshot, err: err}:
+	case <-ctx.Done():
+	case s.events <- event:
 	}
+}
+
+func (s *uiPathReferenceSearchService) ensureCorpus(index *uiPathReferenceIndex) {
+	if index.snapshot != nil || index.build != nil {
+		return
+	}
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if s.buildTimeout > 0 {
+		ctx, cancel = context.WithTimeout(context.Background(), s.buildTimeout)
+	} else {
+		ctx, cancel = context.WithCancel(context.Background())
+	}
+	done := make(chan uiPathReferenceBuildDone, 1)
+	index.build = done
+	index.cancelBuild = cancel
+	go func(workspaceRoot string) {
+		if workspaceRoot == "" {
+			done <- uiPathReferenceBuildDone{err: errPathReferenceWorkspaceUnavailable}
+			return
+		}
+		snapshot, err := s.loadCorpusSnapshot(ctx, workspaceRoot)
+		done <- uiPathReferenceBuildDone{snapshot: snapshot, err: err}
+	}(*index.workspaceRoot)
 }
 
 func (s *uiPathReferenceSearchService) loadCorpusSnapshot(ctx context.Context, workspaceRoot string) (uiPathReferenceCorpusSnapshot, error) {
@@ -394,45 +363,21 @@ func derivePathReferenceDirectories(filePath string) []string {
 	return dirs
 }
 
-func (s *uiPathReferenceSearchService) startPendingSearch(state *uiPathReferenceSearchState, done chan<- uiPathReferenceMatchDone) {
-	if state.snapshot == nil || state.runningSearch != nil || state.pendingSearch == nil {
+func (s *uiPathReferenceSearchService) startQueuedSearch(index *uiPathReferenceIndex) {
+	if index.snapshot == nil || index.matching != nil || index.queued == nil {
 		return
 	}
-	search := *state.pendingSearch
-	state.runningSearch = &search
-	go func(snapshot uiPathReferenceCorpusSnapshot, pending uiPathReferencePendingSearch) {
-		matches := s.matcher.Match(pending.req.NormalizedQuery, snapshot.Candidates, slashCommandPickerLines)
-		select {
-		case <-s.stop:
-			return
-		case done <- uiPathReferenceMatchDone{search: pending, matches: matches}:
-		}
-	}(*state.snapshot, search)
-}
-
-func (s *uiPathReferenceSearchState) ensureWorkspace(workspaceRoot string) {
-	if s.workspaceRoot == workspaceRoot {
+	req := *index.queued
+	index.queued = nil
+	if req.Context.Err() != nil {
 		return
 	}
-	s.workspaceRoot = workspaceRoot
-	s.readyGeneration = 0
-	s.pendingBuildGeneration = 0
-	s.snapshot = nil
-	s.building = false
-	s.failed = false
-	s.pendingSearch = nil
-	s.runningSearch = nil
-}
-
-func matchesPendingSearch(left, right *uiPathReferencePendingSearch) bool {
-	if left == nil || right == nil {
-		return false
-	}
-	return left.generation == right.generation &&
-		left.req.WorkspaceRoot == right.req.WorkspaceRoot &&
-		left.req.DraftToken == right.req.DraftToken &&
-		left.req.QueryToken == right.req.QueryToken &&
-		left.req.NormalizedQuery == right.req.NormalizedQuery
+	done := make(chan uiPathReferenceMatchResultMsg, 1)
+	index.matching = done
+	go func(snapshot uiPathReferenceCorpusSnapshot) {
+		matches := s.matcher.Match(req.NormalizedQuery, snapshot.Candidates, slashCommandPickerLines)
+		done <- uiPathReferenceMatchResultMsg{Request: req, Matches: matches}
+	}(*index.snapshot)
 }
 
 func waitPathReferenceSearchEvent(ch <-chan uiPathReferenceSearchEvent) tea.Cmd {

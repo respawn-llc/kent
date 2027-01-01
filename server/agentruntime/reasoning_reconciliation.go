@@ -16,22 +16,12 @@ type resolvedReasoningEntry struct {
 	durationMs *int64
 }
 
-func (s *defaultStepExecutor) resolveReasoningEntries(stepID string, entries []llm.ReasoningEntry, requireAllTraces bool) ([]resolvedReasoningEntry, error) {
-	_, provisional := s.engine.transcriptRuntimeState().ReasoningSnapshot()
-	type provisionalTrace struct {
-		trace   TranscriptReasoningTraceState
-		ordinal int
-	}
-	byCoordinate := make(map[transcriptReasoningCoordinate]provisionalTrace, len(provisional))
-	for ordinal, trace := range provisional {
-		if trace.Source.OutputIndex == nil || trace.Source.PartIndex == nil {
-			return nil, fmt.Errorf("provisional reasoning trace has no source coordinate")
-		}
-		key := transcriptReasoningCoordinate{
-			output: *trace.Source.OutputIndex,
-			part:   *trace.Source.PartIndex,
-		}
-		byCoordinate[key] = provisionalTrace{trace: trace, ordinal: ordinal}
+func (s *transcriptRuntimeState) resolveReasoningEntries(stepID string, entries []llm.ReasoningEntry, requireAllTraces bool) ([]resolvedReasoningEntry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var byCoordinate map[transcriptReasoningCoordinate]int
+	if s.reasoning != nil {
+		byCoordinate = s.reasoning.bySource
 	}
 	seenCoordinates := make(map[transcriptReasoningCoordinate]struct{}, len(entries))
 	seenAliases := make(map[string]transcriptReasoningCoordinate, len(entries))
@@ -56,12 +46,15 @@ func (s *defaultStepExecutor) resolveReasoningEntries(stepID string, entries []l
 				return nil, fmt.Errorf("completed reasoning response repeats source coordinate output=%d part=%d", coordinate.output, coordinate.part)
 			}
 			seenCoordinates[coordinate] = struct{}{}
-			trace, ok := byCoordinate[coordinate]
+			ordinal, ok := byCoordinate[coordinate]
 			if ok {
-				if lastMatchedOrdinal != nil && trace.ordinal < *lastMatchedOrdinal {
+				if s.reasoning.stepID != stepID {
+					return nil, fmt.Errorf("reasoning trace owner step is not active")
+				}
+				if lastMatchedOrdinal != nil && ordinal < *lastMatchedOrdinal {
 					return nil, fmt.Errorf("completed reasoning response reorders provisional source coordinates")
 				}
-				lastMatchedOrdinal = textutil.Value(trace.ordinal)
+				lastMatchedOrdinal = textutil.Value(ordinal)
 			}
 			if entry.ItemIdentity != nil {
 				alias, err := llm.ReasoningItemIdentityAlias(*entry.ItemIdentity)
@@ -77,43 +70,41 @@ func (s *defaultStepExecutor) resolveReasoningEntries(stepID string, entries []l
 				resolved = append(resolved, resolvedReasoningEntry{entry: entry})
 				continue
 			}
-			if entry.ItemIdentity != nil {
-				if err := s.engine.transcriptRuntimeState().ObserveReasoningItemIdentity(stepID, entry.SourceCoordinate, entry.ItemIdentity); err != nil {
-					return nil, err
-				}
+			if err := s.observeReasoningItemIdentityLocked(coordinate, entry.ItemIdentity); err != nil {
+				return nil, err
 			}
-			identity := cloneTranscriptReasoningTraceIdentity(&trace.trace.Identity)
-			durationMs, durationErr := s.engine.transcriptRuntimeState().ReasoningDurationMs(stepID, entry.SourceCoordinate)
-			if durationErr != nil {
-				return nil, durationErr
+			trace := s.reasoning.traces[ordinal]
+			if trace.startedAt.IsZero() {
+				return nil, fmt.Errorf("reasoning trace start time is missing")
 			}
-			resolved = append(resolved, resolvedReasoningEntry{entry: entry, identity: identity, durationMs: durationMs})
+			elapsed := s.now().Sub(trace.startedAt)
+			if elapsed < 0 {
+				return nil, fmt.Errorf("reasoning trace clock moved backwards")
+			}
+			resolved = append(resolved, resolvedReasoningEntry{
+				entry: entry, identity: cloneTranscriptReasoningTraceIdentity(&trace.Identity),
+				durationMs: textutil.Value(elapsed.Milliseconds()),
+			})
 			matched++
 			continue
 		}
 		resolved = append(resolved, resolvedReasoningEntry{entry: entry})
 	}
-	if requireAllTraces && matched != len(provisional) {
+	if requireAllTraces && matched != len(byCoordinate) {
 		return nil, fmt.Errorf("accepted response left provisional reasoning traces unresolved")
 	}
 	return resolved, nil
 }
 
-func (s *defaultStepExecutor) reconcileReasoning(stepID string, entries []llm.ReasoningEntry) error {
-	resolved, err := s.resolveReasoningEntries(stepID, entries, true)
+func (e *Engine) reconcileReasoning(stepID string, entries []llm.ReasoningEntry) error {
+	resolved, err := e.transcriptState.resolveReasoningEntries(stepID, entries, true)
 	if err != nil {
 		return err
 	}
 	for _, entry := range resolved {
-		if entry.identity == nil {
-			if err := s.persistCompletedOnlyReasoning(stepID, entry.entry.Text); err != nil {
-				return err
-			}
-			continue
-		}
-		receipt, err := s.engine.steerWithCommitReceipt(stepID, steering.ReasoningTrace[*outputReducer](entry.entry.Text, entry.durationMs, entry.identity))
-		if receipt.Committed {
-			if consumeErr := s.engine.transcriptRuntimeState().ConsumeReasoningTrace(stepID, entry.entry.SourceCoordinate); consumeErr != nil {
+		receipt, err := e.steerWithCommitReceipt(stepID, steering.ReasoningTrace[*outputReducer](entry.entry.Text, entry.durationMs, entry.identity))
+		if receipt.Committed && entry.identity != nil {
+			if consumeErr := e.transcriptState.ConsumeReasoningTrace(stepID, entry.entry.SourceCoordinate); consumeErr != nil {
 				return consumeErr
 			}
 		}
@@ -127,14 +118,10 @@ func (s *defaultStepExecutor) reconcileReasoning(stepID string, entries []llm.Re
 	return nil
 }
 
-func (s *defaultStepExecutor) prepareNativeReasoning(stepID string, native *llm.NativeResponse) (*llm.NativeResponse, error) {
-	var entries []llm.ReasoningEntry
-	for _, item := range llm.ItemsFromMessages([]llm.Message{{NativeResponse: native}}) {
-		entries = append(entries, item.ReasoningSummary...)
-	}
+func (e *Engine) prepareNativeReasoning(stepID string, native *llm.NativeResponse) (*llm.NativeResponse, error) {
 	// Stream-only summaries finish through the provisional display lifecycle.
 	// Only terminal-backed coordinates can carry durable presentation facts.
-	resolved, err := s.resolveReasoningEntries(stepID, entries, false)
+	resolved, err := e.transcriptState.resolveReasoningEntries(stepID, native.ReasoningEntries(), false)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +150,7 @@ func (s *defaultStepExecutor) prepareNativeReasoning(stepID string, native *llm.
 	return prepared, nil
 }
 
-func (s *defaultStepExecutor) resolveReasoningDisposition(
+func (e *Engine) resolveReasoningDisposition(
 	stepID string,
 	next completedResponseNext,
 	entries []llm.ReasoningEntry,
@@ -171,35 +158,21 @@ func (s *defaultStepExecutor) resolveReasoningDisposition(
 	switch next {
 	case completedResponseNextExternalWorkflowTerminal,
 		completedResponseNextWorkflowPreflightRejected:
-		return s.resetProvisionalReasoning(stepID)
+		return e.resetProvisionalReasoning(stepID)
 	case completedResponseNextAccepted,
 		completedResponseNextFinalAnswerToolsTerminal:
-		return s.reconcileReasoning(stepID, entries)
+		return e.reconcileReasoning(stepID, entries)
 	default:
 		return fmt.Errorf("completed response produced invalid reasoning disposition")
 	}
 }
 
-func (s *defaultStepExecutor) resetProvisionalReasoning(stepID string) error {
-	_, traces := s.engine.transcriptRuntimeState().ReasoningSnapshot()
+func (e *Engine) resetProvisionalReasoning(stepID string) error {
+	_, traces := e.transcriptState.ReasoningSnapshot()
 	if len(traces) == 0 {
 		return nil
 	}
-	return s.engine.steer(stepID, steering.ResetReasoningState[*outputReducer]())
-}
-
-func (s *defaultStepExecutor) persistCompletedOnlyReasoning(stepID, text string) error {
-	receipt, err := s.engine.steerWithCommitReceipt(
-		stepID,
-		steering.ReasoningTrace[*outputReducer](text, nil, (*TranscriptReasoningTraceIdentity)(nil)),
-	)
-	if err != nil {
-		return err
-	}
-	if !receipt.Committed {
-		return fmt.Errorf("completed-only reasoning persistence returned without a durable commit")
-	}
-	return nil
+	return e.steer(stepID, steering.ResetReasoningState[*outputReducer]())
 }
 
 func reasoningCoordinateFromEntry(entry llm.ReasoningEntry) (transcriptReasoningCoordinate, bool, error) {

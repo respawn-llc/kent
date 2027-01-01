@@ -8,7 +8,16 @@ import (
 	"core/shared/runtimeids"
 )
 
+type PromptAnswerPayload interface {
+	promptAnswerPayload()
+}
+
+type PromptDeclined struct{}
+
+func (PromptDeclined) promptAnswerPayload() {}
+
 type AskQuestionResolution interface {
+	PromptAnswerPayload
 	askQuestionResolution()
 }
 
@@ -19,6 +28,7 @@ type AskQuestionAnswer struct {
 }
 
 func (AskQuestionAnswer) askQuestionResolution() {}
+func (AskQuestionAnswer) promptAnswerPayload()   {}
 
 type AskQuestionApproval struct {
 	Decision   AskQuestionApprovalDecision
@@ -26,6 +36,7 @@ type AskQuestionApproval struct {
 }
 
 func (AskQuestionApproval) askQuestionResolution() {}
+func (AskQuestionApproval) promptAnswerPayload()   {}
 
 func ValidateAskQuestionResolution(req AskQuestionRequest, resolution AskQuestionResolution) error {
 	switch answer := resolution.(type) {

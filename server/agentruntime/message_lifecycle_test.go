@@ -86,7 +86,7 @@ func TestQueuedInputBatchRemainsCommittedOnObserverFailure(t *testing.T) {
 		t.Fatalf("provider requests = %d, want no dispatch after the committed failure", len(requests))
 	}
 	found := make(map[string]bool, len(queued))
-	for _, message := range engine.transcriptRuntimeState().SnapshotMessages() {
+	for _, message := range engine.transcriptState.SnapshotMessages() {
 		if message.Role == llm.RoleDeveloper &&
 			message.MessageType != nil &&
 			*message.MessageType == llm.MessageTypeAgentSteer {

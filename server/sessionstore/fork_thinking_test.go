@@ -19,7 +19,7 @@ func TestForkInheritsCurrentThinkingOutsideRollbackHistory(t *testing.T) {
 	if err := parent.AdoptOriginalThinkingEffort("xhigh"); err != nil {
 		t.Fatal(err)
 	}
-	child, _, err := ForkAtUserMessage(log, target.Seq(), "fork", testSessionCategory, ForkThinking{Desired: "low", PreserveNativeUpdates: true}, nil)
+	child, _, err := ForkAtUserMessage(log, target.Seq(), "fork", testSessionCategory, ForkThinking{Desired: "low", PreserveNativeUpdates: true})
 	if err != nil {
 		t.Fatal(err)
 	}

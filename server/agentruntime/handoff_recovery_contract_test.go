@@ -27,7 +27,7 @@ func TestForkedSessionPreservesHandoffHistoryWithoutResumingIt(t *testing.T) {
 		mustMaterializeTestEventLog(t, store),
 		userMessageSeqAt(t, store, 2),
 		"fork",
-		sessioncontract.SessionCategoryMain, session.ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, nil)
+		sessioncontract.SessionCategoryMain, session.ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
 
 	if err != nil {
 		t.Fatalf("fork handoff session: %v", err)

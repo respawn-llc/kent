@@ -23,7 +23,16 @@
 - `kent project list --json` must return the page as a JSON array with full Project IDs, Project Keys, names, and canonical paths.
 - When a command needs one Project and its Workspace is attached to multiple Projects, the error must direct the operator to `kent project list` and explain how to select one in that command. It must omit candidate Projects.
 - `kent project [path]` prints the selected Project Key. `kent project --project <project> [path]` must select the attachment to that Project.
-- `kent task show` must accept a full Task ID or a globally unique Task Short ID when the current Workspace does not identify a single Project. An explicit `--project` must be resolved before using it to look up a Task Short ID.
+
+### Existing Task selection
+
+- CLI commands must use the [bare Task UUID](workflow-orchestration.md#project-keys-and-task-ids) wherever they accept or return a full Task ID, including in `--json` output.
+- Every CLI command that selects an existing Task must accept a full Task ID or a Task Short ID from any directory. The current Workspace must not determine which Task the command selects.
+- The CLI must match the complete Task Short ID across all Projects without regard to letter case. It must leave stored and displayed IDs unchanged.
+- If no Task matches, the command must report that the Task was not found.
+- If exactly one Task matches, the command must select it without resolving `--project`, even if the supplied Project is different, unknown or ambiguous.
+- If several Tasks match a Short ID, the command must use an explicit `--project` to select one of them. If the selector is absent or does not identify exactly one matching Task, the command must fail without acting on any Task. The operator can use a full Task ID instead.
+- `kent task show` must show the Task’s Project without a notice about the current directory’s Project.
 
 ### Project Workspaces
 
@@ -226,7 +235,7 @@
 - `kent question` shows the first pending ordinary Question or live internal access request. `kent questions` is an alias.
 - The Question CLI requires exactly one of `--session <session-id>` or `--task <task-id-or-short-id>`.
 - `kent question answer` accepts `--persistence-root <root>` to select the Kent config and data directory used for its connection.
-- A Task Short ID uses `--project`, which defaults to the Project attached to the current workspace.
+- `--task` must follow [existing Task selection](#existing-task-selection).
 - When invoked by an agent, a Session selector cannot target the invoking agent's own Session.
 - A Task selector uses the live Workflow Question authority. If pending ordinary Questions or access requests belong to exactly one Session, the command selects that Session.
 - If pending Task Questions belong to several Sessions, the command exits with failure, answers nothing, and lists each candidate Session name and ID.
@@ -330,7 +339,7 @@
 - Run must distinguish invalid selections from internal failures through a structured selection rejection. Clients must explain how to correct the selection.
 - Continuation failure must not undo a successful settings change. Saving settings for a dormant Session must not create a Runtime. Saving settings for a live Session must use the ordinary live settings behavior. The change must not affect other Sessions.
 - Run must not apply a saved existing-Session Thinking selection again as a temporary launch override. Omitting `--thinking-level` must use ordinary continuation behavior. This rule must not change New-Session creation behavior.
-- New unnamed Sessions are named `<session-id> subagent`.
+- Session naming follows [Automatic Session Naming](core-runtime-tools.md#automatic-session-naming).
 - Without `--timeout`, Run must add no run-completion deadline.
 - When `--timeout` is given, the full run-completion timeout must start after launch preparation and prompt-history saving finish, immediately before prompt submission and result waiting.
 - Connection, preparation, prompt-history saving, response cleanup, and teardown must use their existing operation limits independently of `--timeout`.
@@ -344,10 +353,15 @@
 - A blocked model-originated child launch returns attempted depth and configured limit.
 - Model-facing command output for that block says: “You are already a subagent, so you shouldn't spawn more subagents to prevent overloading the machine and infinite recursion. Do not attempt to use subagents anymore and complete the task on your own”.
 - JSON output for that block uses `subagent_max_depth_exceeded` with numeric attempted depth and limit.
-- `kent run steer <session-id> <message...>` sends input to an active Session.
-- Run steer requires a Session ID, rejects attempts by a Session to target itself, and prints `ok` when accepted.
+- `kent run steer <session-id> <message...>` requires a Session ID and rejects attempts by a Session to target itself.
+- Run steer must send the message to the active run if it can accept it. Otherwise, if the Session is eligible for ordinary continuation, Run steer must start a new run in that same Session with the message.
+- If delivering the message requires resuming an interrupted Workflow Task, human Run steer must use the [Workflow Send/Steer reactivation rules](workflow-orchestration.md#node-completion) for the selected Current Node. Agent-issued Run steer must fail without resuming the Task or accepting the message. Its error must direct the caller to `kent task resume` for that Task.
+- For ordinary execution, the server must use the same start/finish-race coordination for Run steer as for `run --continue`. A change in whether the Session is active must not cause a busy or retry error or cause the message to be accepted twice.
+- Run steer to a closing or completed Workflow execution must follow the [Workflow input rejection rules](core-runtime-tools.md#core-tools-and-runtime-integration). It must not pass the message to a successor.
+- When an active run accepts the message, Run steer must print `sent` to standard output. When Run steer starts a run and that run accepts the message, Run steer must print `Resumed <id> and sent` to standard output and explain on standard error that it started a new run because the Session was idle.
+- Run steer must return after acceptance without waiting for a result.
+- Run steer help must explain that `run --continue` sends a message and waits for the run's outcome, while `run watch` can observe a run that is still active. Successful Run steer output must not include a monitoring hint.
 - Headless Run must not echo received Steering text to stdout or stderr. Suppressing this echo must not change Steering delivery, model replies, or pending Question presentation.
-- Run steer never starts or queues work for an idle Session. It fails with a continuation command containing the actual Session selector and the literal placeholder `"prompt"`. The hint must not echo the submitted message.
 - Agent-issued `kent run`, `kent run --continue`, and `kent run steer` must use the shared attribution, formatting, and prompt-history behavior defined in [Core Tools And Runtime Integration](core-runtime-tools.md#core-tools-and-runtime-integration).
 - When invoked by an agent, Run steer must reject malformed invoking-Session identity before submission. An absent or blank invoking-Session identity uses human-steer behavior.
 - `kent run stop <session-id>` interrupts an active Session regardless of client origin.
@@ -431,7 +445,7 @@
 
 ## Task Observation
 
-- `kent task wait <task>` and `kent task watch <task>` resolve a Project-scoped Task and observe it through server-owned event notification.
+- `kent task wait <task>` and `kent task watch <task>` must follow [existing Task selection](#existing-task-selection) and observe the selected Task through server-owned event notification.
 - Both commands must accept `--force` for the [possible-cycle override](shared-resource-leases.md#possible-deadlocks).
 - Task observation never polls read commands or mutates the Task.
 - Task wait ignores Questions, access requests, Workflow Transition Approvals, and successful intermediate Node completion.
@@ -543,7 +557,7 @@
 ### GitHub issue import
 
 - `kent task import <URL>...` must recognize GitHub issue URLs and use the same import behavior as `kent task import gh`.
-- `kent task import gh` must accept issue URLs, issue numbers, comma-separated references, inclusive number ranges, and several references per invocation.
+- `kent task import gh` must accept issue URLs, issue numbers, comma-separated references, inclusive number ranges (`1119-1142` or `1119..1142`), and several references per invocation.
 - Import must accept explicit Project, Workflow, source Workspace, and `--repo owner/repo` selection without hardcoded repository-to-Project mappings.
 - Source repository selection must prefer the supplied issue URL or explicit repository, then the current directory's GitHub remote, then the linked Project's Main Workspace GitHub remote. An explicit URL must identify its own source repository. A conflicting explicit repository must be rejected.
 - Destination Project selection must use explicit `--project` or the current directory's Workspace links. When that Workspace belongs to several Projects, import must require explicit Project selection. Import must not infer another destination Project by searching other Workspaces' Git remotes.
@@ -616,6 +630,7 @@
 - When a locked original Execution Target is reusable, an explicit replacement must be rejected. Supplying only `--branch-name` must not bypass this restriction or rename the existing branch.
 - Task start, resume, approve, and move never prompt interactively.
 - When the server reports that a Task is already resumed, `kent task resume` must report the no-op and exit successfully without retrying or changing work.
+- If an interrupted execution is still stopping and prevents Resume, `kent task resume` must wait for it to finish and then re-evaluate which Current Nodes can resume.
 - Selection-required output identifies the reason and concrete rerun flags.
 - Task start exposes the same typed outcome in JSON.
 - `kent task start`, `kent task resume`, and `kent task move` must report success only after the server completes preparation and commits the action's atomic cutover. They must not wait for Agent or Script execution to finish. If a command stops waiting or loses its connection, the server operation must continue. The CLI must not replay it and must direct the operator to inspect authoritative Task state.
@@ -662,7 +677,7 @@
 - Label selector values are literal and are never comma-split.
 - `kent task label add <task>` and `kent task label remove <task>` require one or more Label selectors and apply all resolved membership changes atomically with idempotent add/remove behavior.
 - Label names resolve against the Task's actual Project.
-- `--project` scopes Project Short ID lookup.
+- Label assignment commands must follow [existing Task selection](#existing-task-selection).
 - Task creation accepts the same repeatable selector and atomically assigns existing Labels.
 - Every catalog and assignment command accepts `--json`.
 - Catalog JSON returns Label records for create, rename, and list, and the deleted Label ID for delete.
@@ -711,7 +726,7 @@
 - `kent task dep remove --blocker <task> --blocked <task>` removes one directed relationship.
 - `kent task dep list <task>` inspects both direct relationship directions.
 - `kent task dep list <task> --direction blocks|blocked-by` inspects one direction.
-- Every dependency command accepts `--project` for Task Short ID resolution and `--json` for machine-readable output.
+- Every dependency command must follow [existing Task selection](#existing-task-selection) for each Task selector and accept `--json` for machine-readable output.
 - Dependency add and remove resolve both Task selectors before mutation.
 - Plain dependency add and remove output is exactly `done`.
 - Dependency add JSON returns Blocker Task ID and Short ID, Blocked Task ID and Short ID, and typed outcome `added` or `already_present`.

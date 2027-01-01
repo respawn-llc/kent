@@ -5,13 +5,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { ArrowUpRight } from "lucide-react";
 import {
+  requestFailureMessage,
   useAppServices,
   useQueryAction,
   useStatusController,
   type DesktopSettings,
   type SettingsChange,
 } from "@/app-facade";
-import { errorMessage } from "@/api";
 import { ConnectionForm } from "@/shared/connection";
 import {
   Button,
@@ -112,8 +112,13 @@ function SettingsPage({
   if (settings.isError || config.isError)
     return (
       <ErrorState
-        title={t("settings.title")}
-        body={errorMessage(settings.error ?? config.error)}
+        title={t(settings.isError ? "settings.readFailed" : "settings.checkConfigFailed")}
+        body={requestFailureMessage(
+          settings.error ?? config.error,
+          t,
+          t(settings.isError ? "settings.checkStorage" : "settings.checkConfig"),
+          { surface: "full" },
+        )}
         onRetry={() => {
           retry();
           retryConfig();

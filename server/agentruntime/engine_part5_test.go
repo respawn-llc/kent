@@ -139,7 +139,7 @@ func TestReviewerSystemPromptFileMissingFailsWithoutSnapshot(t *testing.T) {
 		t.Fatalf("ensure locked: %v", err)
 	}
 	err := withActiveTestRunContext(t, t.Context(), eng, ActiveKindUserTurn, func(ctx context.Context, stepID string) error {
-		_, err := eng.prepareReviewerRequest(ctx, stepID, newObservedModelClient(&fakeClient{}))
+		_, err := eng.prepareReviewerRequest(ctx, typedTestStepID(t, stepID), &fakeClient{})
 		return err
 	})
 	if !errors.Is(err, errReadReviewerSystemPromptFile) {
@@ -262,7 +262,7 @@ func TestBlankFinalProjectionIsInvisibleAndSkipsReviewer(t *testing.T) {
 
 	finalAssistantContents := make([]string, 0)
 	noopFinalCount := 0
-	for _, persisted := range eng.transcriptRuntimeState().SnapshotMessages() {
+	for _, persisted := range eng.transcriptState.SnapshotMessages() {
 		if persisted.Role == llm.RoleAssistant && persisted.Phase != nil && *persisted.Phase == llm.MessagePhaseFinal {
 			finalAssistantContents = append(finalAssistantContents, messageContent(persisted))
 		}
@@ -271,7 +271,7 @@ func TestBlankFinalProjectionIsInvisibleAndSkipsReviewer(t *testing.T) {
 		}
 	}
 	if noopFinalCount != 1 {
-		t.Fatalf("noop final count = %d, want 1; messages=%+v", noopFinalCount, eng.transcriptRuntimeState().SnapshotMessages())
+		t.Fatalf("noop final count = %d, want 1; messages=%+v", noopFinalCount, eng.transcriptState.SnapshotMessages())
 	}
 	if len(finalAssistantContents) != 1 || finalAssistantContents[0] != "" {
 		t.Fatalf("expected hidden persisted blank final assistant message, got %q", finalAssistantContents)

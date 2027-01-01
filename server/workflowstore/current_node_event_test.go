@@ -2,10 +2,11 @@ package workflowstore
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"errors"
 	"testing"
+	"time"
 
-	"core/server/workflow"
 	"core/shared/workflowcontract"
 )
 
@@ -19,6 +20,25 @@ func (p *recordingCurrentNodeEventPublisher) PublishWorkflowEvent(_ context.Cont
 	return p.err
 }
 
+func TestWorkflowEventPublicationSnapshotsRelatedIDs(t *testing.T) {
+	ctx, store, _ := newTestStoreContext(t)
+	WithNow(func() time.Time { return time.UnixMilli(42) })(store)
+	publisher := &recordingCurrentNodeEventPublisher{}
+	store.SetWorkflowEventPublisher(publisher)
+	ids := []string{"session-1"}
+	if err := store.PublishWorkflowEvent(ctx, workflowcontract.Event{
+		Resource: workflowcontract.EventResourceTask, Action: workflowcontract.EventActionStarted,
+		PrimaryEntityID: "task-1", RelatedIDs: ids,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ids[0] = "mutated"
+	event := publisher.events[0]
+	if event.OccurredAtUnixMs != 42 || len(event.RelatedIDs) != 1 || event.RelatedIDs[0] != "session-1" {
+		t.Fatalf("published event = %+v", event)
+	}
+}
+
 func TestCurrentNodeTaskEventPublicationUsesCommittedTaskIdentity(t *testing.T) {
 	ctx, store, binding := newTestStoreContext(t)
 	workflowID := createMaterializedCurrentNodeWorkflow(t, ctx, store)
@@ -27,10 +47,10 @@ func TestCurrentNodeTaskEventPublicationUsesCommittedTaskIdentity(t *testing.T) 
 	publisher := &recordingCurrentNodeEventPublisher{}
 	store.SetWorkflowEventPublisher(publisher)
 
-	if err := store.publishCurrentNodeTaskEvent(ctx, workflow.TaskID(task.ID), workflowcontract.EventActionCompleted); err != nil {
+	if err := store.publishCurrentNodeTaskEvent(ctx, runtimeids.TaskID(task.ID), workflowcontract.EventActionCompleted); err != nil {
 		t.Fatalf("publishCurrentNodeTaskEvent: %v", err)
 	}
-	if len(publisher.events) != 1 || publisher.events[0].PrimaryEntityID != string(task.ID) ||
+	if len(publisher.events) != 1 || publisher.events[0].PrimaryEntityID != task.ID.String() ||
 		publisher.events[0].Resource != workflowcontract.EventResourceTask ||
 		publisher.events[0].Action != workflowcontract.EventActionCompleted {
 		t.Fatalf("published events = %+v", publisher.events)
@@ -45,7 +65,7 @@ func TestCurrentNodeTaskEventPublicationErrorIsReturnedAfterCommit(t *testing.T)
 	publisher := &recordingCurrentNodeEventPublisher{err: errors.New("wake unavailable")}
 	store.SetWorkflowEventPublisher(publisher)
 
-	err := store.publishCurrentNodeTaskEvent(ctx, workflow.TaskID(task.ID), workflowcontract.EventActionCompleted)
+	err := store.publishCurrentNodeTaskEvent(ctx, runtimeids.TaskID(task.ID), workflowcontract.EventActionCompleted)
 	if err == nil {
 		t.Fatal("publication error was swallowed")
 	}
@@ -68,7 +88,7 @@ func TestCompleteCurrentNodePublishesCompletionEventAfterCommittedMutation(t *te
 		t.Fatalf("CompleteCurrentNode: %v", err)
 	}
 	if len(publisher.events) != 1 ||
-		publisher.events[0].PrimaryEntityID != string(task.ID) ||
+		publisher.events[0].PrimaryEntityID != task.ID.String() ||
 		publisher.events[0].Action != workflowcontract.EventActionCompleted {
 		t.Fatalf("completion events = %+v, want one completed task event", publisher.events)
 	}

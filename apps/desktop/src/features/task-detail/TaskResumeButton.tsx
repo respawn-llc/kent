@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { type WorkflowExecutionTargetSelection } from "@/api";
-import { taskActionErrorMessage } from "@/shared/task-mutations";
+import { taskActionErrorPresentation } from "@/shared/task-mutations";
 import { useAppServices, useStatusController } from "@/app-facade";
 import {
   executeTaskInitiatingAction,
@@ -38,11 +38,17 @@ export function TaskInitiatingActionProvider({
   const { push } = useStatusController();
   const { t } = useTranslation();
   const reportError = useCallback(
-    (kind: "resume" | "start", error: unknown) => {
+    (kind: "resume" | "start" | "refresh", error: unknown) => {
       push({
         id: `task-${kind}-error`,
-        title: t(kind === "resume" ? "board.resumeFailed" : "board.startFailed"),
-        body: taskActionErrorMessage(error, t),
+        title: t(
+          kind === "refresh"
+            ? "task.refreshFailed"
+            : kind === "resume"
+              ? "board.resumeFailed"
+              : "board.startFailed",
+        ),
+        ...(kind === "refresh" ? {} : taskActionErrorPresentation(error, t, kind)),
         durationMs: Infinity,
         tone: "danger",
       });
@@ -52,8 +58,8 @@ export function TaskInitiatingActionProvider({
   const continuation = useTaskInitiatingActionController({
     execute: async (action, selection) => executeTaskInitiatingAction(api, action, selection),
     onApplied,
-    onAppliedError: (error, result) => {
-      reportError(result.kind === "start" ? "start" : "resume", error);
+    onAppliedError: (error) => {
+      reportError("refresh", error);
     },
     onError: (action, error) => {
       reportError(action.kind === "start" ? "start" : "resume", error);

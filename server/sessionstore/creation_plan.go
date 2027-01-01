@@ -17,8 +17,9 @@ import (
 // CreationPlan grants artifact creation for a new or committed unstarted
 // identity. Opening an ordinary persisted Session never grants this capability.
 type CreationPlan struct {
-	snapshot PersistedStoreSnapshot
-	clone    *cloneCreation
+	snapshot     PersistedStoreSnapshot
+	clone        *cloneCreation
+	creationName *CreationNameCandidate
 }
 
 func (p CreationPlan) validate() error {
@@ -190,6 +191,18 @@ func (p CreationPlan) Snapshot() PersistedStoreSnapshot {
 	}
 }
 
+func (p CreationPlan) WithAutomaticNameAgentRole(agentRole string) (CreationPlan, error) {
+	if err := p.validate(); err != nil {
+		return CreationPlan{}, err
+	}
+	role := strings.TrimSpace(agentRole)
+	if role == "" {
+		return CreationPlan{}, errors.New("Session creation name Agent role cannot be blank")
+	}
+	p.creationName = &CreationNameCandidate{AgentRole: role}
+	return p, nil
+}
+
 // MaterializeCreation publishes an ordinary newly planned Session through its
 // existing metadata owner before installing the same committed artifacts.
 func MaterializeCreation(ctx context.Context, plan CreationPlan, options ...StoreOption) (*Store, error) {
@@ -216,7 +229,12 @@ func publishCreationMetadata(ctx context.Context, plan CreationPlan, options ...
 		}
 		return err
 	}
-	if _, err := opts.observer.ObservePersistedStore(ctx, plan.Snapshot()); err != nil {
+	publication := PersistedStorePublication{Snapshot: plan.Snapshot()}
+	if plan.creationName != nil {
+		candidate := *plan.creationName
+		publication.CreationName = &candidate
+	}
+	if _, err := opts.observer.ObservePersistedStore(ctx, publication); err != nil {
 		return err
 	}
 	return nil
@@ -328,7 +346,8 @@ func materializeCommittedCreation(ctx context.Context, plan CreationPlan, source
 	if err := opts.records.InstallCreation(ctx, RecordCreation{plan: plan, record: record, source: source, opts: opts}); err != nil {
 		return nil, err
 	}
-	return Open(record.SessionDir, options...)
+	opts.webpRecovery = nil
+	return Open(record.SessionDir, func(out *storeOptions) { *out = opts })
 }
 
 func (fileRecordStorage) InstallCreation(ctx context.Context, creation RecordCreation) (resultErr error) {
@@ -406,6 +425,9 @@ func (fileRecordStorage) InstallCreation(ctx context.Context, creation RecordCre
 		if err != nil {
 			return err
 		}
+		if err := replay.recoverWebPs(record.SessionDir, opts.webpRecovery); err != nil {
+			return errors.Join(err, replay.close())
+		}
 		derived, err := streamReplay(replay, version, func(records []EventRecord) (recordAppendOutcome, error) {
 			inputs, err := replayRecordInputs(records)
 			if err != nil {
@@ -426,7 +448,6 @@ func (fileRecordStorage) InstallCreation(ctx context.Context, creation RecordCre
 		}
 		staged.LastSequence = log.lastSequence
 		staged.HeadlessActive = derived.headlessActive
-		staged.CompactionSoonReminderIssued = derived.reminderIssued
 		cloneSnapshot = &PersistedStoreSnapshot{SessionDir: record.SessionDir, Meta: staged, ContextFacts: record.ContextFacts}
 	}
 	// Link installs the completed file atomically without replacing anything
@@ -435,7 +456,7 @@ func (fileRecordStorage) InstallCreation(ctx context.Context, creation RecordCre
 		return fmt.Errorf("publish created Session event log: %w", err)
 	}
 	if cloneSnapshot != nil {
-		_, err := opts.observer.ObservePersistedStore(ctx, *cloneSnapshot)
+		_, err := opts.observer.ObservePersistedStore(ctx, PersistedStorePublication{Snapshot: *cloneSnapshot})
 		return err
 	}
 	return nil

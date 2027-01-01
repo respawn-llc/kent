@@ -6,6 +6,7 @@ import (
 	"errors"
 	"testing"
 
+	"core/internal/testharness/httpclient"
 	"core/shared/protoapi"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
@@ -39,7 +40,7 @@ func TestRemoteTranscriptPageRejectsMalformedLocatorPayload(t *testing.T) {
 		sendRemoteGeneratedResult(t, ws, request, response)
 	})
 
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatalf("dial remote: %v", err)
 	}
@@ -89,7 +90,7 @@ func TestRemoteTranscriptSubscriptionRejectsMalformedLocatorPayload(t *testing.T
 		}
 	})
 
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatalf("dial remote: %v", err)
 	}
@@ -136,7 +137,7 @@ func TestRemoteTranscriptSubscriptionDecodesProviderModelMismatchNotice(t *testi
 		sendRemoteGeneratedNotification(t, ws, bootstrapMethod(transcriptpb.File_kent_api_transcript_transcript_proto, "StreamService", "Event"), message)
 	})
 
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatalf("dial remote: %v", err)
 	}

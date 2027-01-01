@@ -81,25 +81,10 @@ enum CreateErrorOwner {
   WORKTREE_CREATE_ERROR_OWNER_FORM = 2;
 }
 
-enum SetupNotRequiredReason {
-  WORKTREE_SETUP_NOT_REQUIRED_REASON_UNSPECIFIED = 0;
-  WORKTREE_SETUP_NOT_REQUIRED_REASON_NO_TARGET_PREPARATION = 1;
-  WORKTREE_SETUP_NOT_REQUIRED_REASON_NO_CONFIGURED_SCRIPT = 2;
-}
-
 enum SetupRetryReadiness {
   WORKTREE_SETUP_RETRY_READINESS_UNSPECIFIED = 0;
   WORKTREE_SETUP_RETRY_READY = 1;
   WORKTREE_SETUP_NON_RETRYABLE = 2;
-}
-
-enum SetupExecutionTargetMode {
-  WORKTREE_SETUP_EXECUTION_TARGET_MODE_UNSPECIFIED = 0;
-  WORKTREE_SETUP_EXECUTION_TARGET_MODE_NONE = 1;
-  WORKTREE_SETUP_EXECUTION_TARGET_MODE_HEAD = 2;
-  WORKTREE_SETUP_EXECUTION_TARGET_MODE_DEFAULT_BRANCH = 3;
-  WORKTREE_SETUP_EXECUTION_TARGET_MODE_CUSTOM_REF = 4;
-  WORKTREE_SETUP_EXECUTION_TARGET_MODE_ASK_ON_FIRST_EXECUTION = 5;
 }
 
 message GitFacts {
@@ -1099,39 +1084,13 @@ message RetainedPreviousWorktree {
   RegisteredFacts worktree = 1 [(buf.validate.field).required = true];
 }
 
-message SetupExecutionTargetSelection {
-  SetupExecutionTargetMode mode = 1 [(buf.validate.field).enum = {
-    defined_only: true
-    not_in: [0]
-  }];
-  optional string custom_ref = 2 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
-
-  option (buf.validate.message).cel = {
-    id: "kent.worktree.setup_execution_target"
-    message: "custom_ref is present only for custom-ref mode"
-    expression:
-      "(this.mode == 4 && has(this.custom_ref)) || "
-      "(this.mode != 4 && !has(this.custom_ref))"
-  };
-}
-
 message SetupStarted {
   string source_workspace_root = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
   string worktree_root = 2 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
   string script_path = 3 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
 }
 
-message SetupCompleted {
-  optional RetainedPreviousWorktree retained_previous_worktree = 1;
-}
-
-message SetupNotRequired {
-  SetupNotRequiredReason reason = 1 [(buf.validate.field).enum = {
-    defined_only: true
-    not_in: [0]
-  }];
-  optional RetainedPreviousWorktree retained_previous_worktree = 2;
-}
+message SetupCompleted {}
 
 message SetupProcessExit {
   int64 exit_code = 1;
@@ -1155,10 +1114,7 @@ message SetupFailureCause {
     option (buf.validate.oneof).required = true;
     SetupProcessExit process_exit = 1;
     SetupTimeout timeout = 2;
-    google.protobuf.Empty target_preparation = 3;
-    google.protobuf.Empty interruption_persistence = 4;
     google.protobuf.Empty canceled = 5;
-    google.protobuf.Empty controller_shutdown = 6;
     google.protobuf.Empty operational = 7;
   }
 }
@@ -1175,16 +1131,14 @@ message SetupFailed {
   SetupFailureCause cause = 2 [(buf.validate.field).required = true];
   string diagnostic = 3 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
   optional string script_path = 4 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
-  optional SetupExecutionTargetSelection execution_target = 5;
   optional RegisteredFacts retained_worktree = 6;
-  optional RetainedPreviousWorktree retained_previous_worktree = 7;
 
   option (buf.validate.message).cel = {
     id: "kent.worktree.setup_failure_readiness"
     message: "setup failure retry readiness must match its cause"
     expression:
-      "((has(this.cause.process_exit) || has(this.cause.timeout) || has(this.cause.target_preparation)) && this.retry_readiness == 1) || "
-      "((has(this.cause.interruption_persistence) || has(this.cause.canceled) || has(this.cause.controller_shutdown)) && this.retry_readiness == 2) || "
+      "((has(this.cause.process_exit) || has(this.cause.timeout)) && this.retry_readiness == 1) || "
+      "(has(this.cause.canceled) && this.retry_readiness == 2) || "
       "has(this.cause.operational)"
   };
   option (buf.validate.message).cel = {
@@ -1192,8 +1146,7 @@ message SetupFailed {
     message: "retry-ready setup script failures require script and retained worktree facts"
     expression:
       "(this.retry_readiness != 1) || "
-      "(has(this.cause.target_preparation) && !has(this.script_path)) || "
-      "(!has(this.cause.target_preparation) && has(this.script_path) && has(this.retained_worktree))"
+      "(has(this.script_path) && has(this.retained_worktree))"
   };
 }
 
@@ -1206,7 +1159,6 @@ message SetupEvent {
     option (buf.validate.oneof).required = true;
     SetupStarted started = 2;
     SetupCompleted completed = 3;
-    SetupNotRequired not_required = 4;
     SetupFailed failed = 5;
   }
 }

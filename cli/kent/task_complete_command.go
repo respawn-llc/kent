@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"core/shared/client"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 
 	"core/prompts"
 	"core/shared/apicontract"
+	"core/shared/client"
 	"core/shared/config"
 	"core/shared/jsoncontract"
 	"core/shared/protoapi"
@@ -27,8 +27,8 @@ import (
 
 type taskCompleteArgs struct {
 	SessionID      string
-	TaskRef        string
-	ProjectRef     string
+	TaskRef        *string
+	ProjectRef     *string
 	TransitionID   string
 	Commentary     string
 	Force          bool
@@ -67,7 +67,7 @@ func taskCompleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 		return 2
 	}
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
-		req, err := parsed.request(context.Background(), cfg, remote, remote, agentSessionID, agentContext)
+		req, taskShortID, err := parsed.request(context.Background(), cfg, remote, remote, agentSessionID, agentContext)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
@@ -80,16 +80,11 @@ func taskCompleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 			return 1
 		}
 		if moved := resp.GetForcedMove(); moved != nil {
-			taskRef := parsed.TaskRef
-			if strings.TrimSpace(taskRef) == "" {
-				taskRef = moved.TaskId
-			}
 			return writeTaskMoveOutcome(
 				stdout,
 				stderr,
-				remote,
 				moved.TaskId,
-				taskRef,
+				taskShortID,
 				moved.Outcome,
 				parsed.JSONPayloadSet || parsed.JSONFileSet,
 				fmt.Sprintf("%s task move %s %s", config.Command, moved.TaskId, moved.TargetNodeId),
@@ -110,10 +105,11 @@ func taskCompleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 
 func (a taskCompleteArgs) selectorCount() int {
 	count := 0
-	for _, value := range []string{a.SessionID, a.TaskRef} {
-		if strings.TrimSpace(value) != "" {
-			count++
-		}
+	if strings.TrimSpace(a.SessionID) != "" {
+		count++
+	}
+	if a.TaskRef != nil {
+		count++
 	}
 	return count
 }
@@ -125,12 +121,12 @@ func (a taskCompleteArgs) request(
 	workflows apicontract.WorkflowService,
 	agentSessionID string,
 	agentContext bool,
-) (*taskpb.CompleteRequest, error) {
+) (*taskpb.CompleteRequest, *string, error) {
 	req := &taskpb.CompleteRequest{Commentary: &a.Commentary}
 	if a.SessionID != "" {
 		selector, err := runtimeids.ParseSessionSelector(a.SessionID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		req.SessionId = protoapi.SessionSelectorToProto(selector)
 	}
@@ -146,23 +142,22 @@ func (a taskCompleteArgs) request(
 		rawStepID, _ := sessionenv.LookupStepID(os.LookupEnv)
 		stepID, err := runtimeids.ParseStepID(rawStepID)
 		if err != nil {
-			return nil, fmt.Errorf("agent completion step provenance: %w", err)
+			return nil, nil, fmt.Errorf("agent completion step provenance: %w", err)
 		}
 		req.StepId = proto.String(stepID.String())
 	} else {
 		req.ActorKind = taskpb.CompleteActorKind_COMPLETE_ACTOR_KIND_USER
 		req.Force = a.Force
 	}
-	taskRef := strings.TrimSpace(a.TaskRef)
-	if taskRef == "" {
-		return req, nil
+	if a.TaskRef == nil {
+		return req, nil, nil
 	}
-	taskID, err := resolveWorkflowTaskID(ctx, cfg, projects, workflows, a.ProjectRef, taskRef)
+	task, err := resolveWorkflowTask(ctx, cfg, projects, workflows, a.ProjectRef, *a.TaskRef)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	req.TaskId = &taskID
-	return req, nil
+	req.TaskId = &task.Summary.Id
+	return req, &task.Summary.ShortId, nil
 }
 
 func parseTaskCompleteArgs(
@@ -170,7 +165,7 @@ func parseTaskCompleteArgs(
 	stderr io.Writer,
 	jsonContract taskCompleteJSONContract,
 ) (taskCompleteArgs, bool, int) {
-	parsed := taskCompleteArgs{ProjectRef: ".", OutputValues: map[string]string{}}
+	parsed := taskCompleteArgs{OutputValues: map[string]string{}}
 	for index := 0; index < len(args); index++ {
 		raw := args[index]
 		name, inlineValue, hasInlineValue, ok := taskCompleteFlag(raw)
@@ -204,7 +199,7 @@ func parseTaskCompleteArgs(
 				return taskCompleteArgs{}, false, 2
 			}
 			index = next
-			parsed.TaskRef = strings.TrimSpace(value)
+			parsed.TaskRef = &value
 		case "project":
 			value, next, err := taskCompleteStringFlagValue(args, index, inlineValue, hasInlineValue, name)
 			if err != nil {
@@ -212,7 +207,7 @@ func parseTaskCompleteArgs(
 				return taskCompleteArgs{}, false, 2
 			}
 			index = next
-			parsed.ProjectRef = strings.TrimSpace(value)
+			parsed.ProjectRef = &value
 		case "transition":
 			value, next, err := taskCompleteStringFlagValue(args, index, inlineValue, hasInlineValue, name)
 			if err != nil {
@@ -498,7 +493,8 @@ func writeTaskCompleteUsage(stderr io.Writer) {
 	fs := newCommandFlagSet(config.Command+" task complete", stderr, taskCompleteUsage)
 	fs.String("session", "", "Session whose idle workflow node should be completed")
 	fs.String("task", "", "Task ID or short ID whose unambiguous idle workflow node should be completed")
-	fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
+	var projectRef *string
+	registerOptionalStringFlag(fs, "project", taskProjectFlagHelp, &projectRef)
 	fs.String("transition", "", "selected transition key; required when the node has multiple transitions")
 	fs.String("commentary", "", "note recorded with the transition result")
 	fs.String("param", "", "transition value as name=value; repeatable")

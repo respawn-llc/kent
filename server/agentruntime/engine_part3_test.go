@@ -434,7 +434,7 @@ func TestMixedAcceptedCallsPersistInProviderOutputOrder(t *testing.T) {
 			EnabledTools:  []toolspec.ID{toolspec.ToolExecCommand, toolspec.ToolWebSearch},
 			OnEvent: func(event Event) {
 				if event.Kind == EventToolCallStarted && event.ToolCall != nil {
-					startedCallIDs = append(startedCallIDs, string(event.ToolCall.ID))
+					startedCallIDs = append(startedCallIDs, string(event.ToolCall.ToolCallID))
 				}
 			},
 		},
@@ -738,7 +738,7 @@ func TestGrokHostedCustomCallAppearsAfterReopenAndReplaysUnchanged(t *testing.T)
 	if !found {
 		t.Fatalf("hosted provider item absent from follow-up request: %+v", client.calls[1].Items)
 	}
-	replayed, _ := restored.transcriptRuntimeState().SnapshotRequestItems()
+	replayed, _ := restored.transcriptState.SnapshotRequestItems()
 	for _, item := range replayed {
 		if item.Type == llm.ResponseItemTypeOther && string(item.Raw) == string(raw) {
 			return
@@ -749,7 +749,7 @@ func TestGrokHostedCustomCallAppearsAfterReopenAndReplaysUnchanged(t *testing.T)
 
 func TestSubmitUserMessageContinuesAfterInvalidHostedWebSearch(t *testing.T) {
 	store := mustCreateFileTestSession(t)
-	var hostedStart *llm.ToolCall
+	var hostedStart *TranscriptLiveToolStart
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -774,7 +774,7 @@ func TestSubmitUserMessageContinuesAfterInvalidHostedWebSearch(t *testing.T) {
 		WebSearchMode: "native",
 		EnabledTools:  []toolspec.ID{toolspec.ToolWebSearch},
 		OnEvent: func(evt Event) {
-			if evt.Kind == EventToolCallStarted && evt.ToolCall != nil && evt.ToolCall.ID == "ws_invalid" {
+			if evt.Kind == EventToolCallStarted && evt.ToolCall != nil && evt.ToolCall.ToolCallID == "ws_invalid" {
 				call := *evt.ToolCall
 				hostedStart = &call
 			}
@@ -810,7 +810,7 @@ func TestSubmitUserMessageContinuesAfterInvalidHostedWebSearch(t *testing.T) {
 	if hostedStart == nil {
 		t.Fatal("expected explicit hosted tool start event")
 	}
-	if meta := decodeToolCallMeta(*hostedStart); meta == nil || meta.Command != "web search" {
+	if meta := hostedStart.Presentation; meta == nil || meta.Command != "web search" {
 		t.Fatalf("hosted tool start presentation = %+v, want typed query input", meta)
 	}
 

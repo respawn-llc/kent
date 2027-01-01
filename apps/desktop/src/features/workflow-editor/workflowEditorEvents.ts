@@ -16,37 +16,28 @@ export function shouldNotifyWorkflowEditorRefresh(
   projectID: string | null,
   workflowID: string,
 ): boolean {
-  if (
-    event.resource === "workflow" &&
-    event.workflowID === workflowID &&
-    workflowDefinitionActions.has(event.action)
-  )
-    return event.action !== "deleted";
-  if (
-    event.resource === "workflow_link" &&
-    event.projectID === projectID &&
-    workflowLinkActions.has(event.action) &&
-    event.workflowID === workflowID
-  )
-    return event.action !== "unlinked";
+  if (shouldRefreshWorkflowDefinition(event, workflowID)) return event.action !== "deleted";
+  if (shouldRefreshWorkflowLink(event, projectID, workflowID)) return event.action !== "unlinked";
   return false;
 }
 
-export function shouldRefreshWorkflowDefinition(event: WorkflowProjectEvent, workflowID: string): boolean {
+function shouldRefreshWorkflowDefinition(event: WorkflowProjectEvent, workflowID: string): boolean {
   return (
     event.resource === "workflow" &&
+    event.projectID === null &&
     event.workflowID === workflowID &&
     workflowDefinitionActions.has(event.action)
   );
 }
 
-export function shouldRefreshWorkflowLink(
+function shouldRefreshWorkflowLink(
   event: WorkflowProjectEvent,
   projectID: string | null,
   workflowID: string,
 ): boolean {
   return (
     event.resource === "workflow_link" &&
+    projectID !== null &&
     event.projectID === projectID &&
     workflowLinkActions.has(event.action) &&
     event.workflowID === workflowID

@@ -6,11 +6,12 @@ import * as Stream from "effect/Stream";
 import * as Atom from "effect/reactivity/Atom";
 import { create } from "@app/server-api-contract";
 import { ViewService } from "@app/server-api-contract/gen/kent/api/process/process_pb";
+import { StreamFailureCode } from "@app/server-api-contract/gen/kent/api/shared/foundation_pb";
 import type { ReactNode } from "react";
 
 import { createTestServices } from "@/test-support/app-services";
 import { processObservationFixtureRoute } from "@/test-support/api";
-import type { DesktopProcess, ProcessScope } from "./processes";
+import type { DesktopProcess, ProcessObservationError, ProcessScope } from "./processes";
 
 function fixture(
   startResult = processObservationFixtureRoute.startResult,
@@ -22,7 +23,8 @@ function fixture(
 ) {
   const services = createTestServices([{ ...processObservationFixtureRoute, startResult }]);
   const received: (readonly DesktopProcess[])[] = [];
-  const failed = vi.fn();
+  const failed = vi.fn<(error: ProcessObservationError) => void>();
+  const completed = vi.fn();
   const stream = services.api.observeProcesses(target);
   const observation = Atom.make(
     Stream.runForEach(stream, (list) =>
@@ -30,6 +32,7 @@ function fixture(
         received.push(list);
       }),
     ).pipe(
+      Effect.tap(() => Effect.sync(completed)),
       Effect.catch((error) =>
         Effect.sync(() => {
           failed(error);
@@ -37,7 +40,7 @@ function fixture(
       ),
     ),
   );
-  return { ...services, received, failed, observation };
+  return { ...services, received, failed, completed, observation };
 }
 
 it("observes the exact Project without a Session target", async () => {
@@ -85,6 +88,26 @@ it("observes initial lists only while mounted and releases the descriptor subscr
     expect(context.transport.descriptorSubscriptions).toHaveLength(0);
   });
   expect(context.transport.descriptorCalls).toHaveLength(0);
+  expect(context.failed).not.toHaveBeenCalled();
+  expect(context.completed).not.toHaveBeenCalled();
+});
+
+it("delivers the initial list and completes successfully on a reply without a failure code", async () => {
+  const context = fixture();
+  mount(context);
+  await waitFor(() => {
+    expect(context.transport.descriptorSubscriptions).toHaveLength(1);
+  });
+  const method = ViewService.method;
+  await act(async () => {
+    context.transport.openDescriptor(method.observe);
+    context.transport.emitDescriptor(method.observe, method.event, create(method.event.input));
+    context.transport.completeDescriptor(method.observe, method.complete, create(method.complete.input));
+  });
+  expect(context.received).toEqual([[]]);
+  expect(context.completed).toHaveBeenCalledTimes(1);
+  expect(context.failed).not.toHaveBeenCalled();
+  expect(context.transport.descriptorSubscriptions).toHaveLength(0);
 });
 
 it.each([-1n, 0n, 255n, 2147483648n, 3221225477n, 4294967295n])(
@@ -153,7 +176,7 @@ it.each(["failure", "completion", "overflow", "rejection"] as const)(
         context.transport.completeDescriptor(
           ViewService.method.observe,
           ViewService.method.complete,
-          create(ViewService.method.complete.input),
+          create(ViewService.method.complete.input, { code: StreamFailureCode.STREAM_GAP, message: "gap" }),
         );
       } else {
         for (let index = 0; index < 3; index++) {
@@ -168,6 +191,9 @@ it.each(["failure", "completion", "overflow", "rejection"] as const)(
     await waitFor(() => {
       expect(context.failed).toHaveBeenCalledTimes(1);
     });
+    if (kind === "completion") {
+      expect(context.failed.mock.lastCall?.[0].completion?.code).toBe(StreamFailureCode.STREAM_GAP);
+    }
     await waitFor(() => {
       expect(context.transport.descriptorSubscriptions).toHaveLength(0);
     });

@@ -17,18 +17,18 @@ async function getTask(task: pb.TaskDetail) {
       },
     ]),
     unexpectedProjectOverflow,
-  ).getTask("task-1");
+  ).getTask("00000000-0000-4000-8000-000000000001");
 }
 
 describe("task detail execution target contract", () => {
-  it.each([0n, -1n])("rejects invalid Session numeric ID %s at the wire boundary", (shortId) => {
+  it.each([0n, -1n])("rejects invalid Session numeric ID %s at the wire boundary", async (shortId) => {
     const task = create(pb.TaskDetailSchema, {
       ...taskDetailResponse.task,
       liveSessions: taskDetailResponse.task.liveSessions.map((session) =>
         create(pb.LiveSessionSchema, { ...session, shortId }),
       ),
     });
-    expect(getTask(task)).rejects.toThrow(ValidationError);
+    await expect(getTask(task)).rejects.toThrow(ValidationError);
   });
 
   it("maps durable target facts, recorded worktree path, and current executions", async () => {
@@ -172,7 +172,7 @@ describe("task detail execution target contract", () => {
   });
 
   it("rejects a Current Script with a Session", async () => {
-    expect(
+    await expect(
       getTask(
         create(pb.TaskDetailSchema, {
           ...taskDetailResponse.task,

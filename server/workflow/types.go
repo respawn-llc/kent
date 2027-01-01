@@ -11,7 +11,6 @@ import (
 type NodeID string
 type TransitionGroupID string
 type EdgeID string
-type TaskID string
 type TransitionID string
 type ModelKey string
 
@@ -421,6 +420,13 @@ func (edge Edge) Canonical() Edge {
 	edge.InputBindings = append([]InputBinding(nil), edge.InputBindings...)
 	edge.OutputRequirements = append([]OutputRequirement(nil), edge.OutputRequirements...)
 	return edge
+}
+
+type CompletionTransition struct {
+	ID          string
+	DisplayName string
+	Description string
+	Parameters  []Parameter
 }
 
 type Parameter struct {

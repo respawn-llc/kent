@@ -27,7 +27,7 @@ func TestIsAuthenticationError(t *testing.T) {
 }
 
 func TestIsNonRetriableModelError(t *testing.T) {
-	for _, status := range []int{400, 401, 403, 404} {
+	for _, status := range []int{400, 401, 403, 404, 422} {
 		if !IsNonRetriableModelError(&ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(status), Code: UnifiedErrorCodeUnknown}) {
 			t.Fatalf("expected %d to be non-retriable", status)
 		}

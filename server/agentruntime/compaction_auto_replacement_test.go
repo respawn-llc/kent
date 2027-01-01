@@ -18,12 +18,13 @@ func TestAutoCompactionRecomputesUsageFromReplacementHistory(t *testing.T) {
 		remoteCompactionReplacement(autoCompactLimit, 1_000, 200_000),
 	}}
 	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{
+		Decision:              testCompactionDecision(),
 		Model:                 "gpt-6-sol",
 		GlobalConfigDir:       t.TempDir(),
 		ContextWindowTokens:   200_000,
 		AutoCompactTokenLimit: autoCompactLimit,
 	})
-	if _, err := engine.SetGoal(t.Context(), "goal", session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "goal", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatalf("set active goal: %v", err)
 	}
 	// SetGoal accepts asynchronous notice delivery; finish setup before compaction.
@@ -47,7 +48,7 @@ func TestAutoCompactionRecomputesUsageFromReplacementHistory(t *testing.T) {
 	usage := engine.ContextUsage()
 	activeGoalContinuations := 0
 	preservedUserMessages := 0
-	for _, item := range engine.transcriptRuntimeState().SnapshotItems() {
+	for _, item := range engine.transcriptState.SnapshotItems() {
 		if item.Type == llm.ResponseItemTypeMessage &&
 			item.MessageType != nil &&
 			*item.MessageType == llm.MessageTypeActiveGoalContinuation {
@@ -98,7 +99,7 @@ func TestAutoCompactionLocalCarriesPreservedUserMessageInOrder(t *testing.T) {
 			Usage: llm.Usage{InputTokens: textutil.Value(1_000), OutputTokens: textutil.Value(100), WindowTokens: 200_000, ContextUsage: &llm.ContextUsage{Tokens: 1_000, MeasurementPoint: llm.ContextMeasurementInput}},
 		}},
 	}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
+	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{Decision: testCompactionDecision(),
 		Model:                 "gpt-6-sol",
 		GlobalConfigDir:       t.TempDir(),
 		CompactionMode:        "local",

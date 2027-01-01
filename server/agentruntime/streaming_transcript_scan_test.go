@@ -74,11 +74,7 @@ func streamScanTestEventAtSequence(t *testing.T, sequence int64, kind string, pa
 		if warning.Reason == "" {
 			warning.Reason = transcript.CacheWarningReasonNonPostfix
 		}
-		adapted, err := sessionCacheWarningRecordFromRuntime(warning)
-		if err != nil {
-			t.Fatalf("adapt cache warning: %v", err)
-		}
-		record = adapted
+		record = sessionCacheWarningRecordFromRuntime(warning)
 	case "history_replaced":
 		replacement, ok := payload.(historyReplacementPayload)
 		if !ok {

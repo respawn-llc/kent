@@ -46,7 +46,7 @@ func newChatCommandCore(t *testing.T, clientError error) (*Core, config.App, met
 	models := make(chan chatCommandModel, 8)
 	app := openCoreTestApp(t, resolved.Config, auth.EmptyState(), Options{
 		MetadataStore: metadataStore,
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		RuntimeClientFactory: func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			if clientError != nil {
 				return nil, clientError
 			}
@@ -57,7 +57,7 @@ func newChatCommandCore(t *testing.T, clientError error) (*Core, config.App, met
 			}
 			models <- chatCommandModel{sessionID: request.SessionID, client: model}
 			return model, nil
-		}),
+		},
 	}, testsetup.StaticConfigLoaders(resolved.Config))
 	t.Cleanup(func() {
 		for {
@@ -233,7 +233,7 @@ func createPausedGoalSession(t *testing.T, app *Core, cfg config.App, projectID 
 	if _, _, err := store.SetGoal("finish the task", session.GoalActorUser); err != nil {
 		t.Fatal(err)
 	}
-	goal, _, _, err := store.SetGoalStatus(session.GoalStatusPaused, session.GoalActorUser)
+	goal, _, err := store.SetGoalStatus(session.GoalStatusPaused)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -99,7 +99,7 @@ func TestLatestRollbackCandidateLocatorSurvivesCandidateFreeCompactionsAndRestar
 		reopened.eventLog,
 		forkTargetPage.LatestRollbackCandidate.UserMessageSeq,
 		"rollback locator fork",
-		sessioncontract.SessionCategoryMain, session.ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, nil)
+		sessioncontract.SessionCategoryMain, session.ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
 
 	if err != nil {
 		t.Fatalf("fork at newer rollback target: %v", err)

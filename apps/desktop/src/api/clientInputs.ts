@@ -10,7 +10,6 @@ import type { WorkflowGraphDraft } from "./workflowGraphModels";
 import type { BoardNodeCardsSort, WorkflowTaskListSort } from "./boardNodeCardsSorting";
 import type { ProjectTaskGroup, TaskLabelFilter } from "./workflowLabels";
 import type { BoardFilter } from "./workflowBoardFilters";
-import type { SetupOperationID } from "./setupOperationID";
 
 type TaskMutationFields = Readonly<{
   projectID: string;
@@ -147,14 +146,12 @@ export type TaskMoveInput = Readonly<{
 
 export type TaskStartInput = Readonly<{
   taskID: string;
-  setupOperationID?: SetupOperationID | undefined;
   executionTarget?: WorkflowExecutionTargetSelection | undefined;
   proceedDespiteDependencies?: boolean | undefined;
 }>;
 
 export type TaskResumeInput = Readonly<{
   taskID: string;
-  setupOperationID?: SetupOperationID | undefined;
   executionTarget?: WorkflowExecutionTargetSelection | undefined;
   branchName?: string | undefined;
 }>;

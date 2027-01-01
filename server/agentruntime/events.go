@@ -150,8 +150,8 @@ type Event struct {
 	UserMessageBatchQueuedItems  []QueuedUserMessageIdentity
 	Message                      llm.Message
 	ModelResponse                *ModelResponseTrace
-	ToolCall                     *llm.ToolCall
-	PreparedQuestionBatch        *tools.AskQuestionBatchMetadata
+	ToolCall                     *TranscriptLiveToolStart
+	PreparedQuestionBatch        tools.QuestionBatch
 	FinishedQuestionCandidate    *runtimeids.ToolCallID
 	ToolResult                   *tools.Result
 	ToolAbortReason              string
@@ -206,8 +206,7 @@ func requireStepID(stepID *string, operation string) (string, error) {
 }
 
 type GoalStatusUpdate struct {
-	State   session.GoalState
-	Cleared bool
+	State *session.GoalState // nil for Clear
 }
 
 type RunState struct {
@@ -236,7 +235,6 @@ type BackgroundShellEvent struct {
 	PreviewRemoved    int
 	ExitCode          *int
 	UserRequestedKill bool
-	NoticeSuppressed  bool
 }
 
 type ModelResponseTrace struct {

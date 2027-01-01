@@ -19,7 +19,7 @@ type nativeResponseEntry struct {
 
 func (e *Engine) steerProviderOutputItem(stepID string, item llm.ResponseItem) error {
 	for _, hosted := range hostedToolExecutionsFromOutputItems([]llm.ResponseItem{item}, tools.DefinitionsFor(toolspec.CatalogIDs())) {
-		call, err := normalizeToolCallForTranscriptChecked(hosted.Call, e.transcriptWorkingDir())
+		call, err := normalizeToolCallForTranscriptChecked(hosted.Call, e.transcriptWorkingDir(), nil)
 		if err != nil {
 			return err
 		}
@@ -30,32 +30,27 @@ func (e *Engine) steerProviderOutputItem(stepID string, item llm.ResponseItem) e
 	return nil
 }
 
-func nativeResponseEntries(message llm.Message, results transcriptResults) []nativeResponseEntry {
+func nativeResponseEntries(
+	message llm.Message,
+	results transcriptResults,
+	source callArgumentsSource,
+) []nativeResponseEntry {
 	calls := make(map[runtimeids.ToolCallID]llm.ToolCall, len(message.ToolCalls))
 	for _, call := range message.ToolCalls {
 		calls[call.ID] = call
 	}
 	var projected []nativeResponseEntry
-	presentation := message.NativeResponse.ReasoningPresentation()
 	for _, item := range message.NativeResponse.PresentationItems() {
 		if item.Type == llm.ResponseItemTypeReasoning {
 			for _, summary := range item.ReasoningSummary {
 				if summary.Text == "" {
 					continue
 				}
-				entry := ChatEntry{Role: string(transcript.EntryRoleReasoning), Visibility: transcript.EntryVisibilityDetail, Text: summary.Text}
+				entry := ChatEntry{Role: string(transcript.EntryRoleReasoning), Visibility: transcript.EntryVisibilityDetail, Text: summary.Text, DurationMs: summary.DurationMs}
 				var identity *TranscriptReasoningTraceIdentity
-				for _, fact := range presentation {
-					if fact.OutputIndex != item.OutputIndex || summary.SourceCoordinate == nil || summary.SourceCoordinate.PartIndex == nil || fact.PartIndex != *summary.SourceCoordinate.PartIndex {
-						continue
-					}
-					entry.DurationMs = fact.DurationMs
-					if fact.KentTraceID != nil {
-						identity = &TranscriptReasoningTraceIdentity{Kent: fact.KentTraceID}
-					}
-					break
-				}
-				if identity == nil && summary.ItemIdentity != nil {
+				if summary.KentTraceID != nil {
+					identity = &TranscriptReasoningTraceIdentity{Kent: summary.KentTraceID}
+				} else if summary.ItemIdentity != nil {
 					identity = &TranscriptReasoningTraceIdentity{Provider: summary.ItemIdentity}
 				}
 				projected = append(projected, nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: entry, ReasoningIdentity: identity})
@@ -72,19 +67,26 @@ func nativeResponseEntries(message llm.Message, results transcriptResults) []nat
 			}
 			continue
 		}
-		id := item.CallID
-		if id == nil {
-			id = item.ID
-		}
-		if id != nil {
-			if call, exists := calls[runtimeids.ToolCallID(*id)]; exists {
+		if item.CallID != nil {
+			if call, exists := calls[runtimeids.ToolCallID(*item.CallID)]; exists {
+				callPresentation := toolCallPresentation(call, results, source)
+				callEntry := formatPersistedToolCallWithMeta(call, callPresentation)
 				if result := results[call.ID].result; result != nil {
 					projected = append(projected,
-						nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: formatPersistedToolCall(call)},
-						nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: toolResultChatEntry(*result)},
+						nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: callEntry},
+						nativeResponseEntry{
+							OutputIndex: item.OutputIndex,
+							Entry: toolResultChatEntry(
+								toolResultWithCallPresentation(*result, callPresentation),
+							),
+						},
 					)
 				} else {
-					projected = append(projected, nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: acceptedNativeToolCallEntry(call)})
+					callEntry.Role = string(transcript.EntryRoleAcceptedToolCall)
+					projected = append(projected, nativeResponseEntry{
+						OutputIndex: item.OutputIndex,
+						Entry:       callEntry,
+					})
 				}
 			}
 		}

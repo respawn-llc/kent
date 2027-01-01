@@ -39,33 +39,16 @@ func (w *RuntimeWiring) Close() error {
 
 // RuntimeInputs describes the resolved settings and invocation overrides for an Engine.
 type RuntimeInputs struct {
-	ConnectionScope                     config.ConnectionScope
+	launch.RuntimeSettings
 	MainWorkspaceRoot                   string
-	Settings                            config.Settings
-	EnabledTools                        []toolspec.ID
-	RequiredTools                       []toolspec.ID
 	FilesystemContext                   tools.FilesystemContext
 	Headless                            bool
-	QuestionsEnabled                    *bool
-	AutoCompactionEnabled               *bool
-	Sources                             map[string]config.Origin
 	Client                              llm.Client
 	PreparedClient                      *PreparedRuntimeClient
 	ClientFactory                       RuntimeClientFactory
 	ReviewerClientFactory               RuntimeClientFactory
-	AskQuestionBatchSkipped             func(askquestion.AskQuestionBatchMetadata)
 	ProviderCapabilitiesOverride        *llm.ProviderCapabilities
 	SkipContinuationAgentRoleValidation bool
-}
-
-func (in RuntimeInputs) ValidateSessionSettings() error {
-	if in.QuestionsEnabled == nil {
-		return errors.New("effective Session Questions setting is required")
-	}
-	if in.AutoCompactionEnabled == nil {
-		return errors.New("effective Session Auto-compaction setting is required")
-	}
-	return nil
 }
 
 type RuntimeDependencies struct {
@@ -73,6 +56,7 @@ type RuntimeDependencies struct {
 	EventLog                      session.MaterializedEventLog
 	ConnectionResolver            *authservice.ConnectionResolver
 	ConnectionRotation            *launch.ConnectionRotation
+	AdmitNano                     llm.NanoAdmission
 	Logger                        Logger
 	Background                    *shelltool.Manager
 	Context                       context.Context
@@ -83,7 +67,7 @@ type RuntimeDependencies struct {
 	StepLifecycle                 runtime.StepLifecycle
 	LifecycleTaskFinished         func()
 	RuntimeWriteAccepted          func()
-	LifecycleRuntimeAbort         func() error
+	LifecycleRuntimeAbort         func(error) error
 	SubmitAgentSteer              func(context.Context, runtime.AgentSteer) error
 	// Inspection supplies an already materialized Workflow Execution prompt.
 	WorkflowPrompt *workflowruntime.PromptContract
@@ -91,12 +75,9 @@ type RuntimeDependencies struct {
 
 func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWiring, error) {
 	store, resolver := deps.Store, deps.ConnectionResolver
-	active, enabledTools := opts.Settings, opts.EnabledTools
+	active, enabledTools := opts.ActiveSettings, opts.EnabledTools
 	if strings.TrimSpace(opts.MainWorkspaceRoot) == "" {
 		return nil, errors.New("Main Workspace root is required for configuration reload")
-	}
-	if err := opts.ValidateSessionSettings(); err != nil {
-		return nil, err
 	}
 	if opts.Client != nil && (opts.ClientFactory != nil || opts.PreparedClient != nil) {
 		return nil, ErrRuntimeClientFactoryConflict
@@ -112,45 +93,31 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 	if err != nil {
 		return nil, fmt.Errorf("compile effective shell postprocessor: %w", err)
 	}
-	filesystemContext := opts.FilesystemContext.Clone()
-	if err := validateFilesystemContext(filesystemContext); err != nil {
-		return nil, err
-	}
-	workingDirectory := filesystemContext.Access.WorkingDirectory.LexicalPath
-	factoryContext := deps.Context
-	if factoryContext == nil {
-		factoryContext = context.Background()
+	if deps.Context == nil {
+		deps.Context = context.Background()
 	}
 
-	newClient := func(settings config.Settings, purpose RuntimeClientPurpose, factory RuntimeClientFactory, capabilities llm.ProviderCapabilities) (llm.Client, error) {
-		connection, err := resolver.Resolve(settings)
-		if err != nil {
-			return nil, err
-		}
-		request := RuntimeClientRequest{
-			Purpose: purpose, SessionID: store.Meta().SessionID, ActiveSettings: settings,
-			EnabledTools: enabledTools, Sources: opts.Sources, Connection: connection,
-			RequestCapabilities: capabilities,
-		}
-		return NewRuntimeClient(factoryContext, factory, deps.ConnectionRotation, request)
-	}
 	mainPurpose := RuntimeClientPurposeMain
 	if opts.PreparedClient != nil {
-		mainPurpose = opts.PreparedClient.purpose
+		mainPurpose = RuntimeClientPurposeWorkflow
 	}
-	preparedConnection, err := materializeConnection(store, opts, mainPurpose, newClient)
+	preparedConnection, err := deps.materializeConnection(opts, mainPurpose)
 	if err != nil {
 		return nil, err
 	}
 	providerCapabilities := preparedConnection.RequestCapabilities
 
-	reviewerFactory := opts.ClientFactory
-	if reviewerFactory == nil {
-		reviewerFactory = opts.ReviewerClientFactory
+	reviewerOptions := opts
+	reviewerOptions.Client, reviewerOptions.PreparedClient = nil, nil
+	if reviewerOptions.ClientFactory == nil {
+		reviewerOptions.ClientFactory = opts.ReviewerClientFactory
 	}
+	reviewerOptions.ConnectionScope = config.ConnectionScope{Selection: active.Reviewer.Connection}
+	reviewerOptions.ActiveSettings.Connection = active.Reviewer.Connection
 	newReviewerConnectionClient := func(selection *config.ConnectionSelection) (llm.Client, error) {
-		settings := active
-		if err := resolver.RefreshCatalog(&settings); err != nil {
+		reviewer := reviewerOptions
+		settings := &reviewer.ActiveSettings
+		if err := resolver.RefreshCatalog(settings); err != nil {
 			return nil, err
 		}
 		settings.Connection = selection
@@ -161,11 +128,11 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 		settings.ModelCapabilities = active.Reviewer.ModelCapabilities
 		settings.Timeouts.ModelRequestSeconds = active.Reviewer.TimeoutSeconds
 		settings.Store = false
-		capabilities, err := llm.ResolveRuntimeProviderCapabilities(settings)
+		prepared, err := deps.materializeConnection(reviewer, RuntimeClientPurposeReviewer)
 		if err != nil {
 			return nil, err
 		}
-		return newClient(settings, RuntimeClientPurposeReviewer, reviewerFactory, capabilities)
+		return prepared.Client, nil
 	}
 	newReviewerClient := func() (llm.Client, error) {
 		return newReviewerConnectionClient(active.Reviewer.Connection)
@@ -177,10 +144,6 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 			return nil, err
 		}
 	}
-	reviewerOptions := opts
-	reviewerOptions.ClientFactory = reviewerFactory
-	reviewerOptions.ConnectionScope = config.ConnectionScope{Selection: active.Reviewer.Connection}
-	reviewerOptions.Settings.Connection = active.Reviewer.Connection
 
 	var reviewerClient llm.Client
 	if strings.ToLower(strings.TrimSpace(active.Reviewer.Frequency)) != "off" {
@@ -190,11 +153,11 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 		}
 	}
 
-	modelCapabilities := lockedModelCapabilitiesForConfig(active.Model, active.ModelCapabilities, providerCapabilities, opts.Sources, "model_capabilities.supports_reasoning_effort", "model_capabilities.supports_vision_inputs")
+	modelCapabilities := lockedModelCapabilitiesForConfig(active.Model, active.ModelCapabilities, providerCapabilities, opts.Source.Sources, "model_capabilities.supports_reasoning_effort", "model_capabilities.supports_vision_inputs")
 	var eng *runtime.Engine
 	localTools, askBroker, background, err := NewLocalToolRegistryBinding(LocalToolRegistryOptions{
 		WorkspaceMembership:    deps.WorkspaceMembership,
-		FilesystemContext:      filesystemContext,
+		FilesystemContext:      opts.FilesystemContext,
 		OwnerSessionID:         store.Meta().SessionID,
 		Enabled:                enabledTools,
 		MinimumExecToBgTime:    time.Duration(active.MinimumExecToBgSeconds) * time.Second,
@@ -209,6 +172,7 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 			}
 			return modelCapabilities.SupportsVisionInputs
 		},
+		SupportsDocuments:        func() bool { return eng.SupportsDocumentInputs() },
 		Logger:                   deps.Logger,
 		Background:               deps.Background,
 		ShellPostprocessor:       shellPostprocessor,
@@ -245,9 +209,37 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 			namingConfig.ResumeTask = textutil.Value(meta.FirstPromptPreview)
 		}
 	}
+	decisionTarget, err := llm.ResolveDecisionTarget(config.App{Settings: active, Source: opts.Source})
+	if err != nil {
+		return nil, err
+	}
+	var decision *runtime.CompactionDecision
+	if decisionTarget != nil {
+		usageObserver := connectionUsageObserver(deps.Context, deps.ConnectionRotation, decisionTarget.ID)
+		timeout := time.Duration(active.Timeouts.ModelRequestSeconds) * time.Second
+		decision = &runtime.CompactionDecision{Target: *decisionTarget, Request: func(ctx context.Context, batch llm.DecisionBatch, dispatch func([]byte) error) (llm.DecisionResult, error) {
+			def, auth, err := resolver.ResolveDecision(ctx, decisionTarget.ID)
+			if err != nil {
+				return llm.DecisionResult{}, err
+			}
+			return llm.RequestDecision(ctx, def, decisionTarget.Model, auth, timeout, batch, dispatch, usageObserver)
+		}}
+		if decisionTarget.NanoFallback && active.Nano != nil && deps.AdmitNano != nil {
+			decision.Nano = llm.BindNanoDecision(active, deps.AdmitNano)
+		}
+	}
+	recoverWebP := sessionWebPRecovery(deps.Context, func() (tools.FileAccessPolicyConfig, error) {
+		return tools.FileAccessPolicyConfig{
+			Context:               opts.FilesystemContext,
+			Permissions:           tools.NewWorkspacePermissions(workspaceRootLookup(deps.WorkspaceMembership, active.Debug)),
+			AllowOutsideWorkspace: active.AllowNonCwdEdits,
+		}, nil
+	})
 	eng, err = runtime.New(store, deps.EventLog, preparedConnection.Client, toolRegistry, runtime.Config{
+		WebPRecovery:                    recoverWebP,
+		Decision:                        decision,
 		InitialConnection:               preparedConnection,
-		ResolveConnection:               connectionMaterializer(store, opts, mainPurpose, deps.ConnectionRotation, resolver.LoadWorkspace, newClient),
+		ResolveConnection:               deps.connectionMaterializer(opts, mainPurpose),
 		SessionNaming:                   namingConfig,
 		Model:                           active.Model,
 		Debug:                           active.Debug,
@@ -261,7 +253,7 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 		PromptFacingSnapshotReloader:    promptReloader,
 		EnabledTools:                    enabledTools,
 		SkillPolicy:                     config.ResolveSkillPolicy(active),
-		SubagentCatalog:                 config.App{Settings: active, Source: config.SourceReport{Sources: opts.Sources}},
+		SubagentCatalog:                 config.App{Settings: active, Source: opts.Source},
 		SystemPromptFile:                active.SystemPromptFile,
 		RefreshToolRegistry:             localTools.ReplaceEnabledTools,
 		AutoCompactTokenLimit:           active.ContextCompactionThresholdTokens,
@@ -272,29 +264,28 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 		CompactionMode:                  string(active.CompactionMode),
 		IdleResumeReminderSeconds:       config.ResolveIdleResumeReminderSeconds(active),
 		CacheWarningMode:                active.CacheWarningMode,
-		AutoCompactionEnabled:           textutil.Pointer(opts.AutoCompactionEnabled),
-		QuestionsEnabled:                textutil.Pointer(opts.QuestionsEnabled),
+		AutoCompactionEnabled:           textutil.Value(opts.AutoCompactionEnabled),
+		QuestionsEnabled:                textutil.Value(opts.QuestionsEnabled),
 		HeadlessMode:                    opts.Headless,
 		ToolPreambles:                   active.ToolPreambles,
 		WorkflowPrompt:                  deps.WorkflowPrompt,
 		ProjectWorkspaceContextReader:   deps.ProjectWorkspaceContextReader,
 		BackgroundShellManager:          background,
-		AskQuestionBatchSkipped:         opts.AskQuestionBatchSkipped,
-		TranscriptWorkingDir:            workingDirectory,
+		TranscriptWorkingDir:            opts.FilesystemContext.Access.WorkingDirectory.LexicalPath,
 		GlobalConfigDir:                 resolver.PersistenceRoot(),
 		WorkflowPreCompactionTokenLimit: config.ResolveWorkflowPreCompactionTokens(active),
 		Reviewer: runtime.ReviewerConfig{
 			Frequency:          active.Reviewer.Frequency,
 			Model:              active.Reviewer.Model,
 			ThinkingLevel:      active.Reviewer.ThinkingLevel,
-			ModelCapabilities:  lockedModelCapabilitiesForConfig(active.Reviewer.Model, active.Reviewer.ModelCapabilities, llm.ProviderCapabilities{}, opts.Sources, "reviewer.model_capabilities.supports_reasoning_effort", "reviewer.model_capabilities.supports_vision_inputs"),
+			ModelCapabilities:  lockedModelCapabilitiesForConfig(active.Reviewer.Model, active.Reviewer.ModelCapabilities, llm.ProviderCapabilities{}, opts.Source.Sources, "reviewer.model_capabilities.supports_reasoning_effort", "reviewer.model_capabilities.supports_vision_inputs"),
 			SystemPromptFile:   active.Reviewer.SystemPromptFile,
 			VerboseOutput:      active.Reviewer.VerboseOutput,
 			Client:             reviewerClient,
 			ClientFactory:      newReviewerClient,
 			ConnectionID:       reviewerConnectionID,
-			ResolveConnection:  connectionMaterializer(store, reviewerOptions, RuntimeClientPurposeReviewer, deps.ConnectionRotation, resolver.LoadWorkspace, newClient),
-			InheritsConnection: !opts.Sources["reviewer.connection"].Declares("reviewer.connection"),
+			ResolveConnection:  deps.connectionMaterializer(reviewerOptions, RuntimeClientPurposeReviewer),
+			InheritsConnection: !opts.Source.Sources["reviewer.connection"].Declares("reviewer.connection"),
 			ConnectionClientFactory: func(id config.ConnectionID) (llm.Client, error) {
 				return newReviewerConnectionClient(config.SingleConnection(id))
 			},

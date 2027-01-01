@@ -1,12 +1,12 @@
 package metadata
 
-// StringSetsEqual reports whether both inputs contain the same distinct
-// strings. Duplicate values are invalid and compare unequal.
-func StringSetsEqual(left []string, right []string) bool {
+// SetsEqual reports whether both inputs contain the same distinct
+// values. Duplicate values are invalid and compare unequal.
+func SetsEqual[T comparable](left []T, right []T) bool {
 	if len(left) != len(right) {
 		return false
 	}
-	remaining := make(map[string]struct{}, len(left))
+	remaining := make(map[T]struct{}, len(left))
 	for _, id := range left {
 		if _, exists := remaining[id]; exists {
 			return false

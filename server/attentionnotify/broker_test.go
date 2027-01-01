@@ -3,215 +3,150 @@ package attentionnotify
 import (
 	"context"
 	"errors"
+	"io"
+	"sync"
 	"testing"
 	"time"
 
-	"core/shared/clientui"
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
-	"core/shared/runtimeids"
+	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/serverapi"
-	"core/shared/textutil"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-func TestTurnEndReachesGlobalAndMatchingSessionOnly(t *testing.T) {
+func TestTurnEndReachesAllCurrentSubscribers(t *testing.T) {
 	fixture := newBrokerFixture(t)
-	global := fixture.subscribeDesktop()
-	matching := fixture.subscribeSession("session-1")
-	other := fixture.subscribeSession("session-2")
+	global := fixture.subscribe()
+	matching := fixture.subscribe()
 	if err := fixture.PublishSessionTurnEnd(&attentionpb.SessionTurnEnd{SessionId: "session-1", ProjectId: "project-1"}); err != nil {
 		t.Fatal(err)
 	}
 	first, second := fixture.next(global), fixture.next(matching)
-	if first.Type != clientui.AttentionNotificationEventSessionTurnEnd || first.SessionTurnEnd == nil ||
-		second.Sequence != first.Sequence || second.SessionTurnEnd.SessionId != "session-1" {
+	if first.GetSessionTurnEnd().GetSessionId() != "session-1" || !proto.Equal(first, second) {
 		t.Fatalf("turn-end routing = %+v, %+v", first, second)
 	}
-	fixture.requireNoEvent(other, "another Session received completion")
-	fixture.requireNoEvent(fixture.subscribeDesktop(), "completion replayed to a later subscriber")
-}
-
-func TestBrokerDeliversWorkflowOnlyAttentionToDesktop(t *testing.T) {
-	const sessionID = "session-1"
-	approval := clientui.AttentionNotification{
-		ID:               attentionNotificationID(clientui.AttentionNotificationKindWorkflowApproval, "approval-1"),
-		WorkflowApproval: &clientui.AttentionNotificationWorkflowApprovalState{},
-	}
-	interrupted := clientui.AttentionNotification{
-		ID:                     attentionNotificationID(clientui.AttentionNotificationKindInterruptedCurrentNode, "task-1:node-1"),
-		InterruptedCurrentNode: &clientui.AttentionNotificationInterruptedCurrentNodeState{},
-	}
-	for _, test := range []struct {
-		name         string
-		session      *string
-		focus        clientui.AttentionNotificationTaskDetailFocus
-		notification clientui.AttentionNotification
-	}{
-		{
-			name: "approval without Session", notification: approval,
-			focus: clientui.AttentionNotificationTaskDetailFocus{Kind: clientui.AttentionNotificationFocusApproval, ApprovalID: "approval-1"},
-		},
-		{
-			name: "approval with Session", session: textutil.Value(sessionID), notification: approval,
-			focus: clientui.AttentionNotificationTaskDetailFocus{Kind: clientui.AttentionNotificationFocusApproval, ApprovalID: "approval-1"},
-		},
-		{
-			name: "interrupted node with Session", session: textutil.Value(sessionID), notification: interrupted,
-			focus: clientui.AttentionNotificationTaskDetailFocus{Kind: clientui.AttentionNotificationFocusInterruptedCurrentNode},
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			fixture := newBrokerFixture(t)
-			sub := fixture.subscribeDesktop()
-			session := fixture.subscribeSession(sessionID)
-			workflowID := runtimeids.NewWorkflowID()
-			notification := test.notification
-			notification.OccurredAt = testTime()
-			notification.Revision = 1
-			notification.Target = clientui.AttentionNotificationTarget{
-				Kind: clientui.AttentionNotificationTargetWorkflowTask, WorkflowID: &workflowID,
-				TaskID: "task-1", CurrentNodeID: textutil.Value("node-1"), Focus: &test.focus,
-			}
-			if test.session != nil {
-				notification.Target.SessionID = *test.session
-			}
-			fixture.publishPending(notification)
-			pending := fixture.next(sub)
-			if pending.Sequence != 1 || pending.Type != clientui.AttentionNotificationEventPending || pending.Pending == nil {
-				t.Fatalf("pending event = %+v", pending)
-			}
-			if pending.Pending.Target.Kind != notification.Target.Kind || pending.Pending.Target.SessionID != notification.Target.SessionID {
-				t.Fatalf("pending target = %+v", pending.Pending.Target)
-			}
-			fixture.publishResolved(test.session, notification.ID, testTime().Add(time.Second))
-			resolved := fixture.next(sub)
-			if resolved.Sequence != 2 || resolved.Type != clientui.AttentionNotificationEventResolved || !attentionNotificationEventIDMatches(resolved, notification.ID) || resolved.Pending != nil {
-				t.Fatalf("resolved event = %+v", resolved)
-			}
-			fixture.requireNoEvent(session, "Session received Workflow-only attention")
-		})
-	}
+	fixture.requireNoEvent(fixture.subscribe(), "completion replayed to a later subscriber")
 }
 
 func TestBrokerDeliversSameIDHigherRevisionPendingUpdates(t *testing.T) {
 	fixture := newBrokerFixture(t)
-	sub := fixture.subscribeDesktop()
+	sub := fixture.subscribe()
 	fixture.publishPending(testQuestionNotification("batch-1", 1))
 	fixture.publishPending(testQuestionNotification("batch-1", 2))
 
-	first := fixture.next(sub)
-	second := fixture.next(sub)
-	expectedID := attentionNotificationID(clientui.AttentionNotificationKindQuestion, "batch-1")
-	if first.Pending.ID != expectedID || first.Pending.Revision != 1 || second.Pending.ID != expectedID || second.Pending.Revision != 2 {
-		t.Fatalf("pending updates = %+v, %+v; want ID %+v with revisions 1, 2", first.Pending, second.Pending, expectedID)
+	first := fixture.next(sub).GetPending()
+	second := fixture.next(sub).GetPending()
+	if first.GetId().GetUuid() != "batch-1" || !proto.Equal(first.GetId(), second.GetId()) || first.GetRevision() != 1 || second.GetRevision() != 2 {
+		t.Fatalf("pending updates = %+v, %+v; want same question with revisions 1, 2", first, second)
 	}
 }
 
-func TestBrokerDeliversSessionPromptToDesktopRoot(t *testing.T) {
+func TestBrokerDeliversSessionPromptToAllSubscribers(t *testing.T) {
 	fixture := newBrokerFixture(t)
-	desktop := fixture.subscribeDesktop()
-	session := fixture.subscribeSession("session-1")
-	fixture.publishPending(testSessionPromptNotification("prompt-1"))
-	if event := fixture.next(desktop); event.Pending.Target.Kind != clientui.AttentionNotificationTargetSessionPrompt {
-		t.Fatalf("desktop target = %+v", event.Pending.Target)
+	desktop := fixture.subscribe()
+	session := fixture.subscribe()
+	fixture.publishPending(testQuestionNotification("prompt-1", 1))
+	first, second := fixture.next(desktop), fixture.next(session)
+	if first.GetPending().GetTarget().GetSessionPrompt().GetSessionId() != "session-1" || !proto.Equal(first, second) {
+		t.Fatalf("prompt delivery = %+v, %+v", first, second)
 	}
-	if event := fixture.next(session); event.Pending.Target.Kind != clientui.AttentionNotificationTargetSessionPrompt {
-		t.Fatalf("session target = %+v", event.Pending.Target)
-	}
-}
-
-func TestBrokerSessionRouteReceivesMatchingTaskDetailEvents(t *testing.T) {
-	fixture := newBrokerFixture(t)
-	matching := fixture.subscribeSession("session-1")
-	other := fixture.subscribeSession("session-2")
-	notification := testQuestionNotification("batch-1", 1)
-	fixture.publishPending(notification)
-	if event := fixture.next(matching); event.Pending == nil || event.Pending.ID != notification.ID {
-		t.Fatalf("matching event = %+v", event)
-	}
-	fixture.publishResolved(&notification.Target.SessionID, notification.ID, testTime())
-	if event := fixture.next(matching); event.Type != clientui.AttentionNotificationEventResolved || !attentionNotificationEventIDMatches(event, notification.ID) {
-		t.Fatalf("matching resolution = %+v", event)
-	}
-	fixture.requireNoEvent(other, "wrong session received event")
 }
 
 func TestBrokerDeliversScopedResolvedWithoutActiveID(t *testing.T) {
 	fixture := newBrokerFixture(t)
-	sub := fixture.subscribeDesktop()
-	approvalID := attentionNotificationID(clientui.AttentionNotificationKindApproval, "transition-1")
+	sub := fixture.subscribe()
+	approvalID := &taskpb.AttentionNotificationID{Kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_APPROVAL, Value: &taskpb.AttentionNotificationID_Uuid{Uuid: "transition-1"}}
 	sessionID := "session-1"
 	fixture.publishResolved(&sessionID, approvalID, testTime())
-	event := fixture.next(sub)
-	if event.Type != clientui.AttentionNotificationEventResolved || !attentionNotificationEventIDMatches(event, approvalID) {
-		t.Fatalf("resolved event = %+v", event)
+	resolved := fixture.next(sub).GetResolved()
+	if !proto.Equal(resolved.GetId(), approvalID) || resolved.GetSessionId() != sessionID {
+		t.Fatalf("resolved event = %+v", resolved)
 	}
 }
 
 func TestBrokerDoesNotReplayEventsToNewSubscriber(t *testing.T) {
 	fixture := newBrokerFixture(t)
 	fixture.publishPending(testQuestionNotification("batch-1", 1))
-	sub := fixture.subscribeDesktop()
+	sub := fixture.subscribe()
 	fixture.requireNoEvent(sub, "default subscription replayed old event")
 }
 
 func TestBrokerClosesLaggingSubscriberWithStreamGap(t *testing.T) {
-	fixture := newBrokerFixture(t, WithBufferSize(1))
-	sub := fixture.subscribeDesktop()
-	fixture.publishPending(testQuestionNotification("batch-1", 1))
-	fixture.publishPending(testQuestionNotification("batch-2", 1))
-	_ = fixture.next(sub)
+	fixture := newBrokerFixture(t)
+	sub := fixture.subscribe()
+	healthy := fixture.subscribe()
+	for seq := 1; seq <= defaultBufferSize+1; seq++ {
+		fixture.publishPending(testQuestionNotification("batch", 1))
+		if got := fixture.next(healthy).Sequence; got != uint64(seq) {
+			t.Fatalf("healthy subscriber received sequence %d, want %d", got, seq)
+		}
+	}
+	fixture.noError("close after overflow", sub.Close())
+	for seq := 1; seq <= defaultBufferSize; seq++ {
+		if got := fixture.next(sub).Sequence; got != uint64(seq) {
+			t.Fatalf("buffered sequence %d, want %d", got, seq)
+		}
+	}
 	_, err := sub.Next(context.Background())
 	fixture.requireStreamGap("Next", err)
 }
 
-func TestQuestionBatchTrackerPublishesOncePerBatchAndResolvesAfterClears(t *testing.T) {
-	fixture := newBrokerFixture(t)
-	sub := fixture.subscribeDesktop()
-	tracker, batch := fixture.questionBatch()
-	session := fixture.subscribeSession(batch.Target.SessionID)
-	fixture.noError("Prepare", tracker.Prepare(batch))
-	fixture.noError("MarkMaterialized ask-1", tracker.MarkMaterialized(batch.StepID, "ask-1"))
-	first := fixture.next(sub)
-	if event := fixture.next(session); event.Sequence != first.Sequence {
-		t.Fatalf("Session pending event = %+v, want sequence %d", event, first.Sequence)
+func TestBrokerCanceledWaitAndShutdown(t *testing.T) {
+	f := newBrokerFixture(t)
+	sub := f.subscribe()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := sub.Next(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled wait: %v", err)
 	}
-	if first.Pending.Question.DisplayCount != 2 {
-		t.Fatalf("first question state = %+v", first.Pending.Question)
+	f.publishPending(testQuestionNotification("batch", 1))
+	cause := errors.New("publisher failed")
+	f.Close(cause)
+	f.Close(nil)
+	f.next(sub)
+	if _, err := sub.Next(t.Context()); !errors.Is(err, cause) || !errors.Is(err, serverapi.ErrStreamFailed) {
+		t.Fatalf("shutdown lost its cause: %v", err)
 	}
-	if first.Pending.Question.Preview != "question from agent" {
-		t.Fatalf("first preview = %q", first.Pending.Question.Preview)
+	if _, err := f.subscribe().Next(t.Context()); !errors.Is(err, io.EOF) {
+		t.Fatalf("late subscription: %v", err)
 	}
-	batch.Preview = "later question from agent"
-	fixture.noError("Prepare emitted batch update", tracker.Prepare(batch))
-	fixture.noError("MarkMaterialized ask-2", tracker.MarkMaterialized(batch.StepID, "ask-2"))
-	fixture.requireNoEvent(sub, "second materialized ask redelivered batch attention")
-	fixture.noError("MarkDurablyCleared ask-1", tracker.MarkDurablyCleared(batch.StepID, "ask-1"))
-	fixture.noError("MarkDurablyCleared ask-2", tracker.MarkDurablyCleared(batch.StepID, "ask-2"))
-	resolved := fixture.next(sub)
-	if resolved.Type != clientui.AttentionNotificationEventResolved || !attentionNotificationEventIDMatches(resolved, attentionNotificationID(clientui.AttentionNotificationKindQuestion, batch.StepID)) {
-		t.Fatalf("resolved event = %+v", resolved)
-	}
-	if event := fixture.next(session); event.Sequence != resolved.Sequence {
-		t.Fatalf("Session resolved event = %+v, want sequence %d", event, resolved.Sequence)
-	}
-	if err := tracker.MarkMaterialized(batch.StepID, "ask-1"); !errors.Is(err, ErrBatchNotFound) {
-		t.Fatalf("MarkMaterialized after resolved = %v, want ErrBatchNotFound", err)
+	if err := f.PublishPending(testQuestionNotification("later", 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("late publish: %v", err)
 	}
 }
 
-func TestQuestionBatchTrackerResolvesWithoutRepublishingWhenAskSkipped(t *testing.T) {
-	fixture := newBrokerFixture(t)
-	sub := fixture.subscribeDesktop()
-	tracker, batch := fixture.questionBatch()
-	fixture.noError("Prepare", tracker.Prepare(batch))
-	fixture.noError("MarkMaterialized ask-1", tracker.MarkMaterialized(batch.StepID, "ask-1"))
-	_ = fixture.next(sub)
-	fixture.noError("MarkSkipped ask-2", tracker.MarkSkipped(batch.StepID, "ask-2"))
-	fixture.requireNoEvent(sub, "skipped ask published duplicate pending attention")
-	fixture.noError("MarkDurablyCleared ask-1", tracker.MarkDurablyCleared(batch.StepID, "ask-1"))
-	resolved := fixture.next(sub)
-	if resolved.Type != clientui.AttentionNotificationEventResolved || !attentionNotificationEventIDMatches(resolved, attentionNotificationID(clientui.AttentionNotificationKindQuestion, batch.StepID)) {
-		t.Fatalf("resolved event = %+v", resolved)
+func TestBrokerConcurrentPublishAndClose(t *testing.T) {
+	f := newBrokerFixture(t)
+	closing, healthy := f.subscribe(), f.subscribe()
+	var wg sync.WaitGroup
+	const publishes = 32
+	for range publishes {
+		wg.Go(func() {
+			if err := f.PublishPending(testQuestionNotification("batch", 1)); err != nil {
+				t.Error(err)
+			}
+		})
+		wg.Go(func() {
+			if err := closing.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	for seq := 1; seq <= publishes; seq++ {
+		if got := f.next(healthy).Sequence; got != uint64(seq) {
+			t.Fatalf("publication order: got %d, want %d", got, seq)
+		}
+	}
+	for seq := uint64(1); ; seq++ {
+		event, err := closing.Next(t.Context())
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil || event.Sequence != seq {
+			t.Fatalf("closing subscriber: got %d, %v, want prefix through %d", event.Sequence, err, seq)
+		}
 	}
 }
 
@@ -220,36 +155,29 @@ type brokerFixture struct {
 	*Broker
 }
 
-func newBrokerFixture(t *testing.T, options ...Option) brokerFixture {
+func newBrokerFixture(t *testing.T) brokerFixture {
 	t.Helper()
-	return brokerFixture{T: t, Broker: NewBroker(options...)}
+	return brokerFixture{T: t, Broker: NewBroker()}
 }
 
-func (f brokerFixture) subscribeDesktop() *Subscription {
+func (f brokerFixture) subscribe() *Subscription {
 	f.Helper()
-	sub, err := f.SubscribeDesktop()
-	f.noError("SubscribeDesktop", err)
+	sub, err := f.Subscribe()
+	f.noError("Subscribe", err)
 	return sub
 }
 
-func (f brokerFixture) subscribeSession(sessionID string) *Subscription {
-	f.Helper()
-	sub, err := f.SubscribeSession(sessionID)
-	f.noError("SubscribeSession", err)
-	return sub
-}
-
-func (f brokerFixture) publishPending(notification clientui.AttentionNotification) {
+func (f brokerFixture) publishPending(notification *taskpb.AttentionNotification) {
 	f.Helper()
 	f.noError("PublishPending", f.PublishPending(notification))
 }
 
-func (f brokerFixture) publishResolved(sessionID *string, id clientui.AttentionNotificationID, occurredAt time.Time) {
+func (f brokerFixture) publishResolved(sessionID *string, id *taskpb.AttentionNotificationID, occurredAt time.Time) {
 	f.Helper()
 	f.noError("PublishResolved", f.PublishResolved(sessionID, id, occurredAt))
 }
 
-func (f brokerFixture) next(sub *Subscription) clientui.AttentionNotificationEvent {
+func (f brokerFixture) next(sub *Subscription) *taskpb.AttentionNotificationEvent {
 	f.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -285,65 +213,19 @@ func (f brokerFixture) noError(operation string, err error) {
 	}
 }
 
-func (f brokerFixture) questionBatch() (*QuestionBatchTracker, QuestionBatch) {
-	return NewQuestionBatchTracker(f.Broker), QuestionBatch{
-		StepID:         "22222222-2222-4222-8222-222222222222",
-		Target:         testQuestionTarget(),
-		Preview:        "question from agent",
-		PreparedAskIDs: []string{"ask-1", "ask-2"},
-		OccurredAt:     testTime(),
-	}
-}
-
-func attentionNotificationID(kind clientui.AttentionNotificationKind, uuid string) clientui.AttentionNotificationID {
-	return clientui.AttentionNotificationID{Kind: kind, UUID: uuid}
-}
-
-func attentionNotificationEventIDMatches(event clientui.AttentionNotificationEvent, id clientui.AttentionNotificationID) bool {
-	return event.ID != nil && *event.ID == id
-}
-
-func testQuestionNotification(id string, revision uint64) clientui.AttentionNotification {
-	return clientui.AttentionNotification{
-		ID:         attentionNotificationID(clientui.AttentionNotificationKindQuestion, id),
-		OccurredAt: testTime(),
+func testQuestionNotification(id string, revision uint64) *taskpb.AttentionNotification {
+	return &taskpb.AttentionNotification{
+		Id:         &taskpb.AttentionNotificationID{Kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION, Value: &taskpb.AttentionNotificationID_Uuid{Uuid: id}},
+		OccurredAt: timestamppb.New(testTime()),
 		Revision:   revision,
-		Question: &clientui.AttentionNotificationQuestionState{
+		State: &taskpb.AttentionNotification_Question{Question: &attentionpb.QuestionState{
 			Preview:      "question from agent",
 			DisplayCount: 2,
-		},
-		Target: testQuestionTarget(),
-	}
-}
-
-func testSessionPromptNotification(id string) clientui.AttentionNotification {
-	return clientui.AttentionNotification{
-		ID:         attentionNotificationID(clientui.AttentionNotificationKindQuestion, id),
-		OccurredAt: testTime(),
-		Revision:   1,
-		Target: clientui.AttentionNotificationTarget{
-			Kind:      clientui.AttentionNotificationTargetSessionPrompt,
-			ProjectID: "project-1",
-			SessionID: "session-1",
-		},
-		Question: &clientui.AttentionNotificationQuestionState{
-			Preview:      "question from agent",
-			DisplayCount: 1,
-		},
-	}
-}
-
-func testQuestionTarget() clientui.AttentionNotificationTarget {
-	workflowID := runtimeids.NewWorkflowID()
-	return clientui.AttentionNotificationTarget{
-		Kind:        clientui.AttentionNotificationTargetWorkflowTask,
-		WorkflowID:  &workflowID,
-		TaskID:      "task-1",
-		TaskShortID: "KT-1",
-		SessionID:   "session-1",
-		Focus: &clientui.AttentionNotificationTaskDetailFocus{
-			Kind:   clientui.AttentionNotificationFocusQuestion,
-			AskIDs: []string{"ask-1", "ask-2"},
+		}},
+		Target: &taskpb.AttentionNotificationTarget{
+			Target: &taskpb.AttentionNotificationTarget_SessionPrompt{SessionPrompt: &taskpb.SessionPromptAttentionTarget{
+				ProjectId: "project-1", SessionId: "session-1",
+			}},
 		},
 	}
 }

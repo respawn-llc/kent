@@ -15,7 +15,6 @@ import {
   useVirtualizedListBoundaries,
   type VirtualizedInfiniteListBoundaryState,
 } from "./InfiniteListBoundary";
-import { resolveVirtualizedInitialScroll } from "./virtualizedInfiniteListInitialScroll";
 import {
   resolveNextLoadEdge,
   resolvePreviousLoadEdge,
@@ -62,6 +61,8 @@ export type { VirtualizedInfiniteListBoundaryState } from "./InfiniteListBoundar
 export type { VirtualizedItemVisibilityTrigger } from "./virtualizedItemVisibilityTriggers";
 export type { VirtualizedEndAnchoring } from "./virtualizedEndAnchoring";
 
+type LayoutChangeScrollBehavior = "preserve-leading-item" | "natural" | "fixed-offset";
+
 export type VirtualizedInfiniteListProps<TItem> = Readonly<{
   items: readonly TItem[];
   getItemKey: (item: TItem) => string;
@@ -83,14 +84,12 @@ export type VirtualizedInfiniteListProps<TItem> = Readonly<{
   getItemWrapperProps?: ((item: TItem, itemIndex: number) => HTMLAttributes<HTMLDivElement>) | undefined;
   rowSpacing?: "default" | "compact" | "tight" | undefined;
   testId?: string | undefined;
-  initialScrollKey?: string | undefined;
-  initialScrollRequestKey?: string | undefined;
+  initialScroll?: Readonly<{ key: string }> | undefined;
   initialScrollAlign?: "auto" | "start" | undefined;
-  layoutChangeScrollBehavior?: "preserve-leading-item" | "natural" | undefined;
+  layoutChangeScrollBehavior?: LayoutChangeScrollBehavior | undefined;
   paddingEnd?: number | undefined;
   paddingStart?: number | undefined;
   className?: string | undefined;
-  nonAdjustingResizeItemKey?: string | undefined;
   hasPreviousPage?: boolean | undefined;
   isFetchingPreviousPage?: boolean | undefined;
   previousLoadKey?: string | undefined;
@@ -124,7 +123,7 @@ type VirtualizedInfiniteListResolvedProps<TItem> = Omit<
   itemRole: AriaRole;
   rowSpacing: "default" | "compact" | "tight";
   initialScrollAlign: "auto" | "start";
-  layoutChangeScrollBehavior: "preserve-leading-item" | "natural";
+  layoutChangeScrollBehavior: LayoutChangeScrollBehavior;
   paddingEnd: number;
   paddingStart: number;
   hasPreviousPage: boolean;
@@ -175,14 +174,12 @@ function VirtualizedInfiniteListContent<TItem>({
   getItemWrapperProps,
   rowSpacing,
   testId,
-  initialScrollKey,
-  initialScrollRequestKey,
+  initialScroll,
   initialScrollAlign,
   layoutChangeScrollBehavior,
   paddingEnd,
   paddingStart,
   className,
-  nonAdjustingResizeItemKey,
   hasPreviousPage,
   isFetchingPreviousPage,
   previousLoadKey,
@@ -220,7 +217,7 @@ function VirtualizedInfiniteListContent<TItem>({
     },
     [onScrollElementChange],
   );
-  const lastInitialScrollKeyRef = useRef<string | null>(null);
+  const lastInitialScroll = useRef<typeof initialScroll>(undefined);
   const lastPixelOffsetKeyRef = useRef<string | null>(null);
   const pixelOffsetAppliedKeyRef = useRef<string | null>(null);
   const lastLoadPreviousKeyRef = useRef<string | null>(null);
@@ -257,12 +254,14 @@ function VirtualizedInfiniteListContent<TItem>({
     options: endOptions,
   } = useVirtualizedEndAnchoring(endAnchoring);
   const flowLayout = endAnchoring !== undefined && !horizontal;
+  const fixedOffset = layoutChangeScrollBehavior === "fixed-offset";
   const virtualizer = useVirtualizer({
     count,
     getScrollElement: () => scrollRef.current,
     estimateSize,
     paddingEnd: boundaries.paddingEnd,
     paddingStart: boundaries.paddingStart,
+    scrollPaddingStart: fixedOffset ? paddingStart : 0,
     useFlushSync: flowLayout,
     getItemKey: (index) =>
       virtualizedRowKey({
@@ -286,7 +285,7 @@ function VirtualizedInfiniteListContent<TItem>({
     applyScrollRequest(virtualizer);
   }, [endAnchoring?.scrollRequest, applyScrollRequest, virtualizer]);
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = resolveVirtualizedResizePolicy(
-    nonAdjustingResizeItemKey,
+    fixedOffset,
     endAnchoring !== undefined,
   );
   const virtualItems = virtualizer.getVirtualItems();
@@ -295,31 +294,12 @@ function VirtualizedInfiniteListContent<TItem>({
   const viewportEdges = useViewportItems(onViewportItems, items, itemStartIndex, virtualizer);
 
   useEffect(() => {
-    if (initialScrollKey === undefined) {
-      return;
-    }
-    const scroll = resolveVirtualizedInitialScroll({
-      getItemKey,
-      headerCount: itemStartIndex,
-      initialScrollKey,
-      initialScrollRequestKey,
-      items,
-      lastRequestKey: lastInitialScrollKeyRef.current,
-    });
-    if (scroll === null) {
-      return;
-    }
-    lastInitialScrollKeyRef.current = scroll.requestKey;
-    virtualizer.scrollToIndex(scroll.scrollIndex, { align: initialScrollAlign, behavior: "auto" });
-  }, [
-    getItemKey,
-    initialScrollAlign,
-    initialScrollKey,
-    initialScrollRequestKey,
-    itemStartIndex,
-    items,
-    virtualizer,
-  ]);
+    if (initialScroll === undefined || initialScroll === lastInitialScroll.current) return;
+    const index = items.findIndex((item) => getItemKey(item) === initialScroll.key);
+    if (index < 0) return;
+    lastInitialScroll.current = initialScroll;
+    virtualizer.scrollToIndex(itemStartIndex + index, { align: initialScrollAlign, behavior: "auto" });
+  }, [getItemKey, initialScrollAlign, initialScroll, itemStartIndex, items, virtualizer]);
 
   useLayoutEffect(() => {
     if (
@@ -450,7 +430,7 @@ function VirtualizedInfiniteListContent<TItem>({
       onPointerDown={onScrollIntent}
       ref={setScrollElement}
       role={role}
-      style={endAnchoring === undefined ? undefined : { overflowAnchor: "none" }}
+      style={scrollContainerStyle(fixedOffset, paddingStart, endAnchoring)}
     >
       <div
         className={resolveVirtualizedInnerClassName(horizontal, hasHorizontalBoundary)}
@@ -470,6 +450,15 @@ function VirtualizedInfiniteListContent<TItem>({
   );
 }
 
+function scrollContainerStyle(
+  fixedOffset: boolean,
+  paddingStart: number,
+  endAnchoring?: VirtualizedEndAnchoring,
+): React.CSSProperties | undefined {
+  if (fixedOffset) return { overflowAnchor: "none", scrollPaddingBlockStart: paddingStart };
+  return endAnchoring === undefined ? undefined : { overflowAnchor: "none" };
+}
+
 function useVirtualizedLeadingAnchor<TItem>({
   behavior,
   getItemAnchorKey,
@@ -483,7 +472,7 @@ function useVirtualizedLeadingAnchor<TItem>({
   virtualItems,
   virtualizer,
 }: Readonly<{
-  behavior: "preserve-leading-item" | "natural";
+  behavior: LayoutChangeScrollBehavior;
   getItemAnchorKey: (item: TItem) => string;
   getItemOccurrenceKey: (item: TItem) => string;
   itemStartIndex: number;
@@ -532,7 +521,7 @@ function useVirtualizedLeadingAnchor<TItem>({
   }, [getItemAnchorKey, getItemOccurrenceKey, itemStartIndex, items, orientation, scrollRef, virtualizer]);
 
   useLayoutEffect(() => {
-    if (behavior === "natural") {
+    if (behavior !== "preserve-leading-item") {
       leadingAnchorRef.current = null;
       previousAnchorEntriesRef.current = [];
       return;

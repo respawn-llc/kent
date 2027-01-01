@@ -91,8 +91,8 @@ it("updates the preview when canonical Question copy changes", () => {
   expect(screen.getByText("Continue?")).toBeInTheDocument();
 });
 
-it("renders structured access approval paths without a message", () => {
-  renderAttention({
+it("summarizes an access approval by its file count", () => {
+  const item = {
     ...questionAttention,
     question: {
       ...questionAttention.question,
@@ -104,18 +104,22 @@ it("renders structured access approval paths without a message", () => {
         { requestedPath: "/other", resolvedPath: "/other" },
       ],
     },
+  } satisfies AttentionItem;
+  const { rerender } = renderAttention(item);
+  expect(screen.getByText(appI18n.t("app.attention.filesApproval", { fileCount: 2 }))).toBeInTheDocument();
+  expect(screen.queryByText("/outside", { exact: false })).not.toBeInTheDocument();
+  rerender({
+    ...item,
+    question: { ...item.question, accessTargets: item.question.accessTargets.slice(0, 1) },
   });
-  expect(screen.getByText(appI18n.t("task.accessApprovalIntro", { count: 2 }))).toBeInTheDocument();
-  expect(screen.getByText("- ../outside → /outside")).toBeInTheDocument();
-  expect(screen.getByText("- /other")).toBeInTheDocument();
-  expect(screen.getByText(appI18n.t("task.accessApprovalQuestion"))).toBeInTheDocument();
+  expect(screen.getByText(appI18n.t("app.attention.fileApproval"))).toBeInTheDocument();
 });
 
 const base = {
   id: "attention-1",
   occurredAt: 1,
   projectID: "project-1",
-  taskID: "task-1",
+  taskID: "00000000-0000-4000-8000-000000000001",
   taskShortID: "T-1",
   taskTitle: "Resolve blocker",
   workflowID: "workflow-1",

@@ -110,9 +110,9 @@ func TestRemotePromptCommandStartupCatalogAndInvocationUseImportedServerContent(
 
 	var remote *client.Remote
 	testsetup.RequireUntil(t, time.Now().Add(5*time.Second), 10*time.Millisecond, func() bool {
-		remote, err = client.DialRemoteURLForProjectWorkspace(context.Background(), config.ServerRPCURL(cfg), binding.ProjectID, workspaceB)
+		remote, err = client.DialRemoteForProjectWorkspace(context.Background(), client.WebSocketTarget(config.ServerRPCURL(cfg)), binding.ProjectID, workspaceB)
 		return err == nil
-	}, "DialRemoteURLForProjectWorkspace")
+	}, "DialRemoteForProjectWorkspace")
 	defer func() { _ = remote.Close() }()
 	catalog, err := remote.GetPromptCommandCatalog(context.Background(), &promptcommandpb.GetCatalogRequest{})
 	if err != nil {

@@ -8,6 +8,21 @@ import (
 	"core/shared/transcriptmodel"
 )
 
+func TestAppendStampsNormalizedQuestion(t *testing.T) {
+	now := time.Now()
+	records, err := buildAppendRecords([]EventRecordAppendInput{{Payload: ToolCompletionRecord{
+		CallID: "question", Name: " ask_question ", OutputKind: ToolOutputKindFunction,
+		Output: []byte(`"yes"`), Presentation: []byte(`{"ToolName":"ask_question","Question":"Continue?","Suggestions":["yes"]}`),
+		QuestionAnswer: &QuestionAnswerRecord{SelectedOptionNumber: intPointer(1)},
+	}}}, EventLogVersionV2, 0, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stamp := records[0].CommittedAtUnixMs(); stamp == nil || int64(*stamp) != now.UnixMilli() {
+		t.Fatalf("Question committed time = %v", stamp)
+	}
+}
+
 func TestCommittedTimeRangeAndEligibility(t *testing.T) {
 	content := "visible"
 	summary := MessageTypeCompactionSummary
@@ -27,9 +42,9 @@ func TestCommittedTimeRangeAndEligibility(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := eventPayloadEligibleForCommittedTime(test.p)
-			if err != nil || got != test.want {
-				t.Fatalf("eligible=%t err=%v want=%t", got, err, test.want)
+			got := eventPayloadEligibleForCommittedTime(test.p)
+			if got != test.want {
+				t.Fatalf("eligible=%t want=%t", got, test.want)
 			}
 		})
 	}
@@ -51,9 +66,9 @@ func TestCommittedTimeRangeAndEligibility(t *testing.T) {
 		{"replacement assistant", replacement(&assistant, nil), true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := eventPayloadEligibleForCommittedTime(HistoryReplacementRecord{Engine: "local", Mode: CompactionModeAuto, Items: []ProviderHistoryItem{test.item}})
-			if err != nil || got != test.want {
-				t.Fatalf("eligible=%t err=%v want=%t", got, err, test.want)
+			got := eventPayloadEligibleForCommittedTime(HistoryReplacementRecord{Engine: "local", Mode: CompactionModeAuto, Items: []ProviderHistoryItem{test.item}})
+			if got != test.want {
+				t.Fatalf("eligible=%t want=%t", got, test.want)
 			}
 		})
 	}
@@ -66,9 +81,9 @@ func TestCommittedTimeRangeAndEligibility(t *testing.T) {
 		{"replacement empty", nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := eventPayloadEligibleForCommittedTime(HistoryReplacementRecord{Items: test.items})
-			if err != nil || got {
-				t.Fatalf("eligible=%t err=%v want=false", got, err)
+			got := eventPayloadEligibleForCommittedTime(HistoryReplacementRecord{Items: test.items})
+			if got {
+				t.Fatalf("eligible=%t want=false", got)
 			}
 		})
 	}
@@ -80,11 +95,11 @@ func TestCommittedTimeEventEnvelopeAndNullRejection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create record: %v", err)
 	}
-	line, err := encodeEventRecordV1(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 	if err != nil {
 		t.Fatalf("encode record: %v", err)
 	}
-	decoded, err := decodeEventRecordV1(line)
+	decoded, err := decodeEventRecordForVersion(EventLogVersionV1, line)
 	if err != nil || decoded.CommittedAtUnixMs() == nil || decoded.CommittedAtUnixMs().UnixMs() != 0 {
 		t.Fatalf("decoded record time=%v err=%v", decoded.CommittedAtUnixMs(), err)
 	}
@@ -94,15 +109,21 @@ func TestCommittedTimeEventEnvelopeAndNullRejection(t *testing.T) {
 			t.Fatalf("out-of-range timestamp %d accepted by event constructor", value)
 		}
 	}
-	historical, err := decodeEventRecordV1([]byte(`{"seq":1,"kind":"message","payload":{"role":"user","content":"old"}}`))
+	historical, err := decodeEventRecordForVersion(EventLogVersionV1, []byte(`{"seq":1,"kind":"message","payload":{"role":"user","content":"old"}}`))
 	if err != nil {
 		t.Fatalf("decode historical: %v", err)
 	}
-	if line, err := encodeEventRecordV1(historical); err != nil || string(line) != `{"seq":1,"kind":"message","payload":{"role":"user","content":"old"}}` {
+	if line, err := encodeEventRecordForVersion(EventLogVersionV1, historical); err != nil || string(line) != `{"seq":1,"kind":"message","payload":{"role":"user","content":"old"}}` {
 		t.Fatalf("historical re-encode line=%s err=%v", line, err)
 	}
-	for _, field := range []string{"committed_at_unix_ms", "COMMITTED_AT_UNIX_MS"} {
-		if _, err := decodeEventRecordV1([]byte(`{"seq":1,"kind":"message","` + field + `":null,"payload":{"role":"user","content":"old"}}`)); err == nil {
+	for _, field := range []string{
+		`"committed_at_unix_ms":null`,
+		`"COMMITTED_AT_UNIX_MS":null`,
+		`"Committed_At_Unix_Ms":null`,
+		`"committed_at_unix_ms":1,"COMMITTED_AT_UNIX_MS":null`,
+		`"COMMITTED_AT_UNIX_MS":null,"committed_at_unix_ms":1`,
+	} {
+		if _, err := decodeEventRecordForVersion(EventLogVersionV1, []byte(`{"seq":1,"kind":"message",`+field+`,"payload":{"role":"user","content":"old"}}`)); err == nil {
 			t.Fatalf("null field %q accepted", field)
 		}
 	}
@@ -147,7 +168,7 @@ func TestCommittedTimeAtomicAppendSamplesClockOnce(t *testing.T) {
 func TestReplayPreservesPresentTimeThroughForkCloneAndReplacementRebase(t *testing.T) {
 	parent := newSessionTestStore(t)
 	log := mustMaterializeSessionTestEventLog(t, parent)
-	absent, err := decodeEventRecordV1([]byte(`{"seq":1,"kind":"message","payload":{"role":"user","content":"old"}}`))
+	absent, err := decodeEventRecordForVersion(EventLogVersionV1, []byte(`{"seq":1,"kind":"message","payload":{"role":"user","content":"old"}}`))
 	if err != nil {
 		t.Fatalf("decode absent source user: %v", err)
 	}
@@ -207,7 +228,7 @@ func TestReplayPreservesPresentTimeThroughForkCloneAndReplacementRebase(t *testi
 	if err != nil {
 		t.Fatalf("append target: %v", err)
 	}
-	forked, _, err := ForkAtUserMessage(log, target.Seq(), "fork", testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, nil)
+	forked, _, err := ForkAtUserMessage(log, target.Seq(), "fork", testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
 	if err != nil {
 		t.Fatalf("fork source records: %v", err)
 	}

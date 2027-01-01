@@ -14,10 +14,11 @@ type PendingPromptSource interface {
 }
 
 type PendingPromptSnapshot struct {
-	Request   tools.AskQuestionRequest
-	CreatedAt time.Time
-	ScopeID   runtimeids.ExecutionScopeID
-	Batch     *clientui.QuestionBatch
+	Request                     tools.AskQuestionRequest
+	CreatedAt                   time.Time
+	ScopeID                     runtimeids.ExecutionScopeID
+	Batch                       *clientui.QuestionBatch
+	QuestionBatchNotificationID *string
 }
 
 func (p PendingPromptSnapshot) Observation(identity runtimeids.SessionIdentity) (serverapi.ObservationQuestion, error) {

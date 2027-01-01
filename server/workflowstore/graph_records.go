@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	"slices"
 
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
@@ -37,15 +38,9 @@ func workflowDefinitionFromPreparedGraph(
 		ID:                    workflowID,
 		DisplayName:           displayName,
 		ExecutionTargetPolicy: executionTargetPolicy,
-	}
-	for _, group := range prepared.nodeGroups {
-		definition.NodeGroups = append(definition.NodeGroups, workflow.NodeGroup{
-			WorkflowID:  group.WorkflowID,
-			ID:          group.ID,
-			Key:         group.Key,
-			DisplayName: group.DisplayName,
-			SortOrder:   group.SortOrder,
-		})
+		NodeGroups:            slices.Clone(prepared.nodeGroups),
+		TransitionGroups:      slices.Clone(prepared.transitionGroups),
+		Edges:                 slices.Clone(prepared.edges),
 	}
 	for _, node := range prepared.nodes {
 		workflowNode, err := workflowNodeFromRecord(node)
@@ -53,19 +48,6 @@ func workflowDefinitionFromPreparedGraph(
 			return workflow.Definition{}, err
 		}
 		definition.Nodes = append(definition.Nodes, workflowNode)
-	}
-	for _, group := range prepared.transitionGroups {
-		definition.TransitionGroups = append(definition.TransitionGroups, workflow.TransitionGroup{
-			WorkflowID:   group.WorkflowID,
-			ID:           group.ID,
-			SourceNodeID: group.SourceNodeID,
-			TransitionID: group.TransitionID,
-			DisplayName:  group.DisplayName,
-			Description:  group.Description,
-		})
-	}
-	for _, edge := range prepared.edges {
-		definition.Edges = append(definition.Edges, workflowEdgeFromRecord(edge))
 	}
 	return definition, nil
 }
@@ -88,10 +70,10 @@ func currentWorkflowGraphSavePrepared(ctx context.Context, q *sqlitegen.Queries,
 		return preparedWorkflowGraphSave{}, err
 	}
 	prepared := preparedWorkflowGraphSave{
-		nodeGroups:       make([]NodeGroupRecord, 0, len(nodeGroups)),
+		nodeGroups:       make([]workflow.NodeGroup, 0, len(nodeGroups)),
 		nodes:            make([]NodeRecord, 0, len(nodes)),
-		transitionGroups: make([]TransitionGroupRecord, 0, len(transitionGroups)),
-		edges:            make([]EdgeRecord, 0, len(edges)),
+		transitionGroups: make([]workflow.TransitionGroup, 0, len(transitionGroups)),
+		edges:            make([]workflow.Edge, 0, len(edges)),
 	}
 	providerRows, err := q.ListWorkflowJoinProviders(ctx, workflowID)
 	if err != nil {
@@ -142,7 +124,7 @@ func currentWorkflowGraphSavePrepared(ctx context.Context, q *sqlitegen.Queries,
 		if err != nil {
 			return preparedWorkflowGraphSave{}, err
 		}
-		prepared.nodeGroups = append(prepared.nodeGroups, NodeGroupRecord{ID: id, WorkflowID: group.WorkflowID, Key: workflow.ModelKey(group.GroupKey), DisplayName: metadata.OptionalString(group.DisplayName), SortOrder: group.SortOrder})
+		prepared.nodeGroups = append(prepared.nodeGroups, workflow.NodeGroup{ID: id, WorkflowID: group.WorkflowID, Key: workflow.ModelKey(group.GroupKey), DisplayName: metadata.OptionalString(group.DisplayName), SortOrder: group.SortOrder})
 	}
 	for _, node := range nodes {
 		id, err := runtimeids.GraphEntityIDText(node.ID)
@@ -158,7 +140,7 @@ func currentWorkflowGraphSavePrepared(ctx context.Context, q *sqlitegen.Queries,
 		if node.ScriptPath.Valid {
 			scriptPath = node.ScriptPath.String
 		}
-		prepared.nodes = append(prepared.nodes, NodeRecord{ID: workflow.NodeID(id), WorkflowID: node.WorkflowID, Key: workflow.ModelKey(node.NodeKey), Kind: workflow.NodeKind(node.Kind), DisplayName: node.DisplayName, GroupID: groupID, SubagentRole: node.SubagentRole, CompletionMode: node.CompletionMode, ScriptPath: scriptPath, JoinInputProviders: joinProviders, SortOrder: node.SortOrder})
+		prepared.nodes = append(prepared.nodes, NodeRecord{ID: workflow.NodeID(id), WorkflowID: node.WorkflowID, Key: workflow.ModelKey(node.NodeKey), Kind: workflow.NodeKind(node.Kind), DisplayName: node.DisplayName, GroupID: groupID, SubagentRole: node.SubagentRole, CompletionMode: node.CompletionMode, ScriptPath: scriptPath, JoinInputProviders: joinProviders})
 	}
 	for _, group := range transitionGroups {
 		id, err := runtimeids.GraphEntityIDText(group.ID)
@@ -169,7 +151,7 @@ func currentWorkflowGraphSavePrepared(ctx context.Context, q *sqlitegen.Queries,
 		if err != nil {
 			return preparedWorkflowGraphSave{}, err
 		}
-		prepared.transitionGroups = append(prepared.transitionGroups, TransitionGroupRecord{ID: workflow.TransitionGroupID(id), WorkflowID: workflowID, SourceNodeID: workflow.NodeID(sourceNodeID), TransitionID: workflow.TransitionID(group.TransitionID), DisplayName: group.DisplayName, Description: group.Description, SortOrder: group.SortOrder})
+		prepared.transitionGroups = append(prepared.transitionGroups, workflow.TransitionGroup{ID: workflow.TransitionGroupID(id), WorkflowID: workflowID, SourceNodeID: workflow.NodeID(sourceNodeID), TransitionID: workflow.TransitionID(group.TransitionID), DisplayName: group.DisplayName, Description: group.Description})
 	}
 	for _, edge := range edges {
 		id, err := runtimeids.GraphEntityIDText(edge.ID)
@@ -187,7 +169,7 @@ func currentWorkflowGraphSavePrepared(ctx context.Context, q *sqlitegen.Queries,
 		parameters := parametersByEdge[string(edge.ID)]
 		inputs := bindingsByEdge[string(edge.ID)]
 		requirements := requirementsByEdge[string(edge.ID)]
-		prepared.edges = append(prepared.edges, EdgeRecord{
+		prepared.edges = append(prepared.edges, workflow.Edge{
 			ID:                 workflow.EdgeID(id),
 			WorkflowID:         edge.WorkflowID,
 			TransitionGroupID:  workflow.TransitionGroupID(groupID),
@@ -202,27 +184,7 @@ func currentWorkflowGraphSavePrepared(ctx context.Context, q *sqlitegen.Queries,
 			Parameters:         parameters,
 			InputBindings:      inputs,
 			OutputRequirements: requirements,
-			SortOrder:          edge.SortOrder,
 		})
 	}
 	return prepared, nil
-}
-
-func workflowEdgeFromRecord(edge EdgeRecord) workflow.Edge {
-	return workflow.Edge{
-		WorkflowID:         edge.WorkflowID,
-		ID:                 edge.ID,
-		Key:                edge.Key,
-		TransitionGroupID:  edge.TransitionGroupID,
-		TargetNodeID:       edge.TargetNodeID,
-		AssigneeSelection:  edge.AssigneeSelection,
-		ThinkingSelection:  edge.ThinkingSelection,
-		ContextMode:        edge.ContextMode,
-		ContextSource:      workflow.CanonicalContextSource(edge.ContextSource),
-		RequiresApproval:   edge.RequiresApproval,
-		PromptTemplate:     edge.PromptTemplate,
-		Parameters:         edge.Parameters,
-		InputBindings:      edge.InputBindings,
-		OutputRequirements: edge.OutputRequirements,
-	}
 }

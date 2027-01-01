@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"core/prompts"
@@ -18,20 +17,15 @@ import (
 	"core/shared/toolspec"
 )
 
-type WorkflowAssignment struct {
-	ContextMode    workflow.ContextMode
-	CompletionMode workflowruntime.CompletionMode
-	Prompt         workflowruntime.PromptContract
-}
-
-type WorkflowAssignmentSnapshot struct {
-	message  *llm.Message
+type preparedWorkflowAssignment struct {
+	message  llm.Message
 	thinking workflow.ThinkingMutation
 }
 
 // PersistedWorkflowAssignmentContext supplies the runtime-owned context needed
 // to seed a fresh dormant Session before its first workflow assignment.
 type PersistedWorkflowAssignmentContext struct {
+	Delivery                      workflowruntime.TaskPromptDelivery
 	Workdir                       string
 	GlobalConfigDir               string
 	Model                         string
@@ -47,71 +41,45 @@ type WorkflowAssignmentSteer struct {
 	deferred eiq.Deferred[session.CommitReceipt]
 }
 
-func PersistedWorkflowAssignmentIdentity(store *session.Store) (*string, error) {
-	assignment, err := store.ActiveWorkflowAssignmentProjection()
-	if err != nil {
-		return nil, err
-	}
-	if assignment == nil ||
-		assignment.MessageType == nil ||
-		*assignment.MessageType != session.MessageTypeWorkflowMode ||
-		assignment.SourcePath == nil {
-		return nil, nil
-	}
-	identity := strings.TrimSpace(*assignment.SourcePath)
-	if identity == "" {
-		return nil, nil
-	}
-	return &identity, nil
-}
-
 func (e *Engine) ActiveWorkflowAssignmentIdentity(ctx context.Context) (*string, error) {
 	return await(ctx, e, eiq.AssignmentIdentity[runtimeReducer](struct{}{}))
 }
 
 func (r runtimeReducer) AssignmentIdentity(_ context.Context, _ struct{}) (*string, error) {
 	e := r.engine
-	return workflowAssignmentIdentityFromItems(e.transcriptRuntimeState().SnapshotItems()), nil
-}
-
-func completedWorkflowAssignmentSteer(receipt session.CommitReceipt, err error) WorkflowAssignmentSteer {
-	result := eiq.NewPromise[session.CommitReceipt]()
-	result.Complete(receipt, err)
-	return WorkflowAssignmentSteer{deferred: result.Deferred()}
+	return workflowAssignmentIdentityFromItems(e.transcriptState.SnapshotItems()), nil
 }
 
 func (s WorkflowAssignmentSteer) Wait(ctx context.Context) (session.CommitReceipt, error) {
 	if s.deferred.Done() == nil {
 		return session.CommitReceipt{}, errors.New("workflow assignment steer is uninitialized")
 	}
-	receipt, err := s.deferred.Await(ctx)
+	return workflowAssignmentReceipt(s.deferred.Await(ctx))
+}
+
+func workflowAssignmentReceipt(receipt session.CommitReceipt, err error) (session.CommitReceipt, error) {
 	if err == nil && !receipt.Committed {
 		err = errors.New("workflow assignment message was not committed")
 	}
 	return receipt, err
 }
 
-func (e *Engine) SteerWorkflowAssignment(assignment WorkflowAssignment) (WorkflowAssignmentSteer, error) {
-	snapshot, err := NewWorkflowAssignmentSnapshot(assignment)
-	if err != nil {
-		return WorkflowAssignmentSteer{}, err
-	}
-	return e.SteerWorkflowAssignmentSnapshot(snapshot)
-}
-
-func NewWorkflowAssignmentSnapshot(assignment WorkflowAssignment) (WorkflowAssignmentSnapshot, error) {
+func (e *Engine) SteerWorkflowAssignment(assignment workflowruntime.PromptContract, thinking workflow.ThinkingMutation) (WorkflowAssignmentSteer, error) {
 	message, err := buildWorkflowAssignmentMessage(assignment)
 	if err != nil {
-		return WorkflowAssignmentSnapshot{}, err
-	}
-	return WorkflowAssignmentSnapshot{message: &message}, nil
-}
-
-func (e *Engine) SteerWorkflowAssignmentSnapshot(snapshot WorkflowAssignmentSnapshot) (WorkflowAssignmentSteer, error) {
-	if err := validateWorkflowAssignmentSnapshot(snapshot); err != nil {
 		return WorkflowAssignmentSteer{}, err
 	}
-	return e.steerWorkflowAssignmentSnapshot(snapshot)
+	if thinking.Kind() == workflow.ThinkingMutationSet {
+		if err := thinking.Value().Validate(); err != nil {
+			return WorkflowAssignmentSteer{}, err
+		}
+	}
+	if e == nil || e.closed.Load() {
+		return WorkflowAssignmentSteer{}, ErrEngineClosed
+	}
+	prepared := preparedWorkflowAssignment{message: message, thinking: thinking}
+	deferred, _ := sendIntent(e, eiq.DeliverAssignment[runtimeReducer](prepared))
+	return WorkflowAssignmentSteer{deferred: deferred}, nil
 }
 
 type workflowAssignmentPromptSelection struct {
@@ -121,7 +89,7 @@ type workflowAssignmentPromptSelection struct {
 
 func (e *Engine) SteerWorkflowAssignmentResume(
 	ctx context.Context,
-	assignment WorkflowAssignment,
+	assignment workflowruntime.PromptContract,
 ) (WorkflowAssignmentSteer, error) {
 	if e == nil || e.closed.Load() {
 		return WorkflowAssignmentSteer{}, ErrEngineClosed
@@ -130,12 +98,12 @@ func (e *Engine) SteerWorkflowAssignmentResume(
 	return WorkflowAssignmentSteer{deferred: deferred}, nil
 }
 
-func (r runtimeReducer) ResumeAssignment(operationCtx context.Context, assignment WorkflowAssignment) (session.CommitReceipt, error) {
+func (r runtimeReducer) ResumeAssignment(operationCtx context.Context, assignment workflowruntime.PromptContract) (session.CommitReceipt, error) {
 	e := r.engine
-	currentIdentity := workflowAssignmentIdentityFromItems(e.transcriptRuntimeState().SnapshotItems())
+	currentIdentity := workflowAssignmentIdentityFromItems(e.transcriptState.SnapshotItems())
 	kind, inject, err := selectWorkflowTaskPrompt(
 		currentIdentity,
-		assignment.Prompt.Identity,
+		assignment.Identity(),
 		workflowTaskPromptTriggerResumeDelivery,
 	)
 	if err != nil {
@@ -149,7 +117,7 @@ func (r runtimeReducer) ResumeAssignment(operationCtx context.Context, assignmen
 
 func (e *Engine) steerWorkflowAssignmentSelection(
 	ctx context.Context,
-	assignment WorkflowAssignment,
+	assignment workflowruntime.PromptContract,
 	selection workflowAssignmentPromptSelection,
 ) (session.CommitReceipt, error) {
 	if err := context.Cause(ctx); err != nil {
@@ -171,7 +139,7 @@ func (e *Engine) steerWorkflowAssignmentMessage(message llm.Message) (session.Co
 
 func (e *Engine) steerPreparedWorkflowMessage(message llm.Message) (session.CommitReceipt, error) {
 	if latestActiveMetaContextMatches(
-		e.transcriptRuntimeState().SnapshotItems(),
+		e.transcriptState.SnapshotItems(),
 		message,
 	) {
 		return session.CommitReceipt{Committed: true}, nil
@@ -179,19 +147,11 @@ func (e *Engine) steerPreparedWorkflowMessage(message llm.Message) (session.Comm
 	return e.steerWorkflowAssignmentMessage(message)
 }
 
-func (e *Engine) steerWorkflowAssignmentSnapshot(snapshot WorkflowAssignmentSnapshot) (WorkflowAssignmentSteer, error) {
-	if e == nil || e.closed.Load() {
-		return WorkflowAssignmentSteer{}, ErrEngineClosed
-	}
-	deferred, _ := sendIntent(e, eiq.RestoreAssignment[runtimeReducer](snapshot))
-	return WorkflowAssignmentSteer{deferred: deferred}, nil
-}
-
-func (r runtimeReducer) RestoreAssignment(ctx context.Context, snapshot WorkflowAssignmentSnapshot) (session.CommitReceipt, error) {
+func (r runtimeReducer) DeliverAssignment(ctx context.Context, assignment preparedWorkflowAssignment) (session.CommitReceipt, error) {
 	e := r.engine
-	switch snapshot.thinking.Kind() {
+	switch assignment.thinking.Kind() {
 	case workflow.ThinkingMutationSet:
-		if err := e.setThinkingValue(string(snapshot.thinking.Value())); err != nil {
+		if err := e.setThinkingValue(string(assignment.thinking.Value())); err != nil {
 			return session.CommitReceipt{}, err
 		}
 	case workflow.ThinkingMutationClear:
@@ -199,149 +159,53 @@ func (r runtimeReducer) RestoreAssignment(ctx context.Context, snapshot Workflow
 			return session.CommitReceipt{}, err
 		}
 	}
-	return e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), steering.MetaContext[*outputReducer](contextPayload(snapshot.restorationMessage())))
-}
-
-func CapturePersistedWorkflowAssignment(
-	store *session.Store,
-) (WorkflowAssignmentSnapshot, bool, error) {
-	if store == nil {
-		return WorkflowAssignmentSnapshot{}, false, errors.New("session store is required")
-	}
-	activeAssignment, err := store.ActiveWorkflowAssignmentProjection()
-	if err != nil {
-		return WorkflowAssignmentSnapshot{}, false, err
-	}
-	snapshot := WorkflowAssignmentSnapshot{}
-	if activeAssignment != nil {
-		message, err := llmMessageFromSessionRecord(*activeAssignment)
-		if err != nil {
-			return WorkflowAssignmentSnapshot{}, false, err
-		}
-		snapshot.message = &message
-	}
-	if err := validateWorkflowAssignmentSnapshot(snapshot); err != nil {
-		return WorkflowAssignmentSnapshot{}, false, err
-	}
-	return snapshot, true, nil
-}
-
-func (s WorkflowAssignmentSnapshot) WithThinkingMutation(mutation workflow.ThinkingMutation) WorkflowAssignmentSnapshot {
-	s.thinking = mutation
-	return s
-}
-
-func SteerPersistedWorkflowAssignmentSnapshot(
-	store *session.Store,
-	snapshot WorkflowAssignmentSnapshot,
-) (WorkflowAssignmentSteer, error) {
-	if store == nil {
-		return WorkflowAssignmentSteer{}, errors.New("session store is required")
-	}
-	if err := validateWorkflowAssignmentSnapshot(snapshot); err != nil {
-		return WorkflowAssignmentSteer{}, err
-	}
-	engine, err := newPersistedSteeringEngine(store)
-	if err != nil {
-		return WorkflowAssignmentSteer{}, err
-	}
-	return completePersistedWorkflowAssignment(engine, snapshot.restorationMessage()), nil
-}
-
-func validateWorkflowAssignmentSnapshot(snapshot WorkflowAssignmentSnapshot) error {
-	if snapshot.thinking.Kind() == workflow.ThinkingMutationSet {
-		if err := snapshot.thinking.Value().Validate(); err != nil {
-			return err
-		}
-	}
-	if snapshot.message != nil &&
-		(snapshot.message.MessageType == nil || *snapshot.message.MessageType != llm.MessageTypeWorkflowMode) {
-		return errors.New("workflow assignment snapshot is required")
-	}
-	return nil
-}
-
-func (s WorkflowAssignmentSnapshot) restorationMessage() llm.Message {
-	if s.message != nil {
-		return *s.message
-	}
-	return llm.Message{
-		Role:        llm.RoleDeveloper,
-		MessageType: textutil.Value(llm.MessageTypeWorkflowModeExit),
-		Content: textutil.Value(
-			"The preceding Workflow assignment was discarded. There is no current executable Workflow Node until a later assignment arrives.",
-		),
-	}
+	return e.steerWorkflowAssignmentMessage(assignment.message)
 }
 
 func SteerPersistedWorkflowAssignment(
 	ctx context.Context,
 	store *session.Store,
-	assignment WorkflowAssignment,
+	assignment workflowruntime.PromptContract,
 	deliveryContext PersistedWorkflowAssignmentContext,
-) (WorkflowAssignmentSteer, error) {
-	kind, err := workflowAssignmentPromptKind(assignment.ContextMode)
-	if err != nil {
-		return WorkflowAssignmentSteer{}, err
-	}
-	return steerPersistedWorkflowAssignment(ctx, store, assignment, deliveryContext, kind, true)
-}
-
-func SteerPersistedWorkflowAssignmentForResume(
-	ctx context.Context,
-	store *session.Store,
-	assignment WorkflowAssignment,
-	deliveryContext PersistedWorkflowAssignmentContext,
-) (WorkflowAssignmentSteer, error) {
+) (session.CommitReceipt, error) {
 	if store == nil {
-		return WorkflowAssignmentSteer{}, errors.New("session store is required")
+		return session.CommitReceipt{}, errors.New("session store is required")
 	}
-	currentIdentity, err := PersistedWorkflowAssignmentIdentity(store)
+	var kind prompts.WorkflowTaskPromptKind
+	var err error
+	inject := true
+	if deliveryContext.Delivery == workflowruntime.TaskPromptDeliveryResume {
+		currentIdentity, identityErr := store.ActiveWorkflowAssignmentIdentity()
+		if identityErr != nil {
+			return session.CommitReceipt{}, identityErr
+		}
+		kind, inject, err = selectWorkflowTaskPrompt(currentIdentity, assignment.Identity(), workflowTaskPromptTriggerResumeDelivery)
+	} else {
+		kind, err = workflowAssignmentPromptKind(workflow.ContextMode(assignment.Instructions.ContextMode))
+	}
 	if err != nil {
-		return WorkflowAssignmentSteer{}, err
-	}
-	kind, inject, err := selectWorkflowTaskPrompt(
-		currentIdentity,
-		assignment.Prompt.Identity,
-		workflowTaskPromptTriggerResumeDelivery,
-	)
-	if err != nil {
-		return WorkflowAssignmentSteer{}, err
-	}
-	return steerPersistedWorkflowAssignment(ctx, store, assignment, deliveryContext, kind, inject)
-}
-
-func steerPersistedWorkflowAssignment(
-	ctx context.Context,
-	store *session.Store,
-	assignment WorkflowAssignment,
-	deliveryContext PersistedWorkflowAssignmentContext,
-	kind prompts.WorkflowTaskPromptKind,
-	inject bool,
-) (WorkflowAssignmentSteer, error) {
-	if store == nil {
-		return WorkflowAssignmentSteer{}, errors.New("session store is required")
+		return session.CommitReceipt{}, err
 	}
 	engine, err := newPersistedSteeringEngine(store)
 	if err != nil {
-		return WorkflowAssignmentSteer{}, err
+		return session.CommitReceipt{}, err
 	}
 	switch deliveryContext.ThinkingMutation.Kind() {
 	case workflow.ThinkingMutationSet:
 		if err := deliveryContext.ThinkingMutation.Value().Validate(); err != nil {
-			return WorkflowAssignmentSteer{}, err
+			return session.CommitReceipt{}, err
 		}
 		if err := store.SetThinkingOverride(textutil.Value(string(deliveryContext.ThinkingMutation.Value()))); err != nil {
-			return WorkflowAssignmentSteer{}, err
+			return session.CommitReceipt{}, err
 		}
 	case workflow.ThinkingMutationClear:
 		if err := store.SetThinkingOverride(nil); err != nil {
-			return WorkflowAssignmentSteer{}, err
+			return session.CommitReceipt{}, err
 		}
 	}
 	recent, err := engine.eventLog.ReadRecentRecords(1)
 	if err != nil {
-		return WorkflowAssignmentSteer{}, err
+		return session.CommitReceipt{}, err
 	}
 	// Dormant admission must call this before appending any other event. A
 	// pre-existing record is the durable witness that base meta context has
@@ -354,7 +218,7 @@ func steerPersistedWorkflowAssignment(
 			engine.store.Meta().SessionID,
 		)
 		if err != nil {
-			return WorkflowAssignmentSteer{}, err
+			return session.CommitReceipt{}, err
 		}
 		builder := newActiveMetaContextBuilder(
 			engine.store,
@@ -370,23 +234,15 @@ func steerPersistedWorkflowAssignment(
 			config.SubagentInvocationContextWorkflow,
 			&projectWorkspaces,
 		); err != nil {
-			return WorkflowAssignmentSteer{}, err
+			return session.CommitReceipt{}, err
 		}
 	}
 	if !inject {
-		return completedWorkflowAssignmentSteer(session.CommitReceipt{Committed: true}, nil), nil
+		return session.CommitReceipt{Committed: true}, nil
 	}
 	message, err := buildWorkflowAssignmentMessageForKind(assignment, kind)
 	if err != nil {
-		return WorkflowAssignmentSteer{}, err
+		return session.CommitReceipt{}, err
 	}
-	return completePersistedWorkflowAssignment(engine, message), nil
-}
-
-func completePersistedWorkflowAssignment(
-	engine *Engine,
-	message llm.Message,
-) WorkflowAssignmentSteer {
-	receipt, err := engine.steerDormantWithCommitReceipt(steering.MetaContext[*outputReducer](contextPayload(message)))
-	return completedWorkflowAssignmentSteer(receipt, err)
+	return workflowAssignmentReceipt(engine.steerDormantWithCommitReceipt(steering.MetaContext[*outputReducer](contextPayload(message))))
 }

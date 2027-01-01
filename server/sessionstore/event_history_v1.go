@@ -82,12 +82,12 @@ type ConfigurationUpdateRecord struct {
 
 func (ConfigurationUpdateRecord) eventKind() EventKind { return EventKindConfigurationUpdate }
 
-func (r ConfigurationUpdateRecord) validate() error {
+func (r ConfigurationUpdateRecord) normalized() (EventRecordPayload, error) {
 	if r.Item.Type != ProviderHistoryItemTypeConfigurationUpdate {
-		return errors.New("configuration update requires a configuration history item")
+		return nil, errors.New("configuration update requires a configuration history item")
 	}
-	_, err := normalizeProviderHistoryItem(0, r.Item)
-	return err
+	item, err := normalizeProviderHistoryItem(0, r.Item)
+	return ConfigurationUpdateRecord{Item: item}, err
 }
 
 type ProviderHistoryItemErrorReason string

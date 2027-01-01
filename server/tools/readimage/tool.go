@@ -13,11 +13,12 @@ import (
 	"strings"
 
 	"core/server/tools"
+	"core/shared/config"
 	"core/shared/imagefileio"
 	"core/shared/toolspec"
 )
 
-const maxFileSizeBytes = imagefileio.MaxAttachmentBytes
+const maxFileSizeBytes int64 = 800 << 10
 const maxOriginalRasterSizeBytes = imagefileio.MaxReadBytes
 const minOptimizationSizeBytes int64 = 100 << 10
 const maxDecodedPixels int64 = 16_000_000
@@ -36,6 +37,7 @@ type Tool struct {
 	outsideWorkspaceAudit  OutsideWorkspaceAuditLogger
 	rawImageOriginalDetail func() bool
 	supported              func() bool
+	supportsDocuments      func() bool
 }
 
 type OutsideWorkspaceAudit struct {
@@ -46,42 +48,12 @@ type OutsideWorkspaceAudit struct {
 
 type OutsideWorkspaceAuditLogger func(OutsideWorkspaceAudit)
 
-type options struct {
-	permissions              *tools.WorkspacePermissions
-	allowOutsideWorkspace    bool
-	outsideWorkspaceApprover tools.FileAccessApprover
-	outsideWorkspaceAudit    OutsideWorkspaceAuditLogger
-	rawImageOriginalDetail   func() bool
-}
-
-func WithWorkspacePermissions(permissions *tools.WorkspacePermissions) Option {
-	return func(options *options) { options.permissions = permissions }
-}
-
-type Option func(*options)
-
-func WithAllowOutsideWorkspace(allow bool) Option {
-	return func(options *options) {
-		options.allowOutsideWorkspace = allow
-	}
-}
-
-func WithOutsideWorkspaceApprover(approver tools.FileAccessApprover) Option {
-	return func(options *options) {
-		options.outsideWorkspaceApprover = approver
-	}
-}
-
-func WithOutsideWorkspaceAuditLogger(logger OutsideWorkspaceAuditLogger) Option {
-	return func(options *options) {
-		options.outsideWorkspaceAudit = logger
-	}
-}
-
-func WithRawImageOriginalDetail(enabled func() bool) Option {
-	return func(options *options) {
-		options.rawImageOriginalDetail = enabled
-	}
+type Config struct {
+	Access                 tools.FileAccessPolicyConfig
+	Supported              func() bool
+	SupportsDocuments      func() bool
+	RawImageOriginalDetail func() bool
+	Audit                  OutsideWorkspaceAuditLogger
 }
 
 type input struct {
@@ -101,35 +73,20 @@ type contentItem struct {
 	Filename string  `json:"filename,omitempty"`
 }
 
-func New(filesystemContext tools.FilesystemContext, supported func() bool, opts ...Option) (*Tool, error) {
-	if supported == nil {
+func New(config Config) (*Tool, error) {
+	if config.Supported == nil {
 		return nil, errors.New("view_image requires the current model capability")
 	}
-	settings := options{}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&settings)
-		}
-	}
-	return newTool(filesystemContext, supported, settings)
-}
-
-func newTool(filesystemContext tools.FilesystemContext, supported func() bool, settings options) (*Tool, error) {
-	fileAccess, err := tools.NewFileAccessPolicy(tools.FileAccessPolicyConfig{
-		Permissions:           settings.permissions,
-		Context:               filesystemContext,
-		Mode:                  tools.FileAccessRead,
-		AllowOutsideWorkspace: settings.allowOutsideWorkspace,
-		Approver:              settings.outsideWorkspaceApprover,
-	})
+	fileAccess, err := tools.NewFileAccessPolicy(tools.FileAccessRead, config.Access)
 	if err != nil {
 		return nil, err
 	}
 	return &Tool{
 		fileAccess:             fileAccess,
-		outsideWorkspaceAudit:  settings.outsideWorkspaceAudit,
-		rawImageOriginalDetail: settings.rawImageOriginalDetail,
-		supported:              supported,
+		outsideWorkspaceAudit:  config.Audit,
+		rawImageOriginalDetail: config.RawImageOriginalDetail,
+		supported:              config.Supported,
+		supportsDocuments:      config.SupportsDocuments,
 	}, nil
 }
 
@@ -146,6 +103,7 @@ func (t *Tool) Call(ctx context.Context, c tools.Call) (tools.Result, error) {
 	if requestedPath == "" {
 		return tools.ErrorResult(c, "path is required"), nil
 	}
+
 	resolvedPath, data, err := t.readAttachmentInput(ctx, requestedPath, in.Raw)
 	if err != nil {
 		return tools.ErrorResult(c, err.Error()), nil
@@ -153,8 +111,8 @@ func (t *Tool) Call(ctx context.Context, c tools.Call) (tools.Result, error) {
 	return t.prepareAttachment(c, resolvedPath, data, in.Raw)
 }
 
-func (t *Tool) readAttachmentInput(ctx context.Context, requestedPath string, raw bool) (string, []byte, error) {
-	resolvedPath, err := t.resolvePath(ctx, requestedPath, t.fileAccess.BeginCall())
+func (t *Tool) readAttachmentInput(ctx context.Context, path string, raw bool) (string, []byte, error) {
+	resolvedPath, err := t.resolvePath(ctx, path)
 	if err != nil {
 		return "", nil, err
 	}
@@ -198,6 +156,9 @@ func (t *Tool) prepareAttachment(c tools.Call, resolvedPath string, data []byte,
 	if err != nil {
 		return tools.ErrorResult(c, err.Error()), nil
 	}
+	if contentMIME == "application/pdf" && t.supportsDocuments != nil && !t.supportsDocuments() {
+		return tools.ErrorResult(c, fmt.Sprintf("This model does not support PDF attachments. Extract the relevant text from %q or convert the relevant pages to images.", resolvedPath)), nil
+	}
 
 	detail := "auto"
 	if raw && t.rawImageOriginalDetail != nil && t.rawImageOriginalDetail() {
@@ -234,46 +195,54 @@ func prepareAttachmentContent(path string, data []byte, raw bool) ([]byte, strin
 	return content, mimeType, nil
 }
 
-// NewWebPRecovery uses a fresh read policy with no outside-Workspace approver.
-func NewWebPRecovery(filesystem tools.FilesystemContext, permissions *tools.WorkspacePermissions, allowOutsideWorkspace bool) (func(context.Context, string, bool) ([]byte, error), error) {
-	reader, err := newTool(filesystem, nil, options{
-		permissions: permissions, allowOutsideWorkspace: allowOutsideWorkspace,
-	})
+func NewWebPRecovery(access tools.FileAccessPolicyConfig) (func(context.Context, string, bool) ([]byte, error), error) {
+	access.Approver = nil
+	policy, err := tools.NewFileAccessPolicy(tools.FileAccessRead, access)
 	if err != nil {
 		return nil, err
 	}
+	reader := Tool{fileAccess: policy}
 	return func(ctx context.Context, path string, raw bool) ([]byte, error) {
 		resolved, data, err := reader.readAttachmentInput(ctx, path, raw)
 		if err != nil {
-			return nil, err
+			var policyFailure *readImagePolicyFailure
+			if errors.As(err, &policyFailure) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return nil, err
+			}
+			return nil, ctx.Err()
 		}
 		content, mimeType, err := prepareAttachmentContent(resolved, data, raw)
-		if err != nil {
-			return nil, err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
-		if mimeType != "image/webp" {
-			return nil, errors.New("source no longer prepares as WebP")
+		if err != nil || mimeType != "image/webp" {
+			return nil, nil
 		}
 		return content, nil
 	}, nil
 }
-func (t *Tool) resolvePath(ctx context.Context, path string, accessCall *tools.FileAccessCall) (string, error) {
-	real, err := t.resolvePathTarget(path)
+
+func (t *Tool) resolvePath(ctx context.Context, path string) (string, error) {
+	candidate, err := t.fileAccess.LexicalPath(path)
 	if err != nil {
 		return "", err
 	}
-	prepared := accessCall.Prepare(ctx, []tools.FileAccessTarget{{
+	real, err := config.ResolveExistingPathRealPath(candidate)
+	if err != nil {
+		return "", err
+	}
+	accessCall, prepared := t.fileAccess.PrepareCall(ctx, []tools.FileAccessTarget{{
 		RequestedPath: path,
 		ResolvedPath:  real,
 	}})
 	if !prepared.IsAllowed() {
 		return "", readImageFileAccessFailure(prepared)
 	}
-	current, err := t.resolvePathTarget(path)
+	current, err := config.ResolveExistingPathRealPath(candidate)
 	if err != nil {
 		return "", err
 	}
-	outcome := accessCall.Authorize(ctx, path, current)
+	outcome := accessCall.Authorize(path, current)
 	if !outcome.IsAllowed() {
 		return "", readImageFileAccessFailure(outcome)
 	}
@@ -281,27 +250,6 @@ func (t *Tool) resolvePath(ctx context.Context, path string, accessCall *tools.F
 		t.logOutsideWorkspaceApproval(prepared)
 	}
 	return current, nil
-}
-
-func (t *Tool) resolvePathTarget(path string) (string, error) {
-	if strings.TrimSpace(path) == "" {
-		return "", errors.New("path is required")
-	}
-
-	candidate := path
-	if !filepath.IsAbs(candidate) {
-		candidate = filepath.Join(t.fileAccess.WorkingDirectory().LexicalPath, candidate)
-	}
-	candidate = filepath.Clean(candidate)
-	abs, err := filepath.Abs(candidate)
-	if err != nil {
-		return "", fmt.Errorf("resolve absolute path %q: %w", path, err)
-	}
-	real, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return "", fmt.Errorf("resolve path %q: %w", path, err)
-	}
-	return filepath.Clean(real), nil
 }
 
 func (t *Tool) logOutsideWorkspaceApproval(outcome tools.FileAccessOutcome) {
@@ -357,13 +305,17 @@ func readImageFileAccessFailure(outcome tools.FileAccessOutcome) error {
 		return readImageOutsideWorkspaceApprovalFailed(outcome.Request, outcome.Cause)
 	case tools.FileAccessPolicyFailed:
 		if outcome.Cause != nil {
-			return outcome.Cause
+			return &readImagePolicyFailure{outcome.Cause}
 		}
 		return errors.New("view_image file access policy failed")
 	default:
 		return fmt.Errorf("unexpected view_image file access outcome %d", outcome.Kind)
 	}
 }
+
+type readImagePolicyFailure struct{ error }
+
+func (e *readImagePolicyFailure) Unwrap() error { return e.error }
 
 func readImageOutsideWorkspaceApprovalFailed(req tools.FileAccessRequest, err error) error {
 	path := readImageOutsideWorkspacePath(req)
@@ -383,13 +335,8 @@ func readImageOutsideWorkspaceApprovalFailed(req tools.FileAccessRequest, err er
 	return errors.New(message)
 }
 
-type outsideWorkspaceUserDeniedError struct {
-	request      tools.FileAccessRequest
-	presentation tools.DenialCommentaryPresentation
-}
-
-func (e outsideWorkspaceUserDeniedError) Error() string {
-	path := readImageOutsideWorkspacePath(e.request)
+func readImageOutsideWorkspaceUserDenied(req tools.FileAccessRequest, commentary *string) error {
+	path := readImageOutsideWorkspacePath(req)
 
 	var builder strings.Builder
 	builder.WriteString("view_image path outside workspace rejected by user")
@@ -399,21 +346,15 @@ func (e outsideWorkspaceUserDeniedError) Error() string {
 	}
 	builder.WriteString(".")
 	builder.WriteString(" User rejected the approval request for this tool call.")
-	message := e.presentation.AppendQuoted(builder.String())
-	if e.presentation.Value() != nil {
+	message := (tools.DenialCommentaryPresentation{Commentary: commentary}).AppendQuoted(builder.String())
+	if commentary != nil {
 		message += "."
 	}
 	message += " Do not attempt to circumvent, hack around, or re-execute the same path. Treat this rejection as authoritative."
 	if instruction := strings.TrimSpace(outsideWorkspaceRejectionInstruction); instruction != "" {
 		message += " " + instruction
 	}
-	return message
-}
-
-func readImageOutsideWorkspaceUserDenied(req tools.FileAccessRequest, commentary *string) error {
-	return outsideWorkspaceUserDeniedError{
-		request: req, presentation: tools.DenialCommentaryPresentation{Commentary: commentary},
-	}
+	return errors.New(message)
 }
 
 func readImageOutsideWorkspacePath(req tools.FileAccessRequest) string {
@@ -450,15 +391,10 @@ func buildContentItemsForFile(path, mimeType string, data []byte, detail string)
 func rasterContent(mimeType string, data []byte, detail string) []contentItem {
 	return []contentItem{{
 		Type:     "input_image",
-		ImageURL: dataURLScheme + mimeType + dataURLBase64 + base64.StdEncoding.EncodeToString(data),
+		ImageURL: fmt.Sprintf("data:%s;base64,%s", mimeType, base64.StdEncoding.EncodeToString(data)),
 		Detail:   &detail,
 	}}
 }
-
-const (
-	dataURLScheme = "data:"
-	dataURLBase64 = ";base64,"
-)
 
 func WebPOutput(data []byte, detail string) (json.RawMessage, error) {
 	return json.Marshal(rasterContent("image/webp", data, detail))

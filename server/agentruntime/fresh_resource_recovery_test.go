@@ -82,8 +82,9 @@ func TestFreshResourceRepairIsCauseIndependentAndDoesNotReplayTools(t *testing.T
 						Name:   textutil.Value(string(toolspec.ToolWebSearch)),
 						CallID: textutil.Value("committed-prefix"),
 						Output: json.RawMessage(`{"ok":true}`),
-					}}, nil)
-
+					}},
+					nil,
+				)
 				if err != nil {
 					t.Fatalf("prepare committed prefix: %v", err)
 				}
@@ -220,12 +221,12 @@ func assertFreshResourceRepairOnEngine(
 	callID string,
 ) {
 	t.Helper()
-	completion, found := engine.transcriptRuntimeState().ToolCompletionSnapshot(runtimeids.ToolCallID(callID))
+	completion, found := engine.transcriptState.ToolCompletionSnapshot(runtimeids.ToolCallID(callID))
 	if !found || !completion.IsError {
 		t.Fatalf("fresh repair completion for %q = %+v found=%t", callID, completion, found)
 	}
 	assertSyntheticFailureOutput(t, completion.Output, string(completion.Name), missingToolOutputUnavailableMessage)
-	for _, live := range engine.transcriptRuntimeState().LiveToolSnapshot() {
+	for _, live := range engine.transcriptState.LiveToolSnapshot() {
 		if live.ToolCallID == runtimeids.ToolCallID(callID) {
 			t.Fatalf("fresh repair retained stale live tool start: %+v", live)
 		}

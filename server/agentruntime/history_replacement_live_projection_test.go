@@ -26,6 +26,7 @@ func TestRemoteCompactionReplacementOwnsExactlyOneTranscriptSummary(t *testing.T
 		Usage: llm.Usage{InputTokens: textutil.Value(100), WindowTokens: 200_000, ContextUsage: &llm.ContextUsage{Tokens: 100, MeasurementPoint: llm.ContextMeasurementInput}},
 	}}}
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
+		Decision:       testCompactionDecision(),
 		Model:          "gpt-6-sol",
 		CompactionMode: "native",
 		OnEvent:        func(event Event) { events = append(events, event) },
@@ -33,25 +34,31 @@ func TestRemoteCompactionReplacementOwnsExactlyOneTranscriptSummary(t *testing.T
 	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value(preservedUserMessage)}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
+	completeManualEligibilityAgentStep(t, engine)
 	scheduleManualCompactionAndWait(t, engine)
 
 	liveFacts := make([]TranscriptCommittedRowFact, 0)
 	for _, event := range events {
 		liveFacts = append(liveFacts, TranscriptCommittedRowFactsFromEvent(event)...)
 	}
-	assertSingleCompactionSummaryAndPreservedUserFact(t, liveFacts, preservedUserMessage)
-	buildActiveTurnRequestForTest(t, engine, nil, true)
+	for _, fact := range liveFacts {
+		if fact.Notice != nil && fact.Notice.Reason == transcript.NoticeReasonPreservedInstructions {
+			t.Fatal("reminder appeared before generation preparation")
+		}
+	}
+	request := buildActiveTurnRequestForTest(t, engine, nil, true)
+	body := providerReminderBody(t, request)
 	liveFacts = nil
 	for _, event := range events {
 		liveFacts = append(liveFacts, TranscriptCommittedRowFactsFromEvent(event)...)
 	}
-	assertSingleCompactionSummaryAndPreservedUserFact(t, liveFacts, preservedUserMessage)
+	assertSingleCompactionSummaryAndPreservedUserFact(t, liveFacts, body)
 
 	page := mustEngineNewestSegmentPage(t, engine)
 	assertSingleCompactionSummaryAndPreservedUserFact(
 		t,
 		TranscriptCommittedRowFactsFromSnapshot(page.Snapshot),
-		preservedUserMessage,
+		body,
 	)
 	if err := engine.Close(); err != nil {
 		t.Fatalf("close live engine: %v", err)
@@ -69,7 +76,7 @@ func TestRemoteCompactionReplacementOwnsExactlyOneTranscriptSummary(t *testing.T
 	assertSingleCompactionSummaryAndPreservedUserFact(
 		t,
 		TranscriptCommittedRowFactsFromSnapshot(reopenedPage.Snapshot),
-		preservedUserMessage,
+		body,
 	)
 
 	eventLog := mustMaterializeTestEventLog(t, reopenedStore)
@@ -86,7 +93,7 @@ func TestRemoteCompactionReplacementOwnsExactlyOneTranscriptSummary(t *testing.T
 	assertSingleCompactionSummaryAndPreservedUserFact(
 		t,
 		TranscriptCommittedRowFactsFromSnapshot(scan.PageSnapshot()),
-		preservedUserMessage,
+		body,
 	)
 }
 
@@ -96,10 +103,6 @@ func assertSingleCompactionSummaryAndPreservedUserFact(
 	wantPreservedUserMessage string,
 ) {
 	t.Helper()
-	wantMessage, ok := compactionPreservedUserMessage(wantPreservedUserMessage)
-	if !ok || wantMessage.Content == nil {
-		t.Fatalf("invalid expected preserved user message %q", wantPreservedUserMessage)
-	}
 	summaries := 0
 	preservedUsers := 0
 	for _, fact := range facts {
@@ -111,16 +114,12 @@ func assertSingleCompactionSummaryAndPreservedUserFact(
 		if fact.Kind != TranscriptCommittedRowFactNotice || fact.Notice == nil {
 			continue
 		}
-		switch fact.Notice.MessageType {
-		case llm.MessageTypeCompactionSummary:
+		switch {
+		case fact.Notice.MessageType == llm.MessageTypeCompactionSummary:
 			summaries++
-		case llm.MessageTypeCompactionPreservedUserMessage:
-			if fact.Notice.DiagnosticDetail != *wantMessage.Content {
-				t.Fatalf(
-					"preserved user detail = %q, want %q",
-					fact.Notice.DiagnosticDetail,
-					*wantMessage.Content,
-				)
+		case fact.Notice.Reason == transcript.NoticeReasonPreservedInstructions:
+			if got := fact.Notice.PreservedInstructions; got == nil || got.Count != 1 || got.Body != wantPreservedUserMessage {
+				t.Fatalf("preserved instructions = %+v, want one instruction %q", got, wantPreservedUserMessage)
 			}
 			preservedUsers++
 		}

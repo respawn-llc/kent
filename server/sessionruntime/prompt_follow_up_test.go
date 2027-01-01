@@ -13,6 +13,19 @@ import (
 )
 
 func TestPromptFollowUpSingleOwnerLifecycle(t *testing.T) {
+	t.Run("retiring approval rejects new watches", func(t *testing.T) {
+		store, _ := newPromptBatchStore(t)
+		stepID := promptBatchStepID(t)
+		entry := promptBatchApproval("approve", stepID, time.Unix(1, 0))
+		entry.approval = newApprovalPromptLifecycle()
+		installPromptBatchEntries(&store, entry)
+		store.mu.Lock()
+		store.closeLocked(context.Canceled)
+		store.mu.Unlock()
+		if _, err := store.subscribePromptFollowUp(stepID, "approve"); !errors.Is(err, serverapi.ErrPromptNotFound) {
+			t.Fatalf("subscription during approval retirement: %v", err)
+		}
+	})
 	t.Run("no successor", func(t *testing.T) {
 		store, stepID, subscription := newWatchedPrompt(t, []string{"ask-1"})
 		resolveWatchedPrompt(t, store, stepID)
@@ -22,7 +35,7 @@ func TestPromptFollowUpSingleOwnerLifecycle(t *testing.T) {
 		store, stepID, subscription := newWatchedPrompt(t, []string{"ask-1", "ask-2"})
 		resolveWatchedPrompt(t, store, stepID)
 		request := questionBatchValidationRequest(t)
-		request.ToolCallID, request.QuestionBatch.ToolCallID, request.QuestionBatch.CandidateOrdinal = "ask-2", "ask-2", 1
+		request.ToolCallID = "ask-2"
 		done := make(chan struct{})
 		go func() { _, _ = store.Await(context.Background(), request); close(done) }()
 		requirePromptPending(t, store, "ask-2")
@@ -61,6 +74,10 @@ func TestPromptFollowUpSingleOwnerLifecycle(t *testing.T) {
 	})
 	t.Run("retirement preserves unread event", func(t *testing.T) {
 		store, stepID, subscription := newWatchedPrompt(t, []string{"ask-1", "ask-2"})
+		other := questionBatchValidationRequest(t)
+		other.StepID = "fbd37ea2-f1e6-44e0-a0ce-031100b5ff62"
+		other.ToolCallID = "ask-2"
+		installPromptBatchEntries(store, promptBatchEntry(other, time.Now()))
 		resolveWatchedPrompt(t, store, stepID)
 		if err := store.Close(context.Canceled); err != nil {
 			t.Fatalf("Close: %v", err)
@@ -73,8 +90,7 @@ func newWatchedPrompt(t *testing.T, toolCallIDs []string) (*executionPromptStore
 	store, _ := newPromptBatchStore(t)
 	stepID := promptBatchStepID(t)
 	request := questionBatchValidationRequest(t)
-	request.QuestionBatch.BatchToolCallIDs = toolCallIDs
-	request.QuestionBatch.PreparedPromptCount = len(toolCallIDs)
+	request.QuestionBatch = testQuestionBatch(t, toolCallIDs...)
 	installPromptBatchEntries(&store, promptBatchEntry(request, time.Unix(1, 0)))
 	return &store, stepID, subscribePromptFollowUpForTest(t, &store, stepID, "ask-1")
 }

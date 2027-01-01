@@ -90,7 +90,6 @@ export function createComposerDraftViewModel({
       : { text: local.text, protectedInput: local.protectedInput };
   });
   const text = Atom.make((get) => get(value).text);
-  const saveKey = ["chat-draft-save", crypto.randomUUID()];
   const saveOptions = {
     ...composerRequestOptions,
     scope: { id: crypto.randomUUID() },
@@ -109,7 +108,10 @@ export function createComposerDraftViewModel({
     },
   };
   const saveObserver = new MutationObserver(client, saveOptions);
-  const navigationPending = mutationPendingAtom(client, { mutationKey: [...saveKey, "navigation"] });
+  const navigationPending = mutationPendingAtom(client, {
+    mutationKey: ["chat-draft-save", "navigation"],
+    predicate: (mutation) => mutation.options.mutationFn === saveOptions.mutationFn,
+  });
   const interactionRestricted = Atom.make(
     (get) => get(navigationPending) || (transferPending !== undefined && get(transferPending)),
   );
@@ -119,10 +121,9 @@ export function createComposerDraftViewModel({
     input: ComposerDraftValue,
     intent: "editing" | "navigation" = "editing",
   ) {
-    saveObserver.setOptions({ ...saveOptions, mutationKey: [...saveKey, intent] });
+    saveObserver.setOptions({ ...saveOptions, mutationKey: ["chat-draft-save", intent] });
     return saveObserver.mutate({ target, input });
   }
-  const saving = queryAtom(saveObserver);
   const edit = Atom.fn<string>()(
     (input, get) =>
       Effect.sync(() => {
@@ -290,7 +291,6 @@ export function createComposerDraftViewModel({
     selection,
     navigate,
     reindexHistory,
-    saving,
     edit,
     restore,
     save,
@@ -340,7 +340,6 @@ function replacementHistoryIndex(
 
 export function useComposerDraftActions(model: ComposerDraftViewModel) {
   useAtomMount(model.read);
-  useAtomMount(model.saving);
   useAtomMount(model.selection);
   return {
     edit: useAtomSet(model.edit),

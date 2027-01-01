@@ -16,9 +16,9 @@ func TestClassifyWorkflowTaskSelectorPreservesPersistentTaskIDs(t *testing.T) {
 	}{
 		{
 			name:  "canonical persistent task id",
-			raw:   "task-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+			raw:   "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
 			kind:  workflowTaskSelectorTaskID,
-			value: "task-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+			value: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
 		},
 		{
 			name:  "ordinary short id",
@@ -27,16 +27,10 @@ func TestClassifyWorkflowTaskSelectorPreservesPersistentTaskIDs(t *testing.T) {
 			value: "KENT-432",
 		},
 		{
-			name:  "prefix-like noncanonical id",
-			raw:   "task-not-a-uuid",
-			kind:  workflowTaskSelectorTaskID,
-			value: "task-not-a-uuid",
-		},
-		{
-			name:  "prefix-like legacy id",
+			name:  "lowercase Short ID",
 			raw:   "task-1",
-			kind:  workflowTaskSelectorTaskID,
-			value: "task-1",
+			kind:  workflowTaskSelectorShortID,
+			value: "TASK-1",
 		},
 	}
 	for _, test := range tests {
@@ -52,9 +46,11 @@ func TestClassifyWorkflowTaskSelectorPreservesPersistentTaskIDs(t *testing.T) {
 	}
 }
 
-func TestClassifyWorkflowTaskSelectorRejectsEmptyInput(t *testing.T) {
-	if _, err := classifyWorkflowTaskSelector(" \t"); err == nil {
-		t.Fatal("empty task selector unexpectedly accepted")
+func TestClassifyWorkflowTaskSelectorRejectsInvalidFullIDs(t *testing.T) {
+	for _, raw := range []string{" \t", "task-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"} {
+		if _, err := classifyWorkflowTaskSelector(raw); err == nil {
+			t.Fatalf("selector %q unexpectedly accepted", raw)
+		}
 	}
 }
 

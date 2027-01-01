@@ -136,7 +136,7 @@ func (b *Board) ListNodeCards(ctx context.Context, req *taskpb.BoardNodeCardsLis
 	if _, ok := workflowNodesByID(definition.api)[nodeID]; !ok {
 		return nil, errors.New("node_id is invalid for workflow")
 	}
-	taskIDStrings, err := b.queries.ListBoardNodeTasks(ctx, sqlitegen.ListBoardNodeTasksParams{
+	taskIDs, err := b.queries.ListBoardNodeTasks(ctx, sqlitegen.ListBoardNodeTasksParams{
 		ProjectID:            projectID,
 		WorkflowID:           workflowID,
 		NodeID:               nodeIDBlob,
@@ -153,34 +153,30 @@ func (b *Board) ListNodeCards(ctx context.Context, req *taskpb.BoardNodeCardsLis
 	if err != nil {
 		return nil, err
 	}
-	hasExtra := len(taskIDStrings) > pageSize
+	hasExtra := len(taskIDs) > pageSize
 	if hasExtra {
-		taskIDStrings = taskIDStrings[:pageSize]
+		taskIDs = taskIDs[:pageSize]
 	}
-	dependencyProgressByTaskID, err := taskDependencyProgress(ctx, b.queries, taskIDStrings)
+	dependencyProgressByTaskID, err := taskDependencyProgress(ctx, b.queries, taskIDs)
 	if err != nil {
 		return nil, err
 	}
-	projectTaskIDs := workflowTaskIDs(taskIDStrings)
-	observation, err := b.projection.Observe(projectTaskIDs)
+	observation, err := b.projection.Observe(taskIDs)
 	if err != nil {
 		return nil, err
 	}
-	projectedByTaskID, err := b.projection.Project(ctx, observation, b.queries, projectTaskIDs)
+	projections, err := b.projection.project(ctx, observation, b.queries, taskIDs, &definition)
 	if err != nil {
 		return nil, err
 	}
-	labelsByTask, err := loadTaskLabelsByTask(ctx, b.queries, taskIDStrings)
+	labelsByTask, err := loadTaskLabelsByTask(ctx, b.queries, taskIDs)
 	if err != nil {
 		return nil, err
 	}
 	labelIDsByTask := taskLabelIDsByTask(labelsByTask)
-	cards := make([]*taskpb.BoardTaskCard, 0, len(taskIDStrings))
-	for _, taskID := range taskIDStrings {
-		projected, exists := projectedByTaskID[workflow.TaskID(taskID)]
-		if !exists {
-			return nil, fmt.Errorf("task status projection omitted Task %q", taskID)
-		}
+	cards := make([]*taskpb.BoardTaskCard, 0, len(taskIDs))
+	for _, projected := range projections {
+		taskID := projected.Task.ID
 		source, err := taskSourceWorkspace(ctx, b.queries, projected.Task, project.DefaultWorkspaceId)
 		if err != nil {
 			return nil, err
@@ -213,7 +209,7 @@ func (b *Board) ListNodeCards(ctx context.Context, req *taskpb.BoardNodeCardsLis
 func boardCard(projected TaskStatusProjectionResult, labelIDs []string, sourceWorkspace *taskpb.TaskSourceWorkspace, dependencyProgress *taskpb.DependencyProgress) *taskpb.BoardTaskCard {
 	task := projected.Task
 	return &taskpb.BoardTaskCard{
-		TaskId:             task.ID,
+		TaskId:             task.ID.String(),
 		ShortId:            task.ShortID,
 		Title:              task.Title,
 		Preview:            markdownPreview(task.Body),
@@ -227,14 +223,6 @@ func boardCard(projected TaskStatusProjectionResult, labelIDs []string, sourceWo
 		PrUrl:              metadata.OptionalString(task.PrUrl),
 		UpdatedAt:          timestamppb.New(time.UnixMilli(task.UpdatedAtUnixMs)),
 	}
-}
-
-func workflowTaskIDs(taskIDs []string) []workflow.TaskID {
-	ids := make([]workflow.TaskID, 0, len(taskIDs))
-	for _, taskID := range taskIDs {
-		ids = append(ids, workflow.TaskID(taskID))
-	}
-	return ids
 }
 
 func (b *Board) selectionInputs(ctx context.Context, projectID string) (map[runtimeids.WorkflowID]definitionSnapshot, []*taskpb.WorkflowPickerItem, error) {

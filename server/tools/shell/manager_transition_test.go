@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"core/internal/testharness/testsetup"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,10 +10,47 @@ import (
 	"time"
 
 	"core/internal/testharness/postprocessfixture"
-	"core/internal/testharness/testsetup"
 	"core/server/tools/shell/postprocess"
 	"core/shared/config"
 )
+
+func TestFastExitReturnsStatusOrDeliversBackgroundCompletion(t *testing.T) {
+	manager := newShellTestManager(t, time.Millisecond)
+	events := make(chan Event, 2)
+	manager.SetEventHandler(func(event Event) bool {
+		events <- event
+		return true
+	})
+	runner := postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin})
+	dir := t.TempDir()
+	for _, wait := range []time.Duration{time.Millisecond, 2 * time.Millisecond, 5 * time.Millisecond, time.Second} {
+		result, err := manager.Start(t.Context(), ExecRequest{
+			OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
+			Postprocessor:       runner, Workdir: dir, YieldTime: wait,
+			Command: []string{"/bin/sh", "-c", "exit 7"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		status := result.ExitCode
+		if result.Backgrounded {
+			for _, kind := range []EventType{EventBackgrounded, EventCompleted} {
+				select {
+				case event := <-events:
+					if event.Type != kind || event.Snapshot.ID != result.SessionID {
+						t.Fatalf("unexpected shell event: %+v", event)
+					}
+					status = event.Snapshot.ExitCode
+				case <-time.After(3 * time.Second):
+					t.Fatalf("missing %s event for shell %s", kind, result.SessionID)
+				}
+			}
+		}
+		if status == nil || *status != 7 {
+			t.Fatalf("lost exit status for shell %s", result.SessionID)
+		}
+	}
+}
 
 func TestBackgroundTransitionRegistersBeforePresentationFailureAndTerminalExit(t *testing.T) {
 	hookPath := writeExecutableScript(t, "#!/bin/sh\nprintf '{\"processed\":true,\"replaced_output\":\"processed\"}'\n")
@@ -21,20 +59,20 @@ func TestBackgroundTransitionRegistersBeforePresentationFailureAndTerminalExit(t
 		HookPath: &hookPath,
 	})
 	manager := newShellTestManager(t, 50*time.Millisecond)
-	events := make(chan Event, 2)
-	ctx, cancel := context.WithCancel(context.Background())
+	workdir := t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
+	events := make(chan Event, 2)
 	manager.SetEventHandler(func(event Event) bool {
-		if event.Type == EventBackgrounded || event.Type == EventCompleted || event.Type == EventKilled {
-			events <- event
-		}
 		if event.Type == EventBackgrounded {
 			cancel()
+		}
+		if event.Type == EventBackgrounded || event.Type == EventCompleted || event.Type == EventKilled {
+			events <- event
 		}
 		return true
 	})
 
-	workdir := t.TempDir()
 	_, err := manager.Start(ctx, ExecRequest{
 		OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
 		Postprocessor:       runner,
@@ -47,6 +85,9 @@ func TestBackgroundTransitionRegistersBeforePresentationFailureAndTerminalExit(t
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("transition presentation error = %v, want context cancellation", err)
 	}
+	if err := os.WriteFile(filepath.Join(workdir, "release"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
 
 	select {
 	case event := <-events:
@@ -55,9 +96,6 @@ func TestBackgroundTransitionRegistersBeforePresentationFailureAndTerminalExit(t
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for background registration")
-	}
-	if err := os.WriteFile(filepath.Join(workdir, "release"), nil, 0o600); err != nil {
-		t.Fatalf("release background shell: %v", err)
 	}
 	select {
 	case event := <-events:

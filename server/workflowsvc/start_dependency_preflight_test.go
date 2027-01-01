@@ -2,7 +2,11 @@ package workflowsvc
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
 	"core/shared/protoapi"
+	"core/shared/runtimeids"
+
 	"errors"
 	"testing"
 
@@ -11,7 +15,6 @@ import (
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 
-	"core/shared/worktreecontract"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -20,7 +23,7 @@ type countingTaskDependencyReadModel struct {
 	unsatisfiedBlocker *int
 }
 
-func (r *countingTaskDependencyReadModel) CountUnsatisfiedBlockers(context.Context, string) (int, error) {
+func (r *countingTaskDependencyReadModel) CountUnsatisfiedBlockers(context.Context, runtimeids.TaskID) (int, error) {
 	r.count++
 	if r.unsatisfiedBlocker != nil {
 		return *r.unsatisfiedBlocker, nil
@@ -28,7 +31,7 @@ func (r *countingTaskDependencyReadModel) CountUnsatisfiedBlockers(context.Conte
 	return 0, errors.New("unexpected dependency count")
 }
 
-func (r *countingTaskDependencyReadModel) ListTaskDependencies(context.Context, string, *taskpb.DependencyDirection) (*taskpb.DependencyListSuccess, error) {
+func (r *countingTaskDependencyReadModel) ListTaskDependencies(context.Context, runtimeids.TaskID, *taskpb.DependencyDirection) (*taskpb.DependencyListSuccess, error) {
 	r.count++
 	return &taskpb.DependencyListSuccess{}, errors.New("unexpected dependency list")
 }
@@ -48,7 +51,7 @@ func TestStartDependencyPreflightWarnsBeforeExecutionTargetWorkAndProceedSkipsRe
 		t.Fatalf("create blocked: %v", err)
 	}
 	if _, err := service.AddWorkflowTaskDependency(ctx, &taskpb.DependencyAddRequest{
-		BlockerTaskId: blocker.Task.Id, BlockedTaskId: blocked.Task.Id,
+		BlockerTaskId: blocker.Summary.Id, BlockedTaskId: blocked.Summary.Id,
 	}); err != nil {
 		t.Fatalf("add dependency: %v", err)
 	}
@@ -57,9 +60,8 @@ func TestStartDependencyPreflightWarnsBeforeExecutionTargetWorkAndProceedSkipsRe
 	branchName := "feature/dependency-warning"
 
 	warning, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		TaskId:           blocked.Task.Id,
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
-		BranchName:       &branchName,
+		TaskId:     blocked.Summary.Id,
+		BranchName: &branchName,
 	})
 	if err != nil {
 		t.Fatalf("start warning: %v", err)
@@ -71,21 +73,20 @@ func TestStartDependencyPreflightWarnsBeforeExecutionTargetWorkAndProceedSkipsRe
 	if err := protoapi.Validate(warning); err != nil {
 		t.Fatalf("warning Validate: %v", err)
 	}
-	if targets.resolveSelection != (workflow.ExecutionTargetSelection{}) || targets.materializeTaskID != "" || targets.restoreTaskID != "" {
+	if targets.resolveSelection != (workflow.ExecutionTargetSelection{}) || !targets.materializeTaskID.IsZero() || !targets.restoreTaskID.IsZero() {
 		t.Fatalf("target infrastructure used during warning: %+v", targets)
 	}
-	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, workflow.TaskID(blocked.Task.Id))
+	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(blocked.Summary.Id))
 	if err != nil {
 		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
 	}
 	if targetContext.Task.PendingInitialManagedBranchName == nil ||
-		*targetContext.Task.PendingInitialManagedBranchName != blocked.Task.ShortId {
-		t.Fatalf("pending branch after dependency warning = %v, want unchanged %q", targetContext.Task.PendingInitialManagedBranchName, blocked.Task.ShortId)
+		*targetContext.Task.PendingInitialManagedBranchName != blocked.Summary.ShortId {
+		t.Fatalf("pending branch after dependency warning = %v, want unchanged %q", targetContext.Task.PendingInitialManagedBranchName, blocked.Summary.ShortId)
 	}
 
 	proceeded, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		TaskId:                     blocked.Task.Id,
-		SetupOperationId:           worktreecontract.NewSetupOperationID().String(),
+		TaskId:                     blocked.Summary.Id,
 		ProceedDespiteDependencies: true,
 	})
 	if err != nil {
@@ -116,8 +117,7 @@ func TestStartDependencyPreflightReturnsBeforeTargetInfrastructure(t *testing.T)
 	service.executionTargets = nil
 
 	_, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		TaskId:           taskID,
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+		TaskId: taskID,
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{
 			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD,
 		},
@@ -145,7 +145,7 @@ func TestExecutableMoveWithProceedSkipsDependencyReaderBeforeTargetInfrastructur
 	service.executionTargets = nil
 
 	_, err = service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
-		TaskId:                     task.Task.Id,
+		TaskId:                     task.Summary.Id,
 		TargetNodeId:               workflowServiceNodeIDByKey(t, definition.Definition, "plan"),
 		ProceedDespiteDependencies: true,
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{
@@ -167,8 +167,8 @@ func TestExecutableMoveDependencyPreflightRequiresExplicitProceed(t *testing.T) 
 	blocker := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	blocked := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	if _, err := service.AddWorkflowTaskDependency(ctx, &taskpb.DependencyAddRequest{
-		BlockerTaskId: blocker.Task.Id,
-		BlockedTaskId: blocked.Task.Id,
+		BlockerTaskId: blocker.Summary.Id,
+		BlockedTaskId: blocked.Summary.Id,
 	}); err != nil {
 		t.Fatalf("AddWorkflowTaskDependency: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestExecutableMoveDependencyPreflightRequiresExplicitProceed(t *testing.T) 
 	service.executionTargets = targets
 
 	warning, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
-		TaskId:       blocked.Task.Id,
+		TaskId:       blocked.Summary.Id,
 		TargetNodeId: targetNodeID,
 	})
 	if err != nil {
@@ -199,12 +199,12 @@ func TestExecutableMoveDependencyPreflightRequiresExplicitProceed(t *testing.T) 
 	if len(execution.interruptTaskIDs) != 0 || len(execution.started) != 0 {
 		t.Fatalf("execution used during dependency warning: interrupts=%v starts=%v", execution.interruptTaskIDs, execution.started)
 	}
-	if targets.resolveSelection != (workflow.ExecutionTargetSelection{}) || targets.materializeTaskID != "" {
+	if targets.resolveSelection != (workflow.ExecutionTargetSelection{}) || !targets.materializeTaskID.IsZero() {
 		t.Fatalf("target infrastructure used during dependency warning: %+v", targets)
 	}
 
 	proceeded, err := service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
-		TaskId:                     blocked.Task.Id,
+		TaskId:                     blocked.Summary.Id,
 		TargetNodeId:               targetNodeID,
 		ExecutionTarget:            &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE},
 		ProceedDespiteDependencies: true,
@@ -226,7 +226,7 @@ func TestExecutableMoveWithProceedSkipsDependencyReaderBeforeTargetCompatibility
 	workflowID := createWorkflowServiceChainedWorkflow(t, ctx, service)
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	startWorkflowServiceTask(t, ctx, service, task.Task.Id)
+	startWorkflowServiceTask(t, ctx, service, task.Summary.Id)
 	definition, err := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
 	if err != nil {
 		t.Fatalf("GetWorkflow: %v", err)
@@ -236,7 +236,7 @@ func TestExecutableMoveWithProceedSkipsDependencyReaderBeforeTargetCompatibility
 	service.currentNodeExecution = newManualMoveExecutionStub(service)
 
 	_, err = service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
-		TaskId:                     task.Task.Id,
+		TaskId:                     task.Summary.Id,
 		TargetNodeId:               workflowServiceNodeIDByKey(t, definition.Definition, "implement"),
 		ProceedDespiteDependencies: true,
 		Values:                     []*taskpb.NodeOutputValues{{NodeKey: "plan", Outputs: []*taskpb.NamedValue{{Name: "prior_summary", Value: "manual plan"}}}},

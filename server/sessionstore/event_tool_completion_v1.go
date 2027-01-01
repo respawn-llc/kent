@@ -63,32 +63,6 @@ type QuestionAnswerRecord struct {
 	Freeform             *string `json:"freeform,omitempty"`
 }
 
-type toolCompletionRecordV1Wire struct {
-	CallID              string                       `json:"call_id"`
-	Name                string                       `json:"name"`
-	OutputKind          ToolOutputKind               `json:"output_kind"`
-	IsError             *bool                        `json:"is_error"`
-	Output              json.RawMessage              `json:"output"`
-	WebP                *WebPAttachment              `json:"webp,omitempty"`
-	Summary             *string                      `json:"summary,omitempty"`
-	CondensedText       *string                      `json:"condensed_text,omitempty"`
-	Presentation        json.RawMessage              `json:"presentation,omitempty"`
-	ProviderItems       []ToolCompletionProviderItem `json:"provider_items,omitempty"`
-	AnsweredBySessionID *runtimeids.SessionID        `json:"answered_by_session_id,omitempty"`
-}
-
-func (wire toolCompletionRecordV1Wire) record() (ToolCompletionRecord, error) {
-	if wire.IsError == nil {
-		return ToolCompletionRecord{}, fmt.Errorf("is_error is required")
-	}
-	return ToolCompletionRecord{
-		CallID: wire.CallID, Name: wire.Name, OutputKind: wire.OutputKind,
-		IsError: *wire.IsError, Output: wire.Output, WebP: wire.WebP, Summary: wire.Summary,
-		CondensedText: wire.CondensedText, Presentation: wire.Presentation,
-		ProviderItems: wire.ProviderItems, AnsweredBySessionID: wire.AnsweredBySessionID,
-	}, nil
-}
-
 var ErrToolCompletionProviderItem = errors.New("invalid tool completion provider item")
 
 type ToolCompletionProviderItemErrorReason string
@@ -123,9 +97,8 @@ func (ToolCompletionRecord) eventKind() EventKind {
 	return EventKindToolCompletion
 }
 
-func (r ToolCompletionRecord) validate() error {
-	_, err := normalizeToolCompletionRecord(r)
-	return err
+func (r ToolCompletionRecord) normalized() (EventRecordPayload, error) {
+	return normalizeToolCompletionRecord(r)
 }
 
 func normalizeToolCompletionRecord(record ToolCompletionRecord) (ToolCompletionRecord, error) {
@@ -207,17 +180,17 @@ func normalizeToolCompletionFallbackFields(record ToolCompletionRecord) (ToolCom
 		if record.Name != "view_image" || record.IsError ||
 			(record.OutputKind != ToolOutputKindFunction && record.OutputKind != ToolOutputKindCustom) ||
 			len(record.Output) != 0 || len(record.ProviderItems) != 0 {
-			return ToolCompletionRecord{}, fmt.Errorf("WebP attachment requires a successful view_image completion without inline output")
+			return ToolCompletionRecord{}, errors.New("WebP attachment requires a successful view_image completion without inline output")
 		}
-		webp := *record.WebP
-		if webp.File != nil {
-			if err := webp.File.validate(); err != nil {
+		attachment := *record.WebP
+		if attachment.File != nil {
+			file := *attachment.File
+			if err := file.validate(); err != nil {
 				return ToolCompletionRecord{}, err
 			}
-			file := *webp.File
-			webp.File = &file
+			attachment.File = &file
 		}
-		record.WebP = &webp
+		record.WebP = &attachment
 	} else {
 		if err := validateJSONValue("output", record.Output); err != nil {
 			return ToolCompletionRecord{}, err
@@ -334,7 +307,38 @@ func providerItemFactsError(index int, itemType ProviderInputItemType) error {
 	}
 }
 
-func encodeToolCompletionRecordV1(record ToolCompletionRecord) ([]byte, error) {
+// V1 stores flattened output. Skip any extension under the V2 answer key
+// without copying its potentially large contents.
+type ignoredV1Answer struct{}
+
+func (*ignoredV1Answer) UnmarshalJSON([]byte) error { return nil }
+
+func decodeToolCompletionRecord(version int, data []byte) (EventRecordPayload, error) {
+	type completionWire struct {
+		ToolCompletionRecord
+		IsError *bool `json:"is_error"`
+	}
+	var wire completionWire
+	if version == EventLogVersionV1 {
+		var v1 struct {
+			*completionWire
+			Answer ignoredV1Answer `json:"question_answer"`
+		}
+		v1.completionWire = &wire
+		if err := json.Unmarshal(data, &v1); err != nil {
+			return nil, err
+		}
+	} else if err := json.Unmarshal(data, &wire); err != nil {
+		return nil, err
+	}
+	if wire.IsError == nil {
+		return nil, errors.New("is_error is required")
+	}
+	wire.ToolCompletionRecord.IsError = *wire.IsError
+	return wire.ToolCompletionRecord, nil
+}
+
+func encodeToolCompletionRecord(version int, record ToolCompletionRecord) ([]byte, error) {
 	var buffer bytes.Buffer
 	buffer.WriteByte('{')
 	for index, field := range []struct {
@@ -386,6 +390,11 @@ func encodeToolCompletionRecordV1(record ToolCompletionRecord) ([]byte, error) {
 	}
 	if record.AnsweredBySessionID != nil {
 		if err := writeMarshaledJSONField(&buffer, "answered_by_session_id", record.AnsweredBySessionID, true); err != nil {
+			return nil, err
+		}
+	}
+	if version == EventLogVersionV2 && record.QuestionAnswer != nil {
+		if err := writeMarshaledJSONField(&buffer, "question_answer", record.QuestionAnswer, true); err != nil {
 			return nil, err
 		}
 	}

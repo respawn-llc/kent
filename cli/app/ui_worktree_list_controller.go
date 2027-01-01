@@ -94,7 +94,7 @@ func (c uiInputController) startWorktreeOverlayCmd(intent uiWorktreeOpenIntent) 
 
 func (c uiInputController) stopWorktreeOverlayCmd() tea.Cmd {
 	m := c.model
-	if m.worktrees.switchPending {
+	if m.worktreeSwitch != nil {
 		return nil
 	}
 	overlayCmd := m.restoreTranscriptSurface()

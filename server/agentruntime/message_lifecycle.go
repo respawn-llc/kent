@@ -32,8 +32,7 @@ func newDefaultMessageLifecycle(engine *Engine) *defaultMessageLifecycle {
 
 func (m *defaultMessageLifecycle) RestoreMessages() error {
 	e := m.engine
-	meta := e.store.Meta()
-	reminderIssued := meta.CompactionSoonReminderIssued
+	var reminderIssued bool
 	var matchErr error
 	activeWindow, err := e.eventLog.ReadNewestSegmentBackward(compactionBoundaryMatcher(&matchErr))
 	if err != nil {
@@ -48,11 +47,8 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 	}
 	var rollbackLocator rollbackCandidateLocatorTracker
 	manualEligible := false
-	type restoredToolGeneration struct {
-		expected  map[runtimeids.ToolCallID]struct{}
-		completed map[runtimeids.ToolCallID]struct{}
-	}
-	generationsByStep := make(map[string][]*restoredToolGeneration)
+	type pendingCalls map[runtimeids.ToolCallID]struct{}
+	generationsByStep := make(map[string][]pendingCalls)
 	for _, record := range activeWindow.Records {
 		stepIDPointer := record.StepID()
 		stepID, _ := textutil.OptionalExact(stepIDPointer)
@@ -62,7 +58,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 		}
 		switch payload := payload.(type) {
 		case session.ConfigurationUpdateRecord:
-			e.transcriptRuntimeState().AppendConfigurationItem(llmResponseItemFromSessionHistory(payload.Item))
+			e.transcriptState.AppendConfigurationItem(llmResponseItemFromSessionHistory(payload.Item))
 		case session.MessageRecord:
 			if _, fresh := e.generationContextSnapshot().(freshGenerationContext); fresh {
 				e.setGenerationContext(preparedGenerationContext{})
@@ -78,11 +74,12 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 			if err := rollbackLocator.ObserveMessage(record.Seq(), msg); err != nil {
 				return err
 			}
-			if err := e.transcriptRuntimeState().AppendMessage(stepIDPointer, msg); err != nil {
+			if err := e.transcriptState.AppendMessage(stepIDPointer, msg, record.CommittedAtUnixMs()); err != nil {
 				return fmt.Errorf("restore session message projection: %w", err)
 			}
-			if msg.Role == llm.RoleAssistant && len(msg.ToolCalls) > 0 {
-				expected := make(map[runtimeids.ToolCallID]struct{}, len(msg.ToolCalls))
+			e.compaction.ApplyWorkflowPostCompletionActivity(workflowPostCompletionMessageActivity(msg))
+			if !manualEligible && msg.Role == llm.RoleAssistant && len(msg.ToolCalls) > 0 {
+				expected := make(pendingCalls, len(msg.ToolCalls))
 				userShellGeneration := true
 				for _, call := range msg.ToolCalls {
 					if call.ID != "" {
@@ -93,13 +90,9 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 					}
 				}
 				if len(expected) > 0 && !userShellGeneration {
-					generationsByStep[stepID] = append(generationsByStep[stepID], &restoredToolGeneration{
-						expected:  expected,
-						completed: make(map[runtimeids.ToolCallID]struct{}, len(expected)),
-					})
+					generationsByStep[stepID] = append(generationsByStep[stepID], expected)
 				}
-			} else if msg.Role == llm.RoleAssistant &&
-				((msg.Content != nil && strings.TrimSpace(*msg.Content) != "") || len(msg.ReasoningItems) > 0) {
+			} else if msg.Role == llm.RoleAssistant {
 				manualEligible = true
 			}
 			if isCompactionSoonReminderMessage(msg) {
@@ -109,37 +102,38 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 			if err := e.restoreToolCompletion(payload); err != nil {
 				return err
 			}
-			for _, generation := range generationsByStep[stepID] {
-				if _, ok := generation.expected[runtimeids.ToolCallID(payload.CallID)]; ok {
-					generation.completed[runtimeids.ToolCallID(payload.CallID)] = struct{}{}
+			e.compaction.ApplyWorkflowPostCompletionActivity(workflowPostCompletionDurableActivity)
+			for _, pending := range generationsByStep[stepID] {
+				delete(pending, runtimeids.ToolCallID(payload.CallID))
+				if len(pending) == 0 {
+					manualEligible = true
+					clear(generationsByStep)
+					break
 				}
 			}
 		case session.LocalEntryRecord:
-			entry, err := storedLocalEntryFromSessionRecord(payload)
-			if err != nil {
-				return fmt.Errorf("restore session local entry record: %w", err)
-			}
+			entry := storedLocalEntryFromSessionRecord(payload)
 			if entry.DiagnosticKey != nil {
 				e.diagnosticDedupeStore().RestoreLocal(*entry.DiagnosticKey)
 			}
 			restored := *localEntryChatEntryForStep(entry, stepIDPointer)
-			e.transcriptRuntimeState().CountLocalEntry(restored)
+			e.transcriptState.CountLocalEntry(restored)
 		case session.ReviewerFeedbackRecord:
-			e.transcriptRuntimeState().CountLocalEntry(
+			e.transcriptState.CountLocalEntry(
 				reviewerFeedbackChatEntryFromSessionRecord(payload, stepID, nil),
 			)
 		case session.ReviewerErrorRecord:
-			e.transcriptRuntimeState().CountLocalEntry(
+			e.transcriptState.CountLocalEntry(
 				reviewerErrorChatEntryFromSessionRecord(payload, stepID, nil),
 			)
 		case session.CacheWarningRecord:
-			e.transcriptRuntimeState().CountCacheWarning(cacheWarningFromSessionRecord(payload))
+			e.transcriptState.CountCacheWarning(cacheWarningFromSessionRecord(payload))
 		case session.CacheRequestObservationRecord:
 			// Cache requests are observational. The following response record
 			// reconstructs the cache tracker state.
 		case session.CacheResponseObservationRecord:
-			if cache := e.modelRequests().RequestCache(); cache != nil {
-				cache.RecordResponse(persistedCacheResponseObservedFromSessionRecord(payload))
+			if cache := e.requestCache; cache != nil && payload.CacheKey != nil {
+				cache.RecordResponse(payload)
 			}
 		case session.HistoryReplacementRecord:
 			replacement, err := historyReplacementPayloadFromSessionRecord(payload)
@@ -152,28 +146,16 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 					item.Attribution = producingEvidence.infer(item.Attribution, stepIDPointer, modelcontract.ProviderOperationPurposeCompaction)
 				}
 			}
-			e.resetLocalDiagnostics()
 			manualEligible = false
+			clear(generationsByStep)
 			if _, err := e.installHistoryReplacement(record, replacement); err != nil {
 				return err
 			}
 			rollbackLocator.ObserveCompaction(replacement.LatestRollbackCandidate)
-			e.resetPromptCacheObservationBaselines()
 			reminderIssued = false
 		case session.GenerationContextRecord:
-			if _, err := e.installGenerationContext(record, payload); err != nil {
+			if _, err := e.installGenerationContext(record); err != nil {
 				return err
-			}
-		}
-		e.compaction.ApplyWorkflowPostCompletionActivity(
-			workflowPostCompletionActivityForSessionRecord(payload),
-		)
-	}
-	for _, generations := range generationsByStep {
-		for _, generation := range generations {
-			if len(generation.expected) > 0 && len(generation.completed) == len(generation.expected) {
-				manualEligible = true
-				break
 			}
 		}
 	}
@@ -182,36 +164,11 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 		return fmt.Errorf("restore latest rollback candidate: %w", err)
 	}
 	if restoredRollbackCandidate != nil {
-		e.transcriptRuntimeState().SetLatestRollbackCandidate(*restoredRollbackCandidate)
+		e.transcriptState.SetLatestRollbackCandidate(*restoredRollbackCandidate)
 	}
 	e.compaction.SetSoonReminderIssued(reminderIssued)
 	e.compaction.SetManualCompactionEligible(manualEligible)
-	if err := e.store.SetCompactionSoonReminderIssued(reminderIssued); err != nil {
-		return err
-	}
 	return nil
-}
-
-func workflowPostCompletionActivityForSessionRecord(payload any) workflowPostCompletionActivity {
-	switch record := payload.(type) {
-	case session.MessageRecord:
-		message := llm.Message{
-			Role:            llm.Role(record.Role),
-			SourcePath:      textutil.Pointer(record.SourcePath),
-			WorktreeContext: session.CloneWorktreeContext(record.WorktreeContext),
-		}
-		if record.MessageType != nil {
-			messageType := llm.MessageType(*record.MessageType)
-			message.MessageType = &messageType
-		}
-		return workflowPostCompletionMessageActivity(message)
-	case session.ToolCompletionRecord:
-		return workflowPostCompletionDurableActivity
-	case session.CacheRequestObservationRecord:
-		return workflowPostCompletionNoActivity
-	default:
-		return workflowPostCompletionNoActivity
-	}
 }
 
 func isUserInitiatedShellCall(call llm.ToolCall) bool {
@@ -298,7 +255,10 @@ func (m *defaultMessageLifecycle) settleCompletedShells(stepID string, claim *qu
 		id := mustQueueItemID(pending.message.ID)
 		ids[pending.message.ID] = struct{}{}
 		if output := pending.shellOutcome.output; output != nil {
-			receipt, err := m.engine.steerWithCommitReceipt(stepID, steering.UserShellResult[*outputReducer](pending.message.Shell.Command, *output, id))
+			receipt, err := m.engine.steerRuntimeCloseWithCommitReceipt(
+				stepID,
+				steering.UserShellResult[*outputReducer](pending.message.Shell.Command, *output, id),
+			)
 			result = errors.Join(result, err)
 			if receipt.Committed {
 				m.engine.emitQueuedUserMessageStatus(pending.message, QueuedUserMessageSubmitted, "", false)

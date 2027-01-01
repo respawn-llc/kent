@@ -9,7 +9,7 @@ describe("Attention notification contract", () => {
         id: "attention-key",
         projectId: "project-1",
         workflowId: "22222222-2222-4222-8222-222222222222",
-        taskId: "task-1",
+        taskId: "00000000-0000-4000-8000-000000000001",
         taskShortId: "T-1",
         taskTitle: "Task",
         occurredAt: { seconds, nanos: 0 },
@@ -68,7 +68,7 @@ describe("Attention notification contract", () => {
     for (const uuid of [" \t ", "approval-key"]) {
       const message = create(T.AttentionNotificationIDSchema, {
         kind: T.AttentionNotificationKind.WORKFLOW_APPROVAL,
-        uuid,
+        value: { case: "uuid", value: uuid },
       });
       if (uuid === "approval-key")
         expect(() => validate(T.AttentionNotificationIDSchema, message)).not.toThrow();
@@ -100,19 +100,25 @@ describe("Attention notification contract", () => {
 
   it("rejects Go zero occurrence while allowing epoch and pre-epoch occurrences", () => {
     for (const seconds of [-62135596800n, 0n, -1n]) {
-      const id = { kind: T.AttentionNotificationKind.WORKFLOW_APPROVAL, uuid: "approval-key" };
+      const id = create(T.AttentionNotificationIDSchema, {
+        kind: T.AttentionNotificationKind.WORKFLOW_APPROVAL,
+        value: { case: "uuid", value: "approval-key" },
+      });
       const occurredAt = { seconds, nanos: 0 };
       const resolved = create(T.ResolvedAttentionNotificationSchema, { id, occurredAt });
       const pending = create(T.AttentionNotificationSchema, {
         id,
         occurredAt,
         revision: 1n,
-        state: { case: "workflowApproval", value: {} },
+        state: {
+          case: "workflowApproval",
+          value: { sourceNodeName: "Plan", targetNodeNames: ["Implement"] },
+        },
         target: {
           target: {
             case: "workflowTask",
             value: {
-              taskId: "task-1",
+              taskId: "00000000-0000-4000-8000-000000000001",
               workflowId: "22222222-2222-4222-8222-222222222222",
               focus: {
                 focus: { case: "approval", value: { approvalId: "approval-key" } },

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"core/shared/authmodel"
 	"core/shared/config"
@@ -41,6 +42,7 @@ type ProviderAPIError struct {
 	ProviderParam           string
 	ProviderRequestID       *string
 	AuthorizationDiagnostic *string
+	RetryAfter              *time.Duration
 	Message                 string
 	Raw                     string
 	Err                     error
@@ -182,7 +184,7 @@ func IsNonRetriableModelError(err error) bool {
 		if providerErr.ProviderCode == "websocket_connection_limit_reached" {
 			return false
 		}
-		for _, status := range []int{400, 401, 403, 404} {
+		for _, status := range []int{400, 401, 403, 404, 422} {
 			if HasHTTPStatus(providerErr, status) {
 				return true
 			}

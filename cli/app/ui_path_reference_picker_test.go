@@ -130,106 +130,44 @@ func TestPathReferenceStartupPrewarmQueuedForWorkspace(t *testing.T) {
 }
 
 func TestPathReferenceLoadingDelayDoesNotOverwriteFresherMatches(t *testing.T) {
-	search := newStubUIPathReferenceSearch()
-	m := newProjectedStaticUIModel(WithUIPathReferenceSearch(search), WithUIStatusConfig(uiStatusConfig{WorkspaceRoot: "/tmp/workspace"}))
+	m, search := newPathReferenceTestModel("@ab")
+	first := search.requests[0]
 
-	m.replaceMainInputAtEnd("@ab")
-	firstToken := m.pathReference.queryToken
-	firstDraft := m.pathReference.draftToken
-	m.replaceMainInputAtEnd("@abc")
-	secondToken := m.pathReference.queryToken
-	secondDraft := m.pathReference.draftToken
-
-	updated := updateUIModel(t, m, uiPathReferenceMatchResultMsg{
-		WorkspaceRoot:    "/tmp/workspace",
-		CorpusGeneration: 1,
-		DraftToken:       secondDraft,
-		QueryToken:       secondToken,
-		NormalizedQuery:  "abc",
-		Matches:          []uiPathReferenceCandidate{{Path: "cli/app/ui.go"}},
-	})
-
-	updated = updateUIModel(t, updated, uiPathReferenceLoadingDelayMsg{
-		WorkspaceRoot:    "/tmp/workspace",
-		CorpusGeneration: 1,
-		DraftToken:       firstDraft,
-		QueryToken:       firstToken,
-		NormalizedQuery:  "ab",
-	})
-	if updated.pathReference.loading {
-		t.Fatal("did not expect stale loading event to overwrite fresher matches")
-	}
-	if len(updated.pathReference.matches) != 1 || updated.pathReference.matches[0].Path != "cli/app/ui.go" {
-		t.Fatalf("unexpected matches after stale loading event: %+v", updated.pathReference.matches)
-	}
-}
-
-func TestPathReferenceDropsStaleCorpusGenerationEvents(t *testing.T) {
-	search := newStubUIPathReferenceSearch()
-	m := newProjectedStaticUIModel(WithUIPathReferenceSearch(search), WithUIStatusConfig(uiStatusConfig{WorkspaceRoot: "/tmp/workspace"}))
-	m.replaceMainInputAtEnd("@ab")
-	m.pathReference.corpusGeneration = 2
-
-	updated := updateUIModel(t, m, uiPathReferenceCorpusReadyMsg{WorkspaceRoot: "/tmp/workspace", CorpusGeneration: 1})
-	if updated.pathReference.corpusGeneration != 2 {
-		t.Fatalf("stale corpus-ready changed generation to %d", updated.pathReference.corpusGeneration)
-	}
-
-	updated = updateUIModel(t, updated, uiPathReferenceMatchResultMsg{
-		WorkspaceRoot:    "/tmp/workspace",
-		CorpusGeneration: 1,
-		DraftToken:       updated.pathReference.draftToken,
-		QueryToken:       updated.pathReference.queryToken,
-		NormalizedQuery:  updated.pathReference.normalizedQuery,
-		Matches:          []uiPathReferenceCandidate{{Path: "stale.go"}},
-	})
-	if len(updated.pathReference.matches) != 0 {
-		t.Fatalf("expected stale generation match dropped, got %+v", updated.pathReference.matches)
-	}
-
-	updated.pathReference.pending = true
-	updated = updateUIModel(t, updated, uiPathReferenceLoadingDelayMsg{
-		WorkspaceRoot:    "/tmp/workspace",
-		CorpusGeneration: 1,
-		DraftToken:       updated.pathReference.draftToken,
-		QueryToken:       updated.pathReference.queryToken,
-		NormalizedQuery:  updated.pathReference.normalizedQuery,
-	})
-	if updated.pathReference.loading {
-		t.Fatal("expected stale generation loading event dropped")
+	// Keep the identical query and cursor span while replacing the surrounding draft.
+	m.replaceMainInput("@ab inspect", len("@ab"))
+	second := search.requests[1]
+	updated := deliverPathReferenceTestMatches(t, m, second, []uiPathReferenceCandidate{{Path: "cli/app/ui.go"}})
+	updated = updateUIModel(t, updated, uiPathReferenceLoadingDelayMsg{Request: first})
+	updated = deliverPathReferenceTestMatches(t, updated, first, []uiPathReferenceCandidate{{Path: "stale.go"}})
+	updated = updateUIModel(t, updated, uiPathReferenceLoadingDelayMsg{Request: second})
+	updated = updateUIModel(t, updated, tea.KeyMsg{Type: tea.KeyTab})
+	if got := testMainInput(updated); got != "@cli/app/ui.go inspect" {
+		t.Fatalf("completion = %q, want current result with edited draft", got)
 	}
 }
 
 func TestPathReferenceWorkspaceSwitchDropsInFlightEvents(t *testing.T) {
-	search := newStubUIPathReferenceSearch()
-	m := newProjectedStaticUIModel(WithUIPathReferenceSearch(search), WithUIStatusConfig(uiStatusConfig{WorkspaceRoot: "/tmp/workspace-a"}))
-	m.replaceMainInputAtEnd("@ab")
-	staleDraft := m.pathReference.draftToken
-	staleToken := m.pathReference.queryToken
+	m, search := newPathReferenceTestModel("@ab")
+	stale := search.requests[0]
 
 	m.statusConfig.WorkspaceRoot = "/tmp/workspace-b"
 	m.replaceMainInputAtEnd("@ab")
 
-	updated := updateUIModel(t, m, uiPathReferenceMatchResultMsg{
-		WorkspaceRoot:    "/tmp/workspace-a",
-		CorpusGeneration: 1,
-		DraftToken:       staleDraft,
-		QueryToken:       staleToken,
-		NormalizedQuery:  "ab",
-		Matches:          []uiPathReferenceCandidate{{Path: "stale.go"}},
-	})
-	if len(updated.pathReference.matches) != 0 {
-		t.Fatalf("expected stale workspace match dropped, got %+v", updated.pathReference.matches)
+	updated := deliverPathReferenceTestMatches(t, m, stale, []uiPathReferenceCandidate{{Path: "stale.go"}})
+	if updated.pathReferencePicker().visible {
+		t.Fatal("previous workspace result became visible")
 	}
-	if updated.pathReference.workspaceRoot != "/tmp/workspace-b" {
-		t.Fatalf("workspace root = %q", updated.pathReference.workspaceRoot)
+	updated = deliverPathReferenceTestMatches(t, updated, search.requests[1], []uiPathReferenceCandidate{{Path: "current.go"}})
+	updated = updateUIModel(t, updated, tea.KeyMsg{Type: tea.KeyTab})
+	if got := testMainInput(updated); got != "@current.go" {
+		t.Fatalf("completion = %q, want file from current workspace", got)
 	}
 }
 
 func TestPathReferenceUpDownNavigatesSelectionWithoutRewritingInput(t *testing.T) {
-	m, _ := newPathReferenceTestModel("@ab")
+	m, search := newPathReferenceTestModel("@ab")
 	m.promptHistory = []string{"older prompt"}
-	updated := deliverPathReferenceTestMatches(t, m, 1, []uiPathReferenceCandidate{
+	updated := deliverPathReferenceTestMatches(t, m, search.requests[0], []uiPathReferenceCandidate{
 		{Path: "cli/app"},
 		{Path: "cli/app/ui.go"},
 	})
@@ -293,10 +231,10 @@ func TestPathReferencePickerScrollsSelectionAndReservesBoundedHeight(t *testing.
 }
 
 func TestPathReferencePickerFiltersControlBearingCandidates(t *testing.T) {
-	m, _ := newPathReferenceTestModel("@ab")
+	m, search := newPathReferenceTestModel("@ab")
 	rawPath := "safe/\x1b]52;evil\x07name\x01.txt"
 	safePath := "safe/name.txt"
-	m = deliverPathReferenceTestMatches(t, m, 1, []uiPathReferenceCandidate{{Path: rawPath}, {Path: safePath}})
+	m = deliverPathReferenceTestMatches(t, m, search.requests[0], []uiPathReferenceCandidate{{Path: rawPath}, {Path: safePath}})
 
 	state := m.pathReferencePicker()
 	if !state.visible || len(state.rows) != 1 {
@@ -366,14 +304,10 @@ func newPathReferenceTestModel(input string) (*uiModel, *stubUIPathReferenceSear
 	return m, search
 }
 
-func deliverPathReferenceTestMatches(t *testing.T, m *uiModel, generation uint64, matches []uiPathReferenceCandidate) *uiModel {
+func deliverPathReferenceTestMatches(t *testing.T, m *uiModel, request uiPathReferenceSearchRequest, matches []uiPathReferenceCandidate) *uiModel {
 	t.Helper()
 	return updateUIModel(t, m, uiPathReferenceMatchResultMsg{
-		WorkspaceRoot:    m.pathReference.workspaceRoot,
-		CorpusGeneration: generation,
-		DraftToken:       m.pathReference.draftToken,
-		QueryToken:       m.pathReference.queryToken,
-		NormalizedQuery:  m.pathReference.normalizedQuery,
-		Matches:          matches,
+		Request: request,
+		Matches: matches,
 	})
 }

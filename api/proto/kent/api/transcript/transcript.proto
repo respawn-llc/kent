@@ -144,6 +144,10 @@ enum NoticeReason {
   NOTICE_REASON_REASONING_OMISSION = 8;
   NOTICE_REASON_CONNECTION_FALLBACK = 9;
   NOTICE_REASON_CONNECTIONS_UNAVAILABLE = 10;
+  NOTICE_REASON_DECISION_FALLBACK = 11;
+  NOTICE_REASON_DECISION_SELECTION_FAILURE = 12;
+  NOTICE_REASON_DECISION_AUTHENTICATION = 13;
+  NOTICE_REASON_PRESERVED_INSTRUCTIONS = 15;
 }
 
 enum NoticeSeverity {
@@ -270,7 +274,6 @@ enum ViewedImageKind {
   VIEWED_IMAGE_KIND_UNSPECIFIED = 0;
   VIEWED_IMAGE_KIND_RASTER = 1;
   VIEWED_IMAGE_KIND_PDF = 2;
-  VIEWED_IMAGE_KIND_UNAVAILABLE = 3;
 }
 
 message ToolRow {
@@ -495,6 +498,11 @@ message WorktreeContext {
   string effective_cwd = 4 [(buf.validate.field).string.min_len = 1];
 }
 
+message PreservedInstructions {
+  int32 count = 1 [(buf.validate.field).int32.gte = 1];
+  string body = 2 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+}
+
 message NoticeRow {
   optional string step_id = 1 [
     (buf.validate.field).string.uuid = true,
@@ -527,6 +535,18 @@ message NoticeRow {
   optional ReasoningOmission reasoning_omission = 19;
   optional ConnectionReplacement connection_fallback = 20;
   optional ConnectionsUnavailable connections_unavailable = 21;
+  optional string decision_connection_id = 22 [(buf.validate.field).string.(kent.api.shared.connection_id) = true];
+  optional PreservedInstructions preserved_instructions = 23;
+  option (buf.validate.message).cel = {
+    id: "kent.transcript.preserved_instructions_payload"
+    message: "Only a preserved-instructions notice carries a reminder"
+    expression: "has(this.preserved_instructions) == (this.reason == 15)"
+  };
+  option (buf.validate.message).cel = {
+    id: "kent.transcript.decision_connection"
+    message: "Decision warnings require the serving connection"
+    expression: "has(this.decision_connection_id) == (this.reason in [11, 12, 13])"
+  };
   optional string thinking_effort = 18 [
     (buf.validate.field).string.min_len = 1,
     (buf.validate.field).cel = {
@@ -562,7 +582,8 @@ message NoticeRow {
       "(this.reason == 6 && has(this.provider_model_mismatch) && !has(this.legacy_text) && !has(this.cache_warning) && !has(this.compaction) && !has(this.tool_output_repair) && !has(this.reasoning_omission) && !has(this.diagnostic) && !has(this.background)) || "
       "(this.reason == 7 && this.severity == 1 && !has(this.message_type) && !has(this.legacy_text) && !has(this.cache_warning) && !has(this.compaction) && !has(this.tool_output_repair) && !has(this.provider_model_mismatch) && !has(this.reasoning_omission) && !has(this.diagnostic) && !has(this.background)) || "
       "(this.reason == 8 && this.severity == 2 && has(this.reasoning_omission) && !has(this.message_type) && !has(this.legacy_text) && !has(this.cache_warning) && !has(this.compaction) && !has(this.tool_output_repair) && !has(this.provider_model_mismatch) && !has(this.diagnostic) && !has(this.background)) || "
-      "(this.reason in [9, 10] && !has(this.message_type) && !has(this.legacy_text) && !has(this.cache_warning) && !has(this.compaction) && !has(this.tool_output_repair) && !has(this.provider_model_mismatch) && !has(this.reasoning_omission) && !has(this.diagnostic) && !has(this.background))"
+      "(this.reason in [9, 10, 11, 12, 13, 14] && !has(this.message_type) && !has(this.legacy_text) && !has(this.cache_warning) && !has(this.compaction) && !has(this.tool_output_repair) && !has(this.provider_model_mismatch) && !has(this.reasoning_omission) && !has(this.diagnostic) && !has(this.background)) || "
+      "(this.reason == 15 && this.severity == 1 && !has(this.message_type) && !has(this.legacy_text) && !has(this.notice_id) && !has(this.source_path) && !has(this.worktree) && !has(this.cache_warning) && !has(this.compaction) && !has(this.tool_output_repair) && !has(this.diagnostic) && !has(this.background) && !has(this.condensed_text) && !has(this.compact_label) && !has(this.provider_model_mismatch) && !has(this.reasoning_omission))"
   };
 }
 
@@ -594,8 +615,8 @@ message CommittedRow {
   }
   option (buf.validate.message).cel = {
     id: "kent.transcript.reviewer_error_visibility"
-    message: "reviewer error rows must use ongoing visibility"
-    expression: "!has(this.reviewer_error) || this.visibility == 1"
+    message: "reviewer error rows must use collapsed visibility"
+    expression: "!has(this.reviewer_error) || this.visibility == 2"
   };
 }
 
@@ -980,7 +1001,6 @@ message BackgroundActivity {
   optional string preview = 9 [(buf.validate.field).string.min_len = 1];
   optional int64 exit_code = 10;
   bool user_requested_kill = 11;
-  bool notice_suppressed = 12;
   optional Diagnostic diagnostic = 13;
   option (buf.validate.message).cel = {
     id: "kent.transcript.background_text_nonblank"
@@ -1001,6 +1021,10 @@ message BackgroundActivity {
 }
 
 message Prompt {
+  optional string question_batch_notification_id = 4 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   PromptStatus status = 1 [(buf.validate.field).enum = {
     defined_only: true
     not_in: [0]
@@ -1010,6 +1034,11 @@ message Prompt {
     kent.api.prompt.Question question = 2;
     kent.api.prompt.Approval approval = 3;
   }
+  option (buf.validate.message).cel = {
+    id: "kent.transcript.question_batch_notification"
+    message: "batch notification metadata requires a pending Question from a multi-Question batch"
+    expression: "!has(this.question_batch_notification_id) || (this.status == 1 && has(this.question) && has(this.question.batch) && size(this.question.batch.tool_call_ids) > 1)"
+  };
 }
 
 enum WorktreeTransitionKind {

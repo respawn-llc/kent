@@ -1,12 +1,19 @@
-import { useMemo } from "react";
+import { useContext, useLayoutEffect, useMemo } from "react";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import { useQueryClient } from "@tanstack/react-query";
 import { errorMessage, type ChatSettingsTarget } from "@/api";
-import { useAppServices, useOptionalChatRuntimeOwner } from "@/app-facade";
+import {
+  ChatQuestionBatchRoute,
+  chatQuestionBatchSelection,
+  useAppServices,
+  useOptionalChatRuntimeOwner,
+} from "@/app-facade";
 import { showStatusToast } from "@/ui";
 import { appI18n } from "@/i18n";
 import { createPromptPickerViewModel } from "./PromptPickerViewModel";
+
+type BatchSelection = NonNullable<Atom.Type<typeof chatQuestionBatchSelection>>;
 
 export function useChatPromptPicker(
   target: ChatSettingsTarget | null,
@@ -42,6 +49,7 @@ export function useChatPromptPicker(
       request: get(model.request),
       dispatch: model.dispatch,
       prompts: get(model.prompts),
+      transcript: get(model.transcript),
     }));
   }, [owner, client, api, logger, target, interactionRestricted]);
   const commentary = useMemo(
@@ -54,5 +62,33 @@ export function useChatPromptPicker(
   );
   const editCommentary = useAtomSet(commentary);
   const picker = useAtomValue(presentation);
+  const route = useContext(ChatQuestionBatchRoute);
+  const intent = useAtomValue(chatQuestionBatchSelection);
+  const selectBatchQuestion = useMemo(
+    () =>
+      Atom.fnSync<BatchSelection>()((selection, get) => {
+        const current = get(presentation);
+        if (current === null || get(chatQuestionBatchSelection) !== selection) return;
+        get.set(chatQuestionBatchSelection, null);
+        route?.reveal();
+        get.set(current.dispatch, {
+          action: { kind: "select-notified-question", uuid: selection.uuid },
+        });
+      }),
+    [presentation, route],
+  );
+  const select = useAtomSet(selectBatchQuestion);
+  useLayoutEffect(() => {
+    if (
+      intent === null ||
+      picker === null ||
+      intent.location !== route?.location ||
+      intent.target.projectID !== picker.target.projectID ||
+      intent.target.sessionID !== picker.target.sessionID ||
+      (picker.transcript === "loading" && picker.prompts.length === 0)
+    )
+      return;
+    select(intent);
+  }, [intent, route, picker, select]);
   return picker === null ? null : { ...picker, editCommentary };
 }

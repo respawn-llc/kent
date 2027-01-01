@@ -65,7 +65,7 @@ export type ToolPresentation =
       body: readonly ToolTextSection[];
       compact: string;
       path: string;
-      outcome: "running" | "pending" | "failed" | "raster" | "pdf" | "unavailable";
+      outcome: "running" | "pending" | "failed" | "raster" | "pdf";
       icon: "image";
       iconTone: TranscriptDisclosureIconTone;
       running: boolean;
@@ -100,6 +100,7 @@ export type ToolPresentation =
 export type ToolTextSection = Readonly<{
   content: string;
   id: "input" | "output";
+  label?: string;
 }> &
   (Readonly<{ kind: "plain" }> | Readonly<{ kind: "source"; languageHint: string }>);
 
@@ -114,9 +115,11 @@ export type ToolPresentationStrings = Readonly<{
   foundInWebPage(url: string, pattern: string): string;
   webActivity: string;
   searchingWeb: string;
+  sentToShell(id: bigint, input: string): string;
+  polledShell(id: bigint, ms: bigint): string;
+  input: string;
+  output: string;
   viewedImage(path: string): string;
-  imageUnavailable: string;
-  imageUnavailableAt(path: string): string;
   formatPath(path: string): string;
 }>;
 
@@ -202,15 +205,6 @@ export function resolveToolPresentation(
   strings: ToolPresentationStrings,
 ): ToolPresentation {
   const context = resolutionContext(item);
-  if (context.committed?.viewedImageKind === ViewedImageKind.UNAVAILABLE) {
-    return (
-      resolveViewImage(context, strings) ?? {
-        ...resolveGeneric({ ...context, output: strings.imageUnavailable }),
-        compact: strings.imageUnavailable,
-        copyPayload: undefined,
-      }
-    );
-  }
   if (context.meta?.presentation === ToolPresentationKind.WEB_SEARCH) {
     return resolveWebSearch(context, strings);
   }
@@ -241,7 +235,7 @@ function resolveNonPatchTool(
     case "view-image":
       return resolveViewImage(context, strings) ?? { ...resolveGeneric(context), copyPayload: undefined };
     case "shell-input":
-      return resolveShellInput(context);
+      return resolveShellInput(context, strings);
     case "shell-command":
       return resolveShellCommand(context, strings);
     case undefined:
@@ -355,12 +349,11 @@ function resolveViewImage(
   if (context.committed?.isError === false && context.committed.viewedImageKind === undefined)
     return undefined;
   const outcome = viewImageOutcome(context);
-  const formattedPath = strings.formatPath(imagePath);
-  const displayInput = strings.viewedImage(formattedPath);
+  const displayInput = strings.viewedImage(strings.formatPath(imagePath));
   return {
     kind: "view-image",
-    body: textSections(displayInput, outcome === "unavailable" ? strings.imageUnavailable : context.output),
-    compact: outcome === "unavailable" ? strings.imageUnavailableAt(formattedPath) : displayInput,
+    body: textSections(displayInput, context.output),
+    compact: displayInput,
     path: imagePath,
     outcome,
     icon: "image",
@@ -374,17 +367,27 @@ function viewImageOutcome(
 ): Extract<ToolPresentation, { kind: "view-image" }>["outcome"] {
   if (context.item.kind === "call") return toolIsRunning(context.item) ? "running" : "pending";
   if (context.item.tool.isError) return "failed";
-  if (context.item.tool.viewedImageKind === ViewedImageKind.UNAVAILABLE) return "unavailable";
   return context.item.tool.viewedImageKind === ViewedImageKind.PDF ? "pdf" : "raster";
 }
 
 function resolveShellInput(
   context: ResolutionContext,
+  strings: ToolPresentationStrings,
 ): Extract<ToolPresentation, Readonly<{ kind: "shell-input" }>> {
+  const { shellSessionId, shellInput, shellPollMs } = context.meta ?? {};
+  const compact =
+    shellSessionId !== undefined && shellInput !== undefined
+      ? strings.sentToShell(shellSessionId, shellInput)
+      : shellSessionId !== undefined && shellPollMs !== undefined
+        ? strings.polledShell(shellSessionId, shellPollMs)
+        : (meaningful(context.meta?.compactText) ?? context.input ?? context.tool.toolName ?? null);
   return {
     kind: "shell-input",
-    body: textSections(context.input, context.output),
-    compact: meaningful(context.meta?.compactText) ?? context.input ?? context.tool.toolName ?? null,
+    body: textSections(shellInput, context.output, {
+      input: strings.input,
+      output: strings.output,
+    }),
+    compact,
     copyPayload: buildToolCopyPayload("output-only", undefined, context.committed?.text),
     icon: "terminal",
     iconTone: toolIconTone(context.item, context.meta),
@@ -551,11 +554,30 @@ function toolIconTone(
   return "success";
 }
 
-function textSections(...values: readonly (string | undefined)[]): readonly ToolTextSection[] {
-  const [input, output] = values;
+function textSections(
+  input?: string,
+  output?: string,
+  sectionLabels?: Readonly<Record<"input" | "output", string>>,
+): readonly ToolTextSection[] {
   const sections: ToolTextSection[] = [];
-  if (input !== undefined) sections.push({ content: input, id: "input", kind: "plain" });
-  if (output !== undefined) sections.push({ content: output, id: "output", kind: "plain" });
+  if (input !== undefined) {
+    const label = sectionLabels?.input;
+    sections.push({
+      content: input,
+      id: "input",
+      kind: "plain",
+      ...(label === undefined ? {} : { label }),
+    });
+  }
+  if (output !== undefined) {
+    const label = sectionLabels?.output;
+    sections.push({
+      content: output,
+      id: "output",
+      kind: "plain",
+      ...(label === undefined ? {} : { label }),
+    });
+  }
   return sections;
 }
 

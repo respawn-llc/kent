@@ -1,11 +1,10 @@
 package workflowexecution
 
 import (
-	"core/server/workflow"
 	"core/shared/runtimeids"
 )
 
 type InterruptSelector struct {
-	TaskID    workflow.TaskID
+	TaskID    runtimeids.TaskID
 	SessionID *runtimeids.SessionID
 }

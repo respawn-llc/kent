@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -21,65 +22,61 @@ func (s *Store) planCurrentNodeJoinArrival(
 	outputValues map[string]string,
 	arrival *sqlitegen.UpdateTaskActiveFanoutBranchArrivalParams,
 	before []sqlitegen.TaskActiveFanoutBranch,
-) (CurrentNodeCompletionResult, error) {
+) (transitionMaterialization, error) {
 	branchKey, branchScoped := source.Reference.TransitionBranchKey()
 	if !branchScoped {
-		return CurrentNodeCompletionResult{}, errors.New("join arrival requires a branch-scoped current node")
+		return transitionMaterialization{}, errors.New("join arrival requires a branch-scoped current node")
 	}
 	joinNode, err := currentNodeDefinitionNode(definition, edge.TargetNodeID)
 	if err != nil {
-		return CurrentNodeCompletionResult{}, err
+		return transitionMaterialization{}, err
 	}
 	group, err := transitionGroupForEdge(definition, edge)
 	if err != nil {
-		return CurrentNodeCompletionResult{}, err
+		return transitionMaterialization{}, err
 	}
 	sourceNode, err := currentNodeDefinitionNode(definition, group.SourceNodeID)
 	if err != nil {
-		return CurrentNodeCompletionResult{}, err
+		return transitionMaterialization{}, err
 	}
 	contextResolution, err := resolveTransitionContext(
 		ctx, s.queries, definition, edge, source.Reference.TaskID, &source, &branchKey,
 		sourceNode, joinNode, false,
 	)
 	if err != nil {
-		return CurrentNodeCompletionResult{}, err
+		return transitionMaterialization{}, err
 	}
 	arrivalValues, err := joinArrivalValues(joinWiring, edge, outputValues)
 	if err != nil {
-		return CurrentNodeCompletionResult{}, err
+		return transitionMaterialization{}, err
 	}
 	arrivalValuesJSON, err := json.Marshal(arrivalValues)
 	if err != nil {
-		return CurrentNodeCompletionResult{}, fmt.Errorf("encode join arrival values: %w", err)
+		return transitionMaterialization{}, fmt.Errorf("encode join arrival values: %w", err)
 	}
 	*arrival = sqlitegen.UpdateTaskActiveFanoutBranchArrivalParams{
-		TaskID:              string(source.Reference.TaskID),
+		TaskID:              source.Reference.TaskID,
 		TransitionBranchKey: string(branchKey),
 		ArrivalValuesJson:   sql.NullString{String: string(arrivalValuesJSON), Valid: true},
 	}
 	arrivals, ready, err := materializeFanoutJoinArrivals(before, arrival)
 	if err != nil {
-		return CurrentNodeCompletionResult{}, err
+		return transitionMaterialization{}, err
 	}
 	if !ready {
-		return CurrentNodeCompletionResult{
-			Mutation: workflow.CurrentNodeMutationResult{
-				Removed: []workflow.CurrentNodeReference{source.Reference},
-			},
-		}, nil
+		return transitionMaterialization{}, nil
 	}
 	resolution, resolved := workflow.ResolveFanoutJoin(definition, currentFanoutBranchKeys(arrivals))
 	if !resolved {
-		return CurrentNodeCompletionResult{}, currentFanoutJoinTopologyError(definition, source.Reference.TaskID)
+		return transitionMaterialization{}, currentFanoutJoinTopologyError(definition, &source.Reference.TaskID)
 	}
 	joinValues, err := aggregateCurrentFanoutJoinValues(definition, joinWiring, resolution, arrivals)
 	if err != nil {
-		return CurrentNodeCompletionResult{}, err
+		return transitionMaterialization{}, err
 	}
 	outgoing, successors, err := currentNodeCompletionTransition(definition, resolution.Join, "")
 	if err != nil || len(successors) != 1 {
-		return CurrentNodeCompletionResult{}, currentFanoutJoinTopologyError(definition, source.Reference.TaskID)
+		return transitionMaterialization{}, currentFanoutJoinTopologyError(definition, &source.Reference.TaskID)
 	}
 	target := successors[0]
 	joinContinuationSource := workflow.AbsentMaterializedContinuationSource()
@@ -101,25 +98,17 @@ func (s *Store) planCurrentNodeJoinArrival(
 		source.PriorValues,
 	)
 	if err != nil {
-		return CurrentNodeCompletionResult{}, err
+		return transitionMaterialization{}, err
 	}
 	joinSource.ContinuationSource = joinContinuationSource
 	wiring := workflow.DeriveWiringWithCatalog(definition, s.roleResolver)
 	materializedTarget, err := s.materializeCompletionTargetCurrentNode(ctx, definition, wiring, resolution.Join, outgoing, target, joinSource, joinValues, "", nil)
 	if err != nil {
-		return CurrentNodeCompletionResult{}, err
+		return transitionMaterialization{}, err
 	}
-	targetCurrentNode := materializedTarget.CurrentNode
+	result := transitionMaterialization{targets: []workflow.CurrentNode{materializedTarget.CurrentNode}}
 	if materializedTarget.LegacyFallback != nil {
 		checkLegacyContinuationSourceBeforeMutation(s.invariantPolicy, *materializedTarget.LegacyFallback)
-	}
-	result := CurrentNodeCompletionResult{
-		Mutation: workflow.CurrentNodeMutationResult{
-			Removed: []workflow.CurrentNodeReference{source.Reference},
-			Created: []workflow.CurrentNode{targetCurrentNode},
-		},
-	}
-	if materializedTarget.LegacyFallback != nil {
 		result.legacyFallbacks = []legacyContinuationSourceFallbackDetail{*materializedTarget.LegacyFallback}
 	}
 	return result, nil
@@ -130,8 +119,8 @@ type currentFanoutJoinArrival struct {
 	Values    map[string]string
 }
 
-func currentFanoutJoinArrivals(ctx context.Context, q *sqlitegen.Queries, taskID workflow.TaskID, proposed *sqlitegen.UpdateTaskActiveFanoutBranchArrivalParams) ([]currentFanoutJoinArrival, bool, error) {
-	rows, err := q.ListTaskActiveFanoutBranches(ctx, string(taskID))
+func currentFanoutJoinArrivals(ctx context.Context, q *sqlitegen.Queries, taskID runtimeids.TaskID, proposed *sqlitegen.UpdateTaskActiveFanoutBranchArrivalParams) ([]currentFanoutJoinArrival, bool, error) {
+	rows, err := q.ListTaskActiveFanoutBranches(ctx, taskID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -215,10 +204,10 @@ func aggregateCurrentFanoutJoinValues(
 		for _, field := range derived.RequiredProviderFieldsForJoinEdge(edge.ID) {
 			inputName := strings.TrimSpace(field.Name)
 			if inputName == "" {
-				return nil, currentFanoutJoinTopologyError(definition, "")
+				return nil, currentFanoutJoinTopologyError(definition, nil)
 			}
 			if providerEdgeID, exists := providerByInput[inputName]; exists && providerEdgeID != edge.ID {
-				return nil, currentFanoutJoinTopologyError(definition, "")
+				return nil, currentFanoutJoinTopologyError(definition, nil)
 			}
 			providerByInput[inputName] = edge.ID
 		}
@@ -228,11 +217,11 @@ func aggregateCurrentFanoutJoinValues(
 		inputName := strings.TrimSpace(field.Name)
 		providerEdgeID, exists := providerByInput[inputName]
 		if !exists {
-			return nil, currentFanoutJoinTopologyError(definition, "")
+			return nil, currentFanoutJoinTopologyError(definition, nil)
 		}
 		branchKey, exists := branchByJoinEdge[providerEdgeID]
 		if !exists {
-			return nil, currentFanoutJoinTopologyError(definition, "")
+			return nil, currentFanoutJoinTopologyError(definition, nil)
 		}
 		value, valid := requiredArrivalValue(arrivalsByBranch[branchKey], inputName)
 		if !valid {
@@ -251,13 +240,13 @@ func requiredArrivalValue(values map[string]string, field string) (string, bool)
 	return value, strings.TrimSpace(value) != ""
 }
 
-func currentFanoutJoinTopologyError(definition workflow.Definition, taskID workflow.TaskID) error {
+func currentFanoutJoinTopologyError(definition workflow.Definition, taskID *runtimeids.TaskID) error {
 	diagnostic := workflow.ValidationError{
 		Code:       workflow.CodeInvalidFanoutJoinTopology,
 		WorkflowID: workflow.WorkflowIDPointer(definition.ID),
 	}
-	if strings.TrimSpace(string(taskID)) != "" {
-		diagnostic.RelatedIDs = []string{string(taskID)}
+	if taskID != nil {
+		diagnostic.RelatedIDs = []string{taskID.String()}
 	}
 	return WorkflowValidationError{Diagnostics: []workflow.ValidationError{diagnostic}}
 }

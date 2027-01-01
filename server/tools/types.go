@@ -8,16 +8,16 @@ import (
 	"core/shared/transcriptmodel"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync"
 )
 
 type Call struct {
-	ID                        runtimeids.ToolCallID
-	Name                      toolspec.ID
-	Input                     json.RawMessage
-	StepID                    string
-	AskQuestionBatch          *AskQuestionBatchMetadata
-	OnAskQuestionBatchSkipped func(AskQuestionBatchMetadata)
+	ID               runtimeids.ToolCallID
+	Name             toolspec.ID
+	Input            json.RawMessage
+	StepID           string
+	AskQuestionBatch QuestionBatch
 }
 
 type AskQuestionOrigin string
@@ -26,30 +26,69 @@ const (
 	AskQuestionOriginModelTool AskQuestionOrigin = "model_tool"
 )
 
-type AskQuestionBatchMetadata struct {
-	Origin              AskQuestionOrigin
-	StepID              string
-	ToolCallID          runtimeids.ToolCallID
-	BatchToolCallIDs    []string
-	CandidateOrdinal    int
-	PreparedPromptCount int
+type QuestionBatch interface {
+	ToolCallIDs() []string
+	Position(runtimeids.ToolCallID) (int, bool)
+	Len() int
+	Equal(QuestionBatch) bool
+	roster() *questionBatch
+}
+
+type questionBatch struct {
+	ids       []string
+	positions map[runtimeids.ToolCallID]int
+}
+
+func NewQuestionBatch(ids []string) (QuestionBatch, error) {
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("prepared Question batch is empty")
+	}
+	positions := make(map[runtimeids.ToolCallID]int, len(ids))
+	for i, raw := range ids {
+		id := runtimeids.ToolCallID(raw)
+		if err := id.Validate(); err != nil {
+			return nil, err
+		}
+		if _, exists := positions[id]; exists {
+			return nil, fmt.Errorf("prepared Question batch repeats tool call %q", id)
+		}
+		positions[id] = i
+	}
+	return &questionBatch{ids: slices.Clone(ids), positions: positions}, nil
+}
+
+func (b *questionBatch) ToolCallIDs() []string {
+	return slices.Clone(b.ids)
+}
+
+func (b *questionBatch) Position(id runtimeids.ToolCallID) (int, bool) {
+	index, ok := b.positions[id]
+	return index, ok
+}
+
+func (b *questionBatch) Len() int { return len(b.ids) }
+
+func (b *questionBatch) roster() *questionBatch { return b }
+
+func (b *questionBatch) Equal(other QuestionBatch) bool {
+	return other != nil && (b == other.roster() || slices.Equal(b.ids, other.roster().ids))
 }
 
 type Result struct {
-	WebP                *PreparedWebP            `json:"-"`
-	WebPOutcome         *WebPOutcome             `json:"-"`
-	CallID              runtimeids.ToolCallID    `json:"call_id"`
-	Name                toolspec.ID              `json:"name"`
-	Output              json.RawMessage          `json:"output"`
-	IsError             bool                     `json:"is_error"`
-	ProviderItemOnly    bool                     `json:"-"`
-	Terminal            bool                     `json:"terminal,omitempty"`
-	Summary             *string                  `json:"summary,omitempty"`
-	CondensedText       *string                  `json:"condensed_text,omitempty"`
-	ModelWarnings       []ModelWarning           `json:"-"`
-	Presentation        *transcript.ToolCallMeta `json:"presentation,omitempty"`
-	QuestionAnswer      *AskQuestionAnswer       `json:"question_answer,omitempty"`
-	AnsweredBySessionID *runtimeids.SessionID    `json:"-"`
+	WebP                *PreparedWebP               `json:"-"`
+	ViewedImageKind     *transcript.ViewedImageKind `json:"-"`
+	CallID              runtimeids.ToolCallID       `json:"call_id"`
+	Name                toolspec.ID                 `json:"name"`
+	Output              json.RawMessage             `json:"output"`
+	IsError             bool                        `json:"is_error"`
+	ProviderItemOnly    bool                        `json:"-"`
+	Terminal            bool                        `json:"terminal,omitempty"`
+	Summary             *string                     `json:"summary,omitempty"`
+	CondensedText       *string                     `json:"condensed_text,omitempty"`
+	ModelWarnings       []ModelWarning              `json:"-"`
+	Presentation        *transcript.ToolCallMeta    `json:"presentation,omitempty"`
+	QuestionAnswer      *AskQuestionAnswer          `json:"question_answer,omitempty"`
+	AnsweredBySessionID *runtimeids.SessionID       `json:"-"`
 	// PresentationDelta is transient handler output. Runtime consumes it before
 	// persistence and materializes Presentation from authoritative call input.
 	PresentationDelta *transcript.ToolResultPresentationDelta `json:"-"`
@@ -65,15 +104,6 @@ type PreparedWebP struct {
 	Raw          bool
 	Detail       string
 }
-
-type WebPOutcome uint8
-
-const (
-	WebPSaved WebPOutcome = iota + 1
-	WebPUnavailable
-)
-
-const UnavailableImageMessage = "Image unavailable: the original WebP could not be recovered."
 
 type Definition struct {
 	ID          toolspec.ID

@@ -185,7 +185,7 @@ func (c uiInputController) handleInjectedQueueCreateDone(msg injectedQueueCreate
 	if item.Terminal != nil {
 		terminalCmd = m.applyTranscriptQueuedMessageState(item.Terminal)
 	}
-	return m, tea.Batch(terminalCmd, m.requestPendingWorkRefreshIfSuccessful(m.pendingWorkRefresh.sessionID, true),
+	return m, tea.Batch(terminalCmd, m.requestPendingWorkRefresh(m.pendingWorkRefresh.sessionID),
 		m.acceptedSubmissionDiagnosticCmd(msg.diagnostic), m.reconcileSpinnerTicking(false))
 }
 

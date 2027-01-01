@@ -4,6 +4,8 @@ import (
 	"fmt"
 
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
+	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
+	"core/shared/workflowcontract"
 )
 
 // Workflow values retain their public CLI/domain spelling independently of the
@@ -95,11 +97,11 @@ var WorkflowProjectLinkDefaultMode = workflowValueNames(map[pb.ProjectLinkDefaul
 })
 
 var WorkflowExecutionTargetMode = workflowValueNames(map[pb.ExecutionTargetMode]string{
-	pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE:                   "none",
-	pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD:                   "head",
-	pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_DEFAULT_BRANCH:         "default_branch",
-	pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_CUSTOM_REF:             "custom_ref",
-	pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_ASK_ON_FIRST_EXECUTION: "ask_on_first_execution",
+	pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE:                   string(workflowcontract.ExecutionTargetModeNone),
+	pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD:                   string(workflowcontract.ExecutionTargetModeHead),
+	pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_DEFAULT_BRANCH:         string(workflowcontract.ExecutionTargetModeDefaultBranch),
+	pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_CUSTOM_REF:             string(workflowcontract.ExecutionTargetModeCustomRef),
+	pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_ASK_ON_FIRST_EXECUTION: string(workflowcontract.ExecutionTargetModeAskOnFirstExecution),
 })
 
 var WorkflowCompletionMode = workflowValueNames(map[pb.CompletionMode]string{
@@ -249,3 +251,25 @@ var WorkflowValidationErrorCode = workflowValueNames(map[pb.ValidationErrorCode]
 	pb.ValidationErrorCode_VALIDATION_ERROR_CODE_SESSION_TRANSITION_NOT_GUARANTEED:    "workflow.validation.session_transition_not_guaranteed",
 	pb.ValidationErrorCode_VALIDATION_ERROR_CODE_SESSION_TRANSITION_AMBIGUOUS:         "workflow.validation.session_transition_ambiguous",
 })
+
+var WorkflowUnavailableTargetCause = workflowValueNames(map[taskpb.ExecutionTargetUnavailableCause]string{
+	taskpb.ExecutionTargetUnavailableCause_EXECUTION_TARGET_UNAVAILABLE_CAUSE_INVALID_REVISION:         string(workflowcontract.ExecutionTargetUnavailableCauseInvalidRevision),
+	taskpb.ExecutionTargetUnavailableCause_EXECUTION_TARGET_UNAVAILABLE_CAUSE_NON_COMMIT:               string(workflowcontract.ExecutionTargetUnavailableCauseNonCommit),
+	taskpb.ExecutionTargetUnavailableCause_EXECUTION_TARGET_UNAVAILABLE_CAUSE_DEFAULT_BRANCH_MISSING:   string(workflowcontract.ExecutionTargetUnavailableCauseDefaultBranchMissing),
+	taskpb.ExecutionTargetUnavailableCause_EXECUTION_TARGET_UNAVAILABLE_CAUSE_DEFAULT_BRANCH_AMBIGUOUS: string(workflowcontract.ExecutionTargetUnavailableCauseDefaultBranchAmbiguous),
+	taskpb.ExecutionTargetUnavailableCause_EXECUTION_TARGET_UNAVAILABLE_CAUSE_GIT_FAILURE:              string(workflowcontract.ExecutionTargetUnavailableCauseGitFailure),
+})
+
+func NewWorkflowConfiguredTargetSelectionRequirement(mode workflowcontract.ExecutionTargetMode, requestedRef *string, cause workflowcontract.ExecutionTargetUnavailableCause) *taskpb.SelectionRequired {
+	return &taskpb.SelectionRequired{
+		Reason: &taskpb.SelectionRequired_ConfiguredTargetUnavailable{
+			ConfiguredTargetUnavailable: WorkflowConfiguredTargetUnavailableDetails(mode, requestedRef, cause),
+		},
+	}
+}
+
+func WorkflowConfiguredTargetUnavailableDetails(mode workflowcontract.ExecutionTargetMode, requestedRef *string, cause workflowcontract.ExecutionTargetUnavailableCause) *taskpb.ConfiguredExecutionTargetUnavailableDetails {
+	return &taskpb.ConfiguredExecutionTargetUnavailableDetails{
+		Mode: WorkflowExecutionTargetMode.codes[string(mode)], RequestedRef: requestedRef, Cause: WorkflowUnavailableTargetCause.codes[string(cause)],
+	}
+}

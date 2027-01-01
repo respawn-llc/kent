@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"core/shared/rollbacktarget"
@@ -119,10 +118,10 @@ func (b *forkReplayBatch) validateDrained() error {
 // userMessageSeq. It returns the forked store and the 1-based ordinal of that
 // user message among the parent's visible user messages (for naming/display).
 // User-driven forks select a fresh interactive contract, not a continuation.
-func ForkAtUserMessage(parentLog MaterializedEventLog, userMessageSeq int64, forkName string, category sessioncontract.SessionCategory, thinking ForkThinking, recoverWebP ForkWebPRecovery, options ...StoreOption) (*Store, int, error) {
+func ForkAtUserMessage(parentLog MaterializedEventLog, userMessageSeq int64, forkName string, category sessioncontract.SessionCategory, thinking ForkThinking, options ...StoreOption) (*Store, int, error) {
 	return streamChildFromParent(parentLog, forkName, category, ChildContextOptions{
 		InheritGoal: true,
-	}, userMessageSeq, thinking, recoverWebP, options...)
+	}, userMessageSeq, thinking, options...)
 }
 
 // CloneSession creates a child session that replays the parent's entire
@@ -157,7 +156,6 @@ func streamChildFromParent(
 	contextOptions ChildContextOptions,
 	targetSeq int64,
 	thinking ForkThinking,
-	recoverWebP ForkWebPRecovery,
 	options ...StoreOption,
 ) (_ *Store, _ int, resultErr error) {
 	if err := ValidateOriginalThinkingEffort(&thinking.Desired); err != nil {
@@ -190,7 +188,9 @@ func streamChildFromParent(
 		return nil, 0, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, replay.close()) }()
-	if err := replay.recoverWebPs(childDir, recoverWebP); err != nil {
+	recoverOriginal := child.options.webpRecovery
+	child.options.webpRecovery = nil
+	if err := replay.recoverWebPs(childDir, recoverOriginal); err != nil {
 		return nil, 0, err
 	}
 
@@ -242,10 +242,8 @@ func materializedForkParent(parentLog MaterializedEventLog) (*Store, error) {
 	return parent, nil
 }
 
-// streamReplay walks the parent event log and appends each event to the
-// child in bounded chunks, folding replay-derived metadata incrementally. When
-// targetSeq > 0 it stops just before the visible user message persisted at that
-// sequence and returns that message's 1-based visible-user-message ordinal; it
+// streamReplay copies the prepared prefix in bounded batches, deriving child
+// metadata as each batch commits.
 func streamReplay(replay *sessionReplay, version int, appendBatch func([]EventRecord) (recordAppendOutcome, error), preserveNativeUpdates bool) (replayDerivedState, error) {
 	derived := replayDerivedState{}
 	batch := newForkReplayBatch()
@@ -283,7 +281,7 @@ func streamReplay(replay *sessionReplay, version int, appendBatch func([]EventRe
 			return nil
 		}
 		if completion, ok := payload.(ToolCompletionRecord); ok && completion.WebP != nil && completion.WebP.File != nil {
-			if _, unavailable := replay.expired[completion.WebP.File.ID]; unavailable {
+			if _, unavailable := replay.missing[completion.WebP.File.ID]; unavailable {
 				completion.WebP = &WebPAttachment{}
 				record, err = newEventRecord(record.Seq(), record.StepID(), completion, record.CommittedAtUnixMs())
 				if err != nil {
@@ -395,9 +393,6 @@ func (s *Store) applyForkDerivedState(derived replayDerivedState) error {
 	if err := s.SetHeadlessActive(derived.headlessActive); err != nil {
 		return err
 	}
-	if err := s.SetCompactionSoonReminderIssued(derived.reminderIssued); err != nil {
-		return err
-	}
 	return s.EnsureDurable()
 }
 
@@ -414,8 +409,6 @@ func cloneLockedContract(in *LockedContract) *LockedContract {
 		copyLocked.ToolPreambles = &toolPreambles
 	}
 	copyLocked.ProviderContract.SupportsProviderVerbosity = textutil.Pointer(in.ProviderContract.SupportsProviderVerbosity)
-	copyLocked.SystemPrompt = strings.TrimSpace(in.SystemPrompt)
-	copyLocked.ReviewerPrompt = strings.TrimSpace(in.ReviewerPrompt)
 	return &copyLocked
 }
 
@@ -571,13 +564,9 @@ func InitializeCreationContext(child *Store, source CreationContextSource, kind 
 	return nil
 }
 
-// replayDerivedState folds the fork-derived child metadata over the replayed
-// event stream one event at a time so callers never need the full history in
-// memory. The derived flags reflect events up to the fork boundary, which can
-// differ from the parent's latest state when forking at an earlier message.
+// replayDerivedState tracks headless mode through the replay boundary.
 type replayDerivedState struct {
 	headlessActive bool
-	reminderIssued bool
 }
 
 func (d *replayDerivedState) apply(record EventRecord) error {
@@ -594,8 +583,6 @@ func (d *replayDerivedState) apply(record EventRecord) error {
 				d.applyMessage(message)
 			}
 		}
-	case HistoryReplacementRecord:
-		d.reminderIssued = false
 	}
 	return nil
 }
@@ -609,14 +596,4 @@ func (d *replayDerivedState) applyMessage(message MessageRecord) {
 			d.headlessActive = false
 		}
 	}
-	if isCompactionSoonReminderMessage(message) {
-		d.reminderIssued = true
-	}
-}
-
-func isCompactionSoonReminderMessage(message MessageRecord) bool {
-	return message.Role == MessageRoleDeveloper &&
-		message.MessageType != nil &&
-		*message.MessageType == MessageTypeCompactionSoonReminder &&
-		message.Content != nil
 }

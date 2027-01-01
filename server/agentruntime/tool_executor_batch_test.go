@@ -95,19 +95,21 @@ type toolExecutionProbe struct {
 	warnings []tools.ModelWarning
 }
 
-func testResultGroupRosterFromPreparedCalls(calls []executorToolCall) []resultGroupCallIdentity {
-	accepted := acceptedResponseCalls{
-		local: make([]llm.ToolCall, len(calls)),
-		order: make([]acceptedResponseCallRef, len(calls)),
+func (e *Engine) executeToolCalls(ctx context.Context, stepID string, calls []llm.ToolCall) ([]tools.Result, error) {
+	local, err := prepareExecutorToolCalls(e, calls, nil)
+	if err != nil {
+		return nil, err
 	}
-	for index, call := range calls {
-		accepted.local[index] = call.call
-		accepted.order[index] = acceptedResponseCallRef{
-			source: acceptedResponseCallLocal,
-			index:  index,
-		}
+	accepted, err := orderAcceptedCalls(local, nil, nil)
+	if err != nil {
+		return nil, err
 	}
-	return resultGroupRosterFromAcceptedCalls(accepted)
+	return e.executeAcceptedToolCalls(ctx, stepID, accepted)
+}
+
+func (e *Engine) executeAcceptedToolCalls(ctx context.Context, stepID string, calls acceptedResponseCalls) ([]tools.Result, error) {
+	results, _, err := e.executeAcceptedToolCallsCoordinated(ctx, stepID, calls)
+	return results, err
 }
 
 type durabilityToolHandler struct {
@@ -116,10 +118,18 @@ type durabilityToolHandler struct {
 
 func (h durabilityToolHandler) Call(ctx context.Context, call tools.Call) (tools.Result, error) {
 	if h.verifyApprovalAdmission {
-		if err := tools.ConsumeApprovalPresentation(ctx); err != nil {
+		broker := tools.NewAskQuestionBroker()
+		broker.SetLifecycleAskHandler(func(context.Context, tools.AskQuestionRequest) (tools.AskQuestionResolution, error) {
+			return tools.AskQuestionApproval{Decision: tools.AskQuestionApprovalDecisionAllowOnce}, nil
+		})
+		request := tools.AskQuestionRequest{
+			StepID: call.StepID, ToolCallID: call.ID, Approval: true, Question: "Proceed?",
+			ApprovalOptions: []tools.AskQuestionApprovalOption{{Decision: tools.AskQuestionApprovalDecisionAllowOnce}},
+		}
+		if _, err := broker.Ask(ctx, request); err != nil {
 			return tools.Result{}, fmt.Errorf("%s first Approval: %w", call.ID, err)
 		}
-		if err := tools.ConsumeApprovalPresentation(ctx); err == nil {
+		if _, err := broker.Ask(ctx, request); err == nil {
 			return tools.Result{}, fmt.Errorf("%s second Approval was admitted", call.ID)
 		}
 	}
