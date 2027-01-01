@@ -63,7 +63,7 @@ func TestRunCommandsRejectMalformedLinksOnlyInSelectorPositions(t *testing.T) {
 	steers, stops, prompts := 0, 0, 0
 	runLiveSteerApp = func(context.Context, app.Options, runtimeids.SessionSelector, string) (*runtimepb.LiveSteerSuccess, error) {
 		steers++
-		return &runtimepb.LiveSteerSuccess{}, nil
+		return &runtimepb.LiveSteerSuccess{Disposition: runtimepb.LiveSteerDisposition_LIVE_STEER_DISPOSITION_STEERED}, nil
 	}
 	runLiveStopApp = func(context.Context, app.Options, runtimeids.SessionSelector) (*runtimepb.LiveStopSuccess, error) {
 		stops++
@@ -107,7 +107,7 @@ func TestRunSteerAndStopRouteNumericSelectorsBeforePromptLaunch(t *testing.T) {
 	steers, stops, prompts := 0, 0, 0
 	runLiveSteerApp = func(context.Context, app.Options, runtimeids.SessionSelector, string) (*runtimepb.LiveSteerSuccess, error) {
 		steers++
-		return &runtimepb.LiveSteerSuccess{}, nil
+		return &runtimepb.LiveSteerSuccess{Disposition: runtimepb.LiveSteerDisposition_LIVE_STEER_DISPOSITION_STEERED}, nil
 	}
 	runLiveStopApp = func(context.Context, app.Options, runtimeids.SessionSelector) (*runtimepb.LiveStopSuccess, error) {
 		stops++
@@ -149,28 +149,6 @@ func TestRunSteerAndStopRouteNumericSelectorsBeforePromptLaunch(t *testing.T) {
 	}
 	if code := runSubcommand([]string{"--", "steer", " 0 ", "probe"}); code != 0 || prompts != 4 {
 		t.Fatalf("explicit numeric prompt escape: exit=%d prompts=%d", code, prompts)
-	}
-}
-
-func TestIdleSteerHintDoesNotEchoSubmittedMessage(t *testing.T) {
-	t.Setenv(sessionenv.SessionIDEnv, "")
-	previous := runLiveSteerApp
-	t.Cleanup(func() { runLiveSteerApp = previous })
-	message := "private instructions that must not be echoed in the continuation hint"
-	var submitted string
-	runLiveSteerApp = func(_ context.Context, _ app.Options, _ runtimeids.SessionSelector, text string) (*runtimepb.LiveSteerSuccess, error) {
-		submitted = text
-		return nil, serverapi.ErrRuntimeNoActiveRun
-	}
-	code, _, diagnostics := captureRunOutput(t, []string{"steer", "729", message})
-	if code != 1 || submitted != message {
-		t.Fatalf("idle steer exit=%d submitted=%q", code, submitted)
-	}
-	if bytes.Contains(diagnostics, []byte(message)) {
-		t.Fatal("idle steer echoed the submitted instructions")
-	}
-	if !bytes.Contains(diagnostics, []byte("729")) {
-		t.Fatal("idle steer hint lost the Session selector")
 	}
 }
 

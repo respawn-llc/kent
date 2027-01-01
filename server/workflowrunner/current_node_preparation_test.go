@@ -16,6 +16,7 @@ import (
 	"core/server/llm"
 	"core/server/runprompt"
 	"core/server/runtimewire"
+	"core/server/sessionlaunch"
 	"core/server/sessionstore"
 	"core/server/workflow"
 	"core/server/workflowruntime"
@@ -215,6 +216,9 @@ func TestApprovalCloneStartupWaitsForSourcePostTurnCompaction(t *testing.T) {
 	defer cancelSteer()
 	receipt, steerErr := runprompt.LiveSteer(steerCtx, runprompt.HeadlessBootstrap{
 		Metadata: f.metadata, RuntimeAuthority: f.authority, PromptHistory: f.metadata,
+		ResolveSessionLaunch: func(context.Context, string) (*sessionlaunch.Service, error) {
+			return nil, errors.New("ordinary launch selected while the outgoing execution was still compacting")
+		},
 	}, &runtimepb.LiveSteerRequest{
 		SessionId:   requestfixture.Selector(t, association.SessionID.String()),
 		QueueItemId: runtimeids.NewQueueItemID().String(),

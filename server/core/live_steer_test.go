@@ -3,29 +3,92 @@ package core
 import (
 	"context"
 	"errors"
+	"net/http"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
+	modelstub "core/internal/testharness/pty/blackbox"
 	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/scriptedllm"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/llm"
 	"core/server/sessionruntime"
+	"core/server/sessionstore"
 	runpromptpb "core/shared/protoapi/gen/kent/api/run_prompt"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
+	"core/shared/textutil"
 )
 
-func TestLiveSteerRequiresActiveRun(t *testing.T) {
-	app, store, _ := newRunThinkingSession(t, nil)
-	sessionID := store.Meta().SessionID
-	receipt, err := app.RuntimeLiveControlClient().LiveSteer(t.Context(), &runtimepb.LiveSteerRequest{
-		SessionId: requestfixture.Selector(t, sessionID), QueueItemId: runtimeids.NewQueueItemID().String(), Text: "idle input",
+func TestLiveSteerStartsIdleSession(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{})
+	var once sync.Once
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	app, store, _ := newRunThinkingSession(t, func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(started) })
+		select {
+		case <-release:
+			modelstub.WriteCompletedResponseStream(w, "done", 1, 1)
+		case <-r.Context().Done():
+		}
 	})
-	if receipt != nil || !errors.Is(err, serverapi.ErrRuntimeNoActiveRun) {
-		t.Fatalf("idle steer = %v, %v", receipt, err)
+	defer close(release)
+	sessionID := store.Meta().SessionID
+	queueID := runtimeids.NewQueueItemID().String()
+	const text = "distinctive idle steering input"
+	receipt, err := app.RuntimeLiveControlClient().LiveSteer(ctx, &runtimepb.LiveSteerRequest{
+		SessionId: requestfixture.Selector(t, sessionID), QueueItemId: queueID, Text: text,
+	})
+	if err != nil {
+		t.Fatalf("accept idle steer before provider outcome: %v", err)
+	}
+	if receipt.GetQueueItemId() != queueID {
+		t.Fatalf("accepted Queue Item = %s, want %s", receipt.GetQueueItemId(), queueID)
+	}
+	if receipt.GetSession().GetSessionId() != sessionID || receipt.GetDisposition() != runtimepb.LiveSteerDisposition_LIVE_STEER_DISPOSITION_STARTED {
+		t.Fatalf("idle-start receipt = %v", receipt)
+	}
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("accepted run did not reach provider")
+	}
+	requireCommittedSteer(t, app, sessionID, text, queueID)
+}
+
+func requireCommittedSteer(t *testing.T, app *Core, sessionID, text, queueID string) {
+	t.Helper()
+	view, err := session.ResolvePersistedSessionView(t.Context(), app.MetadataStore(), sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := view.ReadNewestSegmentBackward(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	for _, record := range records.Records {
+		payload, err := record.Payload()
+		if err != nil {
+			t.Fatal(err)
+		}
+		message, ok := payload.(session.MessageRecord)
+		if !ok || message.Role != session.MessageRoleUser || message.Content == nil || *message.Content != text {
+			continue
+		}
+		count++
+		if len(message.QueueItemIDs) != 1 || message.QueueItemIDs[0] != queueID {
+			t.Fatalf("committed input provenance = %v, want [%s]", message.QueueItemIDs, queueID)
+		}
+	}
+	if count != 1 {
+		t.Fatalf("committed user messages = %d, want 1", count)
 	}
 }
 
@@ -115,7 +178,7 @@ func TestAgentLiveSteerInterruptedAfterSelection(t *testing.T) {
 		SessionId: requestfixture.Selector(t, id.String()), QueueItemId: queueID,
 		CallerSessionId: &caller, Text: "agent steer while the Current Node is active",
 	})
-	if err != nil || receipt.GetQueueItemId() != queueID {
+	if err != nil || receipt.GetQueueItemId() != queueID || receipt.GetDisposition() != runtimepb.LiveSteerDisposition_LIVE_STEER_DISPOSITION_STEERED {
 		t.Fatalf("active Workflow steer = %v, %v", receipt, err)
 	}
 	selected, err := a.SelectWorkflowSteer(t.Context(), id)
@@ -139,7 +202,59 @@ func TestAgentLiveSteerInterruptedAfterSelection(t *testing.T) {
 	}
 }
 
-func TestAgentLiveSteerRequiresActiveWorkflowExecution(t *testing.T) {
+func TestHumanLiveSteerResumesWorkflowAfterClientLeaves(t *testing.T) {
+	delivered := testsetup.NewStartBarrier()
+	first := scriptedllm.Step{Response: llm.Response{Assistant: llm.Message{
+		Role: llm.RoleAssistant, Content: textutil.Value("Continuing the assigned work."),
+		Phase: textutil.Value(llm.MessagePhaseCommentary),
+	}}}
+	second := scriptedllm.FinalAnswer(`{"commentary":"completed"}`)
+	second.BeforeResponse = delivered.ArriveAndWait
+	f := newTaskRecoveryFixtureWithResumeSteps(t, first, second)
+	defer delivered.Unblock()
+	node := f.interrupt(t)
+	if node.SessionID == nil {
+		t.Fatal("interrupted node lost its Session")
+	}
+	id := *node.SessionID
+	publication := testsetup.NewStartBarrier()
+	f.beforePublication.Store(publication)
+	defer publication.Unblock()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	queueID := runtimeids.NewQueueItemID().String()
+	const text = "continue this exact Current Node"
+	submit := testsetup.Start(func() (*runtimepb.LiveSteerSuccess, error) {
+		return f.app.RuntimeLiveControlClient().LiveSteer(ctx, &runtimepb.LiveSteerRequest{
+			SessionId: requestfixture.Selector(t, id.String()), QueueItemId: queueID, Text: text,
+		})
+	})
+	waitRecoveryModel(t, publication, f.store, f.task.ID)
+	cancel()
+	select {
+	case result := <-submit:
+		if result.Value != nil || !errors.Is(result.Err, context.Canceled) {
+			t.Fatalf("canceled receipt wait = %+v", result)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("client did not stop waiting for its receipt")
+	}
+	publication.Unblock()
+	waitRecoveryModel(t, f.second, f.store, f.task.ID)
+	handle, live := f.app.runtimeAuthority.SessionExecution(id)
+	if !live {
+		t.Fatal("Workflow did not publish the selected Session execution")
+	}
+	scope, scoped := handle.Scope().Workflow()
+	if !scoped || !scope.CurrentNode.Equal(node.Reference) {
+		t.Fatalf("resumed Current Node = %+v, want %+v", scope, node.Reference)
+	}
+	f.second.Unblock()
+	waitRecoveryModel(t, delivered, f.store, f.task.ID)
+	requireCommittedSteer(t, f.app, id.String(), text, queueID)
+}
+
+func TestAgentLiveSteerRequiresWorkflowTaskResume(t *testing.T) {
 	f := newTaskRecoveryFixture(t)
 	caller := createCoreSettingsSession(t, f.app, f.app.Config(), f.binding.ProjectID).Meta().SessionID
 	f.interruptAndDelete(t)
@@ -151,8 +266,9 @@ func TestAgentLiveSteerRequiresActiveWorkflowExecution(t *testing.T) {
 		SessionId: requestfixture.Selector(t, node.SessionID.String()), QueueItemId: runtimeids.NewQueueItemID().String(),
 		CallerSessionId: &caller, Text: "agent follow-up",
 	})
-	if receipt != nil || !errors.Is(err, serverapi.ErrRuntimeNoActiveRun) {
-		t.Fatalf("interrupted Workflow steer = %v, %v", receipt, err)
+	var rejected *serverapi.WorkflowSteerResumeRequired
+	if receipt != nil || !errors.As(err, &rejected) || rejected.TaskID != f.task.ID {
+		t.Fatalf("agent steer = %v, %v; want Resume required for %s", receipt, err, f.task.ID)
 	}
 	if _, live := f.app.runtimeAuthority.SessionExecution(*node.SessionID); live {
 		t.Fatal("agent steer restarted the interrupted Current Node")

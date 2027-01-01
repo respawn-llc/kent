@@ -16,6 +16,8 @@ type liveControlService struct {
 
 func (s liveControlService) LiveSteer(ctx context.Context, req *runtimepb.LiveSteerRequest) (*runtimepb.LiveSteerSuccess, error) {
 	return operation.Run(ctx, s.core.operations, func(scope operation.OperationScope) (*runtimepb.LiveSteerSuccess, error) {
-		return runprompt.LiveSteer(scope.Context(), s.core.headlessBootstrap(), req)
+		boot := s.core.headlessBootstrap()
+		boot.ResolveSessionLaunch = chatSettingsService{core: s.core}.sessionSettingsService
+		return runprompt.LiveSteer(scope.Context(), boot, req)
 	})
 }
