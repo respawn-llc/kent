@@ -40,11 +40,14 @@ type controlledDecisionProvider struct {
 	shutdown chan struct{}
 }
 
-func newControlledDecisionProvider(capacity int) *controlledDecisionProvider {
-	return &controlledDecisionProvider{
+func newControlledDecisionProvider(t *testing.T, capacity int) *controlledDecisionProvider {
+	t.Helper()
+	provider := &controlledDecisionProvider{
 		requests: make(chan *controlledDecisionRequest, capacity),
 		shutdown: make(chan struct{}),
 	}
+	t.Cleanup(func() { close(provider.shutdown) })
+	return provider
 }
 
 func (p *controlledDecisionProvider) request(ctx context.Context, batch llm.DecisionBatch, _ func([]byte) error) (llm.DecisionResult, error) {
@@ -124,7 +127,6 @@ type decisionSelectionResult struct {
 
 func startControlledDecisionSelection(
 	t *testing.T,
-	provider *controlledDecisionProvider,
 	engine *Engine,
 	step string,
 	messages []session.PreservedInstruction,
@@ -136,10 +138,7 @@ func startControlledDecisionSelection(
 		selected, err := engine.selectInstructions(ctx, step, messages)
 		selection.result <- decisionSelectionResult{messages: selected, err: err}
 	}()
-	t.Cleanup(func() {
-		selection.cancel()
-		close(provider.shutdown)
-	})
+	t.Cleanup(selection.cancel)
 	return selection
 }
 
@@ -151,7 +150,7 @@ func TestCompactionDecisionRunsIndependentBatchesConcurrentlyInInputOrder(t *tes
 		setDecisionTestTarget(decision)
 		decision.Target.Limits.MaxQuestions = &maxQuestions
 		decision.Permits = semaphore.NewWeighted(5)
-		provider := newControlledDecisionProvider(5)
+		provider := newControlledDecisionProvider(t, 5)
 		decision.Request = provider.request
 		input := make([]session.PreservedInstruction, 100)
 		textToIndex := make(map[string]int, len(input))
@@ -166,7 +165,7 @@ func TestCompactionDecisionRunsIndependentBatchesConcurrentlyInInputOrder(t *tes
 		}
 
 		engine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Decision: decision})
-		selection := startControlledDecisionSelection(t, provider, engine, "00000000-0000-4000-8000-000000000003", input)
+		selection := startControlledDecisionSelection(t, engine, "00000000-0000-4000-8000-000000000003", input)
 		synctest.Wait()
 		pending := provider.availableRequests()
 		if len(pending) != 5 {
@@ -218,6 +217,53 @@ func TestCompactionDecisionRunsIndependentBatchesConcurrentlyInInputOrder(t *tes
 	})
 }
 
+func TestCompactionDecisionCapacityIsSharedAcrossSessions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		firstDecision := testCompactionDecision()
+		setDecisionTestTarget(firstDecision)
+		firstDecision.Permits = semaphore.NewWeighted(1)
+		secondDecision := *firstDecision
+		provider := newControlledDecisionProvider(t, 2)
+		firstDecision.Request = provider.request
+		secondDecision.Request = provider.request
+
+		firstEngine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Decision: firstDecision})
+		secondEngine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Decision: &secondDecision})
+		firstInput := []session.PreservedInstruction{{Text: "first session one"}, {Text: "first session two"}, {Text: "first session three"}}
+		secondInput := []session.PreservedInstruction{{Text: "second session one"}, {Text: "second session two"}, {Text: "second session three"}}
+		first := startControlledDecisionSelection(t, firstEngine, "00000000-0000-4000-8000-000000000007", firstInput)
+		synctest.Wait()
+		firstRequest := provider.availableRequests()
+		if len(firstRequest) != 1 {
+			t.Fatalf("first Session requests = %d, want one held request", len(firstRequest))
+		}
+
+		second := startControlledDecisionSelection(t, secondEngine, "00000000-0000-4000-8000-000000000008", secondInput)
+		synctest.Wait()
+		if waiting := provider.availableRequests(); len(waiting) != 0 {
+			t.Fatalf("second Session reached provider while first reply held: %d requests", len(waiting))
+		}
+
+		firstRequest[0].reply(llm.DecisionResult{Answers: firstRequest[0].answers(func(string) bool { return true })}, nil)
+		synctest.Wait()
+		secondRequest := provider.availableRequests()
+		if len(secondRequest) != 1 {
+			t.Fatalf("requests admitted after first reply = %d, want the waiting Session batch", len(secondRequest))
+		}
+		secondRequest[0].reply(llm.DecisionResult{Answers: secondRequest[0].answers(func(string) bool { return true })}, nil)
+		synctest.Wait()
+
+		firstResult := <-first.result
+		secondResult := <-second.result
+		if firstResult.err != nil || !slices.Equal(firstResult.messages, firstInput) {
+			t.Fatalf("first Session selection = (%v, %v), want all first Session messages", firstResult.messages, firstResult.err)
+		}
+		if secondResult.err != nil || !slices.Equal(secondResult.messages, secondInput) {
+			t.Fatalf("second Session selection = (%v, %v), want all second Session messages", secondResult.messages, secondResult.err)
+		}
+	})
+}
+
 func TestCompactionDecisionFailureCancelsActiveAndWaitingBatches(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const batchSize = 20
@@ -226,7 +272,7 @@ func TestCompactionDecisionFailureCancelsActiveAndWaitingBatches(t *testing.T) {
 		setDecisionTestTarget(decision)
 		decision.Target.Limits.MaxQuestions = &maxQuestions
 		decision.Permits = semaphore.NewWeighted(2)
-		provider := newControlledDecisionProvider(4)
+		provider := newControlledDecisionProvider(t, 4)
 		decision.Request = provider.request
 		input := make([]session.PreservedInstruction, 80)
 		for index := range input {
@@ -234,7 +280,7 @@ func TestCompactionDecisionFailureCancelsActiveAndWaitingBatches(t *testing.T) {
 		}
 
 		engine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Decision: decision})
-		selection := startControlledDecisionSelection(t, provider, engine, "00000000-0000-4000-8000-000000000005", input)
+		selection := startControlledDecisionSelection(t, engine, "00000000-0000-4000-8000-000000000005", input)
 		synctest.Wait()
 		started := provider.availableRequests()
 		if len(started) != 2 {
@@ -287,7 +333,7 @@ func TestCompactionDecisionInterruptionWaitsForActiveBatches(t *testing.T) {
 		setDecisionTestTarget(decision)
 		decision.Target.Limits.MaxQuestions = &maxQuestions
 		decision.Permits = semaphore.NewWeighted(2)
-		provider := newControlledDecisionProvider(3)
+		provider := newControlledDecisionProvider(t, 3)
 		decision.Request = provider.request
 		input := make([]session.PreservedInstruction, 60)
 		for index := range input {
@@ -295,7 +341,7 @@ func TestCompactionDecisionInterruptionWaitsForActiveBatches(t *testing.T) {
 		}
 
 		engine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Decision: decision})
-		selection := startControlledDecisionSelection(t, provider, engine, "00000000-0000-4000-8000-000000000006", input)
+		selection := startControlledDecisionSelection(t, engine, "00000000-0000-4000-8000-000000000006", input)
 		synctest.Wait()
 		active := provider.availableRequests()
 		if len(active) != 2 || active[0] == active[1] {
@@ -316,9 +362,6 @@ func TestCompactionDecisionInterruptionWaitsForActiveBatches(t *testing.T) {
 		}
 		select {
 		case got := <-selection.result:
-			for _, call := range active {
-				call.stopAfterCancellation()
-			}
 			t.Fatalf("selection returned before active provider requests stopped: %+v", got)
 		default:
 		}
@@ -630,12 +673,12 @@ func TestCompactionDecisionSplitsOverflow(t *testing.T) {
 		decision := testCompactionDecision()
 		setDecisionTestTarget(decision)
 		decision.Permits = semaphore.NewWeighted(3)
-		provider := newControlledDecisionProvider(5)
+		provider := newControlledDecisionProvider(t, 5)
 		decision.Request = provider.request
 
 		engine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Decision: decision})
 		input := []session.PreservedInstruction{{Text: "first"}, {Text: "oversize"}, {Text: "third"}, {Text: "fourth"}}
-		selection := startControlledDecisionSelection(t, provider, engine, "00000000-0000-4000-8000-000000000004", input)
+		selection := startControlledDecisionSelection(t, engine, "00000000-0000-4000-8000-000000000004", input)
 		synctest.Wait()
 		rootRequests := provider.availableRequests()
 		if len(rootRequests) != 1 || !slices.Equal(rootRequests[0].texts(), []string{"first", "oversize", "third", "fourth"}) {

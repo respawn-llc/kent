@@ -738,11 +738,9 @@ func TestServicePassesRuntimeClientFactoryIntoInteractiveRuntime(t *testing.T) {
 	}
 }
 
-func TestDecisionCapacityIsSharedAcrossSessionsOnOneAuthority(t *testing.T) {
+func TestDecisionProviderWiringAcrossSessionsOnOneAuthority(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)
-	type heldRequest struct{ release func() }
-	requests := make(chan heldRequest, 4)
-	providerShutdown := make(chan struct{})
+	requests := make(chan struct{}, 4)
 	native := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/systemone" {
 			http.Error(w, "unexpected provider request path", http.StatusBadRequest)
@@ -755,22 +753,7 @@ func TestDecisionCapacityIsSharedAcrossSessionsOnOneAuthority(t *testing.T) {
 			http.Error(w, "invalid provider request", http.StatusBadRequest)
 			return
 		}
-		stopped := make(chan struct{})
-		release := sync.OnceFunc(func() { close(stopped) })
-		select {
-		case requests <- heldRequest{release: release}:
-		case <-r.Context().Done():
-			return
-		case <-providerShutdown:
-			return
-		}
-		select {
-		case <-r.Context().Done():
-			return
-		case <-providerShutdown:
-			return
-		case <-stopped:
-		}
+		requests <- struct{}{}
 		type answer struct {
 			Type string  `json:"type"`
 			Noul float64 `json:"noul"`
@@ -790,7 +773,6 @@ func TestDecisionCapacityIsSharedAcrossSessionsOnOneAuthority(t *testing.T) {
 		_, _ = w.Write(encoded)
 	}))
 	t.Cleanup(native.Close)
-	t.Cleanup(func() { close(providerShutdown) })
 
 	settings := config.DefaultOnboardingSettings()
 	chatID, decisionID := config.ConnectionID("chat"), config.ConnectionID("decision")
@@ -886,7 +868,6 @@ func TestDecisionCapacityIsSharedAcrossSessionsOnOneAuthority(t *testing.T) {
 	}
 
 	completions := make(chan error, len(stores))
-	accepted := make(chan struct{}, len(stores))
 	for _, store := range stores {
 		id := store.Identity().ID
 		go func() {
@@ -894,7 +875,6 @@ func TestDecisionCapacityIsSharedAcrossSessionsOnOneAuthority(t *testing.T) {
 				if err := engine.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{}, nil); err != nil {
 					return err
 				}
-				accepted <- struct{}{}
 				if err := engine.RunWhenIdle(ctx, runtimepkg.ActiveKindRuntimeMaintenance, func() error { return nil }); err != nil {
 					return err
 				}
@@ -905,35 +885,6 @@ func TestDecisionCapacityIsSharedAcrossSessionsOnOneAuthority(t *testing.T) {
 			})
 		}()
 	}
-	awaitRequest := func(stage string) heldRequest {
-		t.Helper()
-		for {
-			select {
-			case request := <-requests:
-				return request
-			case <-time.After(5 * time.Second):
-				t.Fatalf("timed out waiting for provider request %s", stage)
-				return heldRequest{}
-			}
-		}
-	}
-	first := awaitRequest("while both Sessions compacted")
-	for range stores {
-		select {
-		case <-accepted:
-		case <-time.After(5 * time.Second):
-			t.Fatal("timed out waiting for both compactions to be admitted")
-		}
-	}
-	select {
-	case extra := <-requests:
-		extra.release()
-		t.Fatal("a second provider request started while the first reply was held")
-	case <-time.After(100 * time.Millisecond):
-	}
-	first.release()
-	nextRequest := awaitRequest("after the first slot opened")
-	nextRequest.release()
 	for range stores {
 		select {
 		case err := <-completions:
@@ -943,6 +894,9 @@ func TestDecisionCapacityIsSharedAcrossSessionsOnOneAuthority(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for both compactions to complete")
 		}
+	}
+	if got := len(requests); got != len(stores) {
+		t.Fatalf("Decision provider requests = %d, want one from each Session", got)
 	}
 }
 
