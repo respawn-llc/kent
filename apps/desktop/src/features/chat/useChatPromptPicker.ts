@@ -12,6 +12,7 @@ import {
 import { showStatusToast } from "@/ui";
 import { appI18n } from "@/i18n";
 import { createPromptPickerViewModel } from "./PromptPickerViewModel";
+import type { PickerAction } from "./promptPickerState";
 
 type BatchSelection = NonNullable<Atom.Type<typeof chatQuestionBatchSelection>>;
 
@@ -52,15 +53,15 @@ export function useChatPromptPicker(
       transcript: get(model.transcript),
     }));
   }, [owner, client, api, logger, target, interactionRestricted]);
-  const commentary = useMemo(
+  const promptEdit = useMemo(
     () =>
-      Atom.fnSync<Readonly<{ toolCallID: string; text: string }>>()((input, get) => {
+      Atom.fnSync<Extract<PickerAction, { kind: "commentary" | "focus_prompt" }>>()((action, get) => {
         const current = get(presentation);
-        if (current !== null) get.set(current.dispatch, { action: { kind: "commentary", ...input } });
+        if (current !== null) get.set(current.dispatch, { action });
       }),
     [presentation],
   );
-  const editCommentary = useAtomSet(commentary);
+  const dispatchEdit = useAtomSet(promptEdit);
   const picker = useAtomValue(presentation);
   const route = useContext(ChatQuestionBatchRoute);
   const intent = useAtomValue(chatQuestionBatchSelection);
@@ -70,7 +71,7 @@ export function useChatPromptPicker(
         const current = get(presentation);
         if (current === null || get(chatQuestionBatchSelection) !== selection) return;
         get.set(chatQuestionBatchSelection, null);
-        route?.reveal();
+        route?.reveal?.();
         get.set(current.dispatch, {
           action: { kind: "select-notified-question", uuid: selection.uuid },
         });
@@ -90,5 +91,15 @@ export function useChatPromptPicker(
       return;
     select(intent);
   }, [intent, route, picker, select]);
-  return picker === null ? null : { ...picker, editCommentary };
+  return picker === null
+    ? null
+    : {
+        ...picker,
+        editCommentary: (input: Readonly<{ toolCallID: string; text: string }>) => {
+          dispatchEdit({ kind: "commentary", ...input });
+        },
+        focusPrompt: (toolCallID: string) => {
+          dispatchEdit({ kind: "focus_prompt", toolCallID });
+        },
+      };
 }

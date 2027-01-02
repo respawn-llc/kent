@@ -46,8 +46,10 @@ import {
 } from "./notifications";
 import { createBrowserWindowFocusControls, createTauriWindowFocusControls } from "./windowFocus";
 import { createBrowserUpdates, createTauriUpdates, type NativeUpdateBridge } from "./updates";
+import { appendTauriLog, type NativeLogEntry } from "./logging";
 export { nativeObservation, type NativeOverflowReporter } from "./observation";
 export type { NativeDialogWindowOptions, NativeDialogOpenResult } from "./dialogs";
+export type { NativeLogEntry } from "./logging";
 
 export type {
   NativeDirectoryPickerOptions,
@@ -84,6 +86,8 @@ export {
   type NativeNotificationQuestionFocus,
   type NativeNotificationTarget,
   type NativeNotificationTaskDetailTarget,
+  type NativeNotificationSessionTarget,
+  type SessionNotificationAction,
   type NativeNotificationBridge,
   type BrowserNotificationBridge,
   type TauriAttentionBridge,
@@ -164,13 +168,6 @@ export type NativeMainNavigationEvent =
 const mainNavigationEvent = "app://main-navigation";
 
 const nativeWindowGlassTintChannels = ["red", "green", "blue", "alpha"] as const;
-
-export type NativeLogEntry = Readonly<{
-  level: "debug" | "info" | "warn" | "error";
-  message: string;
-  context: Readonly<Record<string, string>>;
-  occurredAt: string;
-}>;
 
 export type NativeContext = Readonly<{
   serverEndpoint: string;
@@ -289,9 +286,7 @@ export function createTauriNativeBridge(platform: NativePlatform = "unknown"): N
       },
     },
     logging: {
-      async append(entry: NativeLogEntry): Promise<void> {
-        await invoke("append_gui_log", { entry: JSON.stringify(entry) });
-      },
+      append: appendTauriLog,
     },
     updates: createTauriUpdates(async () => invoke<boolean>("self_update_supported")),
     settings: createTauriSettings(),
@@ -325,7 +320,7 @@ export function createTauriNativeBridge(platform: NativePlatform = "unknown"): N
             if (event.payload.kind !== "workflowFile") handler(event.payload);
           });
           try {
-            await invoke("main_window_ready", { channel: "navigation" });
+            await invoke("main_window_ready", { channel: "navigation", ready: true });
             return unlisten;
           } catch (error) {
             unlisten();

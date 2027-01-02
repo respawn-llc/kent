@@ -313,7 +313,7 @@ describe("TranscriptWindowView", () => {
       view.rerender(
         content(nextIDs, {
           ...(change === "inset" ? { bottomInset: 40 } : {}),
-          ...(change === "jump" ? { scrollRequest: Symbol() } : {}),
+          ...(change === "jump" ? { scrollRequest: { kind: "jump" as const } } : {}),
           ...(change === "update" ? { presentationUpdate: { kind: "replacement" } } : {}),
         }),
       );

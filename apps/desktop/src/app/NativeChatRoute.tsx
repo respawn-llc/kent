@@ -1,8 +1,10 @@
+import { useLocation } from "@tanstack/react-router";
 import { useMemo, useRef, type ReactNode, type RefObject } from "react";
 import type { NativeMainNavigationRequest } from "@app/native-bridge";
 import { useStableCallback } from "@/ui";
 import { ChatDestination } from "@/features/chat";
 import {
+  ChatQuestionBatchRoute,
   SidebarRootOwner,
   useAppServices,
   openNativeChat,
@@ -15,14 +17,18 @@ import { SidebarProvider } from "./sidebarProvider";
 import { sidebarDestinationPolicy } from "./sidebarDestinationPolicy";
 import { SidebarHost } from "./sidebar";
 import { WindowChromeFrame } from "./WindowChromeFrame";
+import { useChatNotificationIntent } from "./chatNotifications";
 import { NewSessionShortcuts } from "./NewSessionShortcuts";
-import { NativeAttentionPicker } from "./NativeAttentionWindow";
+import { NativeAttentionChat } from "./NativeAttentionWindow";
 
 export function NativeChatRoute({
   projectID,
   sessionID,
 }: Readonly<{ projectID: string; sessionID: string }>) {
   const { nativeBridge } = useAppServices();
+  const notification = useChatNotificationIntent();
+  const location = useLocation({ structuralSharing: false });
+  const batchRoute = useMemo(() => ({ location }), [location]);
   const appNavigation = useAppNavigation();
   const mainPaneRef = useRef<HTMLDivElement>(null);
   const { push } = useStatusController();
@@ -66,18 +72,21 @@ export function NativeChatRoute({
   );
   return (
     <SidebarProvider policy={sidebarDestinationPolicy} mainPaneRef={mainPaneRef}>
-      <NativeAttentionPicker chat={{ projectID, sessionID }} />
+      <NativeAttentionChat chat={{ projectID, sessionID }} />
       <NewSessionShortcuts
         source={{ kind: "session", projectID, sessionID }}
         openNewChat={appNavigation.openNewChat}
       />
       <NativeChatFrame sessionID={sessionID} mainPaneRef={mainPaneRef}>
         <SidebarRootOwner>
-          <ChatDestination
-            opening={{ kind: "session", projectID, sessionID }}
-            navigation={navigation}
-            openCreatedSession={openChildSession}
-          />
+          <ChatQuestionBatchRoute.Provider value={batchRoute}>
+            <ChatDestination
+              opening={{ kind: "session", projectID, sessionID }}
+              navigation={navigation}
+              notification={notification}
+              openCreatedSession={openChildSession}
+            />
+          </ChatQuestionBatchRoute.Provider>
         </SidebarRootOwner>
       </NativeChatFrame>
     </SidebarProvider>

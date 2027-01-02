@@ -15,6 +15,7 @@ import {
   queryKeys,
   type AppServices,
   type SessionChatTarget,
+  type SessionNotificationAction,
   type SidebarRootController,
   type StatusController,
   type DesktopSettings,
@@ -41,10 +42,13 @@ type PresentationInputs = Readonly<{
   delivery: DesktopSettings["notifications"];
 }>;
 
+export type AttentionSessionAction =
+  SessionNotificationAction | Readonly<{ kind: "question_batch"; uuid: string }>;
+
 type AttentionNavigation = Readonly<{
   services: AppServices;
   roots: SidebarRootController;
-  openSessionChat(target: SessionChatTarget, questionBatchNotificationID?: string): Promise<void>;
+  openSessionChat(target: SessionChatTarget, action?: AttentionSessionAction): Promise<void>;
 }>;
 
 function openAttentionTarget(
@@ -67,8 +71,8 @@ function openAttentionTarget(
       const chat = { projectID: target.projectID, sessionID: target.sessionID };
       yield* Effect.tryPromise(async () =>
         questionBatchNotificationID === undefined
-          ? openSessionChat(chat)
-          : openSessionChat(chat, questionBatchNotificationID),
+          ? openSessionChat(chat, "action" in target ? target.action : undefined)
+          : openSessionChat(chat, { kind: "question_batch", uuid: questionBatchNotificationID }),
       );
     } else {
       const handle = roots.open({
@@ -94,8 +98,14 @@ function openAttentionTarget(
   );
 }
 
+type ActivationContext = Readonly<{
+  services: AppServices;
+  status: StatusController;
+  t: TFunction;
+}>;
+
 export function observeAttentionActivation(
-  { nativeBridge, logger }: AppServices,
+  { services: { nativeBridge, logger }, status, t }: ActivationContext,
   activate: (value: NativeNotificationActivation) => void,
 ) {
   return nativeBridge.notifications
@@ -107,17 +117,22 @@ export function observeAttentionActivation(
         }),
       ),
       Effect.catch((error) =>
-        Effect.promise(async () =>
-          logger.append("warn", "Listening for native attention notification activation failed.", {
+        Effect.promise(async () => {
+          status.push({
+            id: "notification-activation-failed",
+            tone: "danger",
+            title: t("app.attention.activationFailed"),
+          });
+          await logger.append("warn", "Listening for native attention notification activation failed.", {
             error: errorMessage(error),
-          }),
-        ),
+          });
+        }),
       ),
       Effect.as(null),
     );
 }
 
-export function createNativeAttentionActivation(navigation: AttentionNavigation) {
+export function createNativeAttentionActivation(navigation: AttentionNavigation & ActivationContext) {
   const activate = Atom.fn<NativeNotificationActivation>()(
     (value) =>
       openAttentionTarget(navigation, value.target, value.questionBatchNotificationID).pipe(Effect.as(null)),
@@ -125,7 +140,7 @@ export function createNativeAttentionActivation(navigation: AttentionNavigation)
   );
   const observation = Atom.make(
     (get) =>
-      observeAttentionActivation(navigation.services, (value) => {
+      observeAttentionActivation(navigation, (value) => {
         get.set(activate, value);
       }),
     { initialValue: null },
@@ -382,7 +397,7 @@ export function createAttentionViewModel({
       { initialValue: null },
     );
     const activation = Atom.make(
-      observeAttentionActivation(services, (value) => {
+      observeAttentionActivation({ services, status, t }, (value) => {
         get.set(activate, {
           target: value.target,
           notification: null,

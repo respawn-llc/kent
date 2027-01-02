@@ -23,6 +23,7 @@ import {
   transcriptSource,
   type ChatTranscriptHandler,
 } from "@/test-support/chat-runtime";
+import { ChatNotificationScope } from "./chatNotifications";
 import { AttentionController } from "./AttentionController";
 import { SidebarProvider } from "./sidebarProvider";
 import { sidebarDestinationPolicy } from "./sidebarDestinationPolicy";
@@ -34,9 +35,11 @@ await mock.module("./routeComponents", () => ({
     <SidebarProvider policy={sidebarDestinationPolicy}>
       <SessionChatCatalogReturnProvider>
         <ChatPromptPresenceProvider>
-          <AttentionController />
-          <Outlet />
-          <SidebarSurface />
+          <ChatNotificationScope>
+            <AttentionController />
+            <Outlet />
+            <SidebarSurface />
+          </ChatNotificationScope>
         </ChatPromptPresenceProvider>
       </SessionChatCatalogReturnProvider>
     </SidebarProvider>
@@ -50,7 +53,9 @@ function SidebarSurface() {
   return <aside data-testid="worktree-overlay" />;
 }
 
-it("reveals a delivered New Chat and selects the first batch Question while retaining both drafts", async () => {
+const activationCase = it.each(["batch", "focus_prompt", "latest"] as const);
+
+activationCase("reveals a delivered New Chat on %s and retains both drafts", async (kind) => {
   onTestFinished(() => {
     vi.restoreAllMocks();
   });
@@ -127,13 +132,23 @@ it("reveals a delivered New Chat and selects the first batch Question while reta
   await act(async () => {
     activation.resolve({
       id: uuid,
-      questionBatchNotificationID: uuid,
-      target: { kind: "session_prompt", ...target },
+      ...(kind === "batch" ? { questionBatchNotificationID: uuid } : {}),
+      target: {
+        kind: "session_prompt",
+        ...target,
+        action: kind === "batch" ? undefined : kind === "latest" ? { kind } : { kind, toolCallID: "first" },
+      },
     });
   });
 
+  await waitFor(() => {
+    expect(screen.queryByTestId("worktree-overlay")).toBeNull();
+  });
+  if (kind === "latest") {
+    expect(screen.getByText(appI18n.t("chat.picker.position", { current: 2, count: 2 }))).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: appI18n.t("chat.picker.next") }));
+  }
   await screen.findByText(firstQuestion);
-  expect(screen.queryByTestId("worktree-overlay")).toBeNull();
   expect(screen.getByRole("textbox", { name: commentaryName })).toHaveValue("Unsent commentary");
   expect(screen.getByDisplayValue("Unsent message")).toBe(composer);
   expect(history.location).toEqual(historyEntry);

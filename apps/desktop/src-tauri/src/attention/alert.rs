@@ -19,11 +19,26 @@ pub(crate) struct Chat {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Target {
-    SessionPrompt(Chat),
+    SessionPrompt {
+        #[serde(flatten)]
+        chat: Chat,
+        #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+        action: Option<SessionNotificationAction>,
+    },
     TaskDetail {
         #[serde(rename = "taskID")]
         task_id: String,
         focus: Focus,
+    },
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum SessionNotificationAction {
+    Latest,
+    FocusPrompt {
+        #[serde(rename = "toolCallID")]
+        tool_call_id: String,
     },
 }
 
@@ -76,17 +91,44 @@ struct AttentionCopy {
     task_interrupted: String,
 }
 
-impl TryFrom<at::AttentionNotificationTarget> for Target {
-    type Error = &'static str;
+impl Target {
+    pub(crate) fn latest(chat: Chat) -> Self {
+        Self::SessionPrompt {
+            chat,
+            action: cfg!(target_os = "macos").then_some(SessionNotificationAction::Latest),
+        }
+    }
 
-    fn try_from(target: at::AttentionNotificationTarget) -> Result<Self, Self::Error> {
+    fn pending(
+        target: at::AttentionNotificationTarget,
+        id: &at::AttentionNotificationID,
+    ) -> Result<Self, &'static str> {
         use at::attention_notification_target::Target as Wire;
         use at::attention_notification_task_focus::Focus as WireFocus;
         match target.target.ok_or("Missing attention target")? {
-            Wire::SessionPrompt(chat) => Ok(Self::SessionPrompt(Chat {
-                project_id: chat.project_id,
-                session_id: chat.session_id,
-            })),
+            Wire::SessionPrompt(chat) => {
+                use at::AttentionNotificationKind as Kind;
+                if !matches!(
+                    id.kind.as_known(),
+                    Some(Kind::Question | Kind::Approval | Kind::SessionQuestionBatch)
+                ) {
+                    return Err("Invalid Session prompt notification kind");
+                }
+                Ok(Self::SessionPrompt {
+                    chat: Chat {
+                        project_id: chat.project_id,
+                        session_id: chat.session_id,
+                    },
+                    action: match &id.value {
+                        Some(IDValue::Uuid(uuid)) if cfg!(target_os = "macos") => {
+                            Some(SessionNotificationAction::FocusPrompt {
+                                tool_call_id: uuid.clone(),
+                            })
+                        }
+                        _ => None,
+                    },
+                })
+            }
             Wire::WorkflowTask(task) => {
                 let focus = match task
                     .focus
@@ -126,7 +168,7 @@ impl Alert {
                     question_batch_notification_id: None,
                     title: truncate(COPY.session_ended.replace("{{name}}", &name)),
                     body: nonempty(preview(&end.assistant_content)).map(truncate),
-                    target: Target::SessionPrompt(Chat {
+                    target: Target::latest(Chat {
                         project_id: end.project_id,
                         session_id: end.session_id,
                     }),
@@ -139,7 +181,7 @@ impl Alert {
                 question_batch_notification_id: None,
                 title: COPY.session_naming_failed.clone(),
                 body: Some(COPY.session_naming_failure_help.clone()),
-                target: Target::SessionPrompt(Chat {
+                target: Target::latest(Chat {
                     project_id: failure.project_id,
                     session_id: failure.session_id,
                 }),
@@ -160,7 +202,10 @@ impl Alert {
             Some(WireTarget::WorkflowTask(task)) => Some(task),
             _ => None,
         };
-        let id = pending.id.as_option().ok_or("Missing pending attention ID")?;
+        let id = pending
+            .id
+            .as_option()
+            .ok_or("Missing pending attention ID")?;
         let question_batch_notification_id = match &id.value {
             Some(IDValue::BatchUuid(uuid)) => Some(uuid.clone()),
             _ => None,
@@ -173,11 +218,15 @@ impl Alert {
                         usize::try_from(count).map_err(|_| "Invalid approval file count")?,
                     )?,
                     None => {
-                        let preview = nonempty(q.preview).unwrap_or_else(|| COPY.question_fallback.clone());
+                        let preview =
+                            nonempty(q.preview).unwrap_or_else(|| COPY.question_fallback.clone());
                         if question_batch_notification_id.is_some() {
                             interpolate(
                                 &COPY.question_batch_description,
-                                &[("count", &q.display_count.to_string()), ("preview", &preview)],
+                                &[
+                                    ("count", &q.display_count.to_string()),
+                                    ("preview", &preview),
+                                ],
                             )
                         } else {
                             preview
@@ -221,22 +270,28 @@ impl Alert {
             question_batch_notification_id,
             title,
             body: Some(body),
-            target: target.try_into()?,
+            target: Target::pending(target, id)?,
             danger: false,
         })
     }
 
-    pub(super) fn activation(&self) -> AttentionNotificationActivation {
+    pub(super) fn activation(&self, surface: &super::Surface) -> AttentionNotificationActivation {
+        let mut target = self.target.clone();
+        if let (super::Surface::Toast(..), Target::SessionPrompt { action, .. }) =
+            (surface, &mut target)
+        {
+            *action = None;
+        }
         AttentionNotificationActivation {
             id: self.id.clone(),
-            target: self.target.clone(),
+            target,
             question_batch_notification_id: self.question_batch_notification_id.clone(),
         }
     }
 
     pub(super) fn matches_prompt(&self, chat: &Chat) -> bool {
         self.revision.is_some()
-            && matches!(&self.target, Target::SessionPrompt(target) if target == chat)
+            && matches!(&self.target, Target::SessionPrompt { chat: target, .. } if target == chat)
     }
 }
 

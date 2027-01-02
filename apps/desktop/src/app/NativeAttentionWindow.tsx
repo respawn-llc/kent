@@ -15,29 +15,41 @@ export function NativeAttentionWindow() {
   return "observe" in notifications ? <NativeAttentionRenderer bridge={notifications} /> : null;
 }
 
-export function NativeAttentionPicker({ chat }: Readonly<{ chat: DisplayedChat | null }>) {
+export function NativeAttentionChat({ chat }: Readonly<{ chat: DisplayedChat | null }>) {
   const { notifications } = useAppServices().nativeBridge;
-  return "reportPicker" in notifications ? <NativePickerReporter chat={chat} bridge={notifications} /> : null;
+  return "reportChatDisplay" in notifications ? (
+    <NativeChatReporter chat={chat} bridge={notifications} />
+  ) : null;
 }
 
-function NativePickerReporter({
+function NativeChatReporter({
   chat,
   bridge,
 }: Readonly<{ chat: DisplayedChat | null; bridge: TauriAttentionBridge }>) {
   const { logger } = useAppServices();
   const { target } = useChatPromptPresence();
   const { activeDestination } = useSidebarShell();
-  const projectID = activeDestination === null ? chat?.projectID : undefined;
-  const sessionID = activeDestination === null ? chat?.sessionID : undefined;
-  const picker = target !== null && target.projectID === projectID && target.sessionID === sessionID;
+  const projectID = chat?.projectID;
+  const sessionID = chat?.sessionID;
+  // A Session can receive a system click even when no prompt picker is visible.
+  const pickerVisible =
+    activeDestination === null &&
+    target !== null &&
+    target.projectID === projectID &&
+    target.sessionID === sessionID;
 
   useEffect(() => {
-    void bridge.reportPicker(picker ? { projectID, sessionID } : null).catch(async (error: unknown) =>
-      logger.append("warn", "Reporting the displayed Chat for attention failed.", {
-        error: errorMessage(error),
-      }),
-    );
-  }, [bridge, logger, projectID, sessionID, picker]);
+    void bridge
+      .reportChatDisplay({
+        chat: projectID !== undefined && sessionID !== undefined ? { projectID, sessionID } : null,
+        pickerVisible,
+      })
+      .catch(async (error: unknown) =>
+        logger.append("warn", "Reporting the displayed Chat for attention failed.", {
+          error: errorMessage(error),
+        }),
+      );
+  }, [bridge, logger, projectID, sessionID, pickerVisible]);
   return null;
 }
 

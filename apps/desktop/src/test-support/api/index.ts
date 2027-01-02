@@ -4,8 +4,22 @@ export {
   openSessionSettingsSubscription,
   emitSessionSettingsSnapshot,
 } from "./sessionSettingsFixtures";
+export {
+  attentionSubscriptionRoute,
+  emitAttentionPending,
+  emitAttentionResolved,
+  emitQuestionBatchRevision,
+  emitSessionTurnEnd,
+  questionAttentionID,
+  sessionApprovalNotification,
+  sessionAttentionTarget,
+  sessionQuestionNotification,
+  taskAttentionTarget,
+  workflowTaskApprovalNotification,
+  workflowTaskInterruptedNotification,
+  workflowTaskQuestionNotification,
+} from "./attentionFixtures";
 export { subagentSessionReadFixture } from "./sessionLinkFixtures";
-export { attentionSubscriptionRoute, emitQuestionBatchRevision } from "./attentionFixtures";
 import {
   create,
   decode,

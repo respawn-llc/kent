@@ -6,7 +6,11 @@ use crate::{attention_stream, os_notifications, AttentionNotificationActivation}
 #[cfg(not(test))]
 use os_notifications::send as send_system;
 use serde::Serialize;
-use std::{collections::HashMap, sync::Mutex as RegistryLock, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Mutex as RegistryLock,
+    time::Duration,
+};
 use tauri::{AppHandle, Emitter, Manager};
 #[cfg(test)]
 use tests::send_system;
@@ -116,18 +120,78 @@ struct Active {
     surface: Option<Shown>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ChatDisplay {
+    chat: Option<Chat>,
+    picker_visible: bool,
+}
+
 struct Receiver {
     key: ReceiverKey,
-    picker: Option<Chat>,
+    display: Option<ChatDisplay>,
+}
+
+impl Receiver {
+    fn picker(&self) -> Option<&Chat> {
+        self.display
+            .as_ref()
+            .filter(|display| display.picker_visible)?
+            .chat
+            .as_ref()
+    }
 }
 
 type ReceiverKey = String;
 
 #[derive(Default)]
-struct Receivers(RegistryLock<HashMap<String, Receiver>>);
+struct ReceiverRegistry {
+    active: HashMap<String, Receiver>,
+    // A window can outlive its webview's listener. Once the route has been
+    // reported, a reload gap must never revive the window's creation address.
+    reported: HashSet<String>,
+}
+
+enum ReceiverRelease<'a> {
+    Unregister(&'a str),
+    Reload,
+    Destroyed,
+}
+
+impl ReceiverRegistry {
+    fn insert(&mut self, label: String, receiver: Receiver) -> Option<Receiver> {
+        if receiver.display.is_some() {
+            self.reported.insert(label.clone());
+        }
+        self.active.insert(label, receiver)
+    }
+
+    fn set_display(&mut self, label: &str, key: &str, display: ChatDisplay) -> bool {
+        let Some(receiver) = self.active.get_mut(label).filter(|r| r.key == key) else {
+            return false;
+        };
+        receiver.display = Some(display);
+        self.reported.insert(label.to_owned());
+        true
+    }
+
+    fn remove(&mut self, label: &str, reason: ReceiverRelease<'_>) -> Option<Receiver> {
+        match reason {
+            ReceiverRelease::Destroyed => {
+                self.reported.remove(label);
+            }
+            ReceiverRelease::Unregister(key) if self.active.get(label)?.key != key => return None,
+            ReceiverRelease::Unregister(_) | ReceiverRelease::Reload => {}
+        }
+        self.active.remove(label)
+    }
+}
+
+#[derive(Default)]
+struct Receivers(RegistryLock<ReceiverRegistry>);
 
 impl Receivers {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Receiver>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, ReceiverRegistry> {
         self.0.lock().expect("Attention receiver registry")
     }
 
@@ -140,6 +204,7 @@ impl Receivers {
     ) -> Result<bool, String> {
         if !self
             .lock()
+            .active
             .get(label)
             .is_some_and(|receiver| receiver.key == key)
         {
@@ -167,10 +232,10 @@ impl Receivers {
         windows
             .into_iter()
             .map(|(label, focused)| {
-                let receiver = receivers.get(&label);
+                let receiver = receivers.active.get(&label);
                 Window {
                     receiver: receiver.map(|value| value.key.clone()),
-                    picker: receiver.and_then(|value| value.picker.clone()),
+                    picker: receiver.and_then(Receiver::picker).cloned(),
                     label,
                     focused,
                 }
@@ -181,6 +246,7 @@ impl Receivers {
     fn invalidate<R: tauri::Runtime>(&self, app: &AppHandle<R>) {
         let targets: Vec<_> = self
             .lock()
+            .active
             .iter()
             .map(|(label, receiver)| (label.clone(), receiver.key.clone()))
             .collect();
@@ -219,6 +285,34 @@ pub(super) enum WindowEvent {
 }
 
 impl Owner {
+    #[cfg(target_os = "macos")]
+    pub(super) fn session_window<R: tauri::Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        session_id: &str,
+    ) -> Option<tauri::WebviewWindow<R>> {
+        // A New Chat keeps its original window label after delivery. Use the
+        // live route even when there is no picker or the window is minimized.
+        let dedicated = crate::main_window::native_chat_window_label(session_id);
+        let mut windows = app.webview_windows();
+        let receivers = self.receivers.lock();
+        let display = |label: &str| receivers.active.get(label).and_then(|r| r.display.as_ref());
+        let label = windows
+            .keys()
+            .filter(|label| label.as_str() != "main")
+            .filter(|label| {
+                display(label)
+                    .and_then(|d| d.chat.as_ref())
+                    .is_some_and(|chat| chat.session_id == session_id)
+            })
+            .min_by_key(|label| (*label != &dedicated, *label))
+            // A dedicated Chat can receive a click before its first route report.
+            .or_else(|| (!receivers.reported.contains(&dedicated)).then_some(&dedicated))?
+            .clone();
+        drop(receivers);
+        windows.remove(&label)
+    }
+
     pub(super) fn start(&self, app: &AppHandle) {
         let mut observation = self.observation.lock().expect("Attention observation");
         if matches!(*observation, Observation::NotStarted) {
@@ -327,6 +421,7 @@ impl Owner {
             Some(Shown::Toast {
                 label, receiver, ..
             }) => receivers
+                .active
                 .get(label)
                 .is_some_and(|current| current.key == *receiver),
             Some(Shown::Native) => os_notifications::is_active(app, id),
@@ -380,8 +475,12 @@ impl Owner {
     }
 
     pub(super) fn window_closed(app: &AppHandle, label: &str) {
+        Self::window_unavailable(app, label, ReceiverRelease::Destroyed);
+    }
+
+    fn window_unavailable(app: &AppHandle, label: &str, reason: ReceiverRelease<'_>) {
         let owner = app.state::<Self>();
-        Self::remove_receiver(app, label, None);
+        Self::remove_receiver(app, label, reason);
         {
             let mut observation = owner.observation.lock().expect("Attention observation");
             match &mut *observation {
@@ -408,19 +507,12 @@ impl Owner {
         Self::window_focused(app, label);
     }
 
-    fn remove_receiver(app: &AppHandle, label: &str, expected: Option<&str>) {
-        let owner = app.state::<Self>();
-        let removed = {
-            let mut receivers = owner.receivers.lock();
-            if expected.is_some_and(|key| {
-                !receivers
-                    .get(label)
-                    .is_some_and(|receiver| receiver.key == key)
-            }) {
-                return;
-            }
-            receivers.remove(label)
-        };
+    pub(super) fn window_loading(app: &AppHandle, label: &str) {
+        Self::window_unavailable(app, label, ReceiverRelease::Reload);
+    }
+
+    fn remove_receiver(app: &AppHandle, label: &str, reason: ReceiverRelease<'_>) {
+        let removed = app.state::<Self>().receivers.lock().remove(label, reason);
         if let Some(receiver) = removed {
             Self::retire_presentations(app, receiver.key);
         }
@@ -500,7 +592,7 @@ impl Delivery {
         });
         if let Some(revision) = alert.revision {
             let prompt = match alert.target {
-                Target::SessionPrompt(chat) => Some(chat),
+                Target::SessionPrompt { chat, .. } => Some(chat),
                 Target::TaskDetail { .. } => None,
             };
             self.pending.insert(
@@ -522,6 +614,7 @@ impl Delivery {
         alert: &Alert,
         persistent: bool,
     ) -> Result<Option<Shown>, String> {
+        let activation = alert.activation(&surface);
         match surface {
             Surface::Toast(label, receiver) => {
                 self.next_presentation += 1;
@@ -532,7 +625,7 @@ impl Delivery {
                     &receiver,
                     WindowEvent::Display {
                         alert: Toast {
-                            activation: alert.activation(),
+                            activation,
                             presentation: presentation.clone(),
                             persistent,
                             title: alert.title.clone(),
@@ -549,7 +642,7 @@ impl Delivery {
             }
             Surface::Native => {
                 Ok(
-                    send_system(app, alert.activation(), &alert.title, alert.body.as_deref())
+                    send_system(app, activation, &alert.title, alert.body.as_deref())
                         .await?
                         .then_some(Shown::Native),
                 )
@@ -565,7 +658,14 @@ impl Delivery {
         id: &str,
     ) -> Result<(), String> {
         if let Some(record) = self.pending.remove(id) {
-            Self::dismiss(app, receivers, id, record.surface.as_ref()).await?;
+            Self::dismiss(
+                app,
+                receivers,
+                id,
+                record.surface.as_ref(),
+                os_notifications::Dismissal::Withdrawn,
+            )
+            .await?;
         }
         Ok(())
     }
@@ -575,6 +675,7 @@ impl Delivery {
         receivers: &Receivers,
         id: &str,
         surface: Option<&Shown>,
+        reason: os_notifications::Dismissal,
     ) -> Result<(), String> {
         match surface {
             Some(Shown::Toast {
@@ -591,7 +692,7 @@ impl Delivery {
                     },
                 )
                 .map(|_| ()),
-            Some(Shown::Native) => os_notifications::dismiss(app, id).await,
+            Some(Shown::Native) => os_notifications::dismiss(app, id, reason).await,
             None => Ok(()),
         }
     }
@@ -604,8 +705,10 @@ impl Delivery {
     ) {
         let picker = receivers
             .lock()
+            .active
             .get(label)
-            .and_then(|receiver| receiver.picker.clone());
+            .and_then(Receiver::picker)
+            .cloned();
         let Some(chat) = picker else { return };
         let Some(window) = app.get_webview_window(label) else {
             return;
@@ -615,8 +718,14 @@ impl Delivery {
         }
         for (id, record) in &mut self.pending {
             if record.prompt.as_ref() == Some(&chat) {
-                if let Err(error) =
-                    Self::dismiss(app, receivers, id, record.surface.take().as_ref()).await
+                if let Err(error) = Self::dismiss(
+                    app,
+                    receivers,
+                    id,
+                    record.surface.take().as_ref(),
+                    os_notifications::Dismissal::FocusChanged,
+                )
+                .await
                 {
                     delivery_failed("Retract attention for focused picker", &error);
                 }
@@ -640,13 +749,13 @@ pub(super) struct Toast {
 pub(super) fn register_attention_receiver(
     window: tauri::WebviewWindow,
     key: ReceiverKey,
-    picker: Option<Chat>,
+    display: Option<ChatDisplay>,
 ) {
     let owner = window.state::<Owner>();
     let previous = owner
         .receivers
         .lock()
-        .insert(window.label().to_owned(), Receiver { key, picker });
+        .insert(window.label().to_owned(), Receiver { key, display });
     if let Some(previous) = previous {
         Owner::retire_presentations(window.app_handle(), previous.key);
     }
@@ -656,24 +765,25 @@ pub(super) fn register_attention_receiver(
 
 #[tauri::command]
 pub(super) fn unregister_attention_receiver(window: tauri::WebviewWindow, key: ReceiverKey) {
-    Owner::remove_receiver(window.app_handle(), window.label(), Some(&key));
+    Owner::remove_receiver(
+        window.app_handle(),
+        window.label(),
+        ReceiverRelease::Unregister(&key),
+    );
 }
 
 #[tauri::command]
-pub(super) fn attention_picker_display(
+pub(super) fn attention_chat_display(
     window: tauri::WebviewWindow,
     key: ReceiverKey,
-    picker: Option<Chat>,
+    display: ChatDisplay,
 ) {
     let owner = window.state::<Owner>();
-    if let Some(receiver) = owner
+    if !owner
         .receivers
         .lock()
-        .get_mut(window.label())
-        .filter(|receiver| receiver.key == key)
+        .set_display(window.label(), &key, display)
     {
-        receiver.picker = picker;
-    } else {
         return;
     }
     Owner::window_focused(window.app_handle().clone(), window.label().to_owned());
@@ -691,6 +801,7 @@ pub(super) async fn attention_toast_closed(
     if !owner
         .receivers
         .lock()
+        .active
         .get(window.label())
         .is_some_and(|receiver| receiver.key == key)
     {
@@ -771,13 +882,240 @@ pub(super) fn log(message: &str, cause: &str) {
 mod tests {
     use super::*;
     use crate::attention_contract::kent::api::{
-        attention::SessionTurnEnd, workflow_task::attention_notification_event::Payload,
+        attention::SessionTurnEnd,
+        workflow_task::{
+            self as at, attention_notification::State, attention_notification_event::Payload,
+            AttentionNotificationKind as Kind,
+        },
     };
     use tauri::Listener;
 
+    const SESSION: &str = "3cfd446e-3747-4073-a06c-17fe9e26f014";
+
+    fn prompt(
+        session: &str,
+        tool_call: &str,
+        kind: Kind,
+        state: State,
+    ) -> AttentionNotificationEvent {
+        let pending = at::AttentionNotification {
+            id: at::AttentionNotificationID {
+                kind: kind.into(),
+                value: Some(at::attention_notification_id::Value::Uuid(tool_call.into())),
+                ..Default::default()
+            }
+            .into(),
+            revision: 1,
+            state: Some(state),
+            target: at::AttentionNotificationTarget {
+                target: at::SessionPromptAttentionTarget {
+                    session_id: session.into(),
+                    project_id: "project".into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        AttentionNotificationEvent {
+            sequence: 1,
+            payload: pending.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_macos_system_activations_address_the_session_prompt() {
+        for (kind, state) in [
+            (Kind::Question, State::Question(Default::default())),
+            (Kind::Approval, State::Approval(Default::default())),
+        ] {
+            let alert = Alert::from_event(prompt(SESSION, "tool-call-1", kind, state)).unwrap();
+            let native = serde_json::to_value(alert.activation(&Surface::Native)).unwrap();
+            let toast = serde_json::to_value(
+                alert.activation(&Surface::Toast("main".into(), "receiver".into())),
+            )
+            .unwrap();
+            assert!(toast["target"].get("action").is_none());
+            let clicked: AttentionNotificationActivation =
+                serde_json::from_value(toast.clone()).unwrap();
+            assert_eq!(serde_json::to_value(clicked).unwrap(), toast);
+            if cfg!(target_os = "macos") {
+                assert_eq!(
+                    native["target"]["action"],
+                    serde_json::json!({"kind":"focus_prompt","toolCallID":"tool-call-1"})
+                );
+            } else {
+                assert_eq!(native, toast);
+            }
+        }
+    }
+
+    #[test]
+    fn batch_click_carries_the_batch_id_without_a_tool_call_action() {
+        let uuid = "123e4567-e89b-42d3-a456-426614174009";
+        let mut event = prompt(
+            SESSION,
+            uuid,
+            Kind::SessionQuestionBatch,
+            State::Question(Box::new(
+                crate::attention_contract::kent::api::attention::QuestionState {
+                    display_count: 2,
+                    ..Default::default()
+                },
+            )),
+        );
+        let Some(Payload::Pending(pending)) = &mut event.payload else {
+            panic!("Expected a pending question");
+        };
+        pending.id.as_option_mut().unwrap().value =
+            Some(at::attention_notification_id::Value::BatchUuid(uuid.into()));
+        let alert = Alert::from_event(event).unwrap();
+        let native = serde_json::to_value(alert.activation(&Surface::Native)).unwrap();
+        assert_eq!(native["questionBatchNotificationID"], uuid);
+        assert!(native["target"].get("action").is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_session_click_follows_a_new_chat_window_across_delivery_and_navigation() {
+        let app = tauri::test::mock_app();
+        let owner = Owner::default();
+        let new_chat = "native-dialog-new-chat-123";
+        let dedicated = crate::main_window::native_chat_window_label("old");
+        for label in ["main", new_chat, &dedicated] {
+            tauri::WebviewWindowBuilder::new(&app, label, Default::default())
+                .build()
+                .unwrap();
+        }
+        let show = |label: &str, session: Option<&str>, picker: bool| {
+            let display: ChatDisplay = serde_json::from_value(serde_json::json!({
+                "chat": session.map(|id| serde_json::json!({"projectID": "project", "sessionID": id})),
+                "pickerVisible": picker,
+            })).unwrap();
+            owner.receivers.lock().insert(
+                label.to_owned(),
+                Receiver {
+                    key: label.to_owned(),
+                    display: Some(display),
+                },
+            );
+        };
+        let destination = |session| {
+            owner
+                .session_window(app.handle(), session)
+                .map(|w| w.label().to_owned())
+        };
+        show("main", Some(SESSION), true);
+        show(new_chat, None, false);
+        assert_eq!(destination(SESSION), None);
+        show(new_chat, Some(SESSION), false);
+        assert_eq!(destination(SESSION).as_deref(), Some(new_chat));
+        assert!(owner.receivers.lock().active[new_chat].picker().is_none());
+
+        show(new_chat, Some("next"), true);
+        assert_eq!(destination(SESSION), None);
+        assert_eq!(destination("next").as_deref(), Some(new_chat));
+        show(new_chat, None, false);
+        assert_eq!(destination("next"), None);
+
+        // A dedicated label is usable during startup, until the window reports its route.
+        assert_eq!(destination("old").as_deref(), Some(dedicated.as_str()));
+        show(&dedicated, Some("other"), false);
+        assert_eq!(destination("old"), None);
+        assert_eq!(destination("other").as_deref(), Some(dedicated.as_str()));
+
+        // Reload removes the listener while the window retains its creation label.
+        owner
+            .receivers
+            .lock()
+            .remove(&dedicated, ReceiverRelease::Reload);
+        assert_eq!(destination("old"), None);
+        owner.receivers.lock().insert(
+            dedicated.clone(),
+            Receiver {
+                key: "next".into(),
+                display: None,
+            },
+        );
+        assert_eq!(destination("old"), None);
+        let display = || ChatDisplay {
+            chat: None,
+            picker_visible: false,
+        };
+        assert!(!owner
+            .receivers
+            .lock()
+            .set_display(&dedicated, "stale", display()));
+        assert!(owner
+            .receivers
+            .lock()
+            .set_display(&dedicated, "next", display()));
+        owner
+            .receivers
+            .lock()
+            .remove(&dedicated, ReceiverRelease::Unregister("next"));
+        assert_eq!(destination("old"), None);
+
+        // A newly created window with a reused label starts with a fresh route.
+        owner
+            .receivers
+            .lock()
+            .remove(&dedicated, ReceiverRelease::Destroyed);
+        assert_eq!(destination("old").as_deref(), Some(dedicated.as_str()));
+        show("closed", Some(SESSION), false);
+        assert_eq!(destination(SESSION), None);
+    }
+
+    #[test]
+    fn automatic_only_suppresses_prompts_for_the_focused_picker() {
+        let window = Window {
+            label: "chat".into(),
+            focused: true,
+            receiver: Some("receiver".into()),
+            picker: Some(
+                serde_json::from_value(serde_json::json!({
+                    "projectID": "project", "sessionID": SESSION
+                }))
+                .unwrap(),
+            ),
+        };
+        let question = |session| {
+            Alert::from_event(prompt(
+                session,
+                "call",
+                Kind::Question,
+                State::Question(Default::default()),
+            ))
+            .unwrap()
+        };
+        let selected = |alert: &Alert, mode| {
+            select_surface(alert, &mode, std::slice::from_ref(&window), true).unwrap()
+        };
+        let matching = question(SESSION);
+        assert_eq!(
+            selected(&matching, Notifications::Automatic),
+            Surface::Suppressed
+        );
+        assert_eq!(
+            selected(
+                &question("8d82a12c-4289-40d0-be82-1b9b21771ee5"),
+                Notifications::Automatic
+            ),
+            Surface::Toast("chat".into(), "receiver".into())
+        );
+        assert_eq!(selected(&matching, Notifications::Native), Surface::Native);
+        assert_eq!(
+            selected(&matching, Notifications::InApp),
+            Surface::Toast("chat".into(), "receiver".into())
+        );
+    }
+
     #[derive(Debug, PartialEq)]
     enum DeliveryOutput {
-        Native,
+        Native(serde_json::Value),
         Toast(&'static str),
     }
 
@@ -788,7 +1126,7 @@ mod tests {
 
     pub(super) async fn send_system<R: tauri::Runtime>(
         app: &AppHandle<R>,
-        _activation: AttentionNotificationActivation,
+        activation: AttentionNotificationActivation,
         _title: &str,
         _body: Option<&str>,
     ) -> Result<bool, String> {
@@ -796,7 +1134,9 @@ mod tests {
             .0
             .lock()
             .unwrap()
-            .push(DeliveryOutput::Native);
+            .push(DeliveryOutput::Native(
+                serde_json::to_value(activation.target).unwrap(),
+            ));
         Ok(true)
     }
 
@@ -807,7 +1147,7 @@ mod tests {
         let event = AttentionNotificationEvent {
             sequence: 1,
             payload: Some(Payload::SessionTurnEnd(Box::new(SessionTurnEnd {
-                session_id: "3cfd446e-3747-4073-a06c-17fe9e26f014".into(),
+                session_id: SESSION.into(),
                 project_id: "project".into(),
                 assistant_content: "Checks passed.".into(),
                 ..Default::default()
@@ -848,7 +1188,7 @@ mod tests {
                 label.into(),
                 Receiver {
                     key: key.clone(),
-                    picker: None,
+                    display: None,
                 },
             );
         }
@@ -869,7 +1209,7 @@ mod tests {
     async fn automatic_delivers_once_to_the_os_with_only_unfocused_popups() {
         assert_eq!(
             dispatch_turn(Notifications::Automatic, None).await,
-            [DeliveryOutput::Native]
+            [turn_notification()]
         );
     }
 
@@ -877,7 +1217,17 @@ mod tests {
     async fn native_delivers_once_to_the_os_even_with_a_focused_popup() {
         assert_eq!(
             dispatch_turn(Notifications::Native, Some("chat-b")).await,
-            [DeliveryOutput::Native]
+            [turn_notification()]
         );
+    }
+
+    fn turn_notification() -> DeliveryOutput {
+        let mut target = serde_json::json!({
+            "kind": "session_prompt", "projectID": "project", "sessionID": SESSION
+        });
+        if cfg!(target_os = "macos") {
+            target["action"] = serde_json::json!({"kind": "latest"});
+        }
+        DeliveryOutput::Native(target)
     }
 }

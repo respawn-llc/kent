@@ -1,7 +1,7 @@
 import { useMemo } from "react";
-import { useAtomMount, useAtomSet, useAtomSuspense, useAtomValue } from "@effect/atom-react";
+import { useAtomMount, useAtomSuspense, useAtomValue } from "@effect/atom-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useRouter, useRouterState } from "@tanstack/react-router";
+import { useRouterState } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import {
   SidebarRootOwner,
@@ -10,12 +10,7 @@ import {
   useStatusController,
   useWindowFocus,
   useAppNavigation,
-  sessionChatRoutePath,
-  newChatRoutePath,
-  displayedChatSessionID,
-  chatQuestionBatchSelection,
   useDesktopSettings,
-  type SessionChatTarget,
 } from "@/app-facade";
 import { useStableCallback } from "@/ui";
 import {
@@ -23,7 +18,8 @@ import {
   createAttentionViewModel,
   createNativeAttentionActivation,
 } from "./AttentionViewModel";
-import { NativeAttentionPicker } from "./NativeAttentionWindow";
+import { NativeAttentionChat } from "./NativeAttentionWindow";
+import { displayedChat, NativeChatNotificationReceiver, useOpenAttentionSession } from "./chatNotifications";
 
 export function AttentionController() {
   const { notifications } = useAppServices().nativeBridge;
@@ -43,7 +39,7 @@ function OwnedAttentionController() {
   const focused = useWindowFocus();
   const settings = useDesktopSettings();
   const inputs = useStableCallback(() => ({ focused, delivery: settings.saved.notifications }));
-  const openSessionChat = useAttentionChatOpening();
+  const openSessionChat = useOpenAttentionSession(useAppNavigation().openSessionChat);
   const description = useMemo(
     () =>
       createAttentionViewModel({
@@ -72,11 +68,13 @@ function OwnedAttentionController() {
 
 function MainNativeAttention() {
   const services = useAppServices();
+  const status = useStatusController();
+  const { t } = useTranslation();
   const roots = useOwnedSidebarRoots();
-  const openSessionChat = useAttentionChatOpening();
+  const openSessionChat = useOpenAttentionSession(useAppNavigation().openSessionChat);
   const activation = useMemo(
-    () => createNativeAttentionActivation({ services, roots, openSessionChat }),
-    [services, roots, openSessionChat],
+    () => createNativeAttentionActivation({ services, roots, openSessionChat, status, t }),
+    [services, roots, openSessionChat, status, t],
   );
   const permission = useMemo(() => createAttentionPermission(services), [services]);
   useAtomSuspense(activation.activate);
@@ -85,38 +83,13 @@ function MainNativeAttention() {
   return null;
 }
 
-function useAttentionChatOpening() {
-  const { openSessionChat } = useAppNavigation();
-  const router = useRouter();
-  const selectBatch = useAtomSet(chatQuestionBatchSelection);
-  return useStableCallback(async (target: SessionChatTarget, uuid?: string) => {
-    if (uuid === undefined) return openSessionChat(target);
-
-    const displayedLocation = () => {
-      const state = router.state;
-      const chat = displayedChat(state);
-      return chat?.projectID === target.projectID && chat.sessionID === target.sessionID
-        ? state.location
-        : null;
-    };
-    const current = displayedLocation();
-    if (current === null) await openSessionChat(target);
-    const location = current ?? displayedLocation();
-    if (location !== null) selectBatch({ target, uuid, location });
-  });
-}
-
-function displayedChat({
-  matches,
-  location,
-}: ReturnType<typeof useRouter>["state"]): SessionChatTarget | null {
-  const chat = matches.find((match) => match.routeId === sessionChatRoutePath);
-  const projectID = (chat ?? matches.find((match) => match.routeId === newChatRoutePath))?.params.projectId;
-  const sessionID = displayedChatSessionID(location.state, projectID, chat?.params.sessionId);
-  return projectID !== undefined && sessionID !== null ? { projectID, sessionID } : null;
-}
-
-export function RoutedNativeAttentionPicker() {
+export function RoutedNativeAttentionChat() {
+  const { nativeBridge } = useAppServices();
   const chat = useRouterState({ select: displayedChat });
-  return <NativeAttentionPicker chat={chat} />;
+  return (
+    <>
+      <NativeAttentionChat chat={chat} />
+      {!nativeBridge.app.isMainWindow() && <NativeChatNotificationReceiver chat={chat} />}
+    </>
+  );
 }

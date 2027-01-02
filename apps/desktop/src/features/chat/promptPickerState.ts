@@ -53,6 +53,7 @@ export type PickerAction =
     }>
   | Readonly<{ kind: "pointer-confirm"; selection: PickerSelection; originToolCallID: string }>
   | Readonly<{ kind: "commentary"; text: string; toolCallID?: string }>
+  | Readonly<{ kind: "focus_prompt"; toolCallID: string }>
   | Readonly<{ kind: "select-notified-question"; uuid: string }>
   | Readonly<{ kind: "navigate"; direction: -1 | 1 }>;
 export type PickerTransition = Readonly<{
@@ -60,7 +61,10 @@ export type PickerTransition = Readonly<{
   effect: "none" | "focus-field" | "submit";
 }>;
 
-type PickerEditAction = Exclude<PickerAction, { kind: "sync" | "navigate" | "select-notified-question" }>;
+type PickerEditAction = Exclude<
+  PickerAction,
+  { kind: "sync" | "navigate" | "focus_prompt" | "select-notified-question" }
+>;
 
 export function emptyPickerState(): PickerState {
   return { current: null, drafts: new Map(), batchToolCallIDs: [] };
@@ -80,6 +84,7 @@ export function transitionPicker(
   if (synchronized === null) return { state: emptyPickerState(), effect: "none" };
   const { batch, state } = synchronized;
   const { current } = state;
+  if (action.kind === "focus_prompt") return focusPrompt(state, action.toolCallID);
   if (current === null || action.kind === "sync") return { state, effect: "none" };
   if (action.kind === "select-notified-question") {
     const first = batch.find((prompt) => {
@@ -87,7 +92,7 @@ export function transitionPicker(
       const draft = state.drafts.get(prompt.toolCallID);
       return draft !== undefined && !isPickerDraftComplete(draft);
     });
-    return { state: first === undefined ? state : { ...state, current: first.toolCallID }, effect: "none" };
+    return focusPrompt(state, first?.toolCallID);
   }
   if (!actionOriginIsCurrent(action, current)) return { state, effect: "none" };
   const currentState: MutablePickerState = {
@@ -108,6 +113,14 @@ export function transitionPicker(
   const draft = state.drafts.get(current);
   if (draft === undefined) throw new Error("Visible prompt has no draft.");
   return editDraft({ state: currentState, batch, index }, action, draft);
+}
+
+function focusPrompt(state: PickerState, toolCallID: string | undefined): PickerTransition {
+  return {
+    state:
+      toolCallID !== undefined && state.drafts.has(toolCallID) ? { ...state, current: toolCallID } : state,
+    effect: "none",
+  };
 }
 
 function synchronizePicker(

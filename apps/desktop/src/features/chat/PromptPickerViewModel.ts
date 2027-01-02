@@ -79,7 +79,8 @@ export function createPromptPickerViewModel({
     (input, get) =>
       Effect.gen(function* () {
         const { observer } = get(requests);
-        const selection = input.action.kind === "select-notified-question";
+        const selection =
+          input.action.kind === "focus_prompt" || input.action.kind === "select-notified-question";
         if (!selection && input.action.kind !== "sync") {
           if (interactionRestricted !== undefined && get(interactionRestricted)) return;
           if (observer.getCurrentResult().isPending && input.action.kind !== "navigate") return;

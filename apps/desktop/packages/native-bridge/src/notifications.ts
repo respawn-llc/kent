@@ -4,6 +4,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { z } from "zod";
 import * as Stream from "effect/Stream";
 import { nativeObservation, type NativeOverflowReporter } from "./observation";
+import { appendTauriWarning } from "./logging";
 
 import { tauriPlatformSupportsNativeNotifications, type NativePlatform } from "./capabilities";
 
@@ -34,9 +35,15 @@ export type NativeNotificationTaskDetailTarget = Readonly<{
     | NativeNotificationInterruptedCurrentNodeFocus;
 }>;
 
-export type NativeNotificationTarget =
-  | NativeNotificationTaskDetailTarget
-  | Readonly<{ kind: "session_prompt"; projectID: string; sessionID: string }>;
+export type NativeNotificationTarget = NativeNotificationTaskDetailTarget | NativeNotificationSessionTarget;
+
+export type NativeNotificationSessionTarget = DisplayedChat &
+  Readonly<{
+    kind: "session_prompt";
+    action?: SessionNotificationAction | undefined;
+  }>;
+
+export type SessionNotificationAction = z.infer<typeof sessionNotificationActionSchema>;
 
 export type NativeNotification = NativeNotificationActivation &
   Readonly<{
@@ -76,13 +83,15 @@ export type AttentionToast = NativeNotificationActivation &
     danger: boolean;
   }>;
 
+type ChatDisplay = Readonly<{ chat: DisplayedChat | null; pickerVisible: boolean }>;
+
 export type TauriAttentionBridge = NotificationCommands &
   Readonly<{
     observe(
       reportOverflow: NativeOverflowReporter,
       reportCleanupFailure: (cause: unknown) => Promise<void>,
     ): Stream.Stream<AttentionWindowEvent, Error>;
-    reportPicker(picker: DisplayedChat | null): Promise<void>;
+    reportChatDisplay(display: ChatDisplay): Promise<void>;
     retryObservation(): Promise<void>;
     closeToast(alert: AttentionToast, clicked: boolean): Promise<void>;
   }>;
@@ -188,7 +197,7 @@ export function createTauriNativeNotifications({
   platform,
 }: Readonly<{ platform: NativePlatform }>): TauriAttentionBridge {
   const supported = tauriPlatformSupportsNativeNotifications(platform);
-  let picker: DisplayedChat | null = null;
+  let display: ChatDisplay | null = null;
   let receiver: string | undefined;
   return {
     async permissionState(): Promise<NativeNotificationPermission> {
@@ -208,14 +217,26 @@ export function createTauriNativeNotifications({
     },
     activations: (reportOverflow) =>
       nativeObservation(async (handler) => {
-        const unlisten = await getCurrentWebviewWindow().listen<unknown>(tauriActivationEvent, (event) => {
+        const current = getCurrentWebviewWindow();
+        const channel = { notification: crypto.randomUUID() };
+        const unlisten = await current.listen<unknown>(tauriActivationEvent, (event) => {
           handler(nativeNotificationActivationSchema.parse(event.payload));
         });
+        const setReady = async (ready: boolean): Promise<void> => {
+          await invoke("main_window_ready", { channel, ready });
+        };
         try {
-          await invoke("main_window_ready", { channel: "notification" });
-          return unlisten;
+          await setReady(true);
+          return async () =>
+            setReady(false)
+              .catch(async (error: unknown) =>
+                appendTauriWarning("Clearing native notification readiness failed.", error, {
+                  label: current.label,
+                }),
+              )
+              .finally(unlisten);
         } catch (error) {
-          unlisten();
+          await Promise.resolve().then(unlisten);
           throw error;
         }
       }, reportOverflow),
@@ -225,7 +246,7 @@ export function createTauriNativeNotifications({
         const unlisten = await getCurrentWebviewWindow().listen<unknown>(key, ({ payload }) => {
           emit(payload);
         });
-        const initialPicker = picker;
+        const initialDisplay = display;
         const unregister = async () => {
           if (receiver === key) receiver = undefined;
           const results = await Promise.allSettled([
@@ -237,9 +258,9 @@ export function createTauriNativeNotifications({
           }
         };
         try {
-          await invoke("register_attention_receiver", { key, picker: initialPicker });
+          await invoke("register_attention_receiver", { key, display: initialDisplay });
           receiver = key;
-          if (picker !== initialPicker) await invoke("attention_picker_display", { key, picker });
+          if (display !== initialDisplay) await invoke("attention_chat_display", { key, display });
           return unregister;
         } catch (error) {
           await unregister();
@@ -253,9 +274,9 @@ export function createTauriNativeNotifications({
           }),
         ),
       ),
-    async reportPicker(displayed): Promise<void> {
-      picker = displayed;
-      if (receiver !== undefined) await invoke("attention_picker_display", { key: receiver, picker });
+    async reportChatDisplay(current): Promise<void> {
+      display = current;
+      if (receiver !== undefined) await invoke("attention_chat_display", { key: receiver, display });
     },
     async retryObservation(): Promise<void> {
       await invoke("retry_attention_observation");
@@ -273,6 +294,11 @@ export function createTauriNativeNotifications({
 }
 
 const nonEmptyID = z.string().min(1);
+
+const sessionNotificationActionSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("latest") }),
+  z.object({ kind: z.literal("focus_prompt"), toolCallID: nonEmptyID }),
+]);
 
 const nativeNotificationActivationSchema = z.object({
   id: nonEmptyID,
@@ -299,6 +325,7 @@ const nativeNotificationActivationSchema = z.object({
       kind: z.literal("session_prompt"),
       projectID: nonEmptyID,
       sessionID: nonEmptyID,
+      action: sessionNotificationActionSchema.optional(),
     }),
   ]),
 });

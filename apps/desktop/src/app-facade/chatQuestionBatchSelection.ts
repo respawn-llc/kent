@@ -5,7 +5,7 @@ import type { ChatSessionTarget } from "@/api";
 
 export const ChatQuestionBatchRoute = createContext<Readonly<{
   location: ParsedLocation;
-  reveal(): void;
+  reveal?(): void;
 }> | null>(null);
 
 export const chatQuestionBatchSelection = Atom.make<Readonly<{
