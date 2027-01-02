@@ -9,7 +9,6 @@ import (
 	"net/http"
 
 	"core/shared/textutil"
-	"github.com/openai/openai-go/v3/packages/param"
 	sdkwebsocket "github.com/openai/openai-go/v3/packages/websocket"
 	"github.com/openai/openai-go/v3/responses"
 )
@@ -62,19 +61,19 @@ func decodeResponsesSocketEvent(data []byte) (responsesSocketEvent, error) {
 
 type responsesGenerationSocket struct {
 	*sdkwebsocket.Connection[responsesSocketEvent]
+	sessionID  string
 	mode       OpenAIAuthMode
 	checkpoint *responsesContinuation
 }
 
-type responsesContinuation struct {
-	responseID string
-	items      []json.RawMessage
-	settings   []byte
-}
-
 func (t *HTTPTransport) Close() error {
-	t.generationMu.Lock()
-	defer t.generationMu.Unlock()
+	if t.socketGate == nil {
+		return nil
+	}
+	if err := t.socketGate.Acquire(context.Background(), 1); err != nil {
+		return err
+	}
+	defer t.socketGate.Release(1)
 	if t.socket == nil {
 		return nil
 	}
@@ -83,65 +82,47 @@ func (t *HTTPTransport) Close() error {
 	return socket.Close()
 }
 
+// Caller holds socketGate.
+func (t *HTTPTransport) abortGenerationSocket() {
+	if t.socket != nil {
+		t.socket.Abort()
+		t.socket = nil
+	}
+}
+
 func (t *HTTPTransport) generateWebsocket(ctx context.Context, request Request, callbacks StreamCallbacks) (result ResponsesResponse, err error) {
-	t.generationMu.Lock()
-	defer t.generationMu.Unlock()
-	defer func() {
-		if err != nil && t.socket != nil {
-			t.socket.Abort()
-			t.socket = nil
-		}
-	}()
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	if err := t.socketGate.Acquire(ctx, 1); err != nil {
+		return result, err
+	}
+	defer t.socketGate.Release(1)
 	if err := request.validateDispatchIdentity(); err != nil {
 		return result, err
 	}
-	preparation, err := t.prepareDispatch(ctx, request, t.socket)
+	// The handshake and checkpoint belong to a single Session. Validate
+	// the next frame before retiring a healthy connection.
+	socket := t.socket
+	var prior *responsesContinuation
+	if socket != nil && socket.sessionID == *request.SessionID {
+		prior = socket.checkpoint
+	} else {
+		socket = nil
+	}
+	controls := request
+	controls.Items = nil
+	preparation, err := t.prepareDispatch(ctx, controls, socket)
 	if err != nil {
 		return result, err
 	}
-	payload := preparation.payload
-	encoded, err := json.Marshal(payload)
+	create, checkpoint, err := prior.prepareCreate(request, preparation)
 	if err != nil {
 		return result, err
 	}
-	var create responses.ResponsesClientEventResponseCreateParam
-	if err := json.Unmarshal(encoded, &create); err != nil {
+	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	var controls map[string]json.RawMessage
-	if err := json.Unmarshal(encoded, &controls); err != nil {
-		return result, err
-	}
-	delete(controls, "input")
-	delete(controls, "client_metadata")
-	settings, err := json.Marshal(controls)
-	if err != nil {
-		return result, err
-	}
-	start := 0
-	if t.socket != nil && t.socket.checkpoint != nil {
-		prior := t.socket.checkpoint
-		if len(request.Items) >= len(prior.items) && bytes.Equal(settings, prior.settings) {
-			matches := true
-			for index, item := range prior.items {
-				if !bytes.Equal(request.Items[index].Raw, item) {
-					matches = false
-					break
-				}
-			}
-			if matches {
-				start = len(prior.items)
-				create.PreviousResponseID = param.NewOpt(prior.responseID)
-				if _, grok := preparation.variant.ResponsesPolicy.(grokResponsesPolicy); grok {
-					// xAI retains instructions with the response and rejects them
-					// alongside previous_response_id. Settings still compare above.
-					create.Instructions = param.Opt[string]{}
-				}
-			}
-		}
-	}
-	input := responses.ResponseInputParam(payload.Input.OfInputItemList[start:])
-	create.Input = responses.ResponsesClientEventResponseCreateInputUnionParam{OfResponse: &input}
 	observer := codexTurnStateObserver(preparation.projection, request.CodexDispatch)
 	var turnState *string
 	if value, present := observer.turnStateForRequest(); present {
@@ -153,22 +134,35 @@ func (t *HTTPTransport) generateWebsocket(ctx context.Context, request Request, 
 	attempt := t.startProviderAttempt(ctx, request, preparation, evidence.RequestedServiceTier, providerAttemptGenerate)
 	if attempt != nil {
 		attempt.incremental = textutil.Value(create.PreviousResponseID.Valid())
-		attempt.transmittedItems = textutil.Value(len(input))
+		attempt.transmittedItems = textutil.Value(len(*create.Input.OfResponse))
 	}
 	defer func() { attempt.finish(ctx, handshake, err) }()
-	if t.socket == nil {
+	if socket == nil {
+		t.abortGenerationSocket()
 		connection, response, err := t.openResponsesSocket(ctx, request, preparation)
 		handshake = response
 		if err != nil {
 			return result, err
 		}
-		t.socket = &responsesGenerationSocket{Connection: connection, mode: preparation.mode}
+		t.socket = &responsesGenerationSocket{Connection: connection, mode: preparation.mode, sessionID: *request.SessionID}
 	}
-	abort := context.AfterFunc(ctx, t.socket.Abort)
-	defer abort()
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
 	if err := request.ObserveAttempt.beforeSend(create); err != nil {
 		return result, err
 	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	// A send or receive failure leaves the provider's context uncertain.
+	defer func() {
+		if err != nil {
+			t.abortGenerationSocket()
+		}
+	}()
+	abort := context.AfterFunc(ctx, t.socket.Abort)
+	defer abort()
 	if err := t.socket.SendJSON(ctx, create); err != nil {
 		return result, err
 	}
@@ -223,14 +217,10 @@ func (t *HTTPTransport) generateWebsocket(ctx context.Context, request Request, 
 			if accumulator.completed.ID == "" {
 				return result, newOpenAIProviderContractError(preparation.variant.ProviderID, nil, fmt.Errorf("completed Responses response has no response ID"))
 			}
-			checkpoint := &responsesContinuation{responseID: accumulator.completed.ID, settings: settings,
-				items: make([]json.RawMessage, 0, len(request.Items)+len(accumulator.completed.Output))}
-			for _, item := range request.Items {
-				checkpoint.items = append(checkpoint.items, item.Raw)
-			}
+			checkpoint.responseID = accumulator.completed.ID
 			if result.NativeResponse != nil {
 				for _, item := range result.NativeResponse.body.Items {
-					checkpoint.items = append(checkpoint.items, item)
+					checkpoint.items = append(checkpoint.items, bytes.Clone(item))
 				}
 			}
 			t.socket.checkpoint = checkpoint

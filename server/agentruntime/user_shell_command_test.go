@@ -78,7 +78,7 @@ func TestUserShellAcceptanceOwnsExecutionAcrossCallerCancellation(t *testing.T) 
 			}
 			done := make(chan error, 1)
 			go func() {
-				_, err := engine.QueueShellInput(caller, runtimeids.NewQueueItemID(), runtimeinput.ShellCommand{Command: "pwd"}, runtimeinput.PendingWorkLaneSteer, accept)
+				_, err := engine.QueueShellInput(caller, runtimeids.NewQueueItemID(), runtimeinput.ShellCommand{Command: "pwd"}, runtimeinput.PendingWorkLaneSteer, runtimeids.NewExecutionScopeID(), accept)
 				done <- err
 			}()
 			if acceptCommand {
@@ -237,7 +237,7 @@ func TestIdleShellAdmissionExecutesWithoutModelTurn(t *testing.T) {
 				Handler: fakeTool{name: toolspec.ToolExecCommand, out: mustJSON("shell output")},
 			}), Config{Model: "gpt-6-sol"})
 			command := runtimeinput.ShellCommand{Command: "echo ready"}
-			item, err := engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), command, lane, nil)
+			item, err := engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), command, lane, runtimeids.NewExecutionScopeID(), nil)
 			pendingWorkTestNoError(t, err)
 			if item.Disposition != runtimeinput.InputAdmissionStartedShell {
 				t.Fatalf("idle Shell disposition = %s", item.Disposition)
@@ -287,7 +287,7 @@ func TestQueueShellPrefixPrecedesNextModelMessage(t *testing.T) {
 	}()
 	pendingWorkTestWait(t, started, "initial model request")
 	for _, command := range []string{"echo A", "echo B"} {
-		_, err := engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), runtimeinput.ShellCommand{Command: command}, runtimeinput.PendingWorkLaneQueue, nil)
+		_, err := engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), runtimeinput.ShellCommand{Command: command}, runtimeinput.PendingWorkLaneQueue, runtimeids.NewExecutionScopeID(), nil)
 		pendingWorkTestNoError(t, err)
 	}
 	_, err := engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput("message C"), nil)
@@ -350,7 +350,7 @@ func TestBusyShellSteerRunsAtBoundaryAndQueueWaitsForTurn(t *testing.T) {
 	_, err := engine.Steer(t.Context(), "before shell", nil)
 	pendingWorkTestNoError(t, err)
 	for _, lane := range []runtimeinput.PendingWorkLane{runtimeinput.PendingWorkLaneSteer, runtimeinput.PendingWorkLaneQueue} {
-		_, err := engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), runtimeinput.ShellCommand{Command: string(lane)}, lane, nil)
+		_, err := engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), runtimeinput.ShellCommand{Command: string(lane)}, lane, runtimeids.NewExecutionScopeID(), nil)
 		pendingWorkTestNoError(t, err)
 	}
 	release <- struct{}{}
@@ -391,7 +391,7 @@ func TestShellOutcomeSurvivesPreparationRebuild(t *testing.T) {
 	release := pendingWorkTestHoldMaintenance(t, engine)
 	text, err := engine.Steer(t.Context(), "before shell", nil)
 	pendingWorkTestNoError(t, err)
-	_, err = engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), runtimeinput.ShellCommand{Command: "echo once"}, runtimeinput.PendingWorkLaneSteer, nil)
+	_, err = engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), runtimeinput.ShellCommand{Command: "echo once"}, runtimeinput.PendingWorkLaneSteer, runtimeids.NewExecutionScopeID(), nil)
 	pendingWorkTestNoError(t, err)
 	release()
 	pendingWorkTestWait(t, preparation.started, "preparation after Shell execution")
@@ -445,11 +445,11 @@ func TestShellAdmittedDuringBoundaryExecutionIsProcessedBeforePreparation(t *tes
 	resume := pendingWorkTestHoldMaintenance(t, engine)
 	_, err := engine.Steer(t.Context(), "start", nil)
 	pendingWorkTestNoError(t, err)
-	_, err = engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), runtimeinput.ShellCommand{Command: "A"}, runtimeinput.PendingWorkLaneSteer, nil)
+	_, err = engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), runtimeinput.ShellCommand{Command: "A"}, runtimeinput.PendingWorkLaneSteer, runtimeids.NewExecutionScopeID(), nil)
 	pendingWorkTestNoError(t, err)
 	resume()
 	pendingWorkTestWait(t, started, "Shell A")
-	_, err = engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), runtimeinput.ShellCommand{Command: "B"}, runtimeinput.PendingWorkLaneSteer, nil)
+	_, err = engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), runtimeinput.ShellCommand{Command: "B"}, runtimeinput.PendingWorkLaneSteer, runtimeids.NewExecutionScopeID(), nil)
 	pendingWorkTestNoError(t, err)
 	releaseOnce()
 	pendingWorkTestNoError(t, engine.WaitForScheduledQueuedUserWork(t.Context()))
@@ -508,7 +508,7 @@ func TestCompletedShellResultSettlesWithoutPreparedRequest(t *testing.T) {
 			text, err := engine.Steer(t.Context(), "uncommitted text", nil)
 			pendingWorkTestNoError(t, err)
 			command := runtimeinput.ShellCommand{Command: "echo completed"}
-			_, err = engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), command, runtimeinput.PendingWorkLaneSteer, nil)
+			_, err = engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), command, runtimeinput.PendingWorkLaneSteer, runtimeids.NewExecutionScopeID(), nil)
 			pendingWorkTestNoError(t, err)
 			release()
 			pendingWorkTestWait(t, preparation.started, "preparation after completed command")
@@ -562,7 +562,7 @@ func TestShellResultPersistenceFailureDoesNotRestoreExecutedCommand(t *testing.T
 	release := pendingWorkTestHoldMaintenance(t, engine)
 	_, err := engine.Steer(t.Context(), "uncommitted", nil)
 	pendingWorkTestNoError(t, err)
-	_, err = engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), runtimeinput.ShellCommand{Command: "echo once"}, runtimeinput.PendingWorkLaneSteer, nil)
+	_, err = engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), runtimeinput.ShellCommand{Command: "echo once"}, runtimeinput.PendingWorkLaneSteer, runtimeids.NewExecutionScopeID(), nil)
 	pendingWorkTestNoError(t, err)
 	release()
 	pendingWorkTestWait(t, preparation.started, "preparation after execution")
@@ -575,7 +575,7 @@ func TestShellResultPersistenceFailureDoesNotRestoreExecutedCommand(t *testing.T
 	if len(restored) != 1 || <-restored != "uncommitted" {
 		t.Fatal("failed persistence restored an executed Shell command")
 	}
-	_, diagnostic := engine.transcriptRuntimeState().StreamingSnapshot()
+	_, diagnostic := engine.transcriptState.StreamingSnapshot()
 	if diagnostic == "" {
 		t.Fatal("persistence failure omitted diagnostics")
 	}
@@ -584,10 +584,45 @@ func TestShellResultPersistenceFailureDoesNotRestoreExecutedCommand(t *testing.T
 func TestRejectedShellAdmissionDoesNotExecute(t *testing.T) {
 	engine := pendingWorkTestEngine(t, Config{})
 	_, err := engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(),
-		runtimeinput.ShellCommand{Command: "echo rejected"}, runtimeinput.PendingWorkLaneQueue,
+		runtimeinput.ShellCommand{Command: "echo rejected"}, runtimeinput.PendingWorkLaneQueue, runtimeids.NewExecutionScopeID(),
+
 		func(func() (bool, error)) (bool, error) { return false, nil })
+
 	if !errors.Is(err, context.Canceled) || len(pendingWorkTestSnapshot(t, engine).Items) != 0 || engine.HasScheduledQueuedUserWork() {
 		t.Fatalf("rejected Shell admission = %v", err)
+	}
+}
+
+func TestStopBeforeIdleShellClaimRestoresCommandAndOnlyRunsLaterSubmission(t *testing.T) {
+	commands := make(chan string, 2)
+	restored := make(chan InterruptedHumanInput, 2)
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{
+		ID: toolspec.ToolExecCommand, Handler: userShellTestTool{commands: commands},
+	}), Config{OnEvent: func(event Event) {
+		if event.HumanInputInterrupted != nil {
+			for _, item := range event.HumanInputInterrupted.Items {
+				restored <- item
+			}
+		}
+	}})
+	engine.pauseQueuedUserAutoDrain()
+	scope := runtimeids.NewExecutionScopeID()
+	id := runtimeids.NewQueueItemID()
+	command := runtimeinput.ShellCommand{Command: "echo stopped"}
+	_, err := engine.QueueShellInput(t.Context(), id, command, runtimeinput.PendingWorkLaneSteer, scope, nil)
+	pendingWorkTestNoError(t, err)
+	_, err = engine.TryInterruptActiveRunForExecution(scope)
+	pendingWorkTestNoError(t, err)
+	engine.resumeQueuedUserAutoDrain()
+	fresh := runtimeinput.ShellCommand{Command: "echo fresh"}
+	_, err = engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), fresh, runtimeinput.PendingWorkLaneSteer, runtimeids.NewExecutionScopeID(), nil)
+	pendingWorkTestNoError(t, err)
+	pendingWorkTestNoError(t, engine.WaitForScheduledQueuedUserWork(t.Context()))
+	if len(commands) != 1 || <-commands != fresh.Command {
+		t.Fatal("expected only the later Shell command to execute")
+	}
+	if len(restored) != 1 || (<-restored).QueueItemID != id.String() {
+		t.Fatal("Stop did not restore the unclaimed Shell command")
 	}
 }
 
@@ -611,7 +646,7 @@ func TestStopRestoresUnstartedShell(t *testing.T) {
 	}()
 	pendingWorkTestWait(t, client.started, "active turn")
 	command := runtimeinput.ShellCommand{Command: "echo unstarted"}
-	item, err := engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), command, runtimeinput.PendingWorkLaneQueue, nil)
+	item, err := engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), command, runtimeinput.PendingWorkLaneQueue, runtimeids.NewExecutionScopeID(), nil)
 	pendingWorkTestNoError(t, err)
 	stopped, err := engine.TryInterruptActiveRun()
 	pendingWorkTestNoError(t, err)
@@ -654,7 +689,7 @@ func TestNonzeroShellResultIsRecordedWithoutReplay(t *testing.T) {
 		}
 	}})
 	command := runtimeinput.ShellCommand{Command: "echo executed >> count; exit 7"}
-	_, err = engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), command, runtimeinput.PendingWorkLaneQueue, nil)
+	_, err = engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), command, runtimeinput.PendingWorkLaneQueue, runtimeids.NewExecutionScopeID(), nil)
 	pendingWorkTestNoError(t, err)
 	pendingWorkTestNoError(t, engine.WaitForScheduledQueuedUserWork(t.Context()))
 	if len(client.calls) != 0 || len(restored) != 0 {
@@ -815,7 +850,7 @@ func TestSubmitUserShellCommandPersistsErrorWithoutRegisteredHandler(t *testing.
 }
 
 func executeTestShell(ctx context.Context, engine *Engine, command string) error {
-	if _, err := engine.QueueShellInput(ctx, runtimeids.NewQueueItemID(), runtimeinput.ShellCommand{Command: command}, runtimeinput.PendingWorkLaneSteer, nil); err != nil {
+	if _, err := engine.QueueShellInput(ctx, runtimeids.NewQueueItemID(), runtimeinput.ShellCommand{Command: command}, runtimeinput.PendingWorkLaneSteer, runtimeids.NewExecutionScopeID(), nil); err != nil {
 		return err
 	}
 	return engine.WaitForScheduledQueuedUserWork(ctx)

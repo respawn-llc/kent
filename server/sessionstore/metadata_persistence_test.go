@@ -32,9 +32,16 @@ type recordingPersistenceObserver struct {
 	err            error
 }
 
-func (r *recordingPersistenceObserver) ObservePersistedStore(_ context.Context, snapshot PersistedStoreSnapshot) (CommitReceipt, error) {
+func (r *recordingPersistenceObserver) options() []StoreOption {
+	return []StoreOption{WithPersistenceObserver(r), WithPersistedSessionResolver(r), withTestAppendState(r)}
+}
+
+func (r *recordingPersistenceObserver) ObservePersistedStore(
+	_ context.Context,
+	publication PersistedStorePublication,
+) (CommitReceipt, error) {
 	r.called = true
-	r.snapshot = snapshot
+	r.snapshot = publication.Snapshot
 	return CommitReceipt{Committed: true}, r.err
 }
 
@@ -57,9 +64,12 @@ type flakyPersistenceObserver struct {
 	lastSnapshot      PersistedStoreSnapshot
 }
 
-func (o *flakyPersistenceObserver) ObservePersistedStore(_ context.Context, snapshot PersistedStoreSnapshot) (CommitReceipt, error) {
+func (o *flakyPersistenceObserver) ObservePersistedStore(
+	_ context.Context,
+	publication PersistedStorePublication,
+) (CommitReceipt, error) {
 	o.callCount++
-	o.lastSnapshot = snapshot
+	o.lastSnapshot = publication.Snapshot
 	if o.failuresRemaining > 0 {
 		o.failuresRemaining--
 		return CommitReceipt{}, DefinitelyUncommittedMutation(context.DeadlineExceeded)
@@ -72,7 +82,10 @@ type reentrantPersistenceObserver struct {
 	ch    chan Meta
 }
 
-func (o *reentrantPersistenceObserver) ObservePersistedStore(_ context.Context, _ PersistedStoreSnapshot) (CommitReceipt, error) {
+func (o *reentrantPersistenceObserver) ObservePersistedStore(
+	_ context.Context,
+	_ PersistedStorePublication,
+) (CommitReceipt, error) {
 	o.ch <- storeTestMeta(o.store)
 	return CommitReceipt{Committed: true}, nil
 }
@@ -99,7 +112,10 @@ func (o *blockingFailingPersistenceObserver) Arm() {
 	o.failNext = true
 }
 
-func (o *blockingFailingPersistenceObserver) ObservePersistedStore(ctx context.Context, snapshot PersistedStoreSnapshot) (CommitReceipt, error) {
+func (o *blockingFailingPersistenceObserver) ObservePersistedStore(
+	ctx context.Context,
+	publication PersistedStorePublication,
+) (CommitReceipt, error) {
 	o.mu.Lock()
 	fail := o.failNext
 	o.failNext = false
@@ -113,7 +129,7 @@ func (o *blockingFailingPersistenceObserver) ObservePersistedStore(ctx context.C
 			return CommitReceipt{}, DefinitelyUncommittedMutation(ctx.Err())
 		}
 	}
-	return o.downstream.ObservePersistedStore(ctx, snapshot)
+	return o.downstream.ObservePersistedStore(ctx, publication)
 }
 
 type deadlineRejectingPersistenceObserver struct {
@@ -138,14 +154,14 @@ func (o *deadlineRejectingPersistenceObserver) takeCheck() bool {
 
 func (o *deadlineRejectingPersistenceObserver) ObservePersistedStore(
 	ctx context.Context,
-	snapshot PersistedStoreSnapshot,
+	publication PersistedStorePublication,
 ) (CommitReceipt, error) {
 	if o.takeCheck() {
 		if deadline, ok := ctx.Deadline(); ok {
 			return CommitReceipt{}, DefinitelyUncommittedMutation(fmt.Errorf("metadata durability has synthetic deadline %s", deadline))
 		}
 	}
-	return o.downstream.ObservePersistedStore(ctx, snapshot)
+	return o.downstream.ObservePersistedStore(ctx, publication)
 }
 
 func (o *deadlineRejectingPersistenceObserver) ObserveEventLogReconciliation(
@@ -200,6 +216,7 @@ func TestCommittedEventMetadataDurabilityHasNoSyntheticDeadline(t *testing.T) {
 		testSessionCategory,
 		WithPersistenceObserver(observer),
 		WithPersistedSessionResolver(persistence),
+		withTestAppendState(persistence),
 	)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -348,7 +365,7 @@ func TestMetadataPersistencePublishesObserver(t *testing.T) {
 
 func TestForkAtUserMessagePreservesPersistenceObserver(t *testing.T) {
 	observer := &recordingPersistenceObserver{}
-	parent, err := Create(t.TempDir(), "workspace-x", "/tmp/work", testSessionCategory, WithPersistenceObserver(observer), WithPersistedSessionResolver(observer))
+	parent, err := Create(t.TempDir(), "workspace-x", "/tmp/work", testSessionCategory, observer.options()...)
 	if err != nil {
 		t.Fatalf("create parent: %v", err)
 	}

@@ -9,10 +9,15 @@ import (
 	"sync"
 	"time"
 
+	"core/server/attentionnotify"
 	"core/server/workflow"
 	"core/server/workflowstore"
+	"core/server/workflowview"
 	"core/shared/clientui"
+	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
+	"core/shared/textutil"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type PendingProjections interface {
@@ -21,18 +26,19 @@ type PendingProjections interface {
 }
 
 type Publisher interface {
-	PublishPending(clientui.AttentionNotification) error
-	PublishResolved(*string, clientui.AttentionNotificationID, time.Time) error
+	PublishPending(*taskpb.AttentionNotification) error
+	PublishResolved(*string, *taskpb.AttentionNotificationID, time.Time) error
 }
 
 type Finalizer struct {
-	mu        sync.Mutex
-	store     PendingProjections
-	publisher Publisher
+	mu              sync.Mutex
+	store           PendingProjections
+	publisher       Publisher
+	sessionIdentity func(context.Context, runtimeids.SessionID) (runtimeids.SessionIdentity, error)
 }
 
-func NewFinalizer(store PendingProjections, publisher Publisher) *Finalizer {
-	return &Finalizer{store: store, publisher: publisher}
+func NewFinalizer(store PendingProjections, publisher Publisher, sessionIdentity func(context.Context, runtimeids.SessionID) (runtimeids.SessionIdentity, error)) *Finalizer {
+	return &Finalizer{store: store, publisher: publisher, sessionIdentity: sessionIdentity}
 }
 
 func (f *Finalizer) PublishPendingApproval(ctx context.Context, approvalID workflow.ApprovalID) {
@@ -49,7 +55,13 @@ func (f *Finalizer) PublishPendingApproval(ctx context.Context, approvalID workf
 	if !ok {
 		return
 	}
-	f.publishPendingApproval(projection)
+	shortID, err := f.sessionShortID(ctx, projection.SessionID)
+	if err == nil {
+		err = f.publisher.PublishPending(approvalNotification(projection, shortID))
+	}
+	if err != nil {
+		slog.Warn("workflow approval attention publish failed", "approval_id", projection.ApprovalID.String(), "task_id", projection.Source.TaskID, "error", err)
+	}
 }
 
 func (f *Finalizer) PublishPendingInterruptedCurrentNode(ctx context.Context, reference workflow.CurrentNodeReference) {
@@ -66,7 +78,9 @@ func (f *Finalizer) PublishPendingInterruptedCurrentNode(ctx context.Context, re
 	if !ok {
 		return
 	}
-	f.publishPendingInterruptedCurrentNode(projection)
+	if err := f.publishPendingInterruptedCurrentNode(ctx, projection); err != nil {
+		slog.Warn("workflow interrupted-current-node attention publish failed", "task_id", reference.TaskID, "node_id", reference.NodeID, "error", err)
+	}
 }
 
 func (f *Finalizer) pendingApprovalProjection(ctx context.Context, approvalID workflow.ApprovalID) (workflowstore.ApprovalAttentionProjection, bool, error) {
@@ -117,16 +131,27 @@ func (f *Finalizer) FinalizeTaskResolution(resolution workflowstore.TaskAttentio
 	}
 }
 
-func (f *Finalizer) publishPendingApproval(projection workflowstore.ApprovalAttentionProjection) {
-	if err := f.publisher.PublishPending(approvalNotification(projection)); err != nil {
-		slog.Warn("workflow approval attention publish failed", "approval_id", projection.ApprovalID.String(), "task_id", projection.Source.TaskID, "error", err)
+func (f *Finalizer) sessionShortID(ctx context.Context, sessionID *string) (*runtimeids.SessionShortID, error) {
+	if sessionID == nil {
+		return nil, nil
 	}
+	identity, err := f.sessionIdentity(ctx, runtimeids.SessionIDFromProto(*sessionID))
+	if err != nil {
+		return nil, fmt.Errorf("project Session identity for attention: %w", err)
+	}
+	return identity.ShortID, nil
 }
 
-func (f *Finalizer) publishPendingInterruptedCurrentNode(projection workflowstore.InterruptedCurrentNodeAttentionProjection) {
-	if err := f.publisher.PublishPending(interruptedCurrentNodeNotification(projection)); err != nil {
-		slog.Warn("workflow interrupted-current-node attention publish failed", "task_id", projection.CurrentNode.TaskID, "node_id", projection.CurrentNode.NodeID, "error", err)
+func (f *Finalizer) publishPendingInterruptedCurrentNode(ctx context.Context, projection workflowstore.InterruptedCurrentNodeAttentionProjection) error {
+	shortID, err := f.sessionShortID(ctx, projection.SessionID)
+	if err != nil {
+		return err
 	}
+	notification, err := interruptedCurrentNodeNotification(projection, shortID)
+	if err != nil {
+		return err
+	}
+	return f.publisher.PublishPending(notification)
 }
 
 func (f *Finalizer) resolveApproval(projection workflowstore.ApprovalAttentionProjection) {
@@ -139,7 +164,7 @@ func (f *Finalizer) resolveApproval(projection workflowstore.ApprovalAttentionPr
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.publisher.PublishResolved(projection.SessionID, approvalNotificationID(projection.ApprovalID), time.Now().UTC()); err != nil {
+	if err := f.publisher.PublishResolved(nil, approvalNotificationID(projection.ApprovalID), time.Now().UTC()); err != nil {
 		slog.Warn("workflow approval attention resolved publish failed", "approval_id", projection.ApprovalID.String(), "error", err)
 	}
 }
@@ -154,7 +179,7 @@ func (f *Finalizer) resolveInterruptedCurrentNode(projection workflowstore.Inter
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.publisher.PublishResolved(projection.SessionID, interruptedCurrentNodeNotificationID(projection.CurrentNode), time.Now().UTC()); err != nil {
+	if err := f.publisher.PublishResolved(nil, interruptedCurrentNodeNotificationID(projection.CurrentNode), time.Now().UTC()); err != nil {
 		slog.Warn("workflow interrupted-current-node attention resolved publish failed", "task_id", projection.CurrentNode.TaskID, "node_id", projection.CurrentNode.NodeID, "error", err)
 	}
 }
@@ -188,40 +213,46 @@ func validateInterruptedCurrentNodeOccurrence(projection workflowstore.Interrupt
 	return nil
 }
 
-func approvalNotification(projection workflowstore.ApprovalAttentionProjection) clientui.AttentionNotification {
-	return clientui.AttentionNotification{
-		ID:         approvalNotificationID(projection.ApprovalID),
-		OccurredAt: time.UnixMilli(projection.OccurredAtUnixMs).UTC(),
+func approvalNotification(projection workflowstore.ApprovalAttentionProjection, shortID *runtimeids.SessionShortID) *taskpb.AttentionNotification {
+	target := workflowTaskTarget(projection.ProjectID, projection.WorkflowID, projection.Source, projection.TaskShortID, projection.TaskTitle, projection.SessionID,
+		clientui.AttentionNotificationTaskDetailFocus{Kind: clientui.AttentionNotificationFocusApproval, ApprovalID: projection.ApprovalID.String()})
+	return &taskpb.AttentionNotification{
+		Id:         approvalNotificationID(projection.ApprovalID),
+		OccurredAt: timestamppb.New(time.UnixMilli(projection.OccurredAtUnixMs)),
 		Revision:   1,
-		WorkflowApproval: &clientui.AttentionNotificationWorkflowApprovalState{
+		State: &taskpb.AttentionNotification_WorkflowApproval{WorkflowApproval: &taskpb.WorkflowApprovalState{
 			SourceNodeName: projection.SourceNodeName, TargetNodeNames: projection.TargetNodeNames,
-		},
-		Target: workflowTaskTarget(projection.ProjectID, projection.WorkflowID, projection.Source, projection.TaskShortID, projection.TaskTitle, projection.SessionID,
-			clientui.AttentionNotificationTaskDetailFocus{Kind: clientui.AttentionNotificationFocusApproval, ApprovalID: projection.ApprovalID.String()}),
+		}},
+		Target: attentionnotify.WorkflowTaskTarget(target, shortID),
 	}
 }
 
-func interruptedCurrentNodeNotification(projection workflowstore.InterruptedCurrentNodeAttentionProjection) clientui.AttentionNotification {
-	return clientui.AttentionNotification{
-		ID:         interruptedCurrentNodeNotificationID(projection.CurrentNode),
-		OccurredAt: time.UnixMilli(projection.OccurredAtUnixMs).UTC(),
-		Revision:   1,
-		InterruptedCurrentNode: &clientui.AttentionNotificationInterruptedCurrentNodeState{
-			Reason:     strings.TrimSpace(projection.InterruptionReason),
-			DetailJSON: strings.TrimSpace(projection.InterruptionDetailJSON),
-		},
-		Target: workflowTaskTarget(projection.ProjectID, projection.WorkflowID, projection.CurrentNode, projection.TaskShortID, projection.TaskTitle, projection.SessionID,
-			clientui.AttentionNotificationTaskDetailFocus{Kind: clientui.AttentionNotificationFocusInterruptedCurrentNode}),
+func interruptedCurrentNodeNotification(projection workflowstore.InterruptedCurrentNodeAttentionProjection, shortID *runtimeids.SessionShortID) (*taskpb.AttentionNotification, error) {
+	state := &taskpb.InterruptedCurrentNodeState{Reason: textutil.OptionalExactString(strings.TrimSpace(projection.InterruptionReason))}
+	if raw := strings.TrimSpace(projection.InterruptionDetailJSON); raw != "" {
+		detail, err := workflowview.InterruptionDetails(raw)
+		if err != nil {
+			return nil, fmt.Errorf("project interrupted Current Node details: %w", err)
+		}
+		state.Details = detail
 	}
+	target := workflowTaskTarget(projection.ProjectID, projection.WorkflowID, projection.CurrentNode, projection.TaskShortID, projection.TaskTitle, projection.SessionID,
+		clientui.AttentionNotificationTaskDetailFocus{Kind: clientui.AttentionNotificationFocusInterruptedCurrentNode})
+	return &taskpb.AttentionNotification{
+		Id:         interruptedCurrentNodeNotificationID(projection.CurrentNode),
+		OccurredAt: timestamppb.New(time.UnixMilli(projection.OccurredAtUnixMs)),
+		Revision:   1,
+		State:      &taskpb.AttentionNotification_InterruptedCurrentNode{InterruptedCurrentNode: state},
+		Target:     attentionnotify.WorkflowTaskTarget(target, shortID),
+	}, nil
 }
 
 func workflowTaskTarget(projectID string, workflowID runtimeids.WorkflowID, reference workflow.CurrentNodeReference, shortID, title string, sessionID *string, focus clientui.AttentionNotificationTaskDetailFocus) clientui.AttentionNotificationTarget {
 	nodeID := string(reference.NodeID)
 	target := clientui.AttentionNotificationTarget{
-		Kind:          clientui.AttentionNotificationTargetWorkflowTask,
 		ProjectID:     strings.TrimSpace(projectID),
 		WorkflowID:    &workflowID,
-		TaskID:        string(reference.TaskID),
+		TaskID:        reference.TaskID.String(),
 		TaskShortID:   strings.TrimSpace(shortID),
 		TaskTitle:     strings.TrimSpace(title),
 		CurrentNodeID: &nodeID,
@@ -237,15 +268,15 @@ func workflowTaskTarget(projectID string, workflowID runtimeids.WorkflowID, refe
 	return target
 }
 
-func approvalNotificationID(approvalID workflow.ApprovalID) clientui.AttentionNotificationID {
-	return clientui.AttentionNotificationID{Kind: clientui.AttentionNotificationKindWorkflowApproval, UUID: approvalID.String()}
+func approvalNotificationID(approvalID workflow.ApprovalID) *taskpb.AttentionNotificationID {
+	return &taskpb.AttentionNotificationID{Kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_WORKFLOW_APPROVAL, Value: &taskpb.AttentionNotificationID_Uuid{Uuid: approvalID.String()}}
 }
 
-func interruptedCurrentNodeNotificationID(reference workflow.CurrentNodeReference) clientui.AttentionNotificationID {
+func interruptedCurrentNodeNotificationID(reference workflow.CurrentNodeReference) *taskpb.AttentionNotificationID {
 	branchKey, branchScoped := reference.TransitionBranchKey()
-	id := string(reference.TaskID) + ":" + string(reference.NodeID)
+	id := reference.TaskID.String() + ":" + string(reference.NodeID)
 	if branchScoped {
 		id += ":" + string(branchKey)
 	}
-	return clientui.AttentionNotificationID{Kind: clientui.AttentionNotificationKindInterruptedCurrentNode, UUID: id}
+	return &taskpb.AttentionNotificationID{Kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_INTERRUPTED_CURRENT_NODE, Value: &taskpb.AttentionNotificationID_Uuid{Uuid: id}}
 }

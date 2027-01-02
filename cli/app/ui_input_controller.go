@@ -134,7 +134,7 @@ func (m *uiModel) scheduleSpinnerTick(token uint64, now time.Time) tea.Cmd {
 
 func (c uiInputController) interruptBusyRuntime() tea.Cmd {
 	m := c.model
-	return m.runtimeControlCommand(runtimeControlInterrupt, nil)
+	return m.interruptCommand()
 }
 
 func parseUserShellCommand(text string) (string, bool) {

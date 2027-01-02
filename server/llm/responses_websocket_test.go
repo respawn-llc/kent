@@ -166,15 +166,7 @@ func TestResponsesSocketContinuesExactNativePrefixWithOnlyNewInput(t *testing.T)
 				})
 			}))
 			defer server.Close()
-			connection := config.ProviderConnection{Protocol: protocol}
-			if protocol == config.ConnectionResponses {
-				connection.Endpoint = textutil.Value(defaultOpenAIBaseURL)
-			} else if protocol == config.ConnectionGrokAPIKey {
-				connection.EnvironmentVariable = textutil.Value("KENT_TEST_GROK_KEY")
-			}
-			registration := testConnectionRegistration(t, connection)
-			registration.Variant.BaseURL = textutil.Value(server.URL + "/v1")
-			transport := newTestHTTPTransport(t, staticAuthHeader{}, registration)
+			transport := newPublicSocketTestTransport(t, server, protocol)
 			defer transport.Close()
 			request := Request{Model: "gpt-6-sol", ReasoningEffort: "high", SessionID: textutil.Value("session"), ToolChoiceMode: ToolChoiceModeAutomatic,
 				SystemPrompt: "initial instructions",
@@ -567,7 +559,12 @@ func TestResponsesOpeningRetainsRejectedUpgradeFacts(t *testing.T) {
 	}))
 	defer server.Close()
 	transport := newCanonicalOAuthTestTransport(t, server)
-	_, err := transport.Generate(t.Context(), testCodexResponsesRequest(newTestCodexDispatch(t)), StreamCallbacks{})
+	request := testCodexResponsesRequest(newTestCodexDispatch(t))
+	request.ObserveAttempt = &ProviderAttemptObservation{Dispatch: func([]byte) error {
+		t.Error("reported a dispatch for a rejected WebSocket upgrade")
+		return nil
+	}}
+	_, err := transport.Generate(t.Context(), request, StreamCallbacks{})
 	var failure *ProviderAPIError
 	if !errors.As(err, &failure) || !IsUsageExhaustionError(err) || failure.StatusCode == nil ||
 		*failure.StatusCode != http.StatusTooManyRequests || failure.ProviderRequestID == nil ||

@@ -57,7 +57,7 @@ func TestPersistedTranscriptScanReconstructsTypedReviewerFacts(t *testing.T) {
 		page.Entries[1].ReviewerError.Detail != reviewerError.Detail ||
 		page.Entries[1].StepID == nil ||
 		*page.Entries[1].StepID != "22222222-2222-4222-8222-222222222222" ||
-		page.Entries[1].Visibility != transcript.EntryVisibilityOngoing {
+		page.Entries[1].Visibility != transcript.EntryVisibilityOngoingCollapsed {
 		t.Fatalf("projected Reviewer error = %+v", page.Entries[1])
 	}
 	facts := TranscriptCommittedRowFactsFromSnapshot(page)
@@ -141,7 +141,7 @@ func TestReviewerFactsSurviveNewestAdjacentAndReopenedPages(t *testing.T) {
 			}
 			if entry.ReviewerError != nil {
 				errorEntries++
-				if entry.StepID == nil || *entry.StepID != stepID || entry.Visibility != transcript.EntryVisibilityOngoing ||
+				if entry.StepID == nil || *entry.StepID != stepID || entry.Visibility != transcript.EntryVisibilityOngoingCollapsed ||
 					entry.ReviewerError.ID != reviewerError.ID ||
 					entry.ReviewerError.Detail != reviewerError.Detail {
 					t.Fatalf("paged Reviewer error payload changed: %+v", entry)
@@ -217,7 +217,7 @@ func assertReviewerRuntimeFacts(
 	}
 	if gotError.ID != reviewerError.ID || typedRows[1].StepID == nil || *typedRows[1].StepID != stepID ||
 		gotError.Detail != reviewerError.Detail ||
-		typedRows[1].Visibility != transcript.EntryVisibilityOngoing {
+		typedRows[1].Visibility != transcript.EntryVisibilityOngoingCollapsed {
 		t.Fatalf("Reviewer error payload changed: %+v", typedRows[1])
 	}
 }

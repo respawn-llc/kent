@@ -56,6 +56,10 @@ func (e *Engine) RawImageOriginalDetail() bool {
 	return e.connectionSnapshot().RawImageOriginalDetail
 }
 
+func (e *Engine) SupportsDocumentInputs() bool {
+	return llm.SupportsInlineDocumentInputs(e.connectionSnapshot().TransportCapabilities)
+}
+
 type ConnectionResolver func(context.Context, ConnectionSelectionRequest) (*PreparedConnection, error)
 
 func (e *Engine) selectConnection(ctx context.Context, stepID string, request ConnectionSelectionRequest) (*PreparedConnection, error) {

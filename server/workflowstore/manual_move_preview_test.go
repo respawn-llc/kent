@@ -35,7 +35,7 @@ WHERE task_id = ?
   AND transition_branch_key IS NULL`,
 		testGraphEntityIDBlob(t, string(nodeID)),
 		persistedSessionID,
-		string(template.Reference.TaskID),
+		template.Reference.TaskID,
 	); err != nil {
 		t.Fatalf("replace serial Current Node binding fixture: %v", err)
 	}
@@ -948,7 +948,7 @@ SET entered_by_edge_id = ?
 WHERE task_id = ?
   AND transition_branch_key IS NULL`,
 		testGraphEntityIDBlob(t, string(edgeByKey(t, definition, "audit").ID)),
-		string(task.ID),
+		task.ID,
 	); err != nil {
 		t.Fatalf("set unbound Audit entering Edge: %v", err)
 	}
@@ -1154,7 +1154,7 @@ SET entered_by_edge_id = ?
 WHERE task_id = ?
   AND transition_branch_key IS NULL`,
 		testGraphEntityIDBlob(t, string(edgeByKey(t, definition, "audit").ID)),
-		string(task.ID),
+		task.ID,
 	); err != nil {
 		t.Fatalf("set unbound Audit entering Edge: %v", err)
 	}
@@ -1232,7 +1232,7 @@ SET entered_by_edge_id = ?
 WHERE task_id = ?
   AND transition_branch_key IS NULL`,
 		testGraphEntityIDBlob(t, string(edgeByKey(t, definition, "audit").ID)),
-		string(task.ID),
+		task.ID,
 	); err != nil {
 		t.Fatalf("set unbound Audit entering Edge: %v", err)
 	}

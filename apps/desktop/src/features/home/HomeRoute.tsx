@@ -5,8 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
 import type { AttentionItem } from "@/api";
-import { errorMessage } from "@/api";
-import { useAppNavigation } from "@/app-facade";
+import { requestFailureMessage, useAppNavigation } from "@/app-facade";
 import type { HomeDestination } from "@/app-facade";
 import { SidebarRootOwner, useOwnedSidebarRoots } from "@/app-facade";
 import { useAppServices } from "@/app-facade";
@@ -176,7 +175,13 @@ function AttentionList({ items, query, model }: AttentionListProps) {
     return <LoadingState appearanceDelayMs={0} fullPage={false} reveal={false} />;
   }
   if (query.isError) {
-    return <ErrorState body={errorMessage(query.error)} reveal={false} title={t("states.error")} />;
+    return (
+      <ErrorState
+        body={requestFailureMessage(query.error, t, t("app.requestFailure.generic"), { surface: "full" })}
+        reveal={false}
+        title={t("home.attentionLoadFailed")}
+      />
+    );
   }
   return (
     <VirtualizedInfiniteList

@@ -136,9 +136,9 @@ func (l *TaskList) List(ctx context.Context, req *taskpb.ListRequest) (*taskpb.L
 	if hasNext {
 		pageItems = pageItems[:window.Limit]
 	}
-	pageTaskIDs := make([]string, 0, len(pageItems))
+	pageTaskIDs := make([]runtimeids.TaskID, 0, len(pageItems))
 	for _, item := range pageItems {
-		pageTaskIDs = append(pageTaskIDs, item.TaskId)
+		pageTaskIDs = append(pageTaskIDs, item.id)
 	}
 	labelsByTask, err := loadTaskLabelsByTask(ctx, l.queries, pageTaskIDs)
 	if err != nil {
@@ -148,7 +148,7 @@ func (l *TaskList) List(ctx context.Context, req *taskpb.ListRequest) (*taskpb.L
 	if err != nil {
 		return nil, err
 	}
-	stageByTask := make(map[string]string, len(pageTaskIDs))
+	stageByTask := make(map[runtimeids.TaskID]string, len(pageTaskIDs))
 	if workflowID == nil && len(pageTaskIDs) > 0 {
 		stages, err := l.queries.ListTaskStageNamesByTasks(ctx, pageTaskIDs)
 		if err != nil {
@@ -159,10 +159,12 @@ func (l *TaskList) List(ctx context.Context, req *taskpb.ListRequest) (*taskpb.L
 		}
 	}
 	responseItems := make([]*taskpb.ListItem, 0, len(pageItems))
-	for _, item := range pageItems {
-		item.Labels = labelsByTask[item.TaskId]
-		item.DependencyProgress = dependencyProgressByTask[item.TaskId]
-		if name, exists := stageByTask[item.TaskId]; exists {
+	for _, projected := range pageItems {
+		item := projected.item
+		item.TaskId = projected.id.String()
+		item.Labels = labelsByTask[projected.id]
+		item.DependencyProgress = dependencyProgressByTask[projected.id]
+		if name, exists := stageByTask[projected.id]; exists {
 			item.StageName = &name
 		}
 		responseItems = append(responseItems, item)

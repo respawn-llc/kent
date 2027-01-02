@@ -139,6 +139,7 @@ func providerContracts() []ProviderContract {
 					DefaultModel:       textutil.Value("deepseek-flash"),
 					ReasoningType:      textutil.Value(modelcontract.ReasoningTypeUnencrypted),
 					ResponsesPolicy:    deepseekResponsesPolicy{},
+					TokenEstimator:     DeepSeekTokenEstimator{},
 					RequestCompression: httpcompression.ContentCodingIdentity,
 					Capabilities: ProviderCapabilities{
 						ProviderID:                    string(config.ConnectionDeepSeekAPIKey),
@@ -232,7 +233,7 @@ func providerContracts() []ProviderContract {
 				},
 				{
 					ProviderID:         "openai-compatible",
-					ResponsesPolicy:    openAIResponsesPolicy{},
+					ResponsesPolicy:    openAIResponsesPolicy{showPlaintextReasoning: true},
 					RequestCompression: httpcompression.ContentCodingIdentity,
 					Capabilities: ProviderCapabilities{
 						ProviderID:                    "openai-compatible",
@@ -525,7 +526,7 @@ func InferProviderFromModel(model string) (Provider, error) {
 	if normalizedModel == "" {
 		return "", fmt.Errorf("%w: model is required to infer provider", ErrUnsupportedProvider)
 	}
-	if model, present := globalProviderRegistry.modelContractsByName[strings.ToLower(normalizedModel)]; present {
+	if model, present := lookupModelCapabilityRegistration(normalizedModel); present {
 		return model.Provider, nil
 	}
 	for _, contract := range globalProviderRegistry.modelMatchers {

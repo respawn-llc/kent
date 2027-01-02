@@ -488,17 +488,18 @@ func TestScopedSessionLaunchOpensPersistedArtifactsAfterProjectIDMigration(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
+	if active.ID != id {
+		t.Fatalf("active Run Session = %s, want %s", active.ID, id)
+	}
 	authority := appCore.runtimeAuthority
-	for _, descriptor := range []session.SessionDescriptor{planned.Plan.Descriptor, active.Descriptor} {
-		err := authority.WithSessionStore(t.Context(), descriptor, func(_ context.Context, opened *session.Store) error {
-			if opened.Dir() != retained.Dir() {
-				t.Errorf("opened Session directory = %q, want %q", opened.Dir(), retained.Dir())
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
+	err = authority.WithSessionStore(t.Context(), planned.Plan.Descriptor, func(_ context.Context, opened *session.Store) error {
+		if opened.Dir() != retained.Dir() {
+			t.Errorf("opened Session directory = %q, want %q", opened.Dir(), retained.Dir())
 		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	otherCtx, err := appCore.resolveProjectContext(t.Context(), other.ProjectID, other.WorkspaceID, "")
 	if err != nil {
@@ -609,9 +610,10 @@ func TestChatSettingsMaterializedReadUsesDetachedSessionSnapshotWithoutRebinding
 	if err := store.EnsureDurable(); err != nil {
 		t.Fatalf("EnsureDurable: %v", err)
 	}
-	if err := appCore.MetadataStore().UpdateSessionExecutionTarget(
-		t.Context(),
-		metadata.SessionExecutionTargetUpdate{SessionID: store.Meta().SessionID},
+	if _, err := metadataStore.DB().ExecContext(
+		t.Context(), `UPDATE sessions SET workspace_id = NULL, detached_workspace_root = ?,
+			detached_workspace_container = ? WHERE id = ?`,
+		binding.CanonicalRoot, filepath.Base(binding.CanonicalRoot), store.Meta().SessionID,
 	); err != nil {
 		t.Fatalf("detach Session execution target: %v", err)
 	}

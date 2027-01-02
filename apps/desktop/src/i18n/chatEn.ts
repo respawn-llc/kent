@@ -18,6 +18,7 @@ export const chatEnglish = {
     failed: "Could not load transcript",
   },
   newChat: "New Chat",
+  newSessionTitle: "New session",
   workspace: "Choose workspace",
   defaultWorkspaceMissing: "The Project default workspace is unavailable.",
   worktreeSessionRequired: "Create a Session before using Worktree commands.",

@@ -2,7 +2,6 @@ package runtimeview
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"core/server/agentruntime"
@@ -424,10 +423,10 @@ func transcriptCompactionStatus(evt runtime.Event) (*transcriptpb.CompactionStat
 }
 
 func transcriptGoalStatus(update runtime.GoalStatusUpdate) (*runtimepb.GoalView, error) {
-	if update.Cleared {
+	if update.State == nil {
 		return &runtimepb.GoalView{}, nil
 	}
-	return transcriptGoalStatusFromRuntime(&update.State)
+	return transcriptGoalStatusFromRuntime(update.State)
 }
 
 type transcriptBackgroundActivityFacts struct {
@@ -441,7 +440,6 @@ type transcriptBackgroundActivityFacts struct {
 	preview           *string
 	exitCode          *int
 	userRequestedKill bool
-	noticeSuppressed  bool
 }
 
 func transcriptBackgroundActivityFromFacts(facts transcriptBackgroundActivityFacts) (*transcriptpb.BackgroundActivity, error) {
@@ -461,7 +459,6 @@ func transcriptBackgroundActivityFromFacts(facts transcriptBackgroundActivityFac
 		Preview:           facts.preview,
 		ExitCode:          exitCode,
 		UserRequestedKill: facts.userRequestedKill,
-		NoticeSuppressed:  facts.noticeSuppressed,
 	}
 	return projected, nil
 }
@@ -497,7 +494,6 @@ func transcriptBackgroundActivity(evt runtime.BackgroundShellEvent) (*transcript
 		preview:           textutil.OptionalTrimmedString(evt.Preview),
 		exitCode:          textutil.Pointer(evt.ExitCode),
 		userRequestedKill: evt.UserRequestedKill,
-		noticeSuppressed:  evt.NoticeSuppressed,
 	})
 }
 
@@ -1000,16 +996,22 @@ func transcriptNoticeFromFact(stepID *string, fact *runtime.TranscriptNoticeRowF
 		return nil, err
 	}
 	notice := &transcriptpb.NoticeRow{
-		Reason:                reason,
-		Severity:              severity,
-		StepId:                textutil.Pointer(stepID),
-		LegacyText:            optionalStringPointer(fact.LegacyText),
-		SourcePath:            textutil.OptionalTrimmedString(fact.SourcePath),
-		Worktree:              worktree,
-		CondensedText:         optionalNonBlankString(fact.CondensedText),
-		CompactLabel:          optionalNonBlankString(fact.CompactLabel),
-		ThinkingEffort:        textutil.Pointer(fact.ThinkingEffort),
-		PreservedInstructions: slices.Clone(fact.PreservedInstructions),
+		Reason:         reason,
+		Severity:       severity,
+		StepId:         textutil.Pointer(stepID),
+		LegacyText:     optionalStringPointer(fact.LegacyText),
+		SourcePath:     textutil.OptionalTrimmedString(fact.SourcePath),
+		Worktree:       worktree,
+		CondensedText:  optionalNonBlankString(fact.CondensedText),
+		CompactLabel:   optionalNonBlankString(fact.CompactLabel),
+		ThinkingEffort: textutil.Pointer(fact.ThinkingEffort),
+	}
+	if instructions := fact.PreservedInstructions; instructions != nil {
+		count, err := protoapi.Int32(instructions.Count, "preserved instruction count")
+		if err != nil {
+			return nil, err
+		}
+		notice.PreservedInstructions = &transcriptpb.PreservedInstructions{Count: count, Body: instructions.Body}
 	}
 	if messageType := strings.TrimSpace(string(fact.MessageType)); messageType != "" {
 		typed, err := transcriptNoticeMessageType(llm.MessageType(messageType))

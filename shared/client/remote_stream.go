@@ -30,16 +30,10 @@ func (c *Remote) SubscribeAttentionNotifications(ctx context.Context, req *empty
 		nil, streamStartError, binaryStreamCompletionError)
 }
 
-func (c *Remote) SubscribeWorkflowProject(ctx context.Context, req *pb.ProjectSubscribeRequest) (rpccontract.WorkflowEventSubscription, error) {
+func (c *Remote) SubscribeWorkflowProject(ctx context.Context, req *emptypb.Empty) (rpccontract.WorkflowEventSubscription, error) {
 	result := &pb.ProjectSubscriptionStartResult{}
 	return subscribeGeneratedBinary[pb.ProjectEvent](c, ctx, workflowMethod("ProjectSubscriptionService", "Subscribe"), req,
-		result, nil, byDetail[*pb.ProjectSubscriptionStartError](workflowGeneratedError), binaryStreamCompletionError)
-}
-
-func (c *Remote) SubscribeWorkflow(ctx context.Context, req *pb.WorkflowSubscribeRequest) (rpccontract.WorkflowEventSubscription, error) {
-	result := &pb.WorkflowSubscriptionStartResult{}
-	return subscribeGeneratedBinary[pb.ProjectEvent](c, ctx, workflowMethod("WorkflowSubscriptionService", "Subscribe"), req,
-		result, nil, byDetail[*pb.WorkflowSubscriptionStartError](workflowGeneratedError), binaryStreamCompletionError)
+		result, nil, streamStartError, binaryStreamCompletionError)
 }
 
 func (s *remoteSubscription[Event]) Next(ctx context.Context) (Event, error) {

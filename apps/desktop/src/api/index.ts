@@ -22,6 +22,8 @@ export type {
 export { SubscriptionReadError } from "./subscriptionUsage";
 export { sessionDisplayID, sessionDisplayTitle } from "./sessionIdentity";
 export type { DesktopProcess, ProcessScope } from "./processes";
+export { ProcessObservationError } from "./processes";
+export { StreamFailureCode } from "@app/server-api-contract/gen/kent/api/shared/foundation_pb";
 export type {
   ChatSettingsAgent,
   ChatSettingsAgentChoice,
@@ -159,6 +161,7 @@ export { boardNodeCardsPageSize, defaultBoardNodeCardsSort } from "./boardNodeCa
 export {
   CatalogContractError,
   ContractError,
+  InvalidResponseError,
   ProtocolMismatchError,
   RpcError,
   executionTargetChoiceFailure,
@@ -173,6 +176,7 @@ export {
   ServerRootMismatchError,
   StartupConfigurationError,
   TransportError,
+  RequestTransportError,
   errorMessage,
 } from "./errors";
 export type { WorkflowLabelErrorReason } from "./errors";

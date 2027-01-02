@@ -109,7 +109,7 @@ export function openCodeReviewerDetailPageRoute(
   }>,
 ): FakeRoute {
   const row = create(T.CommittedRowSchema, {
-    visibility: T.EntryVisibility.ONGOING,
+    visibility: T.EntryVisibility.ONGOING_COLLAPSED,
     integrity: T.RowIntegrity.VALID,
     locator: { eventSequence: 1n, rowOrdinal: 1 },
     row: {
@@ -165,7 +165,6 @@ function openCodeFailurePageRoute(
   sessionId: string,
   failures: readonly (T.ProviderRefusalFacts | T.ConnectionsUnavailable)[],
 ): FakeRoute {
-  const common = { visibility: T.EntryVisibility.ONGOING, integrity: T.RowIntegrity.VALID };
   const rows = failures.flatMap((facts, index) => {
     const locator = { eventSequence: BigInt(index + 1), rowOrdinal: 1 };
     const providerFailure =
@@ -173,7 +172,8 @@ function openCodeFailurePageRoute(
         ? ({ case: "connectionsUnavailable", value: facts } as const)
         : ({ case: "providerRefusal", value: facts } as const);
     const reviewer = create(T.CommittedRowSchema, {
-      ...common,
+      visibility: T.EntryVisibility.ONGOING_COLLAPSED,
+      integrity: T.RowIntegrity.VALID,
       locator,
       row: {
         case: "reviewerError",
@@ -186,7 +186,8 @@ function openCodeFailurePageRoute(
       },
     });
     const notice = create(T.CommittedRowSchema, {
-      ...common,
+      visibility: T.EntryVisibility.ONGOING,
+      integrity: T.RowIntegrity.VALID,
       locator: { ...locator, rowOrdinal: 2 },
       row: {
         case: "notice",

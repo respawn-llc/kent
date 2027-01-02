@@ -1,10 +1,10 @@
 import type { DescMethod, Message, MessageValidType } from "@app/server-api-contract";
+import { classifyResultFailure } from "@app/server-api-contract";
 import type { ChatOperationError as WireChatOperationError } from "@app/server-api-contract/gen/kent/api/chat/chat_pb";
 import { AgentPreparationCategory } from "@app/server-api-contract/gen/kent/api/chat_settings/chat_settings_pb";
 import type { ReadError } from "@app/server-api-contract/gen/kent/api/chat_settings/chat_settings_pb";
 import type { SessionTargetContext } from "@app/server-api-contract/gen/kent/api/shared/session_selector_pb";
 import type { GetCatalogError } from "@app/server-api-contract/gen/kent/api/prompt_command/prompt_command_pb";
-import { GoalService } from "@app/server-api-contract/gen/kent/api/runtime/runtime_pb";
 import type {
   GoalSetError,
   ListPendingWorkError,
@@ -34,15 +34,9 @@ export type ChatError =
   | Readonly<{ kind: "auth_required" }>
   | Readonly<{ kind: "server_not_ready" }>
   | Readonly<{ kind: "runtime_unavailable"; sessionID: string | null }>
+  | Readonly<{ kind: "pending_work_not_pending" }>
   | Readonly<{ kind: "internal_failure"; operation: string | null; cause: string | null }>
-  | Readonly<{
-      kind: "unknown";
-      code: string;
-      knownDetail: Readonly<
-        | { kind: "runtime_unavailable"; sessionID: string | null }
-        | { kind: "internal_failure"; operation: string | null; cause: string | null }
-      > | null;
-    }>;
+  | Readonly<{ kind: "unknown" }>;
 
 export class ChatOperationError extends RpcError {
   constructor(
@@ -66,7 +60,7 @@ type ChatWireError =
   | SessionInitialInputError
   | SessionPersistInputDraftError
   | SessionResolveTransitionError;
-type KnownChatError = Exclude<ChatError, Readonly<{ kind: "unknown"; code: string; knownDetail: unknown }>>;
+type KnownChatError = Exclude<ChatError, Readonly<{ kind: "unknown" }>>;
 
 type ChatRpcResult = Readonly<{
   outcome:
@@ -100,41 +94,11 @@ export function requireChatSuccess(method: DescMethod, result: ChatRpcResult): M
 
 export function chatOperationError(method: DescMethod, failure: ChatWireError): ChatOperationError {
   const generic = protobufRpcError(method, failure);
-  if (method === GoalService.method.set) {
-    return goalSetOperationError(generic, failure);
-  }
-  return standardChatOperationError(generic, failure);
-}
-
-function goalSetOperationError(generic: RpcError, failure: ChatWireError): ChatOperationError {
-  const detail = chatErrorDetailFromWire(failure);
-  switch (failure.code) {
-    case "runtime_unavailable":
-      if (detail?.kind !== "runtime_unavailable") {
-        throw new ContractError("Goal Set runtime-unavailable error detail is missing.");
-      }
-      return new ChatOperationError(generic, detail);
-    case "internal_failure":
-      if (detail?.kind !== "internal_failure") {
-        throw new ContractError("Goal Set internal-failure error detail is missing.");
-      }
-      return new ChatOperationError(generic, detail);
-    default:
-      return new ChatOperationError(generic, {
-        kind: "unknown",
-        code: failure.code,
-        knownDetail:
-          detail?.kind === "runtime_unavailable" || detail?.kind === "internal_failure" ? detail : null,
-      });
-  }
-}
-
-function standardChatOperationError(generic: RpcError, failure: ChatWireError): ChatOperationError {
-  const detail = chatErrorDetailFromWire(failure);
-  if (detail !== null) {
-    return new ChatOperationError(generic, detail);
-  }
-  return new ChatOperationError(generic, { kind: "unknown", code: failure.code, knownDetail: null });
+  const detail =
+    classifyResultFailure(method.output, failure).kind === "generic"
+      ? null
+      : chatErrorDetailFromWire(failure);
+  return new ChatOperationError(generic, detail ?? { kind: "unknown" });
 }
 
 type PromptCommandWireDetail = Extract<
@@ -144,14 +108,11 @@ type PromptCommandWireDetail = Extract<
   }
 >;
 
-type UnmappedChatWireDetail = Extract<
-  ChatWireError["detail"],
-  { case: "selfTarget" | "pendingWorkNotPending" | undefined }
->;
+type UnmappedChatWireDetail = Extract<ChatWireError["detail"], { case: "selfTarget" | undefined }>;
 
 function chatErrorDetailFromWire(failure: ChatWireError): KnownChatError | null {
   const detail = failure.detail;
-  if (detail.case === undefined || detail.case === "selfTarget" || detail.case === "pendingWorkNotPending") {
+  if (detail.case === undefined || detail.case === "selfTarget") {
     return null;
   }
   if (detail.case === "catalogRead" || detail.case === "commandNotFound" || detail.case === "commandRead") {
@@ -199,6 +160,8 @@ function standardChatErrorDetail(
         kind: "runtime_unavailable",
         sessionID: capturedSessionID(detail.value.sessionTarget),
       };
+    case "pendingWorkNotPending":
+      return { kind: "pending_work_not_pending" };
     case "internalFailure":
       return {
         kind: "internal_failure",

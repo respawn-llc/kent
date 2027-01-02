@@ -19,9 +19,11 @@ import { speechFailureMessage } from "./failure";
 export type RecoveryEntry = Readonly<{
   source: SpeechSource;
   target: SpeechTarget;
-  error: Error;
-  delivery?: Delivery;
-}>;
+}> &
+  (
+    | Readonly<{ error: Error; delivery?: never }>
+    | Readonly<{ delivery: Extract<Delivery, { kind: "copied" | "copy-failed" }>; error?: never }>
+  );
 type Work =
   Readonly<{ kind: "idle" | "discarding" }> | Readonly<{ kind: "retrying"; fiber: Fiber.Fiber<void> }>;
 
@@ -79,7 +81,6 @@ export function createSpeechRecovery({
       source: input.source,
       target: input.target,
       delivery,
-      error: new Error(t("speech.copied")),
     };
     if ((yield* Atom.get(entry))?.source === input.source) yield* Atom.set(entry, retained);
     else yield* Atom.set(offer, retained);
@@ -127,8 +128,12 @@ export function createSpeechRecovery({
         ).pipe(
           Effect.catch((error) =>
             Effect.gen(function* () {
-              if ((yield* Atom.get(entry))?.source === current.source)
-                yield* Atom.set(entry, { ...current, error });
+              if ((yield* Atom.get(entry))?.source !== current.source) return;
+              if (current.delivery?.kind === "copy-failed") {
+                report(error);
+                return;
+              }
+              yield* Atom.set(entry, { source: current.source, target: current.target, error });
             }),
           ),
           Effect.ensuring(

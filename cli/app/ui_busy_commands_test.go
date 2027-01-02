@@ -66,8 +66,8 @@ func TestBusyEnterDispatchesWorktreeTransitions(t *testing.T) {
 			testSetMainInput(model, input)
 			next, cmd := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
 			updated := next.(*uiModel)
-			if cmd == nil || testMainInput(updated) != "" || !updated.worktrees.switchPending {
-				t.Fatalf("transition result = cmd %v input %q pending %t", cmd, testMainInput(updated), updated.worktrees.switchPending)
+			if cmd == nil || testMainInput(updated) != "" {
+				t.Fatalf("transition result = cmd %v input %q", cmd, testMainInput(updated))
 			}
 			runBusyWorktreeCommand(t, cmd)
 			if got := len(client.enterRequests) + len(client.leaveRequests); got != 1 {

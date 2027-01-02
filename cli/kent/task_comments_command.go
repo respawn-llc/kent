@@ -39,7 +39,8 @@ func taskCommentAddSubcommand(args []string, stdout io.Writer, stderr io.Writer)
 	bodyFile := fs.String("body-file", "", "read the comment body from this file")
 	author := fs.String("author", "", "author kind; defaults to user or the calling workflow agent")
 	authorID := fs.String("author-id", "", "author name or role shown with the comment")
-	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
+	var projectRef *string
+	registerOptionalStringFlag(fs, "project", taskProjectFlagHelp, &projectRef)
 	positionals, flagArgs := takeLeadingPositionals(args, 1)
 	if ok, exitCode := parseCommandFlags(fs, flagArgs); !ok {
 		return exitCode
@@ -55,7 +56,7 @@ func taskCommentAddSubcommand(args []string, stdout io.Writer, stderr io.Writer)
 		return 2
 	}
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
-		taskID, err := resolveWorkflowTaskID(context.Background(), cfg, remote, remote, *projectRef, positionals[0])
+		taskID, err := resolveWorkflowTaskID(context.Background(), cfg, remote, remote, projectRef, positionals[0])
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
@@ -127,7 +128,8 @@ func sessionAgentAuthorID(ctx context.Context, sessionID string) (authorID strin
 
 func taskCommentListSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" task comment list", stderr, taskCommentListUsage)
-	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
+	var projectRef *string
+	registerOptionalStringFlag(fs, "project", taskProjectFlagHelp, &projectRef)
 	offset := fs.Int("offset", 0, "zero-based comment offset")
 	limit := fs.Int("limit", taskCommentListDefaultLimit, "maximum number of comments to return")
 	positionals, flagArgs := takeLeadingPositionals(args, 1)
@@ -145,7 +147,7 @@ func taskCommentListSubcommand(args []string, stdout io.Writer, stderr io.Writer
 		return 2
 	}
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
-		taskID, err := resolveWorkflowTaskID(context.Background(), cfg, remote, remote, *projectRef, positionals[0])
+		taskID, err := resolveWorkflowTaskID(context.Background(), cfg, remote, remote, projectRef, positionals[0])
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1

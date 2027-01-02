@@ -25,15 +25,10 @@ func (a *OutsideWorkspaceApprover) SessionAllowed() bool {
 	return a.sessionAllowed
 }
 
-func (a *OutsideWorkspaceApprover) Approve(ctx context.Context, req tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
-	a.mu.Lock()
-	if a.sessionAllowed {
-		a.mu.Unlock()
+func (a *OutsideWorkspaceApprover) Approve(ctx context.Context, targets []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
+	if a.SessionAllowed() {
 		return tools.FileAccessApproval{Kind: tools.FileAccessApprovalSessionCached}, nil
 	}
-	a.mu.Unlock()
-
-	targets := append([]tools.FileAccessTarget(nil), req.Targets...)
 	if len(targets) == 0 {
 		return tools.FileAccessApproval{}, errors.New("outside-workspace Approval requires at least one target")
 	}
@@ -56,7 +51,7 @@ func (a *OutsideWorkspaceApprover) Approve(ctx context.Context, req tools.FileAc
 		},
 		ApprovalConsumer: func(answer tools.AskQuestionApproval) error {
 			consumerOnce.Do(func() {
-				approval, consumerErr = OutsideWorkspaceApprovalFromResolution(answer)
+				approval, consumerErr = outsideWorkspaceApproval(answer)
 				if consumerErr == nil && approval.Kind == tools.FileAccessApprovalAllowSession {
 					a.mu.Lock()
 					a.sessionAllowed = true
@@ -74,13 +69,7 @@ func (a *OutsideWorkspaceApprover) Approve(ctx context.Context, req tools.FileAc
 	return approval, nil
 }
 
-func OutsideWorkspaceApprovalFromResolution(
-	resolution tools.AskQuestionResolution,
-) (tools.FileAccessApproval, error) {
-	answer, ok := resolution.(tools.AskQuestionApproval)
-	if !ok {
-		return tools.FileAccessApproval{}, errors.New("missing approval payload")
-	}
+func outsideWorkspaceApproval(answer tools.AskQuestionApproval) (tools.FileAccessApproval, error) {
 	approval := tools.FileAccessApproval{Commentary: answer.Commentary}
 	switch answer.Decision {
 	case tools.AskQuestionApprovalDecisionAllowOnce:

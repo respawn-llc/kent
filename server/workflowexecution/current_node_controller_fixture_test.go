@@ -2,6 +2,7 @@ package workflowexecution
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"core/internal/testharness/sessionfixture"
 	"errors"
 	"os/exec"
@@ -278,7 +279,16 @@ func (s *currentNodeAssignmentRecorder) references() []workflow.CurrentNodeRefer
 
 func currentNodeReferenceForControllerTest(t *testing.T, taskID string, nodeID string) workflow.CurrentNodeReference {
 	t.Helper()
-	reference, err := workflow.NewCurrentNodeReference(workflow.TaskID(taskID), workflow.NodeID(nodeID), nil)
+	return currentNodeReferenceForControllerTaskID(t, idfixture.TaskID(taskID), nodeID)
+}
+
+func currentNodeReferenceForControllerTaskID(
+	t *testing.T,
+	taskID runtimeids.TaskID,
+	nodeID string,
+) workflow.CurrentNodeReference {
+	t.Helper()
+	reference, err := workflow.NewCurrentNodeReference(taskID, workflow.NodeID(nodeID), nil)
 	if err != nil {
 		t.Fatalf("new current node reference: %v", err)
 	}
@@ -311,7 +321,7 @@ func waitForRunningCurrentNode(
 		if err != nil {
 			return false
 		}
-		for _, execution := range snapshots[reference.TaskID].Executions {
+		for _, execution := range snapshots[reference.TaskID] {
 			if execution.Ref.CurrentNode.Equal(reference) &&
 				!execution.Queued &&
 				len(execution.PendingPrompts) == 0 {
@@ -346,7 +356,7 @@ type currentNodeControllerStore struct {
 	interruptions         map[workflow.CurrentNodeReferenceKey]currentNodeInterruptionRecord
 	interruptionCalls     map[workflow.CurrentNodeReferenceKey]int
 	completions           int
-	sessionTaskID         *workflow.TaskID
+	sessionTaskID         *runtimeids.TaskID
 	sessionAssociation    *workflowstore.TaskSessionAssociation
 	bindingErr            error
 	bindings              []currentNodeSessionBindingCall
@@ -380,30 +390,55 @@ func (r *currentNodeAttentionRecorder) pendingCount() int {
 	return len(r.pending)
 }
 
-func (*currentNodeControllerStore) TaskExecutionScope(context.Context, workflow.TaskID) (workflowstore.TaskExecutionScope, error) {
+func (*currentNodeControllerStore) TaskExecutionScope(context.Context, runtimeids.TaskID) (workflowstore.TaskExecutionScope, error) {
 	return workflowstore.TaskExecutionScope{ProjectID: "project-test", WorkflowID: currentNodeControllerTestWorkflowID}, nil
 }
 
-func (s *currentNodeControllerStore) ListCurrentNodes(ctx context.Context, taskID workflow.TaskID) ([]workflow.CurrentNode, error) {
+func (s *currentNodeControllerStore) ListCurrentNodes(ctx context.Context, taskID runtimeids.TaskID, selected ...workflow.CurrentNodeReference) ([]workflow.CurrentNode, error) {
 	if s.queueFixture != nil {
-		return s.Store.ListCurrentNodes(ctx, taskID)
+		return s.Store.ListCurrentNodes(ctx, taskID, selected...)
 	}
+	nodes := s.interrupted
 	if s.currentNodes != nil {
-		return append([]workflow.CurrentNode(nil), s.currentNodes...), nil
+		nodes = s.currentNodes
 	}
-	return append([]workflow.CurrentNode(nil), s.interrupted...), nil
+	var result []workflow.CurrentNode
+	for _, node := range nodes {
+		if matchesResumeTarget(node.Reference, selected) {
+			result = append(result, node)
+		}
+	}
+	return result, nil
 }
 
-func (s *currentNodeControllerStore) PreflightTaskResume(ctx context.Context, taskID workflow.TaskID) ([]workflowstore.CurrentNodeResumeClassification, error) {
+func matchesResumeTarget(ref workflow.CurrentNodeReference, selected []workflow.CurrentNodeReference) bool {
+	for _, target := range selected {
+		if ref.Equal(target) {
+			return true
+		}
+	}
+	return len(selected) == 0
+}
+
+func (s *currentNodeControllerStore) PreflightTaskResume(ctx context.Context, taskID runtimeids.TaskID, selected ...workflow.CurrentNodeReference) ([]workflowstore.CurrentNodeResumeClassification, error) {
 	if s.queueFixture != nil {
-		return s.Store.PreflightTaskResume(ctx, taskID)
+		return s.Store.PreflightTaskResume(ctx, taskID, selected...)
 	}
 	s.preflightResumeCalls++
 	if len(s.resumeClassifications) > 0 {
-		return append([]workflowstore.CurrentNodeResumeClassification(nil), s.resumeClassifications...), nil
+		var result []workflowstore.CurrentNodeResumeClassification
+		for _, classification := range s.resumeClassifications {
+			if matchesResumeTarget(classification.CurrentNode.Reference, selected) {
+				result = append(result, classification)
+			}
+		}
+		return result, nil
 	}
 	classifications := make([]workflowstore.CurrentNodeResumeClassification, 0, len(s.interrupted))
 	for _, currentNode := range s.interrupted {
+		if !matchesResumeTarget(currentNode.Reference, selected) {
+			continue
+		}
 		classification := workflowstore.CurrentNodeResumeClassification{CurrentNode: currentNode}
 		classifications = append(classifications, classification)
 	}
@@ -488,14 +523,14 @@ func (s *currentNodeControllerStore) PublishCurrentNodeInterruption(ctx context.
 	return nil
 }
 
-func (s *currentNodeControllerStore) ReconcileTaskResume(ctx context.Context, taskID workflow.TaskID) error {
+func (s *currentNodeControllerStore) ReconcileCurrentNodeResume(ctx context.Context, selected workflow.CurrentNodeReference) error {
 	if s.queueFixture != nil {
-		return s.Store.ReconcileTaskResume(ctx, taskID)
+		return s.Store.ReconcileCurrentNodeResume(ctx, selected)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for index, node := range s.currentNodes {
-		if node.Reference.TaskID != taskID || node.Scheduling == nil {
+		if !node.Reference.Equal(selected) || node.Scheduling == nil {
 			continue
 		}
 		switch node.Scheduling.State {
@@ -642,7 +677,7 @@ func (f currentNodeQuestionFixture) answerPromptBatch(
 	}
 	results, err := f.authority.ResolvePromptBatch(ctx, pending.sessionID, parsedStepID, []sessionruntime.PromptAnswerCommand{{
 		ToolCallID: runtimeids.ToolCallID(toolCallID),
-		Payload:    sessionruntime.PromptQuestionAnswerCommand{Answer: answer},
+		Payload:    answer,
 	}})
 	if err != nil {
 		return "", err
@@ -830,21 +865,21 @@ func (f currentNodeQuestionFixture) startAgentExecutionForSession(
 	return handle, sessionID, resource
 }
 
-func (f currentNodeQuestionFixture) waitForPendingPrompt(t *testing.T, taskID workflow.TaskID, askID string) {
+func (f currentNodeQuestionFixture) waitForPendingPrompt(t *testing.T, taskID runtimeids.TaskID, askID string) {
 	t.Helper()
 	testsetup.RequireUntil(t, time.Now().Add(3*time.Second), 10*time.Millisecond, func() bool {
 		return f.pendingPromptCount(taskID, askID) >= 1
 	}, "timed out waiting for workflow prompt %q on task %q", askID, taskID)
 }
 
-func (f currentNodeQuestionFixture) waitForAmbiguousPendingPrompt(t *testing.T, taskID workflow.TaskID, askID string) {
+func (f currentNodeQuestionFixture) waitForAmbiguousPendingPrompt(t *testing.T, taskID runtimeids.TaskID, askID string) {
 	t.Helper()
 	testsetup.RequireUntil(t, time.Now().Add(3*time.Second), 10*time.Millisecond, func() bool {
 		return f.pendingPromptCount(taskID, askID) >= 2
 	}, "timed out waiting for ambiguous workflow prompt %q on task %q", askID, taskID)
 }
 
-func (f currentNodeQuestionFixture) pendingPromptCount(taskID workflow.TaskID, toolCallID string) int {
+func (f currentNodeQuestionFixture) pendingPromptCount(taskID runtimeids.TaskID, toolCallID string) int {
 	snapshots, err := f.authority.CurrentWorkflowTaskExecutionSnapshots()
 	if err != nil {
 		return 0
@@ -854,7 +889,7 @@ func (f currentNodeQuestionFixture) pendingPromptCount(taskID workflow.TaskID, t
 		return 0
 	}
 	count := 0
-	for _, execution := range snapshot.Executions {
+	for _, execution := range snapshot {
 		if _, pending := execution.PendingPrompts[runtimeids.ToolCallID(toolCallID)]; pending {
 			count++
 		}

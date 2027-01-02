@@ -2,6 +2,7 @@ package workflowexecution
 
 import (
 	"container/list"
+	"core/shared/runtimeids"
 	"fmt"
 
 	"core/server/workflow"
@@ -11,7 +12,7 @@ import (
 // lanes let selection skip Agents at capacity without walking either queue.
 type currentNodeAutomaticQueue struct {
 	global    automaticLanes
-	tasks     map[workflow.TaskID]*automaticLanes
+	tasks     map[runtimeids.TaskID]*automaticLanes
 	nextOrder uint64
 }
 
@@ -61,7 +62,7 @@ func (q *currentNodeAutomaticQueue) append(admission *currentNodeAdmission) {
 		panic("automatic queue order overflow")
 	}
 	if q.tasks == nil {
-		q.tasks = make(map[workflow.TaskID]*automaticLanes)
+		q.tasks = make(map[runtimeids.TaskID]*automaticLanes)
 	}
 	id := admission.reference.TaskID
 	if q.tasks[id] == nil {
@@ -85,7 +86,7 @@ func (q *currentNodeAutomaticQueue) remove(entry *currentNodeAutomaticQueueEntry
 	return entry.currentNodeAdmission
 }
 
-func (q *currentNodeAutomaticQueue) taskHead(taskID workflow.TaskID) *currentNodeAutomaticQueueEntry {
+func (q *currentNodeAutomaticQueue) taskHead(taskID runtimeids.TaskID) *currentNodeAutomaticQueueEntry {
 	return q.tasks[taskID].first(true)
 }
 
@@ -93,14 +94,7 @@ func (q *currentNodeAutomaticQueue) clear() {
 	*q = currentNodeAutomaticQueue{}
 }
 
-func (q *currentNodeAutomaticQueue) collectQueuedAgents(queued map[workflow.TaskID][]workflow.CurrentNodeReference) {
-	for element := q.global.agents.Front(); element != nil; element = element.Next() {
-		ref := element.Value.(*currentNodeAutomaticQueueEntry).reference
-		queued[ref.TaskID] = append(queued[ref.TaskID], ref)
-	}
-}
-
-func (q *currentNodeAutomaticQueue) selectEntry(lastTask *workflow.TaskID, agentAvailable bool) *currentNodeAutomaticQueueEntry {
+func (q *currentNodeAutomaticQueue) selectEntry(lastTask *runtimeids.TaskID, agentAvailable bool) *currentNodeAutomaticQueueEntry {
 	if lastTask != nil {
 		if candidate := q.tasks[*lastTask].first(agentAvailable); candidate != nil {
 			return candidate

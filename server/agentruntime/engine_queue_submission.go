@@ -217,17 +217,18 @@ func (e *Engine) launchIndeterminateWorktreeLifecycleTask(task func(context.Cont
 		return false
 	}
 	var indeterminate error
+	var runtimeAbort *resultGroupFatal
 	return e.launchLifecycleTaskWithCompletion(func(ctx context.Context) *resultGroupFatal {
-		// Step cleanup can join ErrEngineClosed after rollback closes admission.
-		// Report the original target failure through the retirement callback.
-		indeterminate = classifyWorktreeSchedulingError(task(ctx)).indeterminate
-		return nil
+		runErr := task(ctx)
+		indeterminate = classifyWorktreeSchedulingError(runErr).indeterminate
+		runtimeAbort, _ = resultGroupFatalFromError(runErr)
+		return runtimeAbort
 	}, func() {
 		if indeterminate == nil {
 			return
 		}
-		if e.cfg.LifecycleRuntimeAbort != nil {
-			e.surfaceRunErrorRaw(e.cfg.LifecycleRuntimeAbort())
+		if runtimeAbort == nil && e.cfg.LifecycleRuntimeAbort != nil {
+			e.surfaceRunErrorRaw(e.cfg.LifecycleRuntimeAbort(nil))
 		}
 		e.surfaceRunErrorRaw(indeterminate)
 	})
@@ -324,7 +325,6 @@ func (e *Engine) scheduleQueuedUserInjections() bool {
 	if e == nil {
 		return false
 	}
-	e.ensureLifecycle()
 	// Schedule at acceptance even while compaction or another step is busy.
 	// The worker waits for that step; its completion keeps the execution owner
 	// (including Questions and Approvals) attached until queued work finishes.
@@ -361,7 +361,7 @@ func (e *Engine) scheduleQueuedUserInjections() bool {
 // CancelScheduledModelWork prevents continuation beyond the canceled execution,
 // including when its current Step has already entered terminal publication.
 func (e *Engine) CancelScheduledModelWork() {
-	e.goalLoopState().Stop()
+	e.goalLoop.Stop()
 	e.queuedUserWorkMu.Lock()
 	defer e.queuedUserWorkMu.Unlock()
 	if e.queuedUserWorker != nil {

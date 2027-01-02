@@ -33,7 +33,7 @@ const secondHit = create(pb.SearchHitSchema, {
 const group = create(pb.SearchGroupSchema, {
   projectId: "project-1",
   projectKey: "KNT",
-  taskId: "task-1",
+  taskId: "00000000-0000-4000-8000-000000000001",
   shortId: "KNT-1",
   workflowId: workflowID,
   title: "Search tasks",
@@ -70,12 +70,12 @@ describe("ApiClient task search", () => {
   it("sends literal filters and maps grouped content without changing text", async () => {
     const { client, transport } = searchClient(success(response));
     const controller = new AbortController();
-    expect(client.searchTasks(input, controller.signal)).resolves.toEqual({
+    await expect(client.searchTasks(input, controller.signal)).resolves.toEqual({
       mode: "literal",
       nextOffset: 25,
       groups: [
         {
-          taskID: "task-1",
+          taskID: "00000000-0000-4000-8000-000000000001",
           shortID: "KNT-1",
           workflowID,
           title: "Search tasks",
@@ -129,7 +129,7 @@ describe("ApiClient task search", () => {
     const { client } = searchClient(
       success(create(pb.SearchSuccessSchema, { ...response, nextOffset: undefined })),
     );
-    expect(client.searchTasks(input)).resolves.toMatchObject({ mode: "literal", nextOffset: null });
+    await expect(client.searchTasks(input)).resolves.toMatchObject({ mode: "literal", nextOffset: null });
   });
 
   it("decodes a literal Short ID hit", async () => {
@@ -146,7 +146,7 @@ describe("ApiClient task search", () => {
         }),
       ),
     );
-    expect(client.searchTasks(input)).resolves.toMatchObject({
+    await expect(client.searchTasks(input)).resolves.toMatchObject({
       groups: [{ hits: [{ source: { kind: "short_id" }, literal: { match: "345" } }] }],
     });
   });
@@ -166,7 +166,7 @@ describe("ApiClient task search", () => {
         }),
       ),
     );
-    expect(client.searchTasks({ ...input, mode: "fts5" })).rejects.toThrow();
+    await expect(client.searchTasks({ ...input, mode: "fts5" })).rejects.toThrow();
   });
 
   it.each([

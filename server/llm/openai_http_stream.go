@@ -138,51 +138,16 @@ func (a *responseStreamAccumulator) Consume(evt responses.ResponseStreamEventUni
 			}
 			a.callbacks.OnOutputItem(CloneResponseItems([]ResponseItem{item})[0])
 		}
-	case "response.reasoning_summary_text.delta":
-		coordinate, coordinateErr := reasoningSourceCoordinate(evt.OutputIndex, evt.SummaryIndex)
-		if coordinateErr != nil {
-			a.recordReasoningProviderError(coordinateErr)
-			return
-		}
-		identity, identityErr := reasoningItemIdentity(evt.ItemID, evt.SummaryIndex)
-		if identityErr != nil {
-			a.recordReasoningProviderError(identityErr)
-			return
-		}
-		a.reasoning.Append(reasoningRoleSummary, coordinate, identity, evt.Delta)
-		a.recordReasoningAccumulatorError()
-		a.emitReasoningSummaryDelta(coordinate)
-	case "response.reasoning_summary_text.done":
-		coordinate, coordinateErr := reasoningSourceCoordinate(evt.OutputIndex, evt.SummaryIndex)
-		if coordinateErr != nil {
-			a.recordReasoningProviderError(coordinateErr)
-			return
-		}
-		identity, identityErr := reasoningItemIdentity(evt.ItemID, evt.SummaryIndex)
-		if identityErr != nil {
-			a.recordReasoningProviderError(identityErr)
-			return
-		}
-		a.reasoning.Set(reasoningRoleSummary, coordinate, identity, evt.Text)
-		a.recordReasoningAccumulatorError()
-		a.emitReasoningSummaryDelta(coordinate)
+	case "response.reasoning_summary_text.delta", "response.reasoning_summary_text.done":
+		a.consumeReasoningText(evt, evt.SummaryIndex)
 	case "response.reasoning_summary_part.added", "response.reasoning_summary_part.done":
-		if evt.Part.Type != "summary_text" {
-			return
+		if evt.Part.Type == "summary_text" {
+			a.consumeReasoningText(evt, evt.SummaryIndex)
 		}
-		coordinate, coordinateErr := reasoningSourceCoordinate(evt.OutputIndex, evt.SummaryIndex)
-		if coordinateErr != nil {
-			a.recordReasoningProviderError(coordinateErr)
-			return
+	case "response.reasoning_text.delta", "response.reasoning_text.done":
+		if a.policy.plaintextReasoning() {
+			a.consumeReasoningText(evt, evt.ContentIndex)
 		}
-		identity, identityErr := reasoningItemIdentity(evt.ItemID, evt.SummaryIndex)
-		if identityErr != nil {
-			a.recordReasoningProviderError(identityErr)
-			return
-		}
-		a.reasoning.Set(reasoningRoleSummary, coordinate, identity, evt.Part.Text)
-		a.recordReasoningAccumulatorError()
-		a.emitReasoningSummaryDelta(coordinate)
 	case "response.completed":
 		completedEvent := evt.AsResponseCompleted()
 		a.attempt.observeResponse(evt.Type, completedEvent.Response, a.windowTokens)
@@ -314,6 +279,32 @@ func (a *responseStreamAccumulator) rejectOpenCodeCredentialEcho(text string) bo
 	}
 	a.recordReasoningProviderError(errOpenCodeOutputCredential)
 	return true
+}
+
+func (a *responseStreamAccumulator) consumeReasoningText(evt responses.ResponseStreamEventUnion, partIndex int64) {
+	coordinate, err := reasoningSourceCoordinate(evt.OutputIndex, partIndex)
+	if err != nil {
+		a.recordReasoningProviderError(err)
+		return
+	}
+	identity, err := reasoningItemIdentity(evt.ItemID, partIndex)
+	if err != nil {
+		a.recordReasoningProviderError(err)
+		return
+	}
+	switch evt.Type {
+	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+		if evt.Delta == "" {
+			return
+		}
+		a.reasoning.Append(reasoningRoleSummary, coordinate, identity, evt.Delta)
+	case "response.reasoning_summary_part.added", "response.reasoning_summary_part.done":
+		a.reasoning.Set(reasoningRoleSummary, coordinate, identity, evt.Part.Text)
+	case "response.reasoning_summary_text.done", "response.reasoning_text.done":
+		a.reasoning.Set(reasoningRoleSummary, coordinate, identity, evt.Text)
+	}
+	a.recordReasoningAccumulatorError()
+	a.emitReasoningSummaryDelta(coordinate)
 }
 
 func (a *responseStreamAccumulator) emitReasoningSummaryDelta(coordinate reasoningCoordinate) {

@@ -11,6 +11,7 @@ import (
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeids"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -55,26 +56,65 @@ func TestTypedReviewerFeedbackRendersCountCollapsedAndMarkdownExpanded(t *testin
 	}
 }
 
-func TestTypedReviewerErrorRendersExpandedDiagnostic(t *testing.T) {
+func TestTypedReviewerErrorRendersCompactLineAndKeepsCompleteDetailWhenExpanded(t *testing.T) {
+	detail := strings.Repeat("quota ", 10) + "\nprovider response rejected"
 	row := &transcriptpb.CommittedRow{
-		Visibility: transcriptpb.EntryVisibility_ENTRY_VISIBILITY_ONGOING,
+		Visibility: transcriptpb.EntryVisibility_ENTRY_VISIBILITY_ONGOING_COLLAPSED,
 		Integrity:  transcriptpb.RowIntegrity_ROW_INTEGRITY_VALID,
 		Row: &transcriptpb.CommittedRow_ReviewerError{ReviewerError: &transcriptpb.ReviewerErrorRow{
 			Id:     runtimeids.NewReviewerErrorID().String(),
 			StepId: mustReviewerStepID(t).String(),
-			Detail: "raw failure detail",
+			Detail: detail,
 		}},
 	}
-	rendered := RenderCommittedRow(row, 80, "dark", ModeOngoing)
-	if len(rendered.Lines) == 0 || rendered.Group != GroupReviewerError {
-		t.Fatalf("typed Reviewer error presentation = %+v", rendered)
+	const width = 36
+	ongoing := RenderCommittedRow(row, width, "dark", ModeOngoingCollapsed)
+	collapsed := RenderCommittedRow(row, width, "dark", ModeDetailCollapsed)
+	expanded := RenderCommittedRow(row, width, "dark", ModeDetailExpanded)
+	if len(ongoing.Lines) != 1 || len(collapsed.Lines) != 1 ||
+		lipgloss.Width(ongoing.Lines[0].Plain()) > width ||
+		lipgloss.Width(collapsed.Lines[0].Plain()) > width {
+		t.Fatalf("typed Reviewer error did not stay on one terminal-width line: ongoing=%+v detail=%+v", ongoing, collapsed)
 	}
-	var renderedDetail string
-	for _, span := range rendered.Lines[0].Spans {
-		renderedDetail += span.Text
+	const exactWidth = 48
+	headerPrefix := "Supervisor failed: "
+	exactFirstLine := strings.Repeat(
+		"x",
+		exactWidth-RolePrefixWidth(StyleRoleWarning)-lipgloss.Width(headerPrefix),
+	)
+	exactFitRow := proto.Clone(row).(*transcriptpb.CommittedRow)
+	exactFitRow.GetReviewerError().Detail = exactFirstLine + "\nsecond detail line"
+	for _, mode := range []Mode{ModeOngoingCollapsed, ModeDetailCollapsed} {
+		exactFit := RenderCommittedRow(exactFitRow, exactWidth, "dark", mode)
+		exactFitLine := exactFit.Lines[0].Plain()
+		if lipgloss.Width(exactFitLine) != exactWidth || !strings.HasSuffix(exactFitLine, exactFirstLine) {
+			t.Fatalf("typed Reviewer warning shortened its first line despite an exact fit in mode %d: got %q", mode, exactFitLine)
+		}
 	}
-	if strings.TrimSpace(renderedDetail) != strings.TrimSpace(row.GetReviewerError().Detail) {
-		t.Fatalf("Reviewer error detail was not preserved: got %q", renderedDetail)
+	blankFirstLine := proto.Clone(row).(*transcriptpb.CommittedRow)
+	blankFirstLine.GetReviewerError().Detail = "\nprovider response rejected"
+	blankSummary := RenderCommittedRow(blankFirstLine, width, "dark", ModeOngoingCollapsed)
+	otherBlankFirstLine := proto.Clone(blankFirstLine).(*transcriptpb.CommittedRow)
+	otherBlankFirstLine.GetReviewerError().Detail = "\nquota unavailable"
+	otherBlankSummary := RenderCommittedRow(otherBlankFirstLine, width, "dark", ModeOngoingCollapsed)
+	if !reflect.DeepEqual(PlainLines(blankSummary.Lines), PlainLines(otherBlankSummary.Lines)) {
+		t.Fatal("collapsed Reviewer warning selected a later nonblank line")
+	}
+	if ongoing.Group != GroupReviewerError || expanded.Group != GroupReviewerError ||
+		len(expanded.Lines) <= len(collapsed.Lines) ||
+		!detailLinesEqual(collapsed.Lines, expanded.Lines[:len(collapsed.Lines)]) {
+		t.Fatalf("typed Reviewer error presentation did not expose expanded detail: ongoing=%+v expanded=%+v", ongoing, expanded)
+	}
+	var renderedDetail strings.Builder
+	for _, line := range expanded.Lines[len(collapsed.Lines):] {
+		lineText := strings.Builder{}
+		for _, span := range line.Spans {
+			lineText.WriteString(span.Text)
+		}
+		renderedDetail.WriteString(strings.TrimLeft(lineText.String(), " "+DetailContinuationGuide+DetailContinuationClosingGuide))
+	}
+	if strings.ReplaceAll(renderedDetail.String(), "\n", "") != strings.ReplaceAll(detail, "\n", "") {
+		t.Fatalf("expanded Reviewer error detail changed: got %q", renderedDetail.String())
 	}
 }
 
@@ -85,7 +125,7 @@ func TestOpenCodeReviewerErrorRendersProviderRefusalFacts(t *testing.T) {
 		Window: &window, RetryAfter: durationpb.New(120 * time.Second),
 	}
 	row := openCodeReviewerRefusalRow(t, reason)
-	original := RenderCommittedRow(row, 100, "dark", ModeOngoing)
+	original := RenderCommittedRow(row, 100, "dark", ModeDetailExpanded)
 	if original.Group != GroupReviewerError || len(original.Lines) == 0 {
 		t.Fatalf("Reviewer error presentation = %+v", original)
 	}
@@ -103,7 +143,7 @@ func TestOpenCodeReviewerErrorRendersProviderRefusalFacts(t *testing.T) {
 	} {
 		variant := proto.Clone(row).(*transcriptpb.CommittedRow)
 		change(variant.GetReviewerError().GetProviderRefusal())
-		got := RenderCommittedRow(variant, 100, "dark", ModeOngoing)
+		got := RenderCommittedRow(variant, 100, "dark", ModeDetailExpanded)
 		if got.Group != GroupReviewerError || reflect.DeepEqual(original.Lines, got.Lines) {
 			t.Errorf("Reviewer omitted structured refusal %v", variant.GetReviewerError().GetProviderRefusal())
 		}
@@ -159,8 +199,11 @@ func TestOpenCodeReviewerRendersAllowedDetailWithRefusalInSameRow(t *testing.T) 
 			row := openCodeReviewerRefusalRow(t, reason)
 			for _, detail := range []string{tc.detail, tc.detail + " See the fixture recovery instruction."} {
 				row.GetReviewerError().Detail = detail
-				rendered := RenderCommittedRow(row, 160, "dark", ModeOngoing)
-				lines := renderedNoticeTextLines(rendered)
+				rendered := RenderCommittedRow(row, 160, "dark", ModeDetailExpanded)
+				lines := renderedNoticeTextLines(rendered)[1:]
+				for i, line := range lines {
+					lines[i] = strings.TrimLeft(line, " "+DetailContinuationGuide+DetailContinuationClosingGuide)
+				}
 				if rendered.Group != GroupReviewerError || !slices.Contains(lines, ProviderRefusalText(reason)) ||
 					!slices.Contains(lines, detail) {
 					t.Error("the Reviewer row must contain both the refusal and the supplied detail")
@@ -173,7 +216,7 @@ func TestOpenCodeReviewerRendersAllowedDetailWithRefusalInSameRow(t *testing.T) 
 func openCodeReviewerRefusalRow(t *testing.T, facts *transcriptpb.ProviderRefusalFacts) *transcriptpb.CommittedRow {
 	t.Helper()
 	return &transcriptpb.CommittedRow{
-		Visibility: transcriptpb.EntryVisibility_ENTRY_VISIBILITY_ONGOING,
+		Visibility: transcriptpb.EntryVisibility_ENTRY_VISIBILITY_ONGOING_COLLAPSED,
 		Integrity:  transcriptpb.RowIntegrity_ROW_INTEGRITY_VALID,
 		Row: &transcriptpb.CommittedRow_ReviewerError{ReviewerError: &transcriptpb.ReviewerErrorRow{
 			Id:     runtimeids.NewReviewerErrorID().String(),

@@ -16,6 +16,8 @@ func TestNamingFailureDeliveryMode(t *testing.T) {
 			delivered := false
 			service := NewService(nil, nil, func(string) (config.App, error) {
 				return config.App{}, errors.New("configuration unavailable")
+			}, func(context.Context, string) (bool, error) {
+				return false, nil
 			}, nil, func(context.Context, string, error) { delivered = true })
 			service.Submit(runtimeids.NewSessionID(), t.TempDir(), runtime.SessionNamingInput{
 				Task: "Fix totals", Headless: headless,

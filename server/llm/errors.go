@@ -3,6 +3,7 @@ package llm
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"core/shared/llmerrors"
 )
@@ -76,6 +77,24 @@ func IsNonRetriableModelError(err error) bool {
 
 func IsContextLengthOverflowError(err error) bool {
 	return llmerrors.IsContextLengthOverflowError(err)
+}
+
+const maxProviderRetryAfter = 15 * time.Minute
+
+// RetryDelay respects a provider's bounded Retry-After hint while preserving
+// the ordinary retry schedule as the floor.
+func RetryDelay(err error, fallback time.Duration) time.Duration {
+	var providerErr *ProviderAPIError
+	if errors.As(err, &providerErr) && providerErr.RetryAfter != nil {
+		delay := *providerErr.RetryAfter
+		if delay > maxProviderRetryAfter {
+			delay = maxProviderRetryAfter
+		}
+		if delay > fallback {
+			return delay
+		}
+	}
+	return fallback
 }
 
 func HasHTTPStatus(err error, statusCode int) bool {

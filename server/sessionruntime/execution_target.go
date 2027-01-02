@@ -14,6 +14,7 @@ import (
 	"core/server/tools"
 	shelltool "core/server/tools/shell"
 	"core/shared/clientui"
+	projectpb "core/shared/protoapi/gen/kent/api/project"
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
@@ -253,7 +254,7 @@ func runActiveRuntimeMaintenance(
 	if resource.localTools != nil {
 		previousContext = resource.localTools.FilesystemContext()
 	}
-	currentContext := previousContext.Clone()
+	currentContext := previousContext
 	active := true
 	maintenance := &ActiveRuntimeMaintenance{
 		PreviousFilesystemContext: previousContext,
@@ -264,7 +265,7 @@ func runActiveRuntimeMaintenance(
 			if err := rebindResourceContext(resource, engine, next); err != nil {
 				return err
 			}
-			currentContext = next.Clone()
+			currentContext = next
 			return nil
 		},
 		steerSessionRebindFailureDiagnostic: engine.SteerSessionRebindFailureDiagnostic,
@@ -373,15 +374,14 @@ func (a *Authority) RetireIdleRuntime(ctx context.Context, sessionID string) (bo
 	if err != nil {
 		return false, err
 	}
-	gate, releaseGate := a.gateFor(id)
-	defer releaseGate()
 	if err := context.Cause(ctx); err != nil {
 		return false, err
 	}
-	if !gate.lock.TryLock() {
+	gate := a.tryLockSession(id)
+	if gate == nil {
 		return false, nil
 	}
-	defer gate.lock.Unlock()
+	defer gate.unlock()
 	a.mu.Lock()
 	resource := a.resources[id]
 	a.mu.Unlock()
@@ -423,11 +423,11 @@ func (a *Authority) routeBackgroundEvent(event shelltool.Event) bool {
 	if resource == nil || resource.ref.Generation() != correlation.ResourceGeneration() {
 		return false
 	}
-	delivered, routeErr := a.deliverBackgroundEvent(resource, event)
-	if routeErr != nil && !errors.Is(routeErr, serverapi.ErrRuntimeUnavailable) && resource.logger != nil {
-		resource.logger.Logf("runtime.background.route.failed process_id=%s error=%q", event.Snapshot.ID, routeErr.Error())
+	deliveryErr := a.deliverBackgroundEvent(resource, event)
+	if deliveryErr != nil && !errors.Is(deliveryErr, serverapi.ErrRuntimeUnavailable) && resource.logger != nil {
+		resource.logger.Logf("runtime.background.route.failed process_id=%s error=%q", event.Snapshot.ID, deliveryErr.Error())
 	}
-	return delivered
+	return deliveryErr == nil
 }
 
 func (a *Authority) routeTerminalBackgroundEvent(sessionID runtimeids.SessionID, event shelltool.Event) bool {
@@ -444,16 +444,13 @@ func (a *Authority) routeTerminalBackgroundEvent(sessionID runtimeids.SessionID,
 		}
 		a.mu.Unlock()
 
-		delivered, routeErr := a.deliverBackgroundEvent(resource, event)
-		if delivered {
-			if routeErr != nil && resource.logger != nil {
-				resource.logger.Logf("runtime.background.route.failed process_id=%s error=%q", event.Snapshot.ID, routeErr.Error())
-			}
+		deliveryErr := a.deliverBackgroundEvent(resource, event)
+		if deliveryErr == nil {
 			return true
 		}
-		if !errors.Is(routeErr, serverapi.ErrRuntimeUnavailable) {
+		if !errors.Is(deliveryErr, serverapi.ErrRuntimeUnavailable) {
 			if resource.logger != nil {
-				resource.logger.Logf("runtime.background.route.failed process_id=%s error=%q", event.Snapshot.ID, routeErr.Error())
+				resource.logger.Logf("runtime.background.route.failed process_id=%s error=%q", event.Snapshot.ID, deliveryErr.Error())
 			}
 			return false
 		}
@@ -472,39 +469,37 @@ func (a *Authority) routeTerminalBackgroundEvent(sessionID runtimeids.SessionID,
 	}
 }
 
-func (a *Authority) deliverBackgroundEvent(resource *agentResource, event shelltool.Event) (bool, error) {
+func (a *Authority) deliverBackgroundEvent(resource *agentResource, event shelltool.Event) error {
 	backgroundEvent := runtimeBackgroundShellEvent(resource, event)
-	terminal := event.Type == shelltool.EventCompleted || event.Type == shelltool.EventKilled
-	queueNotice := terminal && !event.NoticeSuppressed
+	queueNotice := backgroundEvent.Type.IsTerminal()
 	resource.mu.Lock()
 	current := resource.current
 	resource.mu.Unlock()
-	if queueNotice && current == nil {
-		delivered := false
-		err := resource.withEngine(context.Background(), func(_ context.Context, engine *runtime.Engine) error {
-			if recordErr := engine.RecordBackgroundShellUpdate(backgroundEvent); recordErr != nil {
-				return recordErr
-			}
-			delivered = true
-			return nil
-		})
-		if err != nil || !delivered {
-			return delivered, err
-		}
-		if resourceSessionHasWorkflowContract(resource) {
-			return true, nil
-		} else {
-			a.startBackgroundContinuation(resource, backgroundEvent)
-			return true, nil
-		}
+	var workflowExecution bool
+	if current != nil {
+		_, workflowExecution = current.scope.Workflow()
+	} else if queueNotice {
+		workflowExecution = resourceSessionHasWorkflowContract(resource)
 	}
-	delivered := false
+	workflowNoticeOnly := queueNotice && workflowExecution
+	startChatTurn := queueNotice && current == nil && !workflowNoticeOnly
 	err := resource.withEngine(context.Background(), func(_ context.Context, engine *runtime.Engine) error {
-		engine.HandleBackgroundShellUpdate(backgroundEvent, queueNotice)
-		delivered = true
-		return nil
+		switch {
+		case workflowNoticeOnly:
+			return engine.HandleBackgroundShellUpdateNoticeOnly(backgroundEvent)
+		case startChatTurn:
+			return engine.RecordBackgroundShellUpdate(backgroundEvent)
+		default:
+			return engine.HandleBackgroundShellUpdate(backgroundEvent)
+		}
 	})
-	return delivered, err
+	if errors.Is(err, runtime.ErrEngineClosed) {
+		return errors.Join(serverapi.ErrRuntimeUnavailable, err)
+	}
+	if err == nil && startChatTurn {
+		a.startBackgroundContinuation(resource, backgroundEvent)
+	}
+	return err
 }
 
 func (a *Authority) startBackgroundContinuation(resource *agentResource, event runtime.BackgroundShellEvent) {
@@ -609,7 +604,6 @@ func runtimeBackgroundShellEvent(resource *agentResource, event shelltool.Event)
 		PreviewRemoved:    previewRemoved,
 		ExitCode:          event.Snapshot.ExitCode,
 		UserRequestedKill: event.Snapshot.KillRequested,
-		NoticeSuppressed:  event.NoticeSuppressed,
 	}
 }
 
@@ -663,18 +657,16 @@ func (a *Authority) withMaintenanceResourceAdmission(
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
-	gate, releaseGate := a.gateFor(sessionID)
-	defer releaseGate()
-	gate.lock.Lock()
+	gate := a.lockSessionUntilReady(sessionID)
 	if admission == maintenanceAdmissionAuthorized && !gate.maintenanceAuthorized(ctx) {
-		gate.lock.Unlock()
+		gate.unlock()
 		return sessionStartsBlockedError(sessionID)
 	}
 	a.mu.Lock()
 	resource := a.resources[sessionID]
 	a.mu.Unlock()
 	if resource == nil {
-		defer gate.lock.Unlock()
+		defer gate.unlock()
 		descriptor, err := session.NewOpenSessionDescriptor(sessionID)
 		if err != nil {
 			return err
@@ -687,12 +679,12 @@ func (a *Authority) withMaintenanceResourceAdmission(
 	}
 	engine, err := resource.beginEngineCallback()
 	if err != nil {
-		gate.lock.Unlock()
+		gate.unlock()
 		return err
 	}
 	store := resource.store
 	if admission != maintenanceAdmissionSessionChatSettings {
-		gate.lock.Unlock()
+		gate.unlock()
 	}
 	retire := false
 	err = func() error {
@@ -702,10 +694,10 @@ func (a *Authority) withMaintenanceResourceAdmission(
 		return callbackErr
 	}()
 	if admission == maintenanceAdmissionSessionChatSettings {
-		gate.lock.Unlock()
+		gate.unlock()
 	}
 	if retire {
-		err = errors.Join(err, a.retireExactResource(context.WithoutCancel(ctx), resource, runtime.QueuedUserMessageFailureRuntimeUnavailable))
+		err = errors.Join(err, a.retireExactResource(context.WithoutCancel(ctx), resource, runtime.QueuedUserMessageFailureRuntimeUnavailable, nil))
 	}
 	return err
 }
@@ -761,21 +753,28 @@ func rebindResourceContext(resource *agentResource, engine *runtime.Engine, cont
 	return nil
 }
 
-func executionRoots(target *worktreepb.SessionExecutionTarget) runtimewire.ExecutionRoots {
+func executionRoots(target *worktreepb.SessionExecutionTarget) (runtimewire.ExecutionRoots, error) {
+	if target.GetWorkspaceAvailability() == projectpb.ProjectAvailability_PROJECT_AVAILABILITY_UNLINKED {
+		return runtimewire.ExecutionRoots{}, serverapi.ErrWorkspaceNotRegistered
+	}
 	roots := runtimewire.ExecutionRoots{Workspace: target.WorkspaceRoot, Workdir: target.EffectiveWorkdir}
 	if target.Worktree != nil {
 		roots.Worktree = &target.Worktree.Root
 	}
-	return roots
+	return roots, nil
 }
 
 func rebindResourceExecutionTarget(resource *agentResource, engine *runtime.Engine, target *worktreepb.SessionExecutionTarget) error {
 	if resource == nil || engine == nil {
 		return errors.New("active runtime resource is required")
 	}
+	roots, err := executionRoots(target)
+	if err != nil {
+		return err
+	}
 	if resource.localTools != nil {
 		current := resource.localTools.FilesystemContext()
-		next, err := executionRoots(target).Rebind(current.Access.ProjectID, current.ManagedWorktree)
+		next, err := roots.Rebind(current.Access.ProjectID, current.ManagedWorktree)
 		if err != nil {
 			return err
 		}

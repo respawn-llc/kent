@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"core/server/authmanager"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/responses"
+	"golang.org/x/sync/semaphore"
 )
 
 const (
@@ -66,8 +66,8 @@ type HTTPTransport struct {
 	ProviderCapabilitiesOverride *ProviderCapabilities
 	RequestCapabilities          *ProviderCapabilities
 
-	generationMu sync.Mutex
-	socket       *responsesGenerationSocket
+	socketGate *semaphore.Weighted
+	socket     *responsesGenerationSocket
 }
 
 func NewHTTPTransport(auth DispatchAuthProvider, registration ProviderVariantRegistration) (*HTTPTransport, error) {
@@ -75,6 +75,7 @@ func NewHTTPTransport(auth DispatchAuthProvider, registration ProviderVariantReg
 		return nil, fmt.Errorf("%w: resolved Responses registration and endpoint are required", ErrInvalidRequest)
 	}
 	return &HTTPTransport{
+		socketGate:          semaphore.NewWeighted(1),
 		Client:              NewHTTPClient(120 * time.Second),
 		Auth:                auth,
 		registration:        registration,
@@ -100,7 +101,7 @@ func (t *HTTPTransport) Generate(ctx context.Context, request Request, callbacks
 	if err := request.validateDispatchIdentity(); err != nil {
 		return ResponsesResponse{}, err
 	}
-	preparation, err := t.prepareDispatch(ctx, request, nil)
+	preparation, err := t.prepareHTTPDispatch(ctx, request)
 	if err != nil {
 		return ResponsesResponse{}, err
 	}
@@ -161,7 +162,7 @@ func (t *HTTPTransport) streamResponses(
 
 	requestEvidence := preparation.usageEvidence()
 	attempt := t.startProviderAttempt(ctx, request, preparation, requestEvidence.RequestedServiceTier, operation)
-	stream := service.NewStreaming(ctx, *preparation.payload, reqOpts...)
+	stream := service.NewStreaming(withStreamActivity(ctx, callbacks.OnStreamActivity), *preparation.payload, reqOpts...)
 	defer func() { _ = stream.Close() }()
 
 	dispatch := codexTurnStateObserver(preparation.projection, request.CodexDispatch)
@@ -306,7 +307,7 @@ func (t *HTTPTransport) streamingHTTPClient() *http.Client {
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	return &http.Client{Transport: transport}
+	return &http.Client{Transport: streamActivityRoundTripper{base: transport}}
 }
 
 func (t *HTTPTransport) Compact(ctx context.Context, request Request) (result CompactionResponse, err error) {
@@ -320,7 +321,7 @@ func (t *HTTPTransport) Compact(ctx context.Context, request Request) (result Co
 	if t.Client == nil {
 		t.Client = NewHTTPClient(120 * time.Second)
 	}
-	preparation, err := t.prepareDispatch(ctx, request, nil)
+	preparation, err := t.prepareHTTPDispatch(ctx, request)
 	if err != nil {
 		return CompactionResponse{}, err
 	}
@@ -349,6 +350,15 @@ func (request Request) validateDispatchIdentity() error {
 		return fmt.Errorf("%w: Session identity is required for dispatch", ErrInvalidRequest)
 	}
 	return validateSessionDispatchPairing(request.SessionID, request.CodexDispatch)
+}
+
+func (t *HTTPTransport) prepareHTTPDispatch(ctx context.Context, request Request) (responsesDispatchPreparation, error) {
+	preparation, err := t.prepareDispatch(ctx, request, nil)
+	if err != nil {
+		return responsesDispatchPreparation{}, err
+	}
+	applyCodexClientMetadata(preparation.payload, preparation.projection, nil)
+	return preparation, nil
 }
 
 func (t *HTTPTransport) prepareDispatch(
@@ -382,7 +392,6 @@ func (t *HTTPTransport) prepareDispatch(
 			return responsesDispatchPreparation{}, err
 		}
 		preparation.projection = &projection
-		applyCodexClientMetadata(&payload, &projection, nil)
 		var accountID *string
 		mode := preparation.mode
 		if mode.IsOAuth && mode.AccountID != "" {

@@ -159,10 +159,10 @@ test("unsupported credential failures are omitted while signed-out subscriptions
   expect(
     await client("apiKey", "Missing key").getSubscriptionBinding("9a033091-f67a-4e1d-9a6a-05caec0c03b0"),
   ).toEqual({ connectionID: "connection", supported: false });
-  expect(client("oauth", "Signed out").getSubscriptionUsage("connection")).rejects.toMatchObject({
+  await expect(client("oauth", "Signed out").getSubscriptionUsage("connection")).rejects.toMatchObject({
     kind: "auth",
   });
-  expect(
+  await expect(
     client("oauth", "Signed out").getSubscriptionBinding("9a033091-f67a-4e1d-9a6a-05caec0c03b0"),
   ).rejects.toMatchObject({
     kind: "auth",
@@ -199,7 +199,7 @@ test.each([
       }),
     },
   ]);
-  expect(read(new ApiClient(transport, unexpectedProjectOverflow))).rejects.toMatchObject({
+  await expect(read(new ApiClient(transport, unexpectedProjectOverflow))).rejects.toMatchObject({
     code: "internal_failure",
     message: cause,
   });

@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"slices"
 	"sort"
 	"strings"
 
@@ -90,6 +89,11 @@ type TranscriptReasoningTraceRowFact struct {
 	ProvisionalIdentity *TranscriptReasoningTraceIdentity
 }
 
+type PreservedInstructions struct {
+	Count int
+	Body  string
+}
+
 type TranscriptNoticeRowFact struct {
 	Reason                 string
 	Severity               string
@@ -109,7 +113,7 @@ type TranscriptNoticeRowFact struct {
 	Compaction             *TranscriptCompactionNoticeFact
 	ToolOutputRepair       *transcript.ToolOutputRepairNotice
 	ProviderModelMismatch  *transcript.ProviderModelMismatchNotice
-	PreservedInstructions  []string
+	PreservedInstructions  *PreservedInstructions
 	ReasoningOmission      *transcript.ReasoningOmissionNotice
 	ConnectionFallback     *config.ConnectionReplacement
 	ConnectionsUnavailable *transcript.ConnectionsUnavailableNotice
@@ -364,7 +368,7 @@ func transcriptCommittedRowFactFromChatEntry(entry ChatEntry) (TranscriptCommitt
 	if entry.ReviewerError != nil {
 		return TranscriptCommittedRowFact{
 			StepID:     entry.StepID,
-			Visibility: transcript.EntryVisibilityOngoing,
+			Visibility: visibility,
 			Kind:       TranscriptCommittedRowFactReviewerError,
 			ReviewerError: &TranscriptReviewerErrorRowFact{
 				ID:      entry.ReviewerError.ID,
@@ -577,7 +581,7 @@ func transcriptToolEntryHasRecoverableText(entry ChatEntry) bool {
 }
 
 func transcriptNoticeEntryIntegrity(entry ChatEntry) transcript.RowIntegrity {
-	if len(entry.PreservedInstructions) > 0 {
+	if entry.PreservedInstructions != nil {
 		return transcript.RowIntegrityValid
 	}
 	if entry.Decision != nil {
@@ -729,13 +733,13 @@ func firstNonBlankTranscriptValue(values ...string) string {
 }
 
 func localEntryNoticeFact(entry ChatEntry) TranscriptCommittedRowFact {
-	if len(entry.PreservedInstructions) > 0 {
+	if entry.PreservedInstructions != nil {
 		return TranscriptCommittedRowFact{
 			Kind: TranscriptCommittedRowFactNotice,
 			Notice: &TranscriptNoticeRowFact{
 				Reason:                transcript.NoticeReasonPreservedInstructions,
 				Severity:              transcript.NoticeSeverityInfo,
-				PreservedInstructions: slices.Clone(entry.PreservedInstructions),
+				PreservedInstructions: textutil.Pointer(entry.PreservedInstructions),
 			},
 		}
 	}

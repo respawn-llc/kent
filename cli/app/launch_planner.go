@@ -21,11 +21,11 @@ import (
 	"sync"
 
 	projectpb "core/shared/protoapi/gen/kent/api/project"
-	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
 	"core/shared/serverapi"
 	"core/shared/textutil"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 type launchMode string
@@ -81,7 +81,7 @@ type sessionViewReader interface {
 }
 
 type launchPlannerServer interface {
-	SubscribeWorkflowProject(context.Context, *workflowpb.ProjectSubscribeRequest) (apicontract.WorkflowEventSubscription, error)
+	SubscribeWorkflowProject(context.Context, *emptypb.Empty) (apicontract.WorkflowEventSubscription, error)
 	Connection() config.Connection
 	LocalPreferences() config.LocalPreferences
 	ProjectBinding() (client.ProjectAttachment, bool)
@@ -108,11 +108,11 @@ func newSessionLaunchPlanner(server launchPlannerServer) *launchPlanner {
 type projectScopedSessionPageLoader struct {
 	projectID string
 	client    apicontract.ProjectViewService
-	subscribe func(context.Context, *workflowpb.ProjectSubscribeRequest) (apicontract.WorkflowEventSubscription, error)
+	subscribe func(context.Context, *emptypb.Empty) (apicontract.WorkflowEventSubscription, error)
 }
 
 func (l projectScopedSessionPageLoader) Subscribe(ctx context.Context) (apicontract.WorkflowEventSubscription, error) {
-	return l.subscribe(ctx, &workflowpb.ProjectSubscribeRequest{ProjectId: &l.projectID})
+	return l.subscribe(ctx, &emptypb.Empty{})
 }
 
 func (l projectScopedSessionPageLoader) ProjectID() string {

@@ -154,12 +154,13 @@ func TestTaskLifecycleSessionPresentation(t *testing.T) {
 	id := "33333333-3333-4333-8333-333333333333"
 	shortID := int64(73)
 	task := &taskpb.TaskDetail{
-		Summary:      &taskpb.TaskSummary{ShortId: "KENT-1"},
-		Workflow:     &taskpb.TaskWorkflowSummary{DisplayName: "Review"},
-		LiveSessions: []*taskpb.LiveSession{{SessionId: id, ShortId: &shortID}},
+		Summary:  &taskpb.TaskSummary{ShortId: "KENT-1"},
+		Workflow: &taskpb.TaskWorkflowSummary{DisplayName: "Review"},
 	}
 	var stdout bytes.Buffer
-	writeTaskStartResult(&stdout, task)
+	writeTaskStartResult(&stdout, task, &taskpb.StartApplied{
+		CurrentNodes: []*taskpb.AttentionCurrentNode{{SessionId: &id, ShortId: &shortID}},
+	})
 	if bytes.Contains(stdout.Bytes(), []byte(id)) || !bytes.Contains(stdout.Bytes(), []byte("73")) {
 		t.Fatalf("start identity=%s", &stdout)
 	}
@@ -180,15 +181,15 @@ func TestRunTaskSessionsResolvesSelectors(t *testing.T) {
 		projectRef string
 		taskID     string
 	}{
-		{name: "short ID", selector: "KENT-1", projectRef: projectID, taskID: "task-resolved"},
-		{name: "internal ID", selector: "task-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", projectRef: "ignored", taskID: "task-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
+		{name: "short ID", selector: "kEnT-1", projectRef: projectID, taskID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
+		{name: "full ID", selector: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", projectRef: "ignored", taskID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			stub := &taskSessionsCommandStub{response: taskSessionsResponse([]*taskpb.SessionItem{}, nil)}
 			stub.response.TaskId = test.taskID
 			var stdout, stderr bytes.Buffer
 			if code := runTaskSessions(
-				t.Context(), config.Connection{}, stub, stub, test.projectRef, test.selector, 3, 7, false, &stdout, &stderr,
+				t.Context(), config.Connection{}, stub, stub, &test.projectRef, test.selector, 3, 7, false, &stdout, &stderr,
 			); code != 0 {
 				t.Fatalf("exit=%d stderr=%q", code, stderr.String())
 			}
@@ -198,10 +199,10 @@ func TestRunTaskSessionsResolvesSelectors(t *testing.T) {
 				t.Fatalf("get=%+v list=%+v", stub.getRequests, stub.listRequests)
 			}
 			get := stub.getRequests[0]
-			if test.name == "short ID" && (get.GetProjectId() != projectID || get.GetShortId() != "KENT-1") {
+			if test.name == "short ID" && (get.ProjectId != nil || get.GetShortId() != "KENT-1") {
 				t.Fatalf("short-ID request=%+v", get)
 			}
-			if test.name == "internal ID" && get.GetTaskId() != test.taskID {
+			if test.name == "full ID" && get.GetTaskId() != test.taskID {
 				t.Fatalf("internal-ID request=%+v", get)
 			}
 		})

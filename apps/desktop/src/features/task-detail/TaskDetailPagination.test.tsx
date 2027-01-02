@@ -66,8 +66,8 @@ describe("Task Detail feed presentation", () => {
     expect(screen.getByText("Initial comment")).toBeInTheDocument();
     await screen.findByText("Updated comment");
     expect(requests).toEqual([
-      { taskID: "task-1", offset: 0 },
-      { taskID: "task-1", offset: 0 },
+      { taskID: "00000000-0000-4000-8000-000000000001", offset: 0 },
+      { taskID: "00000000-0000-4000-8000-000000000001", offset: 0 },
     ]);
   });
 });

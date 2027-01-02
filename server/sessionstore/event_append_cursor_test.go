@@ -28,8 +28,7 @@ func TestAppendEventWithEndByteCursorRetainsPositionWhenObserverFailsAfterCommit
 		"workspace",
 		t.TempDir(),
 		testSessionCategory,
-		WithPersistenceObserver(observer),
-		WithPersistedSessionResolver(observer),
+		observer.options()...,
 	)
 	if err != nil {
 		t.Fatalf("create observed store: %v", err)

@@ -195,10 +195,12 @@ const noticeTextRenderers: Record<
     t("chatTranscript.notice.thinkingSet", { effort: notice.thinkingEffort }),
   [NoticeReason.CACHE_WARNING]: cacheWarningText,
   [NoticeReason.COMPACTION]: compactionText,
-  [NoticeReason.PRESERVED_INSTRUCTIONS]: (notice, t, expanded) =>
-    expanded
-      ? notice.preservedInstructions.join("\n\n")
-      : t("chatTranscript.notice.preservedInstructions", { count: notice.preservedInstructions.length }),
+  [NoticeReason.PRESERVED_INSTRUCTIONS]: ({ preservedInstructions }, t, expanded) => {
+    if (preservedInstructions === undefined) return undefined;
+    return expanded
+      ? preservedInstructions.body
+      : t("chatTranscript.notice.preservedInstructions", { count: preservedInstructions.count });
+  },
   [NoticeReason.TOOL_OUTPUT_REPAIR]: toolOutputRepairText,
   [NoticeReason.PROVIDER_MODEL_MISMATCH]: providerModelMismatchText,
   [NoticeReason.REASONING_OMISSION]: (_, t) => t("chatTranscript.notice.reasoningOmission"),

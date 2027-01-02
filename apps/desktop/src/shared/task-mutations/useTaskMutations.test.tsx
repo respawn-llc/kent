@@ -32,7 +32,12 @@ it("admits one Create and completes its accepted request after the destination l
   });
   expect(create).toHaveBeenCalledTimes(1);
   view.unmount();
-  const created = { id: "task-1", shortID: "KENT-1", title: "Task", workflowID: "workflow-1" };
+  const created = {
+    id: "00000000-0000-4000-8000-000000000001",
+    shortID: "KENT-1",
+    title: "Task",
+    workflowID: "workflow-1",
+  };
   await act(async () => {
     response.resolve(created);
   });

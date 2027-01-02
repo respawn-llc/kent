@@ -713,13 +713,12 @@ func TestCurrentNodeControllerPromotesConcurrencyQueuedTaskToExplicitAdmission(t
 	case <-time.After(100 * time.Millisecond):
 	}
 
-	observation, err := controller.ObserveWorkflowTaskExecutions([]workflow.TaskID{queued.TaskID})
+	observation, err := controller.ObserveWorkflowTaskExecutions([]runtimeids.TaskID{queued.TaskID})
 	if err != nil {
 		t.Fatalf("ObserveWorkflowTaskExecutions: %v", err)
 	}
-	if references := observation.ConcurrencyQueued[queued.TaskID]; len(references) != 1 ||
-		!references[0].Equal(queued) {
-		t.Fatalf("concurrency-queued Current Nodes = %+v, want %v", references, queued)
+	if !observation.ConcurrencyQueued[queued.TaskID] {
+		t.Fatalf("expected Task %v to be waiting for Agent capacity", queued.TaskID)
 	}
 	promoted, handled, err := controller.PromoteConcurrencyQueuedTask(
 		context.Background(),

@@ -149,23 +149,15 @@ func renderCommittedRow(
 		if isReviewerNotice(row.GetNotice()) {
 			options.compactEllipsis = compactEllipsisNever
 		}
-		if noticeUsesMarkdown(row.GetNotice()) {
-			return Row{
-				Group: group,
-				Lines: renderMarkdownTextBlock(
-					role,
-					text,
-					width,
-					mode,
-					meta,
-					options,
-					linkPresentation,
-				),
-			}
+		format := textBlockPlain
+		if noticeUsesMarkdown(notice) {
+			format = textBlockMarkdown
+		} else if notice.Reason == transcriptpb.NoticeReason_NOTICE_REASON_PRESERVED_INSTRUCTIONS {
+			format = textBlockVerbatim
 		}
 		return Row{
 			Group: group,
-			Lines: renderTextBlockWithOptions(role, text, "", width, mode, meta, options),
+			Lines: renderFormattedTextBlock(role, text, "", width, mode, meta, options, linkPresentation, format),
 		}
 	case *transcriptpb.CommittedRow_ReviewerFeedback:
 		text := fmt.Sprintf("%d suggestions", row.GetReviewerFeedback().SuggestionCount)
@@ -175,13 +167,31 @@ func renderCommittedRow(
 		return Row{Group: GroupReviewerFeedback, Lines: renderMarkdownTextBlock(StyleRoleNoticeReviewer, text, width, mode, toolMeta{}, textBlockOptions{}, linkPresentation)}
 	case *transcriptpb.CommittedRow_ReviewerError:
 		errorRow := row.GetReviewerError()
+		detail := errorRow.Detail
 		switch failure := errorRow.ProviderFailure.(type) {
 		case *transcriptpb.ReviewerErrorRow_ProviderRefusal:
-			return Row{Group: GroupReviewerError, Lines: renderTextBlockWithOptions(StyleRoleError, providerRefusalDiagnosticText(failure.ProviderRefusal, errorRow.Detail), "", width, mode, toolMeta{}, textBlockOptions{forceFull: true})}
+			detail = providerRefusalDiagnosticText(failure.ProviderRefusal, detail)
 		case *transcriptpb.ReviewerErrorRow_ConnectionsUnavailable:
-			return Row{Group: GroupReviewerError, Lines: renderTextBlockWithOptions(StyleRoleError, connectionsUnavailableText(failure.ConnectionsUnavailable), "", width, mode, toolMeta{}, textBlockOptions{forceFull: true})}
-		default:
-			return Row{Group: GroupReviewerError, Lines: renderTextBlock(StyleRoleError, errorRow.Detail, width, mode)}
+			detail = connectionsUnavailableText(failure.ConnectionsUnavailable)
+		}
+		detail = strings.ReplaceAll(safeTranscriptText(detail), "\r\n", "\n")
+		firstLine, _, _ := strings.Cut(detail, "\n")
+		summary := "Supervisor failed: " + firstLine
+		lines := textLines(StyleRoleWarning, []string{summary}, toolMeta{}, mode)
+		if mode == ModeDetailExpanded {
+			lines = append(
+				lines,
+				textLines(
+					StyleRoleWarning,
+					wrapLines(detail, contentWidth(StyleRoleWarning, width)),
+					toolMeta{},
+					mode,
+				)...,
+			)
+		}
+		return Row{
+			Group: GroupReviewerError,
+			Lines: attachPrefixWithTree(StyleRoleWarning, lines, width, mode, toolMeta{}),
 		}
 	default:
 		return Row{Group: GroupNotice, Lines: renderTextBlock(StyleRoleNotice, "unknown transcript row", width, mode)}
@@ -270,6 +280,7 @@ type textBlockFormat uint8
 
 const (
 	textBlockPlain textBlockFormat = iota
+	textBlockVerbatim
 	textBlockMarkdown
 )
 
@@ -327,7 +338,10 @@ func renderFormattedTextBlock(
 ) []Line {
 	text = safeTranscriptText(text)
 	inlineMeta = strings.TrimSpace(safeTranscriptText(inlineMeta))
-	text = strings.TrimRight(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	if format != textBlockVerbatim {
+		text = strings.TrimRight(text, "\n")
+	}
 	if text == "" {
 		text = labelForRole(role)
 	}
@@ -371,7 +385,7 @@ func formattedTextLines(
 			contentWidth(role, width),
 			linkPresentation,
 		)
-	case textBlockPlain:
+	case textBlockPlain, textBlockVerbatim:
 		switch layout {
 		case textBlockLayoutCompact:
 			return textLines(role, []string{text}, meta, mode)
@@ -756,13 +770,13 @@ func noticeRoleAndText(row *transcriptpb.NoticeRow, visibility transcriptpb.Entr
 	}
 	if row.Reason == transcriptpb.NoticeReason_NOTICE_REASON_PRESERVED_INSTRUCTIONS {
 		if mode == ModeDetailExpanded {
-			return StyleRoleNotice, strings.Join(row.PreservedInstructions, "\n\n")
+			return StyleRoleNotice, row.PreservedInstructions.Body
 		}
 		noun := "instructions"
-		if len(row.PreservedInstructions) == 1 {
+		if row.PreservedInstructions.Count == 1 {
 			noun = "instruction"
 		}
-		return StyleRoleNoticeSecondary, fmt.Sprintf("Preserved %d user %s", len(row.PreservedInstructions), noun)
+		return StyleRoleNoticeSecondary, fmt.Sprintf("Preserved %d user %s", row.PreservedInstructions.Count, noun)
 	}
 	if row.Reason == transcriptpb.NoticeReason_NOTICE_REASON_TOOL_OUTPUT_REPAIR {
 		if !isError {

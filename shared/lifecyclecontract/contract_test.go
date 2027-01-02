@@ -15,7 +15,11 @@ func TestEncodeClientLifecycleEvents(t *testing.T) {
 		t.Fatalf("parse session ID: %v", err)
 	}
 	title := "Lifecycle"
-	taskID := WorkflowTaskID("BUI-51")
+	const taskUUID = "22222222-2222-4222-8222-222222222222"
+	taskID, err := runtimeids.ParseTaskID(taskUUID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	context := Context{
 		SessionID:      &sessionID,
 		SessionTitle:   &title,
@@ -56,6 +60,9 @@ func TestEncodeClientLifecycleEvents(t *testing.T) {
 			}
 			if !reflect.DeepEqual(decoded["details"], test.details) {
 				t.Fatalf("details = %#v, want %#v", decoded["details"], test.details)
+			}
+			if fields, ok := decoded["context"].(map[string]any); !ok || fields["workflow_task_id"] != taskUUID {
+				t.Fatalf("lifecycle context = %#v, want bare Task UUID %s", decoded["context"], taskUUID)
 			}
 			for _, forbidden := range []string{"run_id", "step_id", "prompt_id", "approval_id", "subscription_id", "workspace_path", "server_execution_root"} {
 				if _, present := decoded[forbidden]; present {

@@ -8,7 +8,6 @@ import (
 
 	"core/server/runtimeview"
 	"core/server/sessionruntime"
-	"core/shared/clientui"
 	"core/shared/workflowcontract"
 )
 
@@ -33,7 +32,7 @@ func (r *RuntimeRegistry) publishTaskQuestionWaitingForScope(scope sessionruntim
 		return nil
 	}
 	projectID := strings.TrimSpace(ref.ProjectID)
-	taskID := strings.TrimSpace(string(ref.CurrentNode.TaskID))
+	taskID := strings.TrimSpace(ref.CurrentNode.TaskID.String())
 	sessionID := resource.SessionID().String()
 	askID := strings.TrimSpace(string(snapshot.Request.ToolCallID))
 	switch {
@@ -62,7 +61,7 @@ func (r *RuntimeRegistry) publishTaskQuestionCleared(sessionID string, snapshot 
 		return nil
 	}
 	target := snapshot.Request.AttentionTarget
-	if target == nil || target.Kind != clientui.AttentionNotificationTargetWorkflowTask {
+	if target == nil {
 		return nil
 	}
 	projectID := strings.TrimSpace(target.ProjectID)

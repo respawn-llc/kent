@@ -2,7 +2,6 @@ package workflowview
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -56,15 +55,15 @@ type currentNodeViewFixture struct {
 
 type currentNodeViewStatusObservationSource struct {
 	authority *sessionruntime.Authority
-	blocked   map[workflow.TaskID]bool
+	blocked   map[runtimeids.TaskID]bool
 }
 
-func (s currentNodeViewStatusObservationSource) ObserveWorkflowTaskExecutions(taskIDs []workflow.TaskID) (workflowexecution.WorkflowTaskExecutionObservation, error) {
+func (s currentNodeViewStatusObservationSource) ObserveWorkflowTaskExecutions(taskIDs []runtimeids.TaskID) (workflowexecution.WorkflowTaskExecutionObservation, error) {
 	executions, err := s.authority.CurrentWorkflowTaskExecutionSnapshots()
 	if err != nil {
 		return workflowexecution.WorkflowTaskExecutionObservation{}, err
 	}
-	quiescence := make(map[workflow.TaskID]bool, len(taskIDs))
+	quiescence := make(map[runtimeids.TaskID]bool, len(taskIDs))
 	for _, taskID := range taskIDs {
 		quiescence[taskID] = !s.blocked[taskID]
 	}
@@ -79,9 +78,9 @@ type startedCurrentNodeViewTask struct {
 	currentNode workflow.CurrentNodeReference
 }
 
-func (f currentNodeViewFixture) makeCurrentNodeReady(t *testing.T, taskID workflow.TaskID) {
+func (f currentNodeViewFixture) makeCurrentNodeReady(t *testing.T, taskID runtimeids.TaskID) {
 	t.Helper()
-	if _, err := f.metadata.DB().ExecContext(f.ctx, `UPDATE task_current_nodes SET scheduling_state = 'ready' WHERE task_id = ?`, string(taskID)); err != nil {
+	if _, err := f.metadata.DB().ExecContext(f.ctx, `UPDATE task_current_nodes SET scheduling_state = 'ready' WHERE task_id = ?`, taskID); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -150,7 +149,7 @@ func newCurrentNodeViewFixture(t *testing.T, requiresApproval bool) currentNodeV
 	})
 	quiescence := &currentNodeViewStatusObservationSource{
 		authority: authority,
-		blocked:   map[workflow.TaskID]bool{},
+		blocked:   map[runtimeids.TaskID]bool{},
 	}
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -315,13 +314,13 @@ func (f currentNodeViewFixture) newCurrentNodeViewSession(t *testing.T) runtimei
 	return sessionID
 }
 
-func (f currentNodeViewFixture) setTaskUpdatedAt(t *testing.T, taskID workflow.TaskID, unixMs int64) {
+func (f currentNodeViewFixture) setTaskUpdatedAt(t *testing.T, taskID runtimeids.TaskID, unixMs int64) {
 	t.Helper()
 	if _, err := f.metadata.DB().ExecContext(
 		f.ctx,
 		`UPDATE tasks SET updated_at_unix_ms = ? WHERE id = ?`,
 		unixMs,
-		string(taskID),
+		taskID,
 	); err != nil {
 		t.Fatalf("set task updated at: %v", err)
 	}
@@ -381,7 +380,7 @@ func (f currentNodeViewFixture) setCurrentNodeInterruptedAt(
 SET interrupted_at_unix_ms = ?
 WHERE task_id = ? AND node_id = ? AND transition_branch_key = ?`,
 			unixMs,
-			string(reference.TaskID),
+			reference.TaskID,
 			nodeID,
 			string(branchKey),
 		)
@@ -392,7 +391,7 @@ WHERE task_id = ? AND node_id = ? AND transition_branch_key = ?`,
 SET interrupted_at_unix_ms = ?
 WHERE task_id = ? AND node_id = ? AND transition_branch_key IS NULL`,
 			unixMs,
-			string(reference.TaskID),
+			reference.TaskID,
 			nodeID,
 		)
 	}
@@ -479,7 +478,7 @@ func (f currentNodeViewFixture) startCurrentNodePrompt(
 		if snapshotErr != nil {
 			return false
 		}
-		executions := snapshots[started.task.ID].Executions
+		executions := snapshots[started.task.ID]
 		return len(executions) == 1 && executions[0].HasPendingPromptKind(pendingKind)
 	}, "timed out waiting for live workflow prompt")
 	return currentNodeViewPrompt{
@@ -510,18 +509,9 @@ func resolveWorkflowViewPrompt(
 	if err != nil {
 		return err
 	}
-	var payload sessionruntime.PromptAnswerPayload
-	switch value := resolution.(type) {
-	case tools.AskQuestionAnswer:
-		payload = sessionruntime.PromptQuestionAnswerCommand{Answer: value}
-	case tools.AskQuestionApproval:
-		payload = sessionruntime.PromptApprovalAnswerCommand{Answer: value}
-	default:
-		return fmt.Errorf("unsupported prompt resolution %T", resolution)
-	}
 	_, err = authority.ResolvePromptBatch(context.Background(), sessionID, stepID, []sessionruntime.PromptAnswerCommand{{
 		ToolCallID: runtimeids.ToolCallID(request.ToolCallID),
-		Payload:    payload,
+		Payload:    resolution,
 	}})
 	return err
 }

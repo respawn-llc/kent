@@ -12,4 +12,9 @@ export const subscriptionUsageEnglish = {
   month: "Month",
   goTemporarilyUnavailable: "OpenCode Go usage is temporarily unavailable. Retry to check the quotas.",
   openCode: openCodeEnglish,
+  errors: {
+    binding: "Could not find the Provider Connection for this Session.",
+    auth: "Could not verify access. Check the Provider Connection.",
+    quota: "Could not load subscription usage.",
+  },
 };

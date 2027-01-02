@@ -24,7 +24,7 @@ func TestReviewerFactsMatchAcrossLiveHydrationAndPageProjection(t *testing.T) {
 			ReviewerFeedback:    &runtime.ReviewerFeedbackChatEntry{ID: feedbackID, Suggestions: []string{"  **one**  ", "two\nline"}},
 		},
 		{
-			StepID: runtimeStepIDPointer(stepID), Visibility: transcript.EntryVisibilityOngoing,
+			StepID: runtimeStepIDPointer(stepID), Visibility: transcript.EntryVisibilityOngoingCollapsed,
 			CommittedProvenance: &runtime.TranscriptCommittedRowProvenance{EventSequence: 2},
 			ReviewerError:       &runtime.ReviewerErrorChatEntry{ID: errorID, Detail: " raw failure "},
 		},
@@ -41,6 +41,9 @@ func TestReviewerFactsMatchAcrossLiveHydrationAndPageProjection(t *testing.T) {
 		t.Fatalf("hydration/page Reviewer rows differ: hydration=%+v page=%+v", hydration.TailSegment.Entries, page.Entries)
 	}
 	for index := range hydration.TailSegment.Entries {
+		if hydration.TailSegment.Entries[index].Visibility != transcriptpb.EntryVisibility_ENTRY_VISIBILITY_ONGOING_COLLAPSED {
+			t.Fatalf("hydrated Reviewer row %d visibility = %v, want collapsed", index, hydration.TailSegment.Entries[index].Visibility)
+		}
 		if !proto.Equal(hydration.TailSegment.Entries[index], page.Entries[index]) {
 			t.Fatalf("hydration/page Reviewer row %d differs", index)
 		}

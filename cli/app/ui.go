@@ -128,6 +128,7 @@ func finalizeUIUpdate(model *uiModel, cmd tea.Cmd) (tea.Model, tea.Cmd) {
 	if model == nil {
 		return model, cmd
 	}
+	model.reconcilePathReferenceWorkdir()
 	if statusCmd := model.reconcileStatusDestination(); statusCmd != nil {
 		cmd = tea.Batch(cmd, statusCmd)
 	}
@@ -189,6 +190,7 @@ func (m *uiModel) Close() {
 	m.dropNativeSurface()
 	m.syncRendererOutputGate()
 	if m.pathReferenceSearch != nil {
+		m.clearPathReferenceState()
 		m.pathReferenceSearch.Stop()
 		m.pathReferenceSearch = nil
 		m.pathReferenceEvents = nil

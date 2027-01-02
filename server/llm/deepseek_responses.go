@@ -29,6 +29,8 @@ func (plainResponsesPolicy) reasoningEntries(entries []ReasoningEntry) []Reasoni
 	return entries
 }
 
+func (deepseekResponsesPolicy) plaintextReasoning() bool { return true }
+
 func (deepseekResponsesPolicy) requestHeaders(string, Request, responsesDispatchPreparation) http.Header {
 	return http.Header{}
 }

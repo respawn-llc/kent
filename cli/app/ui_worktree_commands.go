@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
+	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -79,11 +80,6 @@ func (c uiInputController) handleWorktreeSwitchCommand(token string) (tea.Model,
 
 func (c uiInputController) handleWorktreeTransitionCommand(transition runtimeinput.PendingWorkWorktreeTransition) (tea.Model, tea.Cmd) {
 	m := c.model
-	if m.worktrees.switchPending {
-		queued := transition
-		m.worktrees.queuedTransition = &queued
-		return m, nil
-	}
 	return m, m.worktreeTransitionCommand(transition)
 }
 
@@ -108,15 +104,40 @@ func (m *uiModel) worktreeTransitionCommand(transition runtimeinput.PendingWorkW
 		}
 		return m.inputController().stopWorktreeOverlayCmd()
 	}
-	service := m.worktreeMutationService()
-	return m.worktreeTransitionCommandWithService(transition, service)
+	var picker *worktreeListDestination
+	if m.worktrees.open && m.worktrees.phase == uiWorktreeOverlayPhaseList {
+		picker = m.worktrees.list
+	}
+	session, ok := m.presentationTarget.(uiKnownSessionTarget)
+	if !ok {
+		return m.sendTransientStatusWithNoticeID("No Session is available for a worktree switch", uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, "")
+	}
+	return m.enqueueWorktreeSwitch(worktreeTransitionRequest{
+		transition: transition, service: m.worktreeMutationService(), sessionID: session.id, picker: picker,
+	})
 }
 
-func (m *uiModel) worktreeTransitionCommandWithService(transition runtimeinput.PendingWorkWorktreeTransition, service worktreeui.Service) tea.Cmd {
-	m.worktrees.switchToken++
-	switchToken := m.worktrees.switchToken
-	m.worktrees.switchPending = true
-	sessionID := m.pendingWorkRefresh.sessionID
+type worktreeTransitionRequest struct {
+	transition runtimeinput.PendingWorkWorktreeTransition
+	service    worktreeui.Service
+	sessionID  runtimeids.SessionID
+	picker     *worktreeListDestination
+}
+
+func (m *uiModel) enqueueWorktreeSwitch(request worktreeTransitionRequest) tea.Cmd {
+	m.queuedWorktreeSwitches = append(m.queuedWorktreeSwitches, request)
+	return m.startNextWorktreeSwitch()
+}
+
+func (m *uiModel) startNextWorktreeSwitch() tea.Cmd {
+	if m.worktreeSwitch != nil || len(m.queuedWorktreeSwitches) == 0 {
+		return nil
+	}
+	request := m.queuedWorktreeSwitches[0]
+	m.queuedWorktreeSwitches[0] = worktreeTransitionRequest{}
+	m.queuedWorktreeSwitches = m.queuedWorktreeSwitches[1:]
+	m.worktreeSwitch = &request
+	transition, service := request.transition, request.service
 	return func() tea.Msg {
 		var ack *worktreepb.ScheduledAcknowledgement
 		var err error
@@ -128,7 +149,7 @@ func (m *uiModel) worktreeTransitionCommandWithService(transition runtimeinput.P
 		default:
 			err = fmt.Errorf("unknown Pending Work Worktree transition %q", transition.Transition)
 		}
-		return worktreeSwitchDoneMsg{token: switchToken, sessionID: sessionID, transition: transition, ack: ack, err: err}
+		return worktreeSwitchDoneMsg{ack: ack, err: err}
 	}
 }
 

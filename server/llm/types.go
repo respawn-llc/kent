@@ -153,11 +153,23 @@ type ResponseItem struct {
 	LinkKind            *ResponseItemLinkKind `json:"link_kind,omitempty"`
 }
 
-func CloneResponseItems(items []ResponseItem) []ResponseItem {
-	if len(items) == 0 {
+// CloneResponseItems joins the input segments directly into an owned request.
+func CloneResponseItems(segments ...[]ResponseItem) []ResponseItem {
+	count := 0
+	for _, items := range segments {
+		count += len(items)
+	}
+	if count == 0 {
 		return nil
 	}
-	out := make([]ResponseItem, 0, len(items))
+	out := make([]ResponseItem, 0, count)
+	for _, items := range segments {
+		out = appendClonedResponseItems(out, items)
+	}
+	return out
+}
+
+func appendClonedResponseItems(out, items []ResponseItem) []ResponseItem {
 	for _, item := range items {
 		copyItem := item
 		copyItem.Attribution = item.Attribution.Clone()
@@ -304,6 +316,15 @@ func ItemsFromMessages(messages []Message) []ResponseItem {
 		}
 	}
 	return PrepareResponsesInputItems(out)
+}
+
+func (item ResponseItem) IsCompactionBoundary() bool {
+	if item.Type == ResponseItemTypeCompaction {
+		return true
+	}
+	return item.Type == ResponseItemTypeMessage &&
+		item.MessageType != nil &&
+		*item.MessageType == MessageTypeCompactionSummary
 }
 
 func (item ResponseItem) Message() Message {

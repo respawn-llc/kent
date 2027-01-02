@@ -405,7 +405,7 @@ it("omits Thinking when the Agent offers only one level", async () => {
   expect(mutate).not.toHaveBeenCalled();
 });
 
-it("surfaces typed Chat operation diagnostics for an ordinary mutation failure", async () => {
+it("reports an ordinary settings mutation failure without exposing internal diagnostics", async () => {
   const services = createTestServices([]);
   vi.spyOn(services.api.chat, "getSettings").mockResolvedValue(initialRead);
   const failure = typedSettingsFailure();
@@ -421,10 +421,12 @@ it("surfaces typed Chat operation diagnostics for an ordinary mutation failure",
     if (result.current.kind !== "ready-session") throw new Error("Expected available Session.");
     await result.current.activate({ kind: "questions", enabled: false }).catch(() => undefined);
   });
-  const body = notice.mock.lastCall?.[0].body;
-  expect(body).toContain(settingsFailureOperation);
-  expect(body).toContain(settingsFailureCause);
-  expect(notice.mock.lastCall?.[0].onAction).toBeUndefined();
+  expect(notice).toHaveBeenCalledWith(expect.objectContaining({ tone: "danger" }));
+  const failureNotice = notice.mock.lastCall?.[0];
+  expect(failureNotice?.body).toBeTruthy();
+  expect(failureNotice?.body).not.toContain(settingsFailureOperation);
+  expect(failureNotice?.body).not.toContain(settingsFailureCause);
+  expect(failureNotice?.onAction).toBeUndefined();
   notice.mockRestore();
 });
 
@@ -470,8 +472,8 @@ it("keeps the current Agent until the server completes the switch and exposes re
   expect(result.current).toMatchObject({ settings: { selectedAgent: settings.selectedAgent } });
   await act(async () => {
     if (result.current.kind !== "ready-session") throw new Error("Expected Session.");
-    expect(result.current.activate({ kind: "fast", enabled: true })).rejects.toBeInstanceOf(Error);
-    expect(result.current.activate({ kind: "agent", role: "reviewer" })).rejects.toBeInstanceOf(Error);
+    await expect(result.current.activate({ kind: "fast", enabled: true })).rejects.toBeInstanceOf(Error);
+    await expect(result.current.activate({ kind: "agent", role: "reviewer" })).rejects.toBeInstanceOf(Error);
   });
   expect(result.current).toMatchObject({ agentPending: true });
   expect(mutate).toHaveBeenCalledTimes(1);

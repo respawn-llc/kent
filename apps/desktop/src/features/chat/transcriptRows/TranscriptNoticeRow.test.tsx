@@ -61,6 +61,7 @@ it.each(
   ].map((instructions) => ({ instructions })),
 )("expands preserved instructions in order: $instructions", async ({ instructions }) => {
   const user = userEvent.setup();
+  const expanded = `  Saved introduction\n\n2025-03-06\n09:03 ${instructions.join("\n12:17 ")}  \n`;
   const row = committed(
     1,
     {
@@ -68,7 +69,7 @@ it.each(
       value: {
         reason: NoticeReason.PRESERVED_INSTRUCTIONS,
         severity: NoticeSeverity.INFO,
-        preservedInstructions: instructions,
+        preservedInstructions: { count: instructions.length, body: expanded },
       },
     },
     { visibility: EntryVisibility.ONGOING_COLLAPSED },
@@ -82,7 +83,6 @@ it.each(
   expect(screen.getByText(summary)).toBeVisible();
   expect(view.container.textContent).toBe(summary);
   await user.click(screen.getByRole("button", { name: appI18n.t("app.expand") }));
-  const expanded = instructions.join("\n\n");
   await waitFor(() => {
     expect(view.container.textContent).toContain(expanded);
   });
@@ -276,7 +276,7 @@ async function renderOpenCodeFailures(
   const services = createTestServices([route]);
   const page = await services.api.chat.getTranscriptPage({ ...sessionTarget, sessionID: sessionId });
   expect(page.entries.map((row) => row.row.case)).toEqual([...kinds]);
-  return render(
+  const view = render(
     <TestAppProviders skipAnimations services={services}>
       {page.entries.map((row) => (
         <article key={`${String(row.locator.eventSequence)}:${String(row.locator.rowOrdinal)}`}>
@@ -285,6 +285,13 @@ async function renderOpenCodeFailures(
       ))}
     </TestAppProviders>,
   );
+  const articles = await screen.findAllByRole("article");
+  for (const [index, article] of articles.entries()) {
+    if (kinds[index] === "reviewerError") {
+      await userEvent.click(within(article).getByRole("button", { name: appI18n.t("app.expand") }));
+    }
+  }
+  return view;
 }
 
 it.each([
@@ -442,7 +449,11 @@ it("keeps the terminal Console Billing action visible and all refusal and cooldo
     const row = within(article);
     const diagnostic = row.getByRole("paragraph");
     expect(diagnostic).toBeVisible();
-    expect(diagnostic.textContent.length).toBeLessThanOrEqual(601);
+    if (row.queryByRole("button", { name: appI18n.t("app.collapse") }) === null) {
+      expect(diagnostic.textContent.length).toBeLessThanOrEqual(601);
+    } else {
+      for (const reason of goReasons) expect(diagnostic).toHaveTextContent(reason);
+    }
     expect(diagnostic).toHaveTextContent(billing);
     await navigator.clipboard.writeText(`fixture-${crypto.randomUUID()}`);
     await user.click(row.getByRole("button", { name: appI18n.t("chatTranscript.copy") }));

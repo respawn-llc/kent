@@ -2,6 +2,7 @@ package sqlitegen
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"database/sql"
 	"fmt"
 	"slices"
@@ -11,6 +12,14 @@ import (
 )
 
 const boardQueryNodeID = "55555555-5555-4555-8555-555555555555"
+
+func taskFixtureIDs(labels ...string) []runtimeids.TaskID {
+	ids := make([]runtimeids.TaskID, len(labels))
+	for i, label := range labels {
+		ids[i] = idfixture.TaskID(label)
+	}
+	return ids
+}
 
 func TestListBoardNodeTasksSortsAndOffsetsFilteredRows(t *testing.T) {
 	db := openSQLiteFixture(t)
@@ -111,31 +120,31 @@ INSERT INTO tasks (
 	task_seq, short_id, title, body, source_url, created_at_unix_ms,
 	updated_at_unix_ms, metadata_json
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			task.id, "project-1", "link-1", workflowValue, 1, task.seq, fmt.Sprintf("PROJ-%d", task.seq),
+			idfixture.TaskID(task.id), "project-1", "link-1", workflowValue, 1, task.seq, fmt.Sprintf("PROJ-%d", task.seq),
 			task.id, task.id, "", task.created, task.updated, "{}",
 		); err != nil {
 			t.Fatalf("insert task %s: %v", task.id, err)
 		}
-		if _, err := db.Exec(`INSERT INTO task_current_nodes (task_id, node_id) VALUES (?, ?)`, task.id, nodeID); err != nil {
+		if _, err := db.Exec(`INSERT INTO task_current_nodes (task_id, node_id) VALUES (?, ?)`, idfixture.TaskID(task.id), nodeID); err != nil {
 			t.Fatalf("insert current node %s: %v", task.id, err)
 		}
 		for _, labelID := range task.labelIDs {
-			if _, err := db.Exec(`INSERT INTO task_label_assignments (task_id, label_id) VALUES (?, ?)`, task.id, labelID); err != nil {
-				t.Fatalf("insert task label %s/%s: %v", task.id, labelID, err)
+			if _, err := db.Exec(`INSERT INTO task_label_assignments (task_id, label_id) VALUES (?, ?)`, idfixture.TaskID(task.id), labelID); err != nil {
+				t.Fatalf("insert task label %s/%s: %v", idfixture.TaskID(task.id), labelID, err)
 			}
 		}
 	}
 	if _, err := db.Exec(`
 INSERT INTO task_dependencies (blocker_task_id, blocked_task_id)
 VALUES (?, ?), (?, ?)`,
-		"blocker-1", "task-1", "blocker-2", "task-3",
+		idfixture.TaskID("blocker-1"), idfixture.TaskID("task-1"), idfixture.TaskID("blocker-2"), idfixture.TaskID("task-3"),
 	); err != nil {
 		t.Fatalf("insert dependency: %v", err)
 	}
 	if _, err := db.Exec(`
 INSERT INTO workflow_task_status_records (task_id, is_done)
 VALUES (?, ?), (?, ?)`,
-		"blocker-1", 0, "blocker-2", 1,
+		idfixture.TaskID("blocker-1"), 0, idfixture.TaskID("blocker-2"), 1,
 	); err != nil {
 		t.Fatalf("insert blocker statuses: %v", err)
 	}
@@ -167,7 +176,7 @@ VALUES (?, ?), (?, ?)`,
 			if err != nil {
 				t.Fatalf("list board node tasks: %v", err)
 			}
-			if !slices.Equal(rows, testCase.want) {
+			if !slices.Equal(rows, taskFixtureIDs(testCase.want...)) {
 				t.Fatalf("task order = %v, want %v", rows, testCase.want)
 			}
 		})
@@ -184,11 +193,11 @@ VALUES (?, ?), (?, ?)`,
 	if err != nil {
 		t.Fatalf("list middle board page: %v", err)
 	}
-	if !slices.Equal(rows, []string{"task-3", "task-4", "task-5"}) {
+	if !slices.Equal(rows, taskFixtureIDs([]string{"task-3", "task-4", "task-5"}...)) {
 		t.Fatalf("middle page = %v, want [task-3 task-4 task-5]", rows)
 	}
 	progress, err := queries.ListTaskDependencyProgressByTasks(t.Context(), rows[:2])
-	if err != nil || len(progress) != 1 || progress[0].TaskID != "task-3" || progress[0].DependencySatisfiedCount != 1 || progress[0].DependencyTotalCount != 1 {
+	if err != nil || len(progress) != 1 || progress[0].TaskID != idfixture.TaskID("task-3") || progress[0].DependencySatisfiedCount != 1 || progress[0].DependencyTotalCount != 1 {
 		t.Fatalf("middle-page dependency progress = %+v, %v", progress, err)
 	}
 	rows, err = queries.ListBoardNodeTasks(context.Background(), boardNodeTasksQueryParams(t,
@@ -202,7 +211,7 @@ VALUES (?, ?), (?, ?)`,
 	if err != nil {
 		t.Fatalf("list final board page: %v", err)
 	}
-	if !slices.Equal(rows, []string{"task-5", "task-6"}) {
+	if !slices.Equal(rows, taskFixtureIDs([]string{"task-5", "task-6"}...)) {
 		t.Fatalf("final page = %v, want [task-5 task-6]", rows)
 	}
 
@@ -218,7 +227,7 @@ VALUES (?, ?), (?, ?)`,
 	if err != nil {
 		t.Fatalf("list unblocked board page: %v", err)
 	}
-	if !slices.Equal(rows, []string{"task-2", "task-6", "task-5", "task-3", "task-4"}) {
+	if !slices.Equal(rows, taskFixtureIDs([]string{"task-2", "task-6", "task-5", "task-3", "task-4"}...)) {
 		t.Fatalf("unblocked page = %v, want [task-2 task-6 task-5 task-3 task-4]", rows)
 	}
 
@@ -230,7 +239,7 @@ VALUES (?, ?), (?, ?)`,
 	if err != nil {
 		t.Fatalf("list labeled and unblocked board page: %v", err)
 	}
-	if !slices.Equal(rows, []string{"task-2", "task-6", "task-5"}) {
+	if !slices.Equal(rows, taskFixtureIDs([]string{"task-2", "task-6", "task-5"}...)) {
 		t.Fatalf("labeled and unblocked page = %v, want [task-2 task-6 task-5]", rows)
 	}
 }
