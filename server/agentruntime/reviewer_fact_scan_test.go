@@ -242,7 +242,7 @@ func TestReviewerFactSteeringCommitFenceMatrix(t *testing.T) {
 		{
 			name: "error",
 			intent: func() steeringIntent {
-				return steering.ReviewerError[*outputReducer]("raw failure")
+				return steering.ReviewerError[*outputReducer]("raw failure", nil)
 			},
 			assert: func(t *testing.T, rows []TranscriptCommittedRowFact) {
 				if len(rows) != 1 || rows[0].ReviewerError == nil {

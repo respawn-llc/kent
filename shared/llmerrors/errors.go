@@ -46,6 +46,7 @@ type ProviderAPIError struct {
 	Message                 string
 	Raw                     string
 	Err                     error
+	Refusal                 *ProviderRefusal
 }
 
 func NewProviderContractError(providerID string, statusCode *int, cause error) *ProviderAPIError {
@@ -174,6 +175,9 @@ func IsNonRetriableModelError(err error) bool {
 	}
 	var providerErr *ProviderAPIError
 	if errors.As(err, &providerErr) {
+		if providerErr.Refusal != nil && providerErr.Refusal.Reason == OpenCodeBillingRequired {
+			return true
+		}
 		if providerErr.ProviderType == providerTypeResponseIncomplete && !IsMessageLimitError(err) {
 			return true
 		}

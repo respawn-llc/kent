@@ -6,32 +6,26 @@ import (
 	"net/http"
 	"strings"
 
-	"core/shared/config"
-
 	"github.com/openai/openai-go/v3/responses"
 	"github.com/openai/openai-go/v3/shared"
 )
 
-type deepseekResponsesPolicy struct{}
+type deepseekResponsesPolicy struct{ plainResponsesPolicy }
 
-func (deepseekResponsesPolicy) isHostedCustomToolCall(string) bool { return false }
+type plainResponsesPolicy struct{ openAIResponsesPolicy }
 
-func (deepseekResponsesPolicy) usage(raw responses.ResponseUsage, window int) (Usage, error) {
-	return openAIResponsesPolicy{}.usage(raw, window)
+func (plainResponsesPolicy) compact(_ context.Context, transport *HTTPTransport, _ Request, _ responsesDispatchPreparation) (CompactionResponse, error) {
+	return CompactionResponse{}, fmt.Errorf("provider %s does not support remote compaction", transport.registration.Variant.ProviderID)
 }
 
-func (deepseekResponsesPolicy) compact(context.Context, *HTTPTransport, Request, responsesDispatchPreparation) (CompactionResponse, error) {
-	return CompactionResponse{}, fmt.Errorf("provider %s does not support remote compaction", config.ConnectionDeepSeekAPIKey)
-}
-
-func (deepseekResponsesPolicy) reasoningDelta(entry ReasoningEntry) ReasoningSummaryDelta {
+func (plainResponsesPolicy) reasoningDelta(entry ReasoningEntry) ReasoningSummaryDelta {
 	return ReasoningSummaryDelta{
 		SourceCoordinate: CloneReasoningSourceCoordinate(entry.SourceCoordinate),
 		ItemIdentity:     CloneReasoningItemIdentity(entry.ItemIdentity), Role: reasoningRoleSummary, Text: entry.Text,
 	}
 }
 
-func (deepseekResponsesPolicy) reasoningEntries(entries []ReasoningEntry) []ReasoningEntry {
+func (plainResponsesPolicy) reasoningEntries(entries []ReasoningEntry) []ReasoningEntry {
 	return entries
 }
 

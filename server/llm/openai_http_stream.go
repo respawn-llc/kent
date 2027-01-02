@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +18,10 @@ import (
 	"github.com/openai/openai-go/v3/responses"
 )
 
+var errOpenCodeOutputCredential = errors.New("OpenCode Responses output failed credential validation")
+
 type responseStreamAccumulator struct {
+	openCodeCredential  *string
 	attempt             *providerAttemptDiagnostic
 	policy              responsesPolicy
 	callbacks           StreamCallbacks
@@ -58,6 +62,9 @@ func (a *responseStreamAccumulator) Consume(evt responses.ResponseStreamEventUni
 		a.recordReasoningProviderError(err)
 		return
 	}
+	if a.rejectOpenCodeCredentialEcho(evt.ItemID) {
+		return
+	}
 	switch evt.Type {
 	case "response.created":
 		created := evt.AsResponseCreated()
@@ -69,8 +76,15 @@ func (a *responseStreamAccumulator) Consume(evt responses.ResponseStreamEventUni
 		}
 		a.consumeAssistantDelta(evt.OutputIndex, evt.Delta)
 	case "response.output_text.done":
+		if a.rejectOpenCodeCredentialEcho(evt.Text) {
+			return
+		}
 		a.assistantMessages.SetFinalizedText(evt.OutputIndex, evt.Text)
 	case "response.output_item.added", "response.output_item.done":
+		if a.openCodeCredential != nil && !openCodeJSONIsCredentialFree(strings.NewReader(evt.Item.RawJSON()), *a.openCodeCredential) {
+			a.recordReasoningProviderError(errOpenCodeOutputCredential)
+			return
+		}
 		var provisional parsedResponseOutput
 		output := &provisional
 		done := evt.Type == "response.output_item.done"
@@ -78,6 +92,7 @@ func (a *responseStreamAccumulator) Consume(evt responses.ResponseStreamEventUni
 			output = &a.finalizedOutput
 		}
 		before := len(output.CanonicalItems)
+		beforeCalls := len(output.ToolCalls)
 		if err := output.add(evt.Item, evt.OutputIndex, a.policy); err != nil {
 			a.responseError = &responseStreamError{
 				ProviderContract: &responseStreamProviderContract{Message: err.Error()},
@@ -116,6 +131,11 @@ func (a *responseStreamAccumulator) Consume(evt responses.ResponseStreamEventUni
 				})
 			}
 		} else if item.Type != ResponseItemTypeReasoning && a.callbacks.OnOutputItem != nil {
+			if a.openCodeCredential != nil && len(output.ToolCalls) > beforeCalls &&
+				!openCodeJSONIsCredentialFree(bytes.NewReader(output.ToolCalls[beforeCalls].Input), *a.openCodeCredential) {
+				a.recordReasoningProviderError(errOpenCodeOutputCredential)
+				return
+			}
 			a.callbacks.OnOutputItem(CloneResponseItems([]ResponseItem{item})[0])
 		}
 	case "response.reasoning_summary_text.delta", "response.reasoning_summary_text.done":
@@ -167,6 +187,9 @@ func (a *responseStreamAccumulator) Consume(evt responses.ResponseStreamEventUni
 }
 
 func (a *responseStreamAccumulator) assistantPresentation(item ResponseItem) (string, *session.NativeAssistantPresentation, error) {
+	if a.openCodeCredential != nil && openCodeStringEchoesCredential(item.Content, *a.openCodeCredential) {
+		return "", nil, errOpenCodeOutputCredential
+	}
 	text := optionalStringValue(item.Content)
 	var streamed string
 	if observed := a.assistantMessages.byIndex[item.OutputIndex]; observed != nil {
@@ -210,6 +233,13 @@ func (a *responseStreamAccumulator) consumeAssistantDelta(outputIndex int64, tex
 		a.assistantMessages.byIndex[outputIndex] = item
 	}
 	item.deltaText.WriteString(text)
+	if a.openCodeCredential != nil {
+		streamed := item.deltaText.String()
+		tail := len(text) + min(len(streamed)-len(text), len(*a.openCodeCredential)-1)
+		if a.rejectOpenCodeCredentialEcho(streamed[len(streamed)-tail:]) {
+			return
+		}
+	}
 	if a.callbacks.OnAssistantDelta != nil {
 		a.callbacks.OnAssistantDelta(AssistantDelta{Text: text, Phase: a.assistantMessages.Phase(outputIndex), OutputIndex: textutil.Value(outputIndex)})
 	}
@@ -243,6 +273,14 @@ func (a *responseStreamAccumulator) Err(providerID string, responseStatus *respo
 	}
 }
 
+func (a *responseStreamAccumulator) rejectOpenCodeCredentialEcho(text string) bool {
+	if a.openCodeCredential == nil || !openCodeStringEchoesCredential(&text, *a.openCodeCredential) {
+		return false
+	}
+	a.recordReasoningProviderError(errOpenCodeOutputCredential)
+	return true
+}
+
 func (a *responseStreamAccumulator) consumeReasoningText(evt responses.ResponseStreamEventUnion, partIndex int64) {
 	coordinate, err := reasoningSourceCoordinate(evt.OutputIndex, partIndex)
 	if err != nil {
@@ -270,11 +308,11 @@ func (a *responseStreamAccumulator) consumeReasoningText(evt responses.ResponseS
 }
 
 func (a *responseStreamAccumulator) emitReasoningSummaryDelta(coordinate reasoningCoordinate) {
-	if a.callbacks.OnReasoningSummaryDelta == nil || a.reasoning == nil || a.reasoning.err != nil {
+	if a.reasoning == nil || a.reasoning.err != nil {
 		return
 	}
 	entry := a.reasoning.Current(reasoningRoleSummary, coordinate)
-	if entry == nil {
+	if entry == nil || a.rejectOpenCodeCredentialEcho(entry.Text) || a.callbacks.OnReasoningSummaryDelta == nil {
 		return
 	}
 	a.callbacks.OnReasoningSummaryDelta(a.policy.reasoningDelta(*entry))
@@ -316,6 +354,13 @@ func (a *responseStreamAccumulator) Response(requestEvidence modelcontract.Provi
 		return ResponsesResponse{}, err
 	}
 	parsed := a.finalizedOutput
+	if a.openCodeCredential != nil {
+		for _, call := range parsed.ToolCalls {
+			if !openCodeJSONIsCredentialFree(bytes.NewReader(call.Input), *a.openCodeCredential) {
+				return ResponsesResponse{}, errOpenCodeOutputCredential
+			}
+		}
+	}
 	parsedItems := parsed.CanonicalItems
 	var assistantPresentation []session.NativeAssistantPresentation
 	if len(parsed.AssistantSegments) > 0 {

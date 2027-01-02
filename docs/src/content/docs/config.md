@@ -22,6 +22,8 @@ The private `config.local.toml` is read from the main workspace when using workt
 
 See [Grok support](../authentication/#grok-support) for subscription routes and sign-in diagnostics.
 
+See [OpenCode Go and Console](../authentication/#opencode-go-and-console) to configure the API key, connection, and model.
+
 The default and session-producing roles accept a connection name or an array of equivalent connection names. See [connection sets](../authentication/#share-work-across-equivalent-connections) for assignment, saved-session behavior, and the supervisor's single-name override.
 
 Some cache-affecting settings like prompts, tools, and model IDs, are **snapshot** at session start and re-loaded at **compaction**. This is done to preserve the prompt cache.

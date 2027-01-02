@@ -20,6 +20,7 @@ const (
 	NoticeReasonConnectionFallback     = "connection_fallback"
 	NoticeReasonConnectionsUnavailable = "connections_unavailable"
 	NoticeReasonPreservedInstructions  = "preserved_instructions"
+	NoticeReasonProviderRefusal        = "provider_refusal"
 
 	NoticeSeverityInfo    = "info"
 	NoticeSeverityWarning = "warning"
@@ -79,27 +80,49 @@ type ReasoningOmissionNotice struct {
 }
 
 type ConnectionsUnavailableNotice struct {
-	Members     []llmerrors.UnavailableConnection `json:"members"`
-	Diagnostics []string                          `json:"diagnostics"`
+	Members          []llmerrors.UnavailableConnection `json:"members"`
+	Diagnostics      []string                          `json:"diagnostics"`
+	ProviderRefusals []llmerrors.ProviderRefusal       `json:"provider_refusals,omitempty"`
+}
+
+type ProviderFailure struct {
+	Refusal     *llmerrors.ProviderRefusal    `json:"provider_refusal,omitempty"`
+	Unavailable *ConnectionsUnavailableNotice `json:"connections_unavailable,omitempty"`
+}
+
+func (f ProviderFailure) Validate() error {
+	if f.Refusal != nil && f.Unavailable != nil {
+		return errors.New("provider failure must carry a single refusal or an unavailable connection set")
+	}
+	if f.Refusal != nil && !f.Refusal.Valid() {
+		return errors.New("provider refusal facts are invalid")
+	}
+	if f.Unavailable != nil && !f.Unavailable.Valid() {
+		return errors.New("unavailable connection facts are invalid")
+	}
+	return nil
 }
 
 type ConnectionNoticeFacts struct {
-	Fallback              *config.ConnectionReplacement
-	Unavailable           *ConnectionsUnavailableNotice
+	Fallback    *config.ConnectionReplacement
+	Unavailable *ConnectionsUnavailableNotice
+	// Refusal identifies the dispatched attempt, which may precede the
+	// previous binding when Agent and Reviewer requests overlap.
+	Refusal               *llmerrors.ProviderRefusal
 	ToolOutputRepair      *ToolOutputRepairNotice
 	ProviderModelMismatch *ProviderModelMismatchNotice
 	ReasoningOmission     *ReasoningOmissionNotice
 }
 
 func (facts ConnectionNoticeFacts) Validate() error {
-	if facts.Fallback == nil && facts.Unavailable == nil {
+	if facts.Fallback == nil && facts.Unavailable == nil && facts.Refusal == nil {
 		return nil
 	}
 	if facts.Fallback != nil && !facts.Fallback.Valid() {
 		return errors.New("connection fallback identities are invalid")
 	}
-	if facts.Unavailable != nil && !facts.Unavailable.Valid() {
-		return errors.New("unavailable connection facts are invalid")
+	if err := (ProviderFailure{Refusal: facts.Refusal, Unavailable: facts.Unavailable}).Validate(); err != nil {
+		return err
 	}
 	if facts.Fallback != nil && facts.Unavailable != nil ||
 		facts.ToolOutputRepair != nil || facts.ProviderModelMismatch != nil || facts.ReasoningOmission != nil {
@@ -114,6 +137,11 @@ func (n ConnectionsUnavailableNotice) Valid() bool {
 	}
 	for _, member := range n.Members {
 		if member.ID == "" {
+			return false
+		}
+	}
+	for _, refusal := range n.ProviderRefusals {
+		if !refusal.Valid() {
 			return false
 		}
 	}

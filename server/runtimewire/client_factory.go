@@ -13,6 +13,7 @@ import (
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/shared/config"
+	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
@@ -125,10 +126,19 @@ func NewRuntimeClient(ctx context.Context, factory RuntimeClientFactory, rotatio
 	} else if provider.Registration.Variant.BaseURL != nil {
 		endpoint = *provider.Registration.Variant.BaseURL
 	}
+	var sessionID *runtimeids.SessionID
+	if connection.Definition.Protocol.IsOpenCode() {
+		parsed, err := runtimeids.ParseSessionID(request.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		sessionID = &parsed
+	}
 	return llm.NewProviderClient(llm.ProviderClientOptions{
 		Debug:        active.Debug,
 		Registration: provider.Registration, Model: active.Model, Auth: connection.Auth,
 		ConnectionID:       &connection.ID,
+		SessionID:          sessionID,
 		HTTPClient:         llm.NewProviderHTTPClient(endpoint, time.Duration(active.Timeouts.ModelRequestSeconds)*time.Second),
 		ModelVerbosity:     string(active.ModelVerbosity),
 		CyberAccess:        active.ModelCapabilities.CyberAccess,

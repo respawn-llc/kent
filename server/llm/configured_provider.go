@@ -92,7 +92,7 @@ func ResolveConnectionVariant(connection config.ProviderConnection) (ProviderVar
 		return ProviderVariantRegistration{}, err
 	}
 	switch connection.Protocol {
-	case config.ConnectionGrokCLIProxy, config.ConnectionGrokOAuthAPI, config.ConnectionGrokAPIKey:
+	case config.ConnectionGrokCLIProxy, config.ConnectionGrokOAuthAPI, config.ConnectionGrokAPIKey, config.ConnectionOpenCodeGo, config.ConnectionOpenCodeConsole:
 		registration, ok := lookupProviderVariantContract(string(connection.Protocol))
 		if !ok {
 			return ProviderVariantRegistration{}, fmt.Errorf("unregistered connection protocol %q", connection.Protocol)

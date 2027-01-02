@@ -25,6 +25,7 @@ type ConnectionSelectionRequest struct {
 	Failed  *config.ConnectionID
 	Reason  ConnectionSelectionReason
 	Visited map[config.ConnectionID]struct{}
+	Refusal *llmerrors.ProviderRefusal
 }
 
 type PreparedConnection struct {
@@ -92,6 +93,13 @@ func (e *Engine) selectConnectionWithPreparation(ctx context.Context, stepID str
 		}
 	}
 	if replacement == nil {
+		if request.Refusal != nil && request.Failed != nil && current.ID != nil && *request.Failed != *current.ID {
+			// A concurrent request already changed the binding. The retry can
+			// use it, but the original provider refusal still belongs to this Step.
+			if err := e.steer(stepID, steering.ConnectionFallback[*outputReducer](nil, request.Refusal)); err != nil {
+				return nil, err
+			}
+		}
 		return next, nil
 	}
 	if err := e.store.SetConnectionID(*next.ID); err != nil {
@@ -103,7 +111,7 @@ func (e *Engine) selectConnectionWithPreparation(ctx context.Context, stepID str
 	e.mu.Unlock()
 	release = current.Client
 	notice := config.ConnectionReplacement{Previous: *current.ID, Current: *next.ID}
-	if err := e.steer(stepID, steering.ConnectionFallback[*outputReducer](notice)); err != nil {
+	if err := e.steer(stepID, steering.ConnectionFallback[*outputReducer](&notice, request.Refusal)); err != nil {
 		return nil, err
 	}
 	if err := e.steer(stepID, steering.ConnectionReplacement[*outputReducer](notice), steering.ConnectionReplaced[*outputReducer](notice)); err != nil {
@@ -139,13 +147,18 @@ func withConnectionFallback[T any](
 			return result, err
 		}
 		causes = append(causes, err)
+		refusal := llmerrors.ProviderRefusalFromError(err)
 		next, selectionErr := selectConnection(ctx, ConnectionSelectionRequest{
 			Reason: reason, Failed: textutil.Pointer(current.ID), Visited: maps.Clone(visited),
+			Refusal: refusal,
 		})
 		if selectionErr != nil {
 			var unavailable *llmerrors.ConnectionsUnavailableError
 			if errors.As(selectionErr, &unavailable) {
 				return zero, &llmerrors.ConnectionsUnavailableError{Members: unavailable.Members, Causes: causes}
+			}
+			if refusal != nil {
+				return zero, errors.Join(err, selectionErr)
 			}
 			return zero, selectionErr
 		}

@@ -63,8 +63,9 @@ func (s *StatusService) GetStatus(ctx context.Context, req *authpb.GetStatusRequ
 	capabilities := registration.Variant.Capabilities
 	connectionID := string(snapshot.connection.ID)
 	facts := &authpb.StatusFacts{
-		ConnectionIdentity: &authpb.StatusFacts_ConnectionId{ConnectionId: connectionID},
-		Provider:           authstatus.ProviderFacts(capabilities.ProviderID, capabilities.IsOpenAIFirstParty, definition),
+		SupportsSubscriptionUsage: definition.Protocol.SupportsSubscriptionUsage(),
+		ConnectionIdentity:        &authpb.StatusFacts_ConnectionId{ConnectionId: connectionID},
+		Provider:                  authstatus.ProviderFacts(capabilities.ProviderID, capabilities.IsOpenAIFirstParty, definition),
 	}
 	if req.SessionId != nil {
 		connection, err := authstatus.SessionConnectionForDisplay(snapshot.settings, &snapshot.connection.ID)
@@ -93,10 +94,8 @@ func (s *StatusService) GetStatus(ctx context.Context, req *authpb.GetStatusRequ
 		resolution.PartialFailure = authStatusFailure(snapshot.failure)
 	}
 	return &authpb.Status{
-		Resolution: resolution,
-		Subscription: subscriptionStatus(
-			ctx, snapshot.oauth, definition.Protocol, req.SkipSubscriptionUsage,
-		),
+		Resolution:   resolution,
+		Subscription: subscriptionStatus(ctx, snapshot, req.SkipSubscriptionUsage),
 	}, nil
 }
 
@@ -109,18 +108,24 @@ func unavailableStatus(err error) *authpb.Status {
 
 func subscriptionStatus(
 	ctx context.Context,
-	credential *auth.OAuthMethod,
-	protocol config.ConnectionProtocol,
+	snapshot connectionSnapshot,
 	skipUsage bool,
 ) *authpb.SubscriptionFacts {
-	if credential == nil || skipUsage {
+	if skipUsage || !snapshot.connection.Definition.Protocol.SupportsSubscriptionUsage() {
+		return &authpb.SubscriptionFacts{}
+	}
+	protocol := snapshot.connection.Definition.Protocol
+	if protocol == config.ConnectionOpenCodeGo {
+		return openCodeGoSubscriptionStatus(ctx, snapshot)
+	}
+	if snapshot.oauth == nil {
 		return &authpb.SubscriptionFacts{}
 	}
 	switch protocol {
 	case config.ConnectionChatGPT:
-		return chatGPTSubscriptionStatus(ctx, *credential)
+		return chatGPTSubscriptionStatus(ctx, *snapshot.oauth)
 	case config.ConnectionGrokCLIProxy, config.ConnectionGrokOAuthAPI:
-		return grokSubscriptionStatus(ctx, *credential)
+		return grokSubscriptionStatus(ctx, *snapshot.oauth)
 	default:
 		return &authpb.SubscriptionFacts{}
 	}
@@ -304,10 +309,16 @@ func fetchStatusPayload[T any](request *http.Request, operation string) (T, erro
 		var errorPayload statusErrorPayload
 		decodeErr := json.NewDecoder(response.Body).Decode(&errorPayload)
 		closeErr := response.Body.Close()
-		diagnostic := errorPayload.Error
-		if diagnostic != nil {
-			normalized := strings.TrimSpace(*diagnostic)
-			diagnostic = &normalized
+		var diagnostic *string
+		switch value := errorPayload.Error.(type) {
+		case string:
+			diagnostic = textutil.Value(strings.TrimSpace(value))
+		case map[string]any, nil:
+			// Structured rejection diagnostics belong to the provider-specific projection.
+		default:
+			if decodeErr == nil {
+				decodeErr = fmt.Errorf("unexpected error value of type %T", value)
+			}
 		}
 		statusErr := &statusHTTPError{
 			operation:  operation,
@@ -323,7 +334,17 @@ func fetchStatusPayload[T any](request *http.Request, operation string) (T, erro
 		return zero, errors.Join(statusErr, decodeErr, closeErr)
 	}
 	var payload T
-	decodeErr := json.NewDecoder(response.Body).Decode(&payload)
+	decoder := json.NewDecoder(response.Body)
+	decodeErr := decoder.Decode(&payload)
+	if decodeErr == nil {
+		_, tailErr := decoder.Token()
+		switch {
+		case tailErr == nil:
+			decodeErr = errors.New("unexpected data after the status document")
+		case !errors.Is(tailErr, io.EOF):
+			decodeErr = tailErr
+		}
+	}
 	closeErr := response.Body.Close()
 	if decodeErr != nil {
 		return zero, errors.Join(fmt.Errorf("decode %s response: %w", operation, decodeErr), closeErr)
@@ -335,7 +356,7 @@ func fetchStatusPayload[T any](request *http.Request, operation string) (T, erro
 }
 
 type statusErrorPayload struct {
-	Error *string `json:"error"`
+	Error any `json:"error"`
 }
 
 type statusHTTPError struct {

@@ -2,6 +2,7 @@ package transcriptrender
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -302,22 +303,62 @@ func TestConnectionSwitchRemainsCompleteInAllModes(t *testing.T) {
 				fullMode = ModeDetailExpanded
 			}
 			full := RenderCommittedRow(errorNoticeRow(notice), 28, "dark", fullMode)
-			visibleText := func(row Row) []string {
-				var lines []string
-				for _, line := range row.Lines {
-					var text strings.Builder
-					for _, span := range line.Spans {
-						text.WriteString(span.Text)
-					}
-					lines = append(lines, strings.TrimSpace(text.String()))
-				}
-				return lines
-			}
-			if !reflect.DeepEqual(visibleText(rendered), visibleText(full)) {
-				t.Fatalf("connection warning differs from full content: got=%q want=%q", visibleText(rendered), visibleText(full))
+			got, want := renderedNoticeTextLines(rendered), renderedNoticeTextLines(full)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("connection warning differs from full content: got=%q want=%q", got, want)
 			}
 		})
 	}
+}
+
+func TestOpenCodeConnectionSwitchRendersCreditExhaustion(t *testing.T) {
+	const previous, current = "fixturegosubscription", "fixtureconsolebalance"
+	replacement := &transcriptpb.ConnectionReplacement{PreviousId: previous, CurrentId: current}
+	notice := &transcriptpb.NoticeRow{
+		Reason:             transcriptpb.NoticeReason_NOTICE_REASON_CONNECTION_FALLBACK,
+		Severity:           transcriptpb.NoticeSeverity_NOTICE_SEVERITY_WARNING,
+		ConnectionFallback: replacement,
+	}
+	for _, mode := range allTranscriptModes() {
+		t.Run(transcriptModeName(mode), func(t *testing.T) {
+			render := func(refusal *transcriptpb.ProviderRefusalFacts) string {
+				t.Helper()
+				variant := proto.CloneOf(notice)
+				variant.ConnectionFallback.ProviderRefusal = refusal
+				rendered := RenderCommittedRow(errorNoticeRow(variant), 80, "dark", mode)
+				text := strings.Join(renderedNoticeTextLines(rendered), "\n")
+				words := strings.FieldsFunc(text, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+				if !slices.Contains(words, previous) || !slices.Contains(words, current) {
+					t.Errorf("connection switch did not display both connection IDs: %q", text)
+				}
+				return text
+			}
+			unqualified := render(nil)
+			quota := render(&transcriptpb.ProviderRefusalFacts{
+				ConnectionId: previous,
+				Reason:       transcriptpb.ProviderRefusalReason_PROVIDER_REFUSAL_REASON_OPENCODE_GO_QUOTA_EXHAUSTED,
+			})
+			credit := render(&transcriptpb.ProviderRefusalFacts{
+				ConnectionId: previous,
+				Reason:       transcriptpb.ProviderRefusalReason_PROVIDER_REFUSAL_REASON_OPENCODE_CREDIT_LIMIT_EXCEEDED,
+			})
+			if credit == unqualified || credit == quota {
+				t.Error("credit exhaustion did not distinguish the visible connection switch notice")
+			}
+		})
+	}
+}
+
+func renderedNoticeTextLines(row Row) []string {
+	var lines []string
+	for _, line := range row.Lines {
+		var text strings.Builder
+		for _, span := range line.Spans {
+			text.WriteString(span.Text)
+		}
+		lines = append(lines, strings.TrimSpace(text.String()))
+	}
+	return lines
 }
 
 func transcriptModeName(mode Mode) string {

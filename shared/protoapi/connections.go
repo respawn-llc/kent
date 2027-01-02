@@ -37,6 +37,8 @@ var connectionProtocolValues = map[authpb.ConnectionProtocol]config.ConnectionPr
 	authpb.ConnectionProtocol_CONNECTION_PROTOCOL_GROK_API_KEY:     config.ConnectionGrokAPIKey,
 	authpb.ConnectionProtocol_CONNECTION_PROTOCOL_DEEPSEEK_API_KEY: config.ConnectionDeepSeekAPIKey,
 	authpb.ConnectionProtocol_CONNECTION_PROTOCOL_SYSTEM_ONE:       config.ConnectionSystemOne,
+	authpb.ConnectionProtocol_CONNECTION_PROTOCOL_OPENCODE_GO:      config.ConnectionOpenCodeGo,
+	authpb.ConnectionProtocol_CONNECTION_PROTOCOL_OPENCODE_CONSOLE: config.ConnectionOpenCodeConsole,
 }
 
 func ConnectionToProto(id config.ConnectionID, definition config.ProviderConnection) *authpb.ConnectionDefinition {
@@ -77,6 +79,11 @@ func ConnectionFromProto(value *authpb.ConnectionDefinition) (config.ConnectionI
 	}
 	if value.Capabilities != nil {
 		definition.Capabilities = providerCapabilitiesFromProto(value.Capabilities)
+	}
+	if definition.Protocol.IsOpenCode() {
+		if err := definition.Validate(); err != nil {
+			return "", config.ProviderConnection{}, err
+		}
 	}
 	return id, definition, nil
 }

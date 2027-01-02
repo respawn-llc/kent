@@ -8,6 +8,7 @@ import (
 	"core/server/sessionstore"
 	"core/server/tools"
 	"core/shared/config"
+	"core/shared/llmerrors"
 	"core/shared/rollbacktarget"
 	"core/shared/runtimeids"
 	"core/shared/textutil"
@@ -116,6 +117,7 @@ type TranscriptNoticeRowFact struct {
 	ReasoningOmission      *transcript.ReasoningOmissionNotice
 	ConnectionFallback     *config.ConnectionReplacement
 	ConnectionsUnavailable *transcript.ConnectionsUnavailableNotice
+	ProviderRefusal        *llmerrors.ProviderRefusal
 	ThinkingEffort         *string
 	transcript.LocalNoticePayload
 }
@@ -127,8 +129,9 @@ type TranscriptReviewerFeedbackRowFact struct {
 }
 
 type TranscriptReviewerErrorRowFact struct {
-	ID     runtimeids.ReviewerErrorID
-	Detail string
+	ID      runtimeids.ReviewerErrorID
+	Detail  string
+	Failure *transcript.ProviderFailure
 }
 
 type TranscriptCacheWarningFact struct {
@@ -368,8 +371,9 @@ func transcriptCommittedRowFactFromChatEntry(entry ChatEntry) (TranscriptCommitt
 			Visibility: visibility,
 			Kind:       TranscriptCommittedRowFactReviewerError,
 			ReviewerError: &TranscriptReviewerErrorRowFact{
-				ID:     entry.ReviewerError.ID,
-				Detail: entry.ReviewerError.Detail,
+				ID:      entry.ReviewerError.ID,
+				Detail:  entry.ReviewerError.Detail,
+				Failure: entry.ReviewerError.Failure,
 			},
 		}, true
 	}
@@ -598,6 +602,12 @@ func transcriptNoticeEntryIntegrity(entry ChatEntry) transcript.RowIntegrity {
 		}
 		return transcript.RowIntegrityUnrecoverableMalformed
 	}
+	if entry.ProviderRefusal != nil {
+		if entry.ProviderRefusal.Valid() {
+			return transcript.RowIntegrityValid
+		}
+		return transcript.RowIntegrityUnrecoverableMalformed
+	}
 	if entry.ReasoningOmission != nil {
 		if entry.ReasoningOmission.Valid() {
 			return transcript.RowIntegrityValid
@@ -754,6 +764,21 @@ func localEntryNoticeFact(entry ChatEntry) TranscriptCommittedRowFact {
 			Notice: &TranscriptNoticeRowFact{
 				Reason: transcript.NoticeReasonConnectionFallback, Severity: transcript.NoticeSeverityWarning,
 				ConnectionFallback: textutil.Pointer(entry.ConnectionFallback),
+				ProviderRefusal:    entry.ProviderRefusal,
+			},
+		}
+	}
+	if entry.ProviderRefusal != nil {
+		severity := transcript.NoticeSeverityError
+		if entry.Role == string(transcript.EntryRoleWarning) {
+			severity = transcript.NoticeSeverityWarning
+		}
+		return TranscriptCommittedRowFact{
+			Kind: TranscriptCommittedRowFactNotice, Visibility: entry.Visibility,
+			Notice: &TranscriptNoticeRowFact{
+				Reason: transcript.NoticeReasonProviderRefusal, Severity: severity,
+				ProviderRefusal:  entry.ProviderRefusal,
+				DiagnosticDetail: entry.Text,
 			},
 		}
 	}

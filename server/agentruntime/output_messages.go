@@ -9,6 +9,7 @@ import (
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/shared/config"
+	"core/shared/llmerrors"
 	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/transcriptmodel"
@@ -192,14 +193,19 @@ func (out *outputReducer) ProviderModelMismatch(requested string, served string)
 	})
 }
 
-func (out *outputReducer) ConnectionFallback(notice config.ConnectionReplacement) error {
+func (out *outputReducer) ConnectionFallback(notice *config.ConnectionReplacement, refusal *llmerrors.ProviderRefusal) error {
+	role := transcript.EntryRoleSystem
+	if notice == nil {
+		role = transcript.EntryRoleWarning
+	}
 	return out.local(storedLocalEntry{
-		Visibility: transcript.EntryVisibilityOngoing, Role: string(transcript.EntryRoleSystem), ConnectionFallback: &notice,
+		Visibility: transcript.EntryVisibilityOngoing, Role: string(role), ConnectionFallback: notice, ProviderRefusal: refusal,
 	})
 }
 
-func (out *outputReducer) ConnectionsUnavailable(notice transcript.ConnectionsUnavailableNotice) error {
+func (out *outputReducer) ProviderFailure(detail string, failure transcript.ProviderFailure) error {
 	return out.local(storedLocalEntry{
-		Visibility: transcript.EntryVisibilityAuto, Role: string(transcript.EntryRoleDeveloperErrorFeedback), ConnectionsUnavailable: &notice,
+		Visibility: transcript.EntryVisibilityAuto, Role: string(transcript.EntryRoleDeveloperErrorFeedback), Text: detail,
+		ConnectionsUnavailable: failure.Unavailable, ProviderRefusal: failure.Refusal,
 	})
 }

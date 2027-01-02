@@ -10,6 +10,7 @@ import type { TFunction } from "i18next";
 import { SubscriptionReadError, type SubscriptionUsage, type SubscriptionWindow } from "@/api";
 import { formatDuration, requestFailureMessage } from "@/app-facade";
 import { Button, ErrorState, LinearBar, Shimmer, Spinner, VirtualizedInfiniteList } from "@/ui";
+import { openCodeMissingKey } from "./openCodeKeyRecovery";
 import type { createSubscriptionUsageModel } from "./model";
 import { presentUsageWindow } from "./presentation";
 import "./subscriptionUsage.css";
@@ -181,7 +182,13 @@ function ConnectionUsage({ row, index, count }: Readonly<{ row: UsageRow; index:
 }
 
 function usageFailureMessage(error: unknown, t: TFunction): string {
-  if (error instanceof SubscriptionReadError) return t(`subscriptionUsage.errors.${error.kind}`);
+  if (error instanceof SubscriptionReadError) {
+    const { goFailure } = error;
+    if (goFailure === null) return t(`subscriptionUsage.errors.${error.kind}`);
+    if (goFailure.reason === "missingKey") return openCodeMissingKey(t, goFailure);
+    if (goFailure.reason === "temporarilyUnavailable") return t("subscriptionUsage.goTemporarilyUnavailable");
+    return t(`subscriptionUsage.openCode.${goFailure.reason}`);
+  }
   return requestFailureMessage(error, t, t("subscriptionUsage.errors.quota"));
 }
 
@@ -220,7 +227,12 @@ function QuotaPlaceholder({
 const clock = Atom.make(Stream.tick("1 second").pipe(Stream.mapEffect(() => Clock.currentTimeMillis)));
 
 function quotaWindowKey(window: SubscriptionWindow) {
-  return JSON.stringify([window.bucket, window.durationSeconds, window.limitName, window.meteredFeature]);
+  return JSON.stringify([
+    window.bucket,
+    window.period ?? window.durationSeconds,
+    window.limitName,
+    window.meteredFeature,
+  ]);
 }
 
 function UsageWindows({ usage }: Readonly<{ usage: SubscriptionUsage }>) {
@@ -244,17 +256,17 @@ function UsageWindow({
 }: Readonly<{ window: SubscriptionWindow; source: SubscriptionUsage["source"]; now: number }>) {
   const { t, i18n } = useTranslation();
   const presentation = presentUsageWindow(window, source);
+  const duration =
+    window.period === undefined
+      ? formatDuration(window.durationSeconds, i18n.language)
+      : t(`subscriptionUsage.${window.period}`);
   return (
     <QuotaWindowLayout
       segments={presentation.segments}
       label={
         <>
           <span>
-            {window.bucket === "additional"
-              ? t("subscriptionUsage.additional", {
-                  duration: formatDuration(window.durationSeconds, i18n.language),
-                })
-              : formatDuration(window.durationSeconds, i18n.language)}
+            {window.bucket === "additional" ? t("subscriptionUsage.additional", { duration }) : duration}
             {window.limitName === null ? null : ` · ${window.limitName}`}
             {window.meteredFeature === null ? null : ` · ${window.meteredFeature}`}
           </span>

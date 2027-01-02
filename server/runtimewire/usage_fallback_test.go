@@ -211,17 +211,7 @@ func testUsageFallbackReviewer(t *testing.T, explicit, unavailable, preparationF
 	if _, err := wiring.Engine.SubmitUserMessage(t.Context(), "hello"); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.NewTimer(10 * time.Second)
-	defer deadline.Stop()
-	tick := time.NewTicker(10 * time.Millisecond)
-	defer tick.Stop()
-	for wiring.Engine.ReviewerActive() {
-		select {
-		case <-deadline.C:
-			t.Fatal("Reviewer did not complete")
-		case <-tick.C:
-		}
-	}
+	awaitRuntimeWireReviewer(t, wiring.Engine, 10*time.Second, 10*time.Millisecond)
 	wantID, wantRequests := config.ConnectionID("b"), 1
 	if explicit || preparationFailure {
 		wantID, wantRequests = "a", 0
@@ -277,6 +267,21 @@ func testUsageFallbackReviewer(t *testing.T, explicit, unavailable, preparationF
 		}
 		if errorsFound != 1 {
 			t.Fatalf("durable Reviewer errors = %d, want 1", errorsFound)
+		}
+	}
+}
+
+func awaitRuntimeWireReviewer(t *testing.T, engine *runtime.Engine, timeout, interval time.Duration) {
+	t.Helper()
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for engine.ReviewerActive() {
+		select {
+		case <-deadline.C:
+			t.Fatal("Reviewer did not complete")
+		case <-tick.C:
 		}
 	}
 }

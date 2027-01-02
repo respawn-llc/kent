@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"core/shared/llmerrors"
+	"core/shared/textutil"
 )
 
 type responsesRequestErrorMapper struct {
 	providerID string
+	credential *string
 }
 
 func newResponsesRequestErrorMapper(providerID string) responsesRequestErrorMapper {
@@ -35,17 +37,53 @@ func (m responsesRequestErrorMapper) Map(err error, rawResp *http.Response, pref
 	}
 	reducedErr, ok := reducer.Reduce(err, rawResp)
 	if ok && reducedErr != nil {
-		enrichProviderAPIErrorFromResponseHeaders(reducedErr, rawResp)
+		m.prepareProviderError(reducedErr, rawResp)
 		return fmt.Errorf("%s: %w", prefix, reducedErr)
 	}
 	var providerErr *ProviderAPIError
 	if errors.As(err, &providerErr) {
-		enrichProviderAPIErrorFromResponseHeaders(providerErr, rawResp)
+		m.prepareProviderError(providerErr, rawResp)
 	}
 	if err == nil {
 		return fmt.Errorf("%s: unknown error", prefix)
 	}
 	return fmt.Errorf("%s: %w", prefix, err)
+}
+
+func newOpenAIProviderContractError(providerID string, rawResp *http.Response, cause error) error {
+	return newResponsesRequestErrorMapper(providerID).contractError(rawResp, cause)
+}
+
+func (m responsesRequestErrorMapper) contractError(rawResp *http.Response, cause error) error {
+	var status *int
+	if rawResp != nil && rawResp.StatusCode != http.StatusSwitchingProtocols {
+		status = &rawResp.StatusCode
+	}
+	providerErr := llmerrors.NewProviderContractError(m.providerID, status, cause)
+	m.prepareProviderError(providerErr, rawResp)
+	return providerErr
+}
+
+func (m responsesRequestErrorMapper) prematureEndError(rawResp *http.Response, cause error) *ProviderAPIError {
+	message := cause.Error()
+	providerErr := &ProviderAPIError{
+		ProviderID: m.providerID,
+		StatusCode: textutil.Value(rawResp.StatusCode),
+		Code:       UnifiedErrorCodeUnknown,
+		Message:    message,
+		Raw:        message,
+		Err:        cause,
+	}
+	m.prepareProviderError(providerErr, rawResp)
+	return providerErr
+}
+
+func (m responsesRequestErrorMapper) prepareProviderError(err *ProviderAPIError, rawResp *http.Response) {
+	// Preserve transport retry hints, then strip untrusted diagnostic headers.
+	enrichProviderAPIErrorFromResponseHeaders(err, rawResp)
+	if m.credential != nil {
+		sanitizeOpenCodeProviderError(err, *m.credential)
+	}
 }
 
 func enrichProviderAPIErrorFromResponseHeaders(providerErr *ProviderAPIError, rawResp *http.Response) {

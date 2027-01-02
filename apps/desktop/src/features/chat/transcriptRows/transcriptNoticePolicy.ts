@@ -271,6 +271,7 @@ const noticeReasonIcons: Record<
   [NoticeReason.CACHE_WARNING]: Database,
   [NoticeReason.TOOL_OUTPUT_REPAIR]: Wrench,
   [NoticeReason.PROVIDER_MODEL_MISMATCH]: Server,
+  [NoticeReason.PROVIDER_REFUSAL]: Server,
   [NoticeReason.CONNECTIONS_UNAVAILABLE]: Server,
   [NoticeReason.CONNECTION_FALLBACK]: TriangleAlert,
   [NoticeReason.LEGACY_UNTYPED_NOTICE]: undefined,

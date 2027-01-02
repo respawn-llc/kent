@@ -208,9 +208,14 @@ type reviewerCompletion struct {
 func (r runtimeReducer) ApplyReviewer(_ context.Context, c reviewerCompletion) (struct{}, error) {
 	originProvenance := steeringProvenance{exactStep: &c.origin}
 	if c.err != nil {
-		return struct{}{}, r.engine.steerOrdered(
-			originProvenance, steering.ReviewerError[*outputReducer](c.err.Error()),
-		)
+		message, detail, failure := runtimeProviderFailure(c.err)
+		if failure.Refusal == nil && failure.Unavailable == nil {
+			return struct{}{}, r.engine.steerOrdered(originProvenance, steering.ReviewerError[*outputReducer](c.err.Error(), nil))
+		}
+		if detail == "" {
+			detail = message
+		}
+		return struct{}{}, r.engine.steerOrdered(originProvenance, steering.ReviewerError[*outputReducer](detail, &failure))
 	}
 	if len(c.suggestions) == 0 {
 		return struct{}{}, nil

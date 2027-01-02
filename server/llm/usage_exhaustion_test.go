@@ -43,6 +43,35 @@ func TestResponsesHTTPUsageExhaustion(t *testing.T) {
 	}
 }
 
+func TestOpenCodeQuotaMarkerDoesNotExhaustOtherResponsesProviders(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", "120")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"GoUsageLimitError","message":"fixture"},"metadata":{"limitName":"5 hour"}}`))
+	}))
+	defer server.Close()
+	registration, err := ResolveConnectionVariant(config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(server.URL)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := NewProviderClient(ProviderClientOptions{
+		Registration: registration, Auth: &countingAuth{}, ConnectionID: textutil.Value(config.ConnectionID("other")),
+		ContextWindowTokens: 256_000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Generate(t.Context(), Request{
+		Model: "gpt-6-sol", SessionID: textutil.Value("fixture"),
+		ToolChoiceMode: ToolChoiceModeAutomatic, ReasoningEffort: "high",
+	}, StreamCallbacks{})
+	var failure *ProviderAPIError
+	if !errors.As(err, &failure) || IsUsageExhaustionError(err) {
+		t.Fatalf("unrelated connection interpreted the OpenCode-specific marker as an exhaustion: %v", err)
+	}
+}
+
 func TestGrokNumericWKEUsageExhaustion(t *testing.T) {
 	body, err := os.ReadFile("testdata/usage-exhaustion/grok-wke.json")
 	if err != nil {

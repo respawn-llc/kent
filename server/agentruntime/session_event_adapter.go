@@ -303,6 +303,7 @@ func sessionLocalEntryRecordFromRuntime(
 		ReasoningOmission:      textutil.Pointer(entry.ReasoningOmission),
 		ConnectionFallback:     textutil.Pointer(entry.ConnectionFallback),
 		ConnectionsUnavailable: textutil.Pointer(entry.ConnectionsUnavailable),
+		ProviderRefusal:        textutil.Pointer(entry.ProviderRefusal),
 	}
 	return record, nil
 }
@@ -362,6 +363,7 @@ func storedLocalEntryFromSessionRecord(record session.LocalEntryRecord) storedLo
 		ReasoningOmission:      textutil.Pointer(record.ReasoningOmission),
 		ConnectionFallback:     textutil.Pointer(record.ConnectionFallback),
 		ConnectionsUnavailable: textutil.Pointer(record.ConnectionsUnavailable),
+		ProviderRefusal:        textutil.Pointer(record.ProviderRefusal),
 	}
 }
 

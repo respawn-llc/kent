@@ -5,6 +5,7 @@ import { EntryVisibility, type ChatTranscriptCommittedRow } from "@/api";
 import { StaticMarkdown } from "@/ui/markdown";
 
 import { reviewerFeedbackCopyText } from "./transcriptReviewerPolicy";
+import { connectionsUnavailableText, providerRefusalText } from "./providerRefusalText";
 import { TranscriptFlatRow } from "./TranscriptFlatRow";
 
 export function TranscriptReviewerRow({ row }: Readonly<{ row: ChatTranscriptCommittedRow }>) {
@@ -35,11 +36,18 @@ export function TranscriptReviewerRow({ row }: Readonly<{ row: ChatTranscriptCom
       />
     );
   }
-  const firstLine = branch.value.detail.split("\n", 1)[0]?.trim() ?? "";
+  const { providerFailure, detail } = branch.value;
+  const text =
+    providerFailure.case === "providerRefusal"
+      ? providerRefusalText(providerFailure.value, t, detail)
+      : providerFailure.case === "connectionsUnavailable"
+        ? connectionsUnavailableText(providerFailure.value, t)
+        : detail;
+  const firstLine = text.split("\n", 1)[0]?.trim() ?? "";
   return (
     <TranscriptFlatRow
-      body={<p className="chat-transcript-row-body">{branch.value.detail}</p>}
-      copyText={branch.value.detail}
+      body={<p className="chat-transcript-row-body">{text}</p>}
+      copyText={text}
       defaultExpanded={false}
       icon={<TriangleAlert className="size-4" />}
       iconTone="warning"

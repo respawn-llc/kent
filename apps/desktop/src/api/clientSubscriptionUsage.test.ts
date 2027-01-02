@@ -2,6 +2,9 @@ import { expect, test } from "bun:test";
 import { create } from "@app/server-api-contract";
 import {
   AuthService,
+  ConnectionProtocol,
+  OpenCodeGoQuotaWindow,
+  OpenCodeGoUsageFailureReason,
   SubscriptionWindowBucket,
   SubscriptionQuotaSource,
   SubscriptionFailureClassification,
@@ -16,7 +19,13 @@ function client(
   method: NonNullable<StatusFacts["methodFacts"]["case"]>,
   partialFailure?: string,
   subscription?: SubscriptionFacts,
-  identityCase: NonNullable<StatusFacts["connectionIdentity"]["case"]> = "connectionId",
+  {
+    identityCase = "connectionId",
+    supportsSubscriptionUsage = method === "oauth",
+  }: {
+    identityCase?: NonNullable<StatusFacts["connectionIdentity"]["case"]>;
+    supportsSubscriptionUsage?: boolean;
+  } = {},
 ) {
   return new ApiClient(
     new FakeRpcTransport([
@@ -31,6 +40,7 @@ function client(
                   case: "known",
                   value: {
                     connectionIdentity: { case: identityCase, value: "connection" },
+                    supportsSubscriptionUsage,
                     provider: { kind: 1, identifier: "openai" },
                     methodFacts:
                       method === "apiKey"
@@ -43,9 +53,10 @@ function client(
                 ...(partialFailure === undefined ? {} : { partialFailure: { cause: partialFailure } }),
               },
               subscription:
-                partialFailure !== undefined || method !== "oauth"
+                subscription ??
+                (partialFailure !== undefined || !supportsSubscriptionUsage
                   ? { applicable: false }
-                  : (subscription ?? {
+                  : {
                       applicable: true,
                       quotaSource: SubscriptionQuotaSource.CHATGPT,
                       windows: [
@@ -64,7 +75,7 @@ function client(
 test.each(["connectionId", "sessionConnectionId"] as const)(
   "reads a resolved Session's Connection from the %s identity",
   async (identityCase) => {
-    const api = client("oauth", undefined, undefined, identityCase);
+    const api = client("oauth", undefined, undefined, { identityCase });
     expect(await api.getSubscriptionBinding(crypto.randomUUID())).toEqual({
       connectionID: "connection",
       supported: true,
@@ -192,4 +203,102 @@ test.each([
     code: "internal_failure",
     message: cause,
   });
+});
+
+test("OpenCode Go is available in chat for an API key and keeps three quota resets", async () => {
+  const windows = [
+    { window: OpenCodeGoQuotaWindow.FIVE_HOURS, usedPercent: 0, reset: 1797699600n },
+    { window: OpenCodeGoQuotaWindow.WEEK, usedPercent: 30, reset: 1797811200n },
+    { window: OpenCodeGoQuotaWindow.MONTH, usedPercent: 100, reset: 1798964039n },
+  ];
+  const quota = create(SubscriptionFactsSchema, {
+    applicable: true,
+    quotaSource: SubscriptionQuotaSource.OPENCODE_GO,
+    opencodeGoWindows: windows.map(({ window, usedPercent, reset }) => ({
+      window,
+      usedPercent,
+      resetAt: { seconds: reset, nanos: 0 },
+    })),
+  });
+  const api = client("apiKey", undefined, quota, {
+    identityCase: "sessionConnectionId",
+    supportsSubscriptionUsage: true,
+  });
+  expect(await api.getSubscriptionBinding(crypto.randomUUID())).toEqual({
+    connectionID: "connection",
+    supported: true,
+  });
+  const actual = await api.getSubscriptionUsage("connection");
+  expect(actual?.plan).toBeNull();
+  expect(actual?.windows.map(({ usedPercent, resetAt }) => ({ usedPercent, resetAt }))).toEqual(
+    windows.map(({ usedPercent, reset }) => ({ usedPercent, resetAt: Number(reset) * 1000 })),
+  );
+});
+
+test("OpenCode Go connection remains inspectable with distinct quota failure diagnostics", async () => {
+  const messages = new Set<string>();
+  for (const reason of [
+    OpenCodeGoUsageFailureReason.API_KEY_MISSING,
+    OpenCodeGoUsageFailureReason.API_KEY_REJECTED,
+    OpenCodeGoUsageFailureReason.SUBSCRIPTION_UNAVAILABLE,
+    OpenCodeGoUsageFailureReason.TEMPORARILY_UNAVAILABLE,
+  ]) {
+    const failure = create(SubscriptionFactsSchema, {
+      applicable: true,
+      quotaSource: SubscriptionQuotaSource.OPENCODE_GO,
+      opencodeGoFailure: {
+        reason,
+        ...(reason === OpenCodeGoUsageFailureReason.API_KEY_MISSING
+          ? { apiKeyEnvironment: { environmentVariable: "FIXTURE_GO_KEY", envFile: "/server/example/.env" } }
+          : {}),
+      },
+    });
+    const api = client("apiKey", undefined, failure, { supportsSubscriptionUsage: true });
+    expect(await api.getSubscriptionBinding(crypto.randomUUID())).toEqual({
+      connectionID: "connection",
+      supported: true,
+    });
+    const outcome = await api.getSubscriptionUsage("connection").catch((error: unknown) => error);
+    expect(outcome).toBeInstanceOf(Error);
+    if (outcome instanceof Error) {
+      expect(outcome.message.length).toBeGreaterThan(0);
+      messages.add(outcome.message);
+    }
+  }
+  expect(messages.size).toBe(4);
+});
+
+test("OpenCode Console has no usage in chat, and Chrome uses the server catalog eligibility", async () => {
+  const api = new ApiClient(
+    new FakeRpcTransport([
+      {
+        descriptor: AuthService.method.getConnections,
+        result: create(AuthService.method.getConnections.output, {
+          outcome: {
+            case: "success",
+            value: {
+              connections: [
+                { id: "balance", protocol: ConnectionProtocol.OPENCODE_CONSOLE, environmentVariable: "KEY" },
+                { id: "subscription", protocol: ConnectionProtocol.OPENCODE_GO, environmentVariable: "KEY" },
+                { id: "personal", protocol: ConnectionProtocol.CHATGPT },
+              ],
+              subscriptionUsageConnectionIds: ["subscription", "personal"],
+            },
+          },
+        }),
+      },
+    ]),
+    unexpectedProjectOverflow,
+  );
+  expect(await api.getSubscriptionConnections()).toEqual([
+    { id: "balance", supported: false },
+    { id: "subscription", supported: true },
+    { id: "personal", supported: true },
+  ]);
+  const console = client("apiKey");
+  expect(await console.getSubscriptionBinding(crypto.randomUUID())).toEqual({
+    connectionID: "connection",
+    supported: false,
+  });
+  expect(await console.getSubscriptionUsage("connection")).toBeNull();
 });

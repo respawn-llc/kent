@@ -39,6 +39,9 @@ func (s *BootstrapService) GetConnections(_ context.Context, req *authpb.GetConn
 		entry := protoapi.ConnectionToProto(id, definition)
 		entry.GenerationEligible = definition.Protocol.SupportsGeneration()
 		result.Connections = append(result.Connections, entry)
+		if definition.Protocol.SupportsSubscriptionUsage() {
+			result.SubscriptionUsageConnectionIds = append(result.SubscriptionUsageConnectionIds, string(id))
+		}
 	}
 	if pending := s.pending.Load(); pending != nil {
 		result.PendingSetup = protoapi.ConnectionToProto(pending.id, pending.definition)
