@@ -2,13 +2,15 @@ package metadata
 
 import (
 	"context"
-	"core/server/metadata/sqlitegen"
 	"database/sql"
 	"errors"
+
+	"core/server/metadata/sqlitegen"
+	"core/shared/runtimeids"
 )
 
 type TaskSourceIdentity struct {
-	TaskID    string
+	TaskID    runtimeids.TaskID
 	ShortID   string
 	ProjectID string
 }

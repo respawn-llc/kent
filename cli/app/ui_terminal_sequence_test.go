@@ -135,12 +135,12 @@ func TestProgramStatusWriteFailurePreservesFatalDiagnostic(t *testing.T) {
 }
 
 func TestProgramStatusLiveReportReplacesDormantReadinessInBlankDetail(t *testing.T) {
-	m := sizedTestUIModel(newProjectedStaticUIModel(), 80, 3)
+	m := newSizedProjectedClosedUIModel(&runtimeControlFakeClient{}, 80, 3, WithUISessionID(detailTestSessionID))
 	var out bytes.Buffer
 	m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&out)}
 	dormant := runtimeTupleTestView(11, &runtimepb.Activity{State: runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE})
 	dormant.Session.SessionId = detailTestSessionID
-	_, _ = m.Update(runtimeMainViewRefreshedMsg{token: m.runtimeMainViewToken, view: dormant})
+	_, _ = m.Update(mainViewReply(m, dormant))
 	if out.Len() != 0 {
 		t.Fatal("dormant baseline was written in undersized Ongoing")
 	}

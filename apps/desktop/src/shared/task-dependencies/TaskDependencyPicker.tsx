@@ -216,7 +216,6 @@ function PersistedCandidate({
   }>) {
   const action = useTaskDependencyActions(
     props.projectID,
-    interaction.taskID,
     taskDependencyPairForDirection(interaction.taskID, props.direction, props.result.group.taskID),
   );
   return (

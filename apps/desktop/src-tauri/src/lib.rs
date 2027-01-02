@@ -40,6 +40,8 @@ struct NativeContext {
 struct AttentionNotificationActivation {
     id: String,
     target: attention::Target,
+    #[serde(rename = "questionBatchNotificationID", skip_serializing_if = "Option::is_none")]
+    question_batch_notification_id: Option<String>,
 }
 
 #[derive(serde::Deserialize, PartialEq, Eq, Hash)]
@@ -161,22 +163,53 @@ async fn select_directory(app: tauri::AppHandle, title: String) -> Result<Option
         .map_err(|_| "Directory picker closed before returning a result.".to_string())?
 }
 
+#[derive(serde::Deserialize)]
+struct FilePickerFilter {
+    name: String,
+    extensions: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveDestination {
+    directory: Option<PathBuf>,
+    file_name: Option<String>,
+}
+
 #[tauri::command]
-async fn select_file(app: tauri::AppHandle, title: String) -> Result<Option<String>, String> {
+async fn select_file(
+    app: tauri::AppHandle,
+    title: String,
+    filter: Option<FilePickerFilter>,
+    save_destination: Option<SaveDestination>,
+) -> Result<Option<String>, String> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .file()
-        .set_title(title)
-        .pick_file(move |selection| {
-            let result = selection
-                .map(|path| {
-                    path.into_path()
-                        .map(|path| path.to_string_lossy().to_string())
-                        .map_err(|error| format!("File picker returned invalid path: {error}"))
-                })
-                .transpose();
-            let _ = sender.send(result);
-        });
+    let mut dialog = app.dialog().file().set_title(title);
+    if let Some(filter) = filter {
+        let extensions: Vec<_> = filter.extensions.iter().map(String::as_str).collect();
+        dialog = dialog.add_filter(filter.name, &extensions);
+    }
+    let complete = move |selection: Option<tauri_plugin_dialog::FilePath>| {
+        let result = selection
+            .map(|path| {
+                path.into_path()
+                    .map(|path| path.to_string_lossy().to_string())
+                    .map_err(|error| format!("File picker returned invalid path: {error}"))
+            })
+            .transpose();
+        let _ = sender.send(result);
+    };
+    if let Some(destination) = save_destination {
+        if let Some(directory) = destination.directory {
+            dialog = dialog.set_directory(directory);
+        }
+        if let Some(file_name) = destination.file_name {
+            dialog = dialog.set_file_name(file_name);
+        }
+        dialog.save_file(complete);
+    } else {
+        dialog.pick_file(complete);
+    }
     receiver
         .await
         .map_err(|_| "File picker closed before returning a result.".to_string())?
@@ -297,6 +330,8 @@ pub fn run() {
     let builder = main_window::install_single_instance_plugin(builder);
     #[cfg(target_os = "linux")]
     let builder = builder.plugin(speech_linux::init());
+    #[cfg(target_os = "linux")]
+    let builder = builder.plugin(attention::window_visibility_plugin());
     builder
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
@@ -317,7 +352,7 @@ pub fn run() {
                     window.state::<main_window::State>().closed();
                 }
             } else if matches!(event, tauri::WindowEvent::Focused(true)) {
-                attention::Owner::window_focused(
+                attention::Owner::window_focus_gained(
                     window.app_handle().clone(),
                     window.label().to_owned(),
                 );
@@ -345,6 +380,8 @@ pub fn run() {
             main_window::dialog_window_defaults,
             settings::connect_desktop_server,
             main_window::open_main_window,
+            #[cfg(not(target_os = "linux"))]
+            main_window::show_native_dialog_window,
             main_window::complete_main_startup,
             main_window::main_window_ready,
             clipboard::paste_clipboard,

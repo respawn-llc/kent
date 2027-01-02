@@ -11,29 +11,9 @@ import (
 	"core/shared/runtimeids"
 )
 
-type PromptQuestionAnswerCommand struct {
-	Answer tools.AskQuestionAnswer
-}
-
-func (PromptQuestionAnswerCommand) promptAnswerPayload() {}
-
-type PromptApprovalAnswerCommand struct {
-	Answer tools.AskQuestionApproval
-}
-
-func (PromptApprovalAnswerCommand) promptAnswerPayload() {}
-
-type PromptDeclinedCommand struct{}
-
-func (PromptDeclinedCommand) promptAnswerPayload() {}
-
-type PromptAnswerPayload interface {
-	promptAnswerPayload()
-}
-
 type PromptAnswerCommand struct {
 	ToolCallID runtimeids.ToolCallID
-	Payload    PromptAnswerPayload
+	Payload    tools.PromptAnswerPayload
 }
 
 type PromptAnswerOutcome string
@@ -49,19 +29,22 @@ type PromptAnswerResult struct {
 }
 
 type preparedPromptAnswer struct {
-	index      int
-	entry      *executionPromptEntry
-	delivery   executionPromptResult
-	stepID     runtimeids.StepID
-	successors []string
+	index    int
+	entry    *executionPromptEntry
+	delivery executionPromptResult
+	stepID   runtimeids.StepID
 }
 
 func SameStepPendingPromptOrderLess(left tools.AskQuestionRequest, leftCreatedAt time.Time, right tools.AskQuestionRequest, rightCreatedAt time.Time) bool {
 	if (left.QuestionBatch != nil) != (right.QuestionBatch != nil) {
 		return left.QuestionBatch != nil
 	}
-	if left.QuestionBatch != nil && left.QuestionBatch.CandidateOrdinal != right.QuestionBatch.CandidateOrdinal {
-		return left.QuestionBatch.CandidateOrdinal < right.QuestionBatch.CandidateOrdinal
+	if left.QuestionBatch != nil {
+		i, leftKnown := left.QuestionBatch.Position(left.ToolCallID)
+		j, rightKnown := right.QuestionBatch.Position(right.ToolCallID)
+		if leftKnown && rightKnown && i != j {
+			return i < j
+		}
 	}
 	if leftCreatedAt.Equal(rightCreatedAt) {
 		return left.ToolCallID < right.ToolCallID
@@ -90,14 +73,6 @@ func (a *Authority) ResolvePromptBatch(
 	})
 }
 
-func (s *executionPromptStore) ResolvePromptBatch(
-	ctx context.Context,
-	stepID runtimeids.StepID,
-	commands []PromptAnswerCommand,
-) ([]PromptAnswerResult, error) {
-	return s.resolvePromptBatch(ctx, stepID, commands, nil)
-}
-
 func (s *executionPromptStore) resolvePromptBatch(
 	ctx context.Context,
 	stepID runtimeids.StepID,
@@ -106,9 +81,6 @@ func (s *executionPromptStore) resolvePromptBatch(
 ) ([]PromptAnswerResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
-	}
-	if s == nil || s.authority == nil {
-		return nil, errors.New("session runtime authority is required")
 	}
 	if err := context.Cause(ctx); err != nil {
 		return nil, err
@@ -126,17 +98,15 @@ func (s *executionPromptStore) resolvePromptBatch(
 			s.mu.RUnlock()
 			return nil, err
 		}
-		successors, err := validatedQuestionSuccessors(entry.snapshot.Request)
-		if err != nil {
+		if err := validateQuestionBatch(entry.snapshot.Request); err != nil {
 			s.mu.RUnlock()
 			return nil, err
 		}
 		prepared = append(prepared, preparedPromptAnswer{
-			index:      index,
-			entry:      entry,
-			delivery:   delivery,
-			stepID:     stepID,
-			successors: successors,
+			index:    index,
+			entry:    entry,
+			delivery: delivery,
+			stepID:   stepID,
 		})
 	}
 	s.mu.RUnlock()
@@ -152,10 +122,10 @@ func (s *executionPromptStore) resolvePromptBatch(
 		}
 		var resolved bool
 		var err error
-		if answer.entry.snapshot.Request.Approval && resolveApproval != nil {
+		if answer.entry.snapshot.Request.Approval {
 			resolved, err = resolveApproval(answer)
 		} else {
-			resolved, err = s.resolvePreparedPromptAnswer(ctx, answer)
+			resolved, err = s.resolveQuestion(answer)
 		}
 		if resolved {
 			results[answer.index].Outcome = PromptAnswerOutcomeResolved
@@ -167,19 +137,13 @@ func (s *executionPromptStore) resolvePromptBatch(
 	return results, nil
 }
 
-func (s *executionPromptStore) resolvePreparedPromptAnswer(ctx context.Context, answer preparedPromptAnswer) (bool, error) {
-	if answer.entry.snapshot.Request.Approval {
-		if answer.entry.approval == nil {
-			return false, errors.New("pending Approval lifecycle is required")
-		}
-		return s.resolveApproval(ctx, answer, nil)
-	}
+func (s *executionPromptStore) resolveQuestion(answer preparedPromptAnswer) (bool, error) {
 	entry := answer.entry
 	id := entry.snapshot.Request.ToolCallID
 	s.mu.Lock()
 	removed := s.removePromptEntryLocked(string(id), entry)
 	if removed {
-		s.resolvePromptFollowUpLocked(answer.stepID, id, answer.successors)
+		s.resolvePromptFollowUpLocked(answer)
 	}
 	s.mu.Unlock()
 	if !removed {
@@ -192,6 +156,19 @@ func (s *executionPromptStore) resolvePreparedPromptAnswer(ctx context.Context, 
 	err := s.publishResolved(entry.snapshot)
 	entry.response <- answer.delivery
 	return true, err
+}
+
+func validateQuestionBatch(request tools.AskQuestionRequest) error {
+	if request.QuestionBatch == nil {
+		return nil
+	}
+	if request.Origin != tools.AskQuestionOriginModelTool {
+		return PromptBatchInvariantError{ToolCallID: string(request.ToolCallID), Detail: "invalid Question origin"}
+	}
+	if _, ok := request.QuestionBatch.Position(request.ToolCallID); !ok {
+		return PromptBatchInvariantError{ToolCallID: string(request.ToolCallID), Detail: "Question missing from prepared batch"}
+	}
+	return nil
 }
 
 func (a *Authority) resolveExactApproval(
@@ -237,18 +214,14 @@ func promptResolutionForCommand(
 	request tools.AskQuestionRequest,
 	command PromptAnswerCommand,
 ) (executionPromptResult, error) {
-	var resolution tools.AskQuestionResolution
 	switch answer := command.Payload.(type) {
-	case PromptQuestionAnswerCommand:
-		resolution = answer.Answer
-	case PromptApprovalAnswerCommand:
-		resolution = answer.Answer
-	case PromptDeclinedCommand:
+	case tools.AskQuestionResolution:
+		return resolvedExecutionPromptResult(answer), tools.ValidateAskQuestionResolution(request, answer)
+	case tools.PromptDeclined:
 		return declinedExecutionPromptResult(context.Canceled), nil
 	default:
 		return executionPromptResult{}, errors.New("prompt answer command payload is invalid")
 	}
-	return resolvedExecutionPromptResult(resolution), tools.ValidateAskQuestionResolution(request, resolution)
 }
 
 func skippedPromptAnswerResults(commands []PromptAnswerCommand) []PromptAnswerResult {

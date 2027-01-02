@@ -30,7 +30,7 @@ func (p *WorkspacePermissions) Contains(path string) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, root := range p.roots {
-		inside, err := FilesystemRootContains(root, path)
+		inside, err := root.Contains(path)
 		if err != nil || inside {
 			return inside, err
 		}
@@ -43,7 +43,7 @@ func (p *WorkspacePermissions) Learn(ctx context.Context, projectID, path string
 	if err != nil || root == nil {
 		return false, err
 	}
-	inside, err := FilesystemRootContains(*root, path)
+	inside, err := root.Contains(path)
 	if err != nil {
 		return false, err
 	}

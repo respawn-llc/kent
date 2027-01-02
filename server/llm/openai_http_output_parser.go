@@ -58,7 +58,7 @@ func (p *parsedResponseOutput) add(item responses.ResponseOutputItemUnion, index
 			p.CanonicalItems = append(p.CanonicalItems, source)
 		}
 	case "reasoning":
-		p.addReasoning(item, source)
+		p.addReasoning(item, source, policy)
 	case "compaction":
 		compaction := item.AsCompaction()
 		source.Type = ResponseItemTypeCompaction
@@ -199,31 +199,39 @@ func (p *parsedResponseOutput) addCall(source ResponseItem, id, callID, name, in
 	p.ToolCalls = append(p.ToolCalls, call)
 }
 
-func (p *parsedResponseOutput) addReasoning(item responses.ResponseOutputItemUnion, source ResponseItem) {
+func (p *parsedResponseOutput) addReasoning(item responses.ResponseOutputItemUnion, source ResponseItem, policy responsesPolicy) {
 	reasoningItem := item.AsReasoning()
 	source.Type = ResponseItemTypeReasoning
 	source.ID = textutil.OptionalTrimmedString(reasoningItem.ID)
 	source.VerbatimReasoning = verbatimReasoningFromContent(reasoningItem.Content)
 	source.EncryptedContent = textutil.OptionalTrimmedString(reasoningItem.EncryptedContent)
-	for summaryIndex, summary := range reasoningItem.Summary {
-		if strings.TrimSpace(summary.Text) == "" {
-			continue
+	appendPart := func(index int64, text string) {
+		if strings.TrimSpace(text) == "" {
+			return
 		}
-		index := int64(summaryIndex)
 		var identity *ReasoningItemIdentity
 		if source.ID != nil {
 			identity = &ReasoningItemIdentity{ItemID: *source.ID, PartIndex: &index}
 		}
-		entry := ReasoningEntry{
+		source.ReasoningSummary = append(source.ReasoningSummary, ReasoningEntry{
 			Role: textutil.Value(reasoningRoleSummary),
-			Text: summary.Text,
+			Text: text,
 			SourceCoordinate: &ReasoningSourceCoordinate{
 				OutputIndex: textutil.Value(source.OutputIndex),
 				PartIndex:   textutil.Value(index),
 			},
 			ItemIdentity: identity,
+		})
+	}
+	for i, summary := range reasoningItem.Summary {
+		appendPart(int64(i), summary.Text)
+	}
+	if len(source.ReasoningSummary) == 0 && policy != nil && policy.plaintextReasoning() {
+		for i, part := range reasoningItem.Content {
+			if part.Type == "reasoning_text" {
+				appendPart(int64(i), part.Text)
+			}
 		}
-		source.ReasoningSummary = append(source.ReasoningSummary, entry)
 	}
 	p.CanonicalItems = append(p.CanonicalItems, source)
 	p.Reasoning = append(p.Reasoning, source.ReasoningSummary...)

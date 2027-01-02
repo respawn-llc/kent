@@ -2,6 +2,7 @@ package patch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -32,14 +33,13 @@ func TestAbsoluteForeignManagedWorktreePatchIsDeniedBeforeMove(t *testing.T) {
 	approvalCalls := 0
 	filesystemContext := runtimewirefixture.FilesystemContext(t, filepath.Join(currentRoot, "nested"))
 	filesystemContext.ManagedWorktree = pathContext
-	tool := newPatchTestToolWithContext(
-		t,
-		filesystemContext,
-		WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(context.Context, tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
+	tool := newPatchTestToolWithContext(t, tools.FileAccessPolicyConfig{
+		Context: filesystemContext,
+		Approver: runtimewirefixture.FileAccessApprover(func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
 			approvalCalls++
 			return tools.FileAccessApproval{Kind: tools.FileAccessApprovalAllowOnce}, nil
-		})),
-	)
+		}),
+	})
 	if err := os.MkdirAll(foreignRoot, 0o755); err != nil {
 		t.Fatalf("mkdir foreign root: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestPatchDeniesEveryForeignAbsoluteTargetKind(t *testing.T) {
 	}
 	filesystemContext := runtimewirefixture.FilesystemContext(t, filepath.Join(currentRoot, "nested"))
 	filesystemContext.ManagedWorktree = pathContext
-	tool := newPatchTestToolWithContext(t, filesystemContext)
+	tool := newPatchTestToolWithContext(t, tools.FileAccessPolicyConfig{Context: filesystemContext})
 	update := filepath.Join(foreignRoot, "update.txt")
 	deletePath := filepath.Join(foreignRoot, "delete.txt")
 	missingDeletePath := filepath.Join(foreignRoot, "missing-delete.txt")
@@ -132,7 +132,7 @@ func TestPatchResolvesRelativePathsBeforeManagedWorktreePolicy(t *testing.T) {
 	}
 	filesystemContext := runtimewirefixture.FilesystemContext(t, workingDirectory)
 	filesystemContext.ManagedWorktree = managed
-	tool := newPatchTestToolWithContext(t, filesystemContext, WithAllowOutsideWorkspace(true))
+	tool := newPatchTestToolWithContext(t, tools.FileAccessPolicyConfig{Context: filesystemContext, AllowOutsideWorkspace: true})
 
 	currentResult := callPatch(t, tool, "relative-current", "*** Begin Patch\n*** Update File: ../current.txt\n-before\n+after\n*** End Patch\n")
 	if currentResult.IsError {
@@ -277,6 +277,37 @@ func TestDeleteThenAddNestedFileReplacesFileWithDirectory(t *testing.T) {
 	}
 	if string(data) != "package main\n\nfunc main() {}\n" {
 		t.Fatalf("unexpected nested replacement contents: %q", string(data))
+	}
+}
+
+func TestConflictingPatchRestoresFileReplacedByDirectory(t *testing.T) {
+	dir := t.TempDir()
+	original := filepath.Join(dir, "tools")
+	if err := os.WriteFile(original, []byte("original\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result := callPatch(t, newPatchTestTool(t, dir), "conflict", `*** Begin Patch
+*** Delete File: tools
+*** Add File: tools/main.go
++package main
+*** Add File: z
++file
+*** Add File: z/child
++conflict
+*** End Patch
+`)
+	if !result.IsError {
+		t.Fatal("accepted a file as another target's parent")
+	}
+	var conflict struct {
+		Kind failureKind `json:"kind"`
+	}
+	if err := json.Unmarshal(result.Output, &conflict); err != nil || conflict.Kind != failureKindMalformedSyntax {
+		t.Fatalf("expected conflicting patch rejection, got %s: %v", result.Output, err)
+	}
+	assertPatchFileContent(t, original, "original\n")
+	if _, err := os.Stat(filepath.Join(dir, "z")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("conflicting target stat: %v", err)
 	}
 }
 
@@ -618,8 +649,8 @@ func TestCommitStagedFilesRollsBackCommittedTargetsOnLaterFailure(t *testing.T) 
 	defer func() { _ = os.Remove(secondStage) }()
 
 	states := []*patchFileState{
-		{Exists: true, NewPath: first, Original: first, StagedPath: firstStage},
-		{Exists: true, NewPath: blockingDir, Original: blockingDir, StagedPath: secondStage},
+		{NewPath: first, Original: first, StagedPath: firstStage},
+		{NewPath: blockingDir, Original: blockingDir, StagedPath: secondStage},
 	}
 
 	_, err = commitStagedFiles(nil, states, nil)
@@ -674,11 +705,11 @@ func TestCommitStagedFilesRollsBackOnManagedWorktreeRevalidationFailure(t *testi
 	}
 	filesystemContext := runtimewirefixture.FilesystemContext(t, currentWorkspace)
 	filesystemContext.ManagedWorktree = pathContext
-	tool := newPatchTestToolWithContext(t, filesystemContext)
+	tool := newPatchTestToolWithContext(t, tools.FileAccessPolicyConfig{Context: filesystemContext})
 
 	_, err = commitStagedFiles(
 		tool,
-		[]*patchFileState{{Exists: false, NewPath: foreignTarget, Original: foreignTarget, StagedPath: stage}},
+		[]*patchFileState{{NewPath: foreignTarget, Original: foreignTarget, StagedPath: stage}},
 		map[string]wholeFileDeletionTarget{
 			deleteTarget: {},
 		},
@@ -709,7 +740,7 @@ func TestPrepareCommitStatesRevalidatesBeforeStagingForeignTargets(t *testing.T)
 	}
 	filesystemContext := runtimewirefixture.FilesystemContext(t, currentWorkspace)
 	filesystemContext.ManagedWorktree = pathContext
-	tool := newPatchTestToolWithContext(t, filesystemContext)
+	tool := newPatchTestToolWithContext(t, tools.FileAccessPolicyConfig{Context: filesystemContext})
 	currentTarget := filepath.Join(currentRoot, "current.txt")
 	foreignTarget := filepath.Join(foreignRoot, "foreign.txt")
 	state := &applyState{
@@ -745,10 +776,13 @@ func TestOutsideWorkspaceEditRejectionContainsSteeringMessage(t *testing.T) {
 	}
 
 	approveCalls := 0
-	tool := newPatchTestTool(t, workspace, WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(context.Context, tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
-		approveCalls++
-		return tools.FileAccessApproval{Kind: tools.FileAccessApprovalDeny}, nil
-	})))
+	tool := newPatchTestToolWithContext(t, tools.FileAccessPolicyConfig{
+		Context: runtimewirefixture.FilesystemContext(t, workspace),
+		Approver: runtimewirefixture.FileAccessApprover(func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
+			approveCalls++
+			return tools.FileAccessApproval{Kind: tools.FileAccessApprovalDeny}, nil
+		}),
+	})
 
 	result := callPatch(t, tool, "deny-outside", "*** Begin Patch\n*** Update File: "+target+"\n-start\n+done\n*** End Patch\n")
 	if !result.IsError {

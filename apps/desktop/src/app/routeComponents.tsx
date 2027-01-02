@@ -24,9 +24,11 @@ import {
   useChatHistoryBookmark,
   SidebarRootOwner,
   useOwnedSidebarRoots,
+  useSidebarShell,
   writeBrowserStorage,
   writeLastProjectRoute,
   appStorageKey,
+  ChatQuestionBatchRoute,
   sessionChatHistoryStateSchema,
 } from "@/app-facade";
 import { RouteTransitionFrame } from "./RouteTransitionFrame";
@@ -276,7 +278,18 @@ function ChatRouteContent({
 }: Readonly<{ projectID: string; sessionID: string | null; initialAgentRole?: string | undefined }>) {
   const bookmark = useChatHistoryBookmark(projectID, sessionID);
   const appNavigation = useAppNavigation();
-  const { open } = useOwnedSidebarRoots();
+  const { open, release } = useOwnedSidebarRoots();
+  const { currentSurface } = useSidebarShell();
+  const location = useLocation({ structuralSharing: false });
+  const batchRoute = useMemo(
+    () => ({
+      location,
+      reveal: () => {
+        if (sessionID === null && currentSurface()?.mode === "overlay") release();
+      },
+    }),
+    [currentSurface, location, release, sessionID],
+  );
   const navigation = {
     projectID,
     openTask: (taskID: string) => {
@@ -288,15 +301,17 @@ function ChatRouteContent({
       appNavigation.openSessionChat({ projectID, sessionID: editedSessionID }),
   };
   return (
-    <ChatDestination
-      opening={
-        bookmark.sessionID === null
-          ? { kind: "new_chat", projectID, workspace: null, initialAgentRole }
-          : { kind: "session", projectID, sessionID: bookmark.sessionID }
-      }
-      navigation={navigation}
-      onSessionDelivered={bookmark.delivered}
-      onPopOutCreated={appNavigation.back}
-    />
+    <ChatQuestionBatchRoute.Provider value={batchRoute}>
+      <ChatDestination
+        opening={
+          bookmark.sessionID === null
+            ? { kind: "new_chat", projectID, workspace: null, initialAgentRole }
+            : { kind: "session", projectID, sessionID: bookmark.sessionID }
+        }
+        navigation={navigation}
+        onSessionDelivered={bookmark.delivered}
+        onPopOutCreated={appNavigation.back}
+      />
+    </ChatQuestionBatchRoute.Provider>
   );
 }

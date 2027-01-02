@@ -827,6 +827,7 @@ func decodePayload[T EventRecordPayload](_ int, data []byte) (EventRecordPayload
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return nil, err
 	}
+	decodeStoredWorkflowAssignment(&payload)
 	return payload, nil
 }
 

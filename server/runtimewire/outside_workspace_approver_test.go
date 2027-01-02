@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"testing/synctest"
 
 	askquestion "core/server/tools"
 )
@@ -31,7 +32,7 @@ func TestOutsideWorkspaceApprovalDecisionAndCache(t *testing.T) {
 			for call := 1; call <= 2; call++ {
 				request := outsideWorkspaceApprovalRequest()
 				if call == 2 {
-					request.Targets = []askquestion.FileAccessTarget{{
+					request = []askquestion.FileAccessTarget{{
 						RequestedPath: "/different/outside/file",
 						ResolvedPath:  "/different/outside/file",
 					}}
@@ -82,20 +83,18 @@ func TestOutsideWorkspaceApprovalFailureDoesNotCache(t *testing.T) {
 }
 
 func outsideWorkspaceApprovalContext() context.Context {
-	return askquestion.WithApprovalLifecycle(
-		askquestion.WithExecutionIdentity(context.Background(), askquestion.ExecutionIdentity{
-			StepID:     "22222222-2222-4222-8222-222222222222",
-			ToolCallID: "call-edit",
-		}),
-		askquestion.NewApprovalLifecycle(),
-	)
+	ctx, _ := askquestion.BeginExecution(context.Background(), askquestion.ExecutionIdentity{
+		StepID:     "22222222-2222-4222-8222-222222222222",
+		ToolCallID: "call-edit",
+	})
+	return ctx
 }
 
-func outsideWorkspaceApprovalRequest() askquestion.FileAccessApprovalRequest {
-	return askquestion.FileAccessApprovalRequest{Targets: []askquestion.FileAccessTarget{{
+func outsideWorkspaceApprovalRequest() []askquestion.FileAccessTarget {
+	return []askquestion.FileAccessTarget{{
 		RequestedPath: "/outside/file",
 		ResolvedPath:  "/real/outside/file",
-	}}}
+	}}
 }
 
 func TestOutsideWorkspaceApprovalRetainsExecutingToolIdentity(t *testing.T) {
@@ -113,11 +112,8 @@ func TestOutsideWorkspaceApprovalRetainsExecutingToolIdentity(t *testing.T) {
 	}}
 
 	_, err := approver.Approve(
-		askquestion.WithApprovalLifecycle(askquestion.WithExecutionIdentity(context.Background(), askquestion.ExecutionIdentity{
-			StepID:     "22222222-2222-4222-8222-222222222222",
-			ToolCallID: "call-edit",
-		}), askquestion.NewApprovalLifecycle()),
-		askquestion.FileAccessApprovalRequest{Targets: targets},
+		outsideWorkspaceApprovalContext(),
+		targets,
 	)
 	if err != nil {
 		t.Fatalf("Approve: %v", err)
@@ -132,4 +128,41 @@ func TestOutsideWorkspaceApprovalRetainsExecutingToolIdentity(t *testing.T) {
 	if received.Question != "" {
 		t.Fatalf("server materialized access Approval copy %q", received.Question)
 	}
+}
+
+func TestOutsideWorkspaceApprovalWaitsForOwner(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		broker := askquestion.NewAskQuestionBroker()
+		requests := make(chan askquestion.AskQuestionRequest)
+		answers := make(chan askquestion.AskQuestionApproval)
+		broker.SetLifecycleAskHandler(func(_ context.Context, request askquestion.AskQuestionRequest) (askquestion.AskQuestionResolution, error) {
+			requests <- request
+			answer := <-answers
+			return answer, request.AcceptApproval(answer)
+		})
+		done := make(chan error, 1)
+		go func() {
+			_, err := NewOutsideWorkspaceApprover(broker).Approve(outsideWorkspaceApprovalContext(), outsideWorkspaceApprovalRequest())
+			done <- err
+		}()
+		request := <-requests
+		want := []askquestion.AskQuestionApprovalOption{
+			{Decision: askquestion.AskQuestionApprovalDecisionAllowOnce},
+			{Decision: askquestion.AskQuestionApprovalDecisionAllowSession},
+			{Decision: askquestion.AskQuestionApprovalDecisionDeny},
+		}
+		if !request.Approval || len(request.Suggestions) != 0 || !reflect.DeepEqual(request.ApprovalOptions, want) {
+			t.Fatalf("unexpected choices: %+v", request)
+		}
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("returned before owner decision: %v", err)
+		default:
+		}
+		answers <- askquestion.AskQuestionApproval{Decision: askquestion.AskQuestionApprovalDecisionDeny}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
 }

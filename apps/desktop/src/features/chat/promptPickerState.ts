@@ -53,13 +53,14 @@ export type PickerAction =
     }>
   | Readonly<{ kind: "pointer-confirm"; selection: PickerSelection; originToolCallID: string }>
   | Readonly<{ kind: "commentary"; text: string; toolCallID?: string }>
+  | Readonly<{ kind: "select-notified-question"; uuid: string }>
   | Readonly<{ kind: "navigate"; direction: -1 | 1 }>;
 export type PickerTransition = Readonly<{
   state: PickerState;
   effect: "none" | "focus-field" | "submit";
 }>;
 
-type PickerEditAction = Exclude<PickerAction, { kind: "sync" | "navigate" }>;
+type PickerEditAction = Exclude<PickerAction, { kind: "sync" | "navigate" | "select-notified-question" }>;
 
 export function emptyPickerState(): PickerState {
   return { current: null, drafts: new Map(), batchToolCallIDs: [] };
@@ -80,6 +81,14 @@ export function transitionPicker(
   const { batch, state } = synchronized;
   const { current } = state;
   if (current === null || action.kind === "sync") return { state, effect: "none" };
+  if (action.kind === "select-notified-question") {
+    const first = batch.find((prompt) => {
+      if (prompt.kind !== "ordinary" || prompt.questionBatchNotificationID !== action.uuid) return false;
+      const draft = state.drafts.get(prompt.toolCallID);
+      return draft !== undefined && !isPickerDraftComplete(draft);
+    });
+    return { state: first === undefined ? state : { ...state, current: first.toolCallID }, effect: "none" };
+  }
   if (!actionOriginIsCurrent(action, current)) return { state, effect: "none" };
   const currentState: MutablePickerState = {
     current,

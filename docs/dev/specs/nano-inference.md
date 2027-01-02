@@ -14,7 +14,7 @@
 - Nano must expose `timeout_seconds`, defaulting to 120 seconds, and `concurrency`, defaulting to five simultaneous invocations.
 - Nano connection, model, context, timeout, and feature settings must use the normal configuration layers. `nano.concurrency` must be global server configuration only and bound nano invocations across all workspaces.
 - Explicit incomplete or invalid nano settings must fail configuration validation.
-- Nano feature switches must use `[nano.features]`. `session_naming` must default to true when nano is configured. Setting it false must disable automatic Session naming.
+- Nano feature switches must use `[nano.features]`. `session_naming` must default to true when nano is configured. Setting it false must disable Nano title generation for Sessions.
 
 ## Invocation
 

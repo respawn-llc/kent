@@ -18,43 +18,42 @@ type runtimeMainViewCandidateClient interface {
 }
 
 type runtimeMainViewRequest struct {
-	recovery *ongoingReopenPhase
+	recovery    *ongoingReopenPhase
+	observation atomic.Pointer[error]
 }
 
 func (m *uiModel) startReopenMainViewRefresh() tea.Cmd {
 	if reopen := m.ongoingRehydration.reopen; reopen != nil {
-		return m.requestRuntimeMainView(runtimeMainViewRequest{recovery: reopen})
+		return m.requestRuntimeMainView(&runtimeMainViewRequest{recovery: reopen})
 	}
 	return nil
 }
 
-func (m *uiModel) acceptsRuntimeMainView(request runtimeMainViewRequest) bool {
+func (m *uiModel) acceptsRuntimeMainView(request *runtimeMainViewRequest) bool {
 	return request.recovery == nil || request.recovery == m.ongoingRehydration.reopen
 }
 
 func (m *uiModel) startRuntimeMainViewRefresh() tea.Cmd {
-	return m.requestRuntimeMainView(runtimeMainViewRequest{})
+	return m.requestRuntimeMainView(&runtimeMainViewRequest{})
 }
 
-func (m *uiModel) requestRuntimeMainView(request runtimeMainViewRequest) tea.Cmd {
+func (m *uiModel) requestRuntimeMainView(request *runtimeMainViewRequest) tea.Cmd {
 	if m == nil || !m.hasRuntimeClient() || !m.acceptsRuntimeMainView(request) {
 		return nil
 	}
 	if m.runtimeMainViewInFlight != nil {
 		if pending := m.runtimeMainViewPending; pending == nil || pending.recovery != nil {
-			m.runtimeMainViewPending = &request
+			m.runtimeMainViewPending = request
 		}
 		return nil
 	}
-	m.runtimeMainViewToken++
-	token := m.runtimeMainViewToken
+	m.runtimeMainViewRetry = nil
+	m.runtimeMainViewInFlight = request
 	client := m.runtimeClient()
-	flight := new(atomic.Pointer[error])
-	m.runtimeMainViewInFlight = flight
 	var observe func(error)
 	if request.recovery != nil {
 		// Connection observations can supersede this result before the reducer receives it.
-		observe = func(err error) { flight.Store(new(err)) }
+		observe = func(err error) { request.observation.Store(new(err)) }
 	}
 	return func() tea.Msg {
 		var (
@@ -70,7 +69,6 @@ func (m *uiModel) requestRuntimeMainView(request runtimeMainViewRequest) tea.Cmd
 			}
 		}
 		return runtimeMainViewRefreshedMsg{
-			token:   token,
 			request: request,
 			view:    view,
 			err:     err,
@@ -82,23 +80,20 @@ func (m *uiModel) drainPendingRuntimeMainViewRefresh() tea.Cmd {
 	if m == nil || m.runtimeMainViewPending == nil || m.runtimeMainViewInFlight != nil {
 		return nil
 	}
-	request := *m.runtimeMainViewPending
+	request := m.runtimeMainViewPending
 	m.runtimeMainViewPending = nil
 	return m.requestRuntimeMainView(request)
 }
 
 func (m *uiModel) handleRuntimeMainViewRefreshed(msg runtimeMainViewRefreshedMsg) tea.Cmd {
-	if m == nil || msg.token != m.runtimeMainViewToken {
+	if m == nil || m.runtimeMainViewInFlight == nil || msg.request != m.runtimeMainViewInFlight {
 		return nil
 	}
-	flight := m.runtimeMainViewInFlight
 	m.runtimeMainViewInFlight = nil
 	if msg.request.recovery == nil {
 		m.observeRuntimeRequestResult(msg.err)
-	} else if flight != nil {
-		if outcome := flight.Swap(nil); outcome != nil {
-			m.observeRuntimeRequestResult(*outcome)
-		}
+	} else if outcome := msg.request.observation.Load(); outcome != nil {
+		m.observeRuntimeRequestResult(*outcome)
 	}
 	if !m.acceptsRuntimeMainView(msg.request) {
 		return m.drainPendingRuntimeMainViewRefresh()
@@ -109,8 +104,9 @@ func (m *uiModel) handleRuntimeMainViewRefreshed(msg runtimeMainViewRefreshedMsg
 		}
 		if m.runtimeDisconnectStatusVisible() &&
 			(runtimeattach.IsRuntimeConnectionError(msg.err) || runtimeattach.IsRuntimeTimeoutError(msg.err)) {
+			m.runtimeMainViewRetry = msg.request
 			return tea.Tick(transcriptSubscriptionRetryDelay, func(time.Time) tea.Msg {
-				return runtimeMainViewRetryMsg{token: msg.token, request: msg.request}
+				return runtimeMainViewRetryMsg{request: msg.request}
 			})
 		}
 		return tea.Batch(

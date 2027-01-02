@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func TestGatewaySessionCatalogGroupsRejectInvalidSelectorsAndPageBounds(t *testing.T) {
@@ -118,7 +119,7 @@ func TestGatewaySessionCatalogGroupsRemotePageAndProjectObservation(t *testing.T
 			t.Error("empty Needs Attention Page omitted version")
 		}
 	}
-	sub, err := client.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{ProjectId: &f.bindingA.ProjectID})
+	sub, err := client.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatal(err)
 	}

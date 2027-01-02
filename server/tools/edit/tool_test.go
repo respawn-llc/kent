@@ -3,7 +3,6 @@ package edit
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,14 +47,13 @@ func TestAbsoluteForeignManagedWorktreeEditIsDenied(t *testing.T) {
 	approvalCalls := 0
 	filesystemContext := runtimewirefixture.FilesystemContext(t, filepath.Join(currentRoot, "nested"))
 	filesystemContext.ManagedWorktree = pathContext
-	tool := newTestToolWithFilesystemContext(
-		t,
-		filesystemContext,
-		WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(context.Context, tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
+	tool := newTestToolWithFilesystemContext(t, tools.FileAccessPolicyConfig{
+		Context: filesystemContext,
+		Approver: runtimewirefixture.FileAccessApprover(func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
 			approvalCalls++
 			return tools.FileAccessApproval{Kind: tools.FileAccessApprovalAllowOnce}, nil
-		})),
-	)
+		}),
+	})
 	if err := os.MkdirAll(foreignRoot, 0o755); err != nil {
 		t.Fatalf("mkdir foreign root: %v", err)
 	}
@@ -102,7 +100,7 @@ func TestEditManagedWorktreeGuardSkipsNonForeignTargets(t *testing.T) {
 	}
 	filesystemContext := runtimewirefixture.FilesystemContext(t, filepath.Join(currentRoot, "nested"))
 	filesystemContext.ManagedWorktree = managedWorktree
-	tool := newTestToolWithFilesystemContext(t, filesystemContext, WithAllowOutsideWorkspace(true))
+	tool := newTestToolWithFilesystemContext(t, tools.FileAccessPolicyConfig{Context: filesystemContext, AllowOutsideWorkspace: true})
 
 	tests := []struct {
 		name    string
@@ -209,6 +207,22 @@ func TestEncodingAndBinaryGuards(t *testing.T) {
 	}
 }
 
+func TestEditPreservesBOMAcrossCreateAndReplace(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "text.txt")
+	writeEditTestFile(t, target, "\ufeff \n", 0o644)
+	tool := newTestTool(t, dir)
+	for _, step := range []struct{ old, next string }{
+		{"", "first"},
+		{"first", "second"},
+	} {
+		requireEditSuccess(t, callEdit(t, tool, map[string]any{
+			"path": target, "old_string": step.old, "new_string": step.next,
+		}))
+		assertEditTestFileContent(t, target, "\ufeff"+step.next)
+	}
+}
+
 func TestDeletionIncludesFollowingNewlineAfterUniqueness(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "a.txt")
@@ -274,22 +288,20 @@ func TestOutsideWorkspaceDenialReturnsTypedOuterOutcome(t *testing.T) {
 	target := filepath.Join(outside, "target.txt")
 	writeEditTestFile(t, target, "old\n", 0o644)
 	commentary := "keep it local"
-	tool := newTestTool(t, workspace, WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(context.Context, tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
-		return tools.FileAccessApproval{Kind: tools.FileAccessApprovalDeny, Commentary: &commentary}, nil
-	})))
+	tool := newTestToolWithFilesystemContext(t, tools.FileAccessPolicyConfig{
+		Context: runtimewirefixture.FilesystemContext(t, workspace),
+		Approver: runtimewirefixture.FileAccessApprover(func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
+			return tools.FileAccessApproval{Kind: tools.FileAccessApprovalDeny, Commentary: &commentary}, nil
+		}),
+	})
 
 	result := callEdit(t, tool, map[string]any{"path": target, "old_string": "old", "new_string": "new"})
 	if !result.IsError || result.CallID != "call" || result.Name != toolspec.ToolEdit || result.QuestionAnswer != nil {
 		t.Fatalf("terminal denied result = %+v", result)
 	}
-	denial := editFileAccessFailure(tools.FileAccessOutcome{
-		Kind: tools.FileAccessDeniedByUser, Request: tools.FileAccessRequest{RequestedPath: target},
-		Commentary: &commentary,
-	})
-	var typed failure
-	if !errors.As(denial, &typed) || typed.denialCommentary == nil ||
-		typed.denialCommentary.Value() == nil || *typed.denialCommentary.Value() != commentary {
-		t.Fatalf("typed edit denial commentary = %+v", typed.denialCommentary)
+	message := toolResultText(t, result)
+	if !strings.HasSuffix(message, "\n"+tools.DenialCommentaryMarker+" "+commentary) || result.Summary == nil || *result.Summary != message {
+		t.Fatalf("edit denial commentary missing from terminal result: %+v", result)
 	}
 	assertEditTestFileContent(t, target, "old\n")
 }
@@ -304,13 +316,14 @@ func TestPathDenyPolicyBlocksCreateReplaceAndRealSymlinkTargets(t *testing.T) {
 		t.Fatalf("compile path deny policy: %v", err)
 	}
 	prompts := 0
-	tool := newTestTool(t, workspace,
-		WithPathDenyPolicy(policy),
-		WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(context.Context, tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
+	tool := newTestToolWithFilesystemContext(t, tools.FileAccessPolicyConfig{
+		Context:        runtimewirefixture.FilesystemContext(t, workspace),
+		PathDenyPolicy: policy,
+		Approver: runtimewirefixture.FileAccessApprover(func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
 			prompts++
 			return tools.FileAccessApproval{Kind: tools.FileAccessApprovalAllowOnce}, nil
-		})),
-	)
+		}),
+	})
 
 	createTarget := filepath.Join(deniedRoot, "created.txt")
 	created := callEdit(t, tool, map[string]any{"path": createTarget, "old_string": "", "new_string": "new\n"})
@@ -374,14 +387,14 @@ func newNonTemporaryOutsideDir(t *testing.T) string {
 	)
 }
 
-func newTestTool(t *testing.T, dir string, opts ...Option) *Tool {
+func newTestTool(t *testing.T, dir string) *Tool {
 	t.Helper()
-	return newTestToolWithFilesystemContext(t, runtimewirefixture.FilesystemContext(t, dir), opts...)
+	return newTestToolWithFilesystemContext(t, tools.FileAccessPolicyConfig{Context: runtimewirefixture.FilesystemContext(t, dir)})
 }
 
-func newTestToolWithFilesystemContext(t *testing.T, filesystemContext tools.FilesystemContext, opts ...Option) *Tool {
+func newTestToolWithFilesystemContext(t *testing.T, config tools.FileAccessPolicyConfig) *Tool {
 	t.Helper()
-	tool, err := New(filesystemContext, opts...)
+	tool, err := New(config)
 	if err != nil {
 		t.Fatalf("new edit tool: %v", err)
 	}

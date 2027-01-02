@@ -53,8 +53,15 @@ func (e *ResponsesInputItemPreparationError) Error() string {
 func (e *ResponsesInputItemPreparationError) Unwrap() error { return ErrResponsesInputItemUnprepared }
 
 func buildResponsesInput(canonical []ResponseItem) ([]responses.ResponseInputItemUnionParam, error) {
-	items := make([]responses.ResponseInputItemUnionParam, 0, len(canonical))
-	for idx, item := range canonical {
+	return buildResponsesInputFrom(canonical, 0, nil)
+}
+
+// Preserve absolute item indices in errors when only the new input needs
+// validation. An optional checkpoint owns the exact bytes used for comparison.
+func buildResponsesInputFrom(canonical []ResponseItem, first int, checkpoint []json.RawMessage) ([]responses.ResponseInputItemUnionParam, error) {
+	items := make([]responses.ResponseInputItemUnionParam, 0, len(canonical)-first)
+	for idx := first; idx < len(canonical); idx++ {
+		item := canonical[idx]
 		raw := bytes.TrimSpace(item.Raw)
 		if len(raw) == 0 {
 			return nil, newResponsesInputItemPreparationError(idx, item, ResponsesInputPreparationMissingRaw)
@@ -62,7 +69,11 @@ func buildResponsesInput(canonical []ResponseItem) ([]responses.ResponseInputIte
 		if !json.Valid(raw) {
 			return nil, newResponsesInputItemPreparationError(idx, item, ResponsesInputPreparationInvalidRaw)
 		}
-		items = append(items, param.Override[responses.ResponseInputItemUnionParam](append(json.RawMessage(nil), raw...)))
+		owned := json.RawMessage(bytes.Clone(item.Raw))
+		if checkpoint != nil {
+			checkpoint[idx] = owned
+		}
+		items = append(items, param.Override[responses.ResponseInputItemUnionParam](json.RawMessage(bytes.TrimSpace(owned))))
 	}
 	return items, nil
 }

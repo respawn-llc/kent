@@ -3,7 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
-import { errorMessage, isTaskMissingError } from "@/api";
+import { isTaskMissingError } from "@/api";
 import type {
   SidebarDestination,
   SidebarMode,
@@ -11,7 +11,7 @@ import type {
   SidebarRootController,
   TaskDetailInitialFocus,
 } from "@/app-facade";
-import { useAppServices, useSidebarBackWhen } from "@/app-facade";
+import { requestFailureMessage, useAppServices, useSidebarBackWhen } from "@/app-facade";
 import { useStatusController } from "@/app-facade";
 import { ProjectLabelsProvider, TaskLabelAssignmentProvider } from "@/shared/labels";
 import { ErrorState, LoadingState } from "@/ui";
@@ -102,9 +102,9 @@ function TaskDetailDestination({
     if (taskMissing && navigator !== undefined) return null;
     return (
       <ErrorState
-        body={errorMessage(detail.error)}
+        body={requestFailureMessage(detail.error, t, t("app.requestFailure.generic"), { surface: "full" })}
         reveal={false}
-        title={t("states.error")}
+        title={t("task.detailLoadFailed")}
         onRetry={() => {
           detail.refetch();
         }}
@@ -124,8 +124,8 @@ function TaskDetailDestination({
   if (failure !== undefined)
     return (
       <ErrorState
-        body={errorMessage(failure.error)}
-        title={t("states.error")}
+        body={requestFailureMessage(failure.error, t, t("app.requestFailure.generic"), { surface: "full" })}
+        title={t("task.refreshFailed")}
         onRetry={failure.retry}
         retryLabel={t("app.retry")}
       />

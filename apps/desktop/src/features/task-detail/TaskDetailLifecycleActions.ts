@@ -3,9 +3,10 @@ import * as Atom from "effect/reactivity/Atom";
 import * as Effect from "effect/Effect";
 import type { TFunction } from "i18next";
 import { errorMessage, isTaskMissingError, WorktreeError, type TaskDetail } from "@/api";
-import { queryAction, queryAtom, type AppServices, type StatusController } from "@/app-facade";
-import { taskActionErrorMessage } from "@/shared/task-mutations";
-import { notifyTaskDeletionCleanup } from "@/shared/task-delete";
+import { keyedQueryAction, queryAtom, type AppServices, type StatusController } from "@/app-facade";
+import { taskActionErrorPresentation } from "@/shared/task-mutations";
+import { taskRequestKey } from "@/shared/execution-target";
+import { notifyTaskDeletionCleanup, taskDeletionMutationKey } from "@/shared/task-delete";
 import type { TaskDetailCompletion } from "./TaskDetailCommentActions";
 import type { TaskDetailDeleteDismissal } from "./taskDetailDismissal";
 import { refreshTaskDetail } from "./taskDetailQueries";
@@ -37,7 +38,7 @@ export function createTaskDetailLifecycleActions({
     await refreshTaskDetail(client, taskID, input.projectID);
     input.onChanged?.();
   };
-  const interruptObserver = new MutationObserver(client, {
+  const interruption = keyedQueryAction(client, taskRequestKey("interrupt", taskID), {
     mutationFn: async () => services.api.interruptTask(taskID),
     onSuccess: async (_result, input: Completion) => refresh(input),
     onError: (error) => {
@@ -58,24 +59,17 @@ export function createTaskDetailLifecycleActions({
       push({
         id: "task-approval-failed",
         title: t("task.approvalFailed"),
-        body: taskActionErrorMessage(error, t),
+        ...taskActionErrorPresentation(error, t),
         tone: "danger",
       });
     },
   });
   const interrupt = Atom.fn<TaskDetailCompletion>()(
-    (input) =>
+    (input, get) =>
       Effect.gen(function* () {
         const task = detail();
-        if (
-          task === undefined ||
-          !task.actions.canInterrupt ||
-          interruptObserver.getCurrentResult().isPending
-        )
-          return;
-        yield* Effect.tryPromise(async () =>
-          interruptObserver.mutate({ ...input, projectID: task.projectID }),
-        ).pipe(Effect.ignore);
+        if (!task?.actions.canInterrupt) return;
+        yield* get.setResult(interruption.submit, { ...input, projectID: task.projectID });
       }),
     { concurrent: true },
   );
@@ -90,44 +84,42 @@ export function createTaskDetailLifecycleActions({
       }),
     { concurrent: true },
   );
-  const deletion = queryAction(
-    new MutationObserver(client, {
-      mutationFn: async () => {
-        try {
-          return await services.api.deleteTask(taskID);
-        } catch (error) {
-          if (!isTaskMissingError(error)) throw error;
-          return {};
-        }
-      },
-      onError: (error) => {
+  const deletion = keyedQueryAction(client, [...taskDeletionMutationKey, taskID], {
+    mutationFn: async () => {
+      try {
+        return await services.api.deleteTask(taskID);
+      } catch (error) {
+        if (!isTaskMissingError(error)) throw error;
+        return {};
+      }
+    },
+    onError: (error) => {
+      push({
+        body:
+          error instanceof WorktreeError && error.detail.kind === "blocked"
+            ? t("board.deleteTaskWorktreeBlocked")
+            : errorMessage(error),
+        id: "task-detail-delete-error",
+        title: t("board.deleteTaskWindowError"),
+        tone: "danger",
+      });
+    },
+    onSuccess: async (result, dismiss: TaskDetailDeleteDismissal) => {
+      notifyTaskDeletionCleanup(result, push, t);
+      try {
+        const outcome = await dismiss();
+        if (outcome.kind === "failed") throw outcome.error;
+      } catch (error) {
         push({
-          body:
-            error instanceof WorktreeError && error.detail.kind === "blocked"
-              ? t("board.deleteTaskWorktreeBlocked")
-              : errorMessage(error),
-          id: "task-detail-delete-error",
+          body: errorMessage(error),
+          durationMs: Infinity,
+          id: "task-detail-delete-dismiss-error",
           title: t("board.deleteTaskWindowError"),
           tone: "danger",
         });
-      },
-      onSuccess: async (result, dismiss: TaskDetailDeleteDismissal) => {
-        notifyTaskDeletionCleanup(result, push, t);
-        try {
-          const outcome = await dismiss();
-          if (outcome.kind === "failed") throw outcome.error;
-        } catch (error) {
-          push({
-            body: errorMessage(error),
-            durationMs: Infinity,
-            id: "task-detail-delete-dismiss-error",
-            title: t("board.deleteTaskWindowError"),
-            tone: "danger",
-          });
-        }
-      },
-    }),
-  );
+      }
+    },
+  });
   const remove = Atom.fn<Readonly<{ dismiss: TaskDetailDeleteDismissal }>>()(
     (input, get) =>
       Effect.gen(function* () {
@@ -140,8 +132,8 @@ export function createTaskDetailLifecycleActions({
     interrupt,
     approve,
     remove,
-    deletion,
-    interruptRequest: queryAtom(interruptObserver),
+    deletionPending: deletion.pending,
+    interruptPending: interruption.pending,
     approvalRequest: queryAtom(approvalObserver),
     refresh,
   } as const;

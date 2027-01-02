@@ -91,7 +91,7 @@ import type {
 import type { BoardFilter } from "./workflowBoardFilters";
 import { requireUnarySuccess } from "./protobufRpc";
 import type { RpcTransport } from "./transport";
-import type { WorkflowProjectEventHandler } from "./workflowProjectEvents";
+import type { WorkflowEventScope, WorkflowProjectEventHandler } from "./workflowProjectEvents";
 import type { TaskSearchInput, TaskSearchResponse } from "./taskSearch";
 import { subscribeWorkflow } from "./workflowProjectEvents";
 import { projectEvents, type ProjectOverflowReporter } from "./projectEvents";
@@ -398,8 +398,8 @@ export class ApiClient implements ApiService {
     return projectEvents(this.#transport, projectID, this.reportProjectOverflow);
   }
 
-  subscribeWorkflow(workflowID: string, handler: WorkflowProjectEventHandler): ApiSubscription {
-    return subscribeWorkflow(this.#transport, workflowID, handler);
+  subscribeWorkflow(scope: WorkflowEventScope, handler: WorkflowProjectEventHandler): ApiSubscription {
+    return subscribeWorkflow(this.#transport, scope, handler);
   }
 
   subscribeAttentionNotifications(

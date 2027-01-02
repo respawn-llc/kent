@@ -9,11 +9,12 @@ import * as Atom from "effect/reactivity/Atom";
 import type { TFunction } from "i18next";
 import { useAtomMount, useAtomSet } from "@effect/atom-react";
 
-import { errorMessage, type WorkspaceCatalogRow, type WorkspaceUnlinkBlocker } from "@/api";
+import type { WorkspaceCatalogRow, WorkspaceUnlinkBlocker } from "@/api";
 import {
   completeProjectDeletion,
   queryAtom,
   queryKeys,
+  requestFailureMessage,
   workspaceCatalogInfiniteQueryOptions,
   type AppServices,
   type SidebarPageNavigator,
@@ -25,6 +26,10 @@ import {
   invalidateProjectWorkspaceOwners,
   invalidateProjectWorkspaceMetadata,
 } from "./useProjectEditData";
+
+function projectEditRequestFailure(error: unknown, t: TFunction): string {
+  return requestFailureMessage(error, t, t("app.requestFailure.generic"));
+}
 
 const explicitRequestOptions = { retry: false, networkMode: "always" } as const;
 const explicitReadOptions = {
@@ -120,8 +125,8 @@ export function createProjectEditViewModel({
       push({
         id: "project-edit-save-error",
         tone: "danger",
-        title: t("projectEdit.title"),
-        body: errorMessage(error),
+        title: t("projectEdit.requests.save"),
+        body: projectEditRequestFailure(error, t),
       });
     },
   });
@@ -142,8 +147,8 @@ export function createProjectEditViewModel({
       push({
         id: "project-edit-default-save-error",
         tone: "danger",
-        title: t("projectEdit.title"),
-        body: errorMessage(error),
+        title: t("projectEdit.requests.setDefault"),
+        body: projectEditRequestFailure(error, t),
       });
     },
   });
@@ -168,8 +173,8 @@ export function createProjectEditViewModel({
       push({
         id: "project-edit-workspace-attach-error",
         tone: "danger",
-        title: t("projectEdit.title"),
-        body: errorMessage(error),
+        title: t("projectEdit.requests.attach"),
+        body: projectEditRequestFailure(error, t),
       });
     },
   });
@@ -201,8 +206,8 @@ export function createProjectEditViewModel({
       push({
         id: "project-edit-workspace-unlink-error",
         tone: "danger",
-        title: t("projectEdit.title"),
-        body: errorMessage(error),
+        title: t("projectEdit.requests.detach"),
+        body: projectEditRequestFailure(error, t),
       });
     },
   });
@@ -236,8 +241,8 @@ export function createProjectEditViewModel({
       push({
         id: "project-delete-error",
         tone: "danger",
-        title: t("projectEdit.deleteTitle"),
-        body: errorMessage(error),
+        title: t("projectEdit.requests.delete"),
+        body: projectEditRequestFailure(error, t),
       });
     },
   });
@@ -275,13 +280,12 @@ export function createProjectEditViewModel({
         if (selected === null) return;
         yield* Effect.tryPromise(async () => attachObserver.mutate(selected.path)).pipe(Effect.ignore);
       }).pipe(
-        Effect.catch((error) =>
+        Effect.catch(() =>
           Effect.sync(() => {
             push({
               id: "project-edit-workspace-attach-error",
               tone: "danger",
-              title: t("projectEdit.title"),
-              body: errorMessage(error.cause),
+              title: t("projectEdit.chooseWorkspaceFailed"),
             });
           }),
         ),

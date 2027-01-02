@@ -5,7 +5,6 @@ import (
 
 	"core/shared/apicontract"
 	"core/shared/protoapi"
-	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
@@ -55,13 +54,6 @@ func (c *Remote) SubscribeFollowUp(ctx context.Context, request *promptpb.Follow
 	return subscribeGeneratedBinary[promptpb.FollowUpEvent](c, ctx,
 		bootstrapMethod(promptpb.File_kent_api_prompt_prompt_proto, "FollowUpService", "Watch"),
 		request, &promptpb.FollowUpStartResult{}, sessionStream(c, ctx, request),
-		streamStartError, binaryStreamCompletionError)
-}
-
-func (c *Remote) SubscribeSessionAttentionNotifications(ctx context.Context, request *attentionpb.SubscribeRequest) (serverapi.SessionAttentionNotificationSubscription, error) {
-	return subscribeGeneratedBinary[attentionpb.NotificationEvent](c, ctx,
-		bootstrapMethod(attentionpb.File_kent_api_attention_attention_proto, "SessionService", "Subscribe"),
-		request, &attentionpb.StartResult{}, sessionStream(c, ctx, request),
 		streamStartError, binaryStreamCompletionError)
 }
 

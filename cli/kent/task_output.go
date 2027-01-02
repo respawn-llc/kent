@@ -8,19 +8,27 @@ import (
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 )
 
-func writeTaskStartResult(stdout io.Writer, task *taskpb.TaskDetail) error {
-	if len(task.LiveSessions) == 1 {
-		session := task.LiveSessions[0]
-		identity := protoapi.SessionIdentityFromProto(session.SessionId, session.ShortId)
+func taskStartSession(applied *taskpb.StartApplied) *taskpb.AttentionCurrentNode {
+	var session *taskpb.AttentionCurrentNode
+	for _, node := range applied.CurrentNodes {
+		if node.SessionId != nil {
+			if session != nil {
+				return nil
+			}
+			session = node
+		}
+	}
+	return session
+}
+
+func writeTaskStartResult(stdout io.Writer, task *taskpb.TaskDetail, applied *taskpb.StartApplied) error {
+	if session := taskStartSession(applied); session != nil {
+		identity := protoapi.SessionIdentityFromProto(*session.SessionId, session.ShortId)
 		_, err := fmt.Fprintf(stdout, "Started task %s in session %s using workflow %q (%s).\n", taskDisplayID(task), identity.String(), task.Workflow.DisplayName, task.Workflow.WorkflowId)
 		return err
 	}
-	if len(task.CurrentScripts) == 1 {
-		fmt.Fprintf(stdout, "Started task %s with script %s using workflow %q (%s).\n", taskDisplayID(task), task.CurrentScripts[0].Path, task.Workflow.DisplayName, task.Workflow.WorkflowId)
-		return nil
-	}
-	fmt.Fprintf(stdout, "Started task %s using workflow %q (%s).\n", taskDisplayID(task), task.Workflow.DisplayName, task.Workflow.WorkflowId)
-	return nil
+	_, err := fmt.Fprintf(stdout, "Started task %s using workflow %q (%s).\n", taskDisplayID(task), task.Workflow.DisplayName, task.Workflow.WorkflowId)
+	return err
 }
 
 func writeTaskResumeResult(stdout io.Writer, task *taskpb.TaskDetail, resp *taskpb.ResumeApplied) error {
@@ -38,8 +46,8 @@ func writeTaskResumeResult(stdout io.Writer, task *taskpb.TaskDetail, resp *task
 	return nil
 }
 
-func writeTaskLifecycleResult(stdout io.Writer, action string, task *taskpb.TaskDetail) {
-	fmt.Fprintf(stdout, "%s %s.\n", action, taskDisplayID(task))
+func writeTaskLifecycleResult(stdout io.Writer, action, displayRef string) {
+	fmt.Fprintf(stdout, "%s %s.\n", action, displayRef)
 }
 
 func taskDisplayID(task *taskpb.TaskDetail) string {

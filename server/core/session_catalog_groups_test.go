@@ -40,6 +40,7 @@ import (
 
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 const (
@@ -302,12 +303,7 @@ func TestSessionCatalogGroupPageMembershipAndPagination(t *testing.T) {
 
 func (f catalogFixture) subscribe(t *testing.T) apicontract.WorkflowEventSubscription {
 	t.Helper()
-	return f.subscribeProject(t, f.binding.ProjectID)
-}
-
-func (f catalogFixture) subscribeProject(t *testing.T, projectID string) apicontract.WorkflowEventSubscription {
-	t.Helper()
-	sub, err := f.app.WorkflowClient().SubscribeWorkflowProject(t.Context(), &pb.ProjectSubscribeRequest{ProjectId: &projectID})
+	sub, err := f.app.WorkflowClient().SubscribeWorkflowProject(t.Context(), &emptypb.Empty{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -549,8 +545,11 @@ func TestSessionCatalogGroupEntryVersionBeforeSubscription(t *testing.T) {
 			if got := readVersion(catalogMain); !proto.Equal(got, version) {
 				t.Errorf("different project advanced main version: %v -> %v", version, got)
 			}
-			// A subsequent own-project entry proves the observer did not
-			// receive the other project's entry.
+			// The shared stream carries both Projects, each with its own version.
+			foreignEvent := nextCatalogEvent(t, sub, true)
+			if foreignEvent.GetProjectId() != foreignBinding.ProjectID || !proto.Equal(foreignEvent.SessionGroupEntry.EntryVersion, foreignAfter) {
+				t.Fatalf("foreign project observation received wrong event: %v", foreignEvent)
+			}
 			f.publish(other, catalogWaiting)
 			own := nextCatalogEvent(t, sub, true)
 			if own.GetProjectId() != pid || own.SessionGroupEntry.Category != catalogMain || own.SessionGroupEntry.Group != catalogAttention {
@@ -770,7 +769,7 @@ func TestSessionCatalogGroupRebindMovesResidentEntriesBetweenProjects(t *testing
 	sourceBefore := f.attentionVersion(t, source, catalogSubagent)
 	targetBefore := f.attentionVersion(t, target.ProjectID, catalogSubagent)
 	left := f.subscribe(t)
-	joined := f.subscribeProject(t, target.ProjectID)
+	joined := f.subscribe(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	if _, err := f.app.SessionLifecycleClient().RetargetSessionWorkspace(ctx, &sessionlaunchpb.SessionRetargetWorkspaceRequest{
@@ -782,12 +781,15 @@ func TestSessionCatalogGroupRebindMovesResidentEntriesBetweenProjects(t *testing
 	// enter Active before the move, then return to Inactive in the new scope.
 	for {
 		event := nextCatalogEvent(t, left, false)
-		if event.SessionGroupEntry == nil {
+		if event.GetProjectId() == source && event.SessionGroupEntry == nil {
 			break
 		}
 	}
 	for {
 		event := nextCatalogEvent(t, joined, true)
+		if event.GetProjectId() == source {
+			continue
+		}
 		if event.GetProjectId() != target.ProjectID || event.SessionGroupEntry.Category != catalogSubagent {
 			t.Fatalf("entry routed outside the target Subagent catalog: %v", event)
 		}
@@ -806,7 +808,7 @@ func TestSessionCatalogGroupRebindMovesResidentEntriesBetweenProjects(t *testing
 		t.Fatalf("target entries after rebind = %d, want %d", got, targetBefore+1)
 	}
 	event := nextCatalogEvent(t, joined, true)
-	if event.SessionGroupEntry.Category != catalogSubagent || event.SessionGroupEntry.Group != catalogAttention {
+	if event.GetProjectId() != target.ProjectID || event.SessionGroupEntry.Category != catalogSubagent || event.SessionGroupEntry.Group != catalogAttention {
 		t.Errorf("entry after rebind = %v, want target Subagent Needs Attention", event)
 	}
 }

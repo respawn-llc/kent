@@ -15,7 +15,6 @@ import {
   useVirtualizedListBoundaries,
   type VirtualizedInfiniteListBoundaryState,
 } from "./InfiniteListBoundary";
-import { resolveVirtualizedInitialScroll } from "./virtualizedInfiniteListInitialScroll";
 import {
   type LoadMoreAction,
   resolveNextLoadEdge,
@@ -86,8 +85,7 @@ export type VirtualizedInfiniteListProps<TItem> = Readonly<{
   getItemWrapperProps?: ((item: TItem, itemIndex: number) => HTMLAttributes<HTMLDivElement>) | undefined;
   rowSpacing?: "default" | "compact" | "tight" | undefined;
   testId?: string | undefined;
-  initialScrollKey?: string | undefined;
-  initialScrollRequestKey?: string | undefined;
+  initialScroll?: Readonly<{ key: string }> | undefined;
   initialScrollAlign?: "auto" | "start" | undefined;
   layoutChangeScrollBehavior?: LayoutChangeScrollBehavior | undefined;
   paddingEnd?: number | undefined;
@@ -177,8 +175,7 @@ function VirtualizedInfiniteListContent<TItem>({
   getItemWrapperProps,
   rowSpacing,
   testId,
-  initialScrollKey,
-  initialScrollRequestKey,
+  initialScroll,
   initialScrollAlign,
   layoutChangeScrollBehavior,
   paddingEnd,
@@ -221,7 +218,7 @@ function VirtualizedInfiniteListContent<TItem>({
     },
     [onScrollElementChange],
   );
-  const lastInitialScrollKeyRef = useRef<string | null>(null);
+  const lastInitialScroll = useRef<typeof initialScroll>(undefined);
   const lastPixelOffsetKeyRef = useRef<string | null>(null);
   const pixelOffsetAppliedKeyRef = useRef<string | null>(null);
   const lastLoadPreviousKeyRef = useRef<string | null>(null);
@@ -298,31 +295,12 @@ function VirtualizedInfiniteListContent<TItem>({
   const viewportEdges = useViewportItems(onViewportItems, items, itemStartIndex, virtualizer);
 
   useEffect(() => {
-    if (initialScrollKey === undefined) {
-      return;
-    }
-    const scroll = resolveVirtualizedInitialScroll({
-      getItemKey,
-      headerCount: itemStartIndex,
-      initialScrollKey,
-      initialScrollRequestKey,
-      items,
-      lastRequestKey: lastInitialScrollKeyRef.current,
-    });
-    if (scroll === null) {
-      return;
-    }
-    lastInitialScrollKeyRef.current = scroll.requestKey;
-    virtualizer.scrollToIndex(scroll.scrollIndex, { align: initialScrollAlign, behavior: "auto" });
-  }, [
-    getItemKey,
-    initialScrollAlign,
-    initialScrollKey,
-    initialScrollRequestKey,
-    itemStartIndex,
-    items,
-    virtualizer,
-  ]);
+    if (initialScroll === undefined || initialScroll === lastInitialScroll.current) return;
+    const index = items.findIndex((item) => getItemKey(item) === initialScroll.key);
+    if (index < 0) return;
+    lastInitialScroll.current = initialScroll;
+    virtualizer.scrollToIndex(itemStartIndex + index, { align: initialScrollAlign, behavior: "auto" });
+  }, [getItemKey, initialScrollAlign, initialScroll, itemStartIndex, items, virtualizer]);
 
   useLayoutEffect(() => {
     if (

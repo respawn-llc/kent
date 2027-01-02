@@ -2,10 +2,11 @@ package workflowrunner
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
+	"core/shared/runtimeids"
 	"errors"
 	"testing"
-
-	"core/server/workflow"
 )
 
 type taskCommentCountProbe struct {
@@ -14,7 +15,7 @@ type taskCommentCountProbe struct {
 	calls int
 }
 
-func (p *taskCommentCountProbe) CountTaskComments(context.Context, workflow.TaskID) (int64, error) {
+func (p *taskCommentCountProbe) CountTaskComments(context.Context, runtimeids.TaskID) (int64, error) {
 	p.calls++
 	return p.count, p.err
 }
@@ -25,7 +26,7 @@ type taskDependencyCountProbe struct {
 	calls int
 }
 
-func (p *taskDependencyCountProbe) CountUnsatisfiedBlockers(context.Context, string) (int, error) {
+func (p *taskDependencyCountProbe) CountUnsatisfiedBlockers(context.Context, runtimeids.TaskID) (int, error) {
 	p.calls++
 	return p.count, p.err
 }
@@ -38,7 +39,7 @@ func TestTaskAwarenessSourceComposesCommentsAndFocusedDependencies(t *testing.T)
 		t.Fatalf("NewTaskAwarenessSource: %v", err)
 	}
 
-	awareness, err := source.TaskAwareness(context.Background(), workflow.TaskID("task-1"))
+	awareness, err := source.TaskAwareness(context.Background(), idfixture.TaskID("task-1"))
 	if err != nil {
 		t.Fatalf("TaskAwareness: %v", err)
 	}
@@ -59,7 +60,7 @@ func TestTaskAwarenessSourceStopsBeforeDependenciesWhenCommentsFail(t *testing.T
 		t.Fatalf("NewTaskAwarenessSource: %v", err)
 	}
 
-	if _, err := source.TaskAwareness(context.Background(), workflow.TaskID("task-1")); !errors.Is(err, countErr) {
+	if _, err := source.TaskAwareness(context.Background(), idfixture.TaskID("task-1")); !errors.Is(err, countErr) {
 		t.Fatalf("TaskAwareness error = %v, want comment count error", err)
 	}
 	if dependencies.calls != 0 {

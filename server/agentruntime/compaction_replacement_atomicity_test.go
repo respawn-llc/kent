@@ -70,7 +70,7 @@ func testCompactionOutputReopen(t *testing.T, fullBundle bool) {
 		Model:           "gpt-6-sol",
 		GlobalConfigDir: globalConfigDir,
 	})
-	if _, err := engine.SetGoal(t.Context(), "goal", session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "goal", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatalf("set active goal: %v", err)
 	}
 	if err := engine.drainRuntimeOperations(t.Context()); err != nil {

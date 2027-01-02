@@ -87,7 +87,7 @@ import type {
   SelectorResolveSuccessValid as SelectorResolveSuccess,
   StatusSuccess,
 } from "@app/server-api-contract/gen/kent/api/worktree/worktree_pb";
-import type { WorkflowProjectEventHandler } from "./workflowProjectEvents";
+import type { WorkflowEventScope, WorkflowProjectEventHandler } from "./workflowProjectEvents";
 import type { TaskSearchInput, TaskSearchResponse } from "./taskSearch";
 import type { ChatApi } from "./chat";
 import type { PendingPrompt } from "./promptModels";
@@ -200,7 +200,7 @@ export interface ApiService {
   listPendingAsks(sessionID: string): Promise<readonly PendingAsk[]>;
   listPendingPrompts(sessionID: string): Promise<readonly PendingPrompt[]>;
   subscribeProject(projectID: string): Stream.Stream<ProjectObservation>;
-  subscribeWorkflow(workflowID: string, handler: WorkflowProjectEventHandler): ApiSubscription;
+  subscribeWorkflow(scope: WorkflowEventScope, handler: WorkflowProjectEventHandler): ApiSubscription;
   subscribeAttentionNotifications(
     reportOverflow: () => Promise<void>,
   ): Stream.Stream<AttentionNotificationLifecycle>;

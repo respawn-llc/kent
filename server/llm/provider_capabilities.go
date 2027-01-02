@@ -3,6 +3,8 @@ package llm
 import (
 	"fmt"
 	"strings"
+
+	"core/shared/config"
 )
 
 func InferProviderCapabilities(providerID string) (ProviderCapabilities, error) {
@@ -20,4 +22,20 @@ func SupportsFastModeProvider(caps ProviderCapabilities) bool {
 
 func SupportsPromptCacheKeyProvider(caps ProviderCapabilities) bool {
 	return caps.SupportsResponsesAPI && caps.SupportsPromptCacheKey
+}
+
+// SupportsImplicitPromptCacheProvider reports providers that cache request
+// prefixes automatically without accepting a client cache key.
+func SupportsImplicitPromptCacheProvider(caps ProviderCapabilities) bool {
+	return caps.SupportsResponsesAPI && caps.ProviderID == string(config.ConnectionDeepSeekAPIKey) && !caps.SupportsPromptCacheKey
+}
+
+// SupportsPromptCacheObservationProvider covers both explicit prompt-cache keys
+// and providers with automatic prefix caching observed from reported usage.
+func SupportsPromptCacheObservationProvider(caps ProviderCapabilities) bool {
+	return SupportsPromptCacheKeyProvider(caps) || SupportsImplicitPromptCacheProvider(caps)
+}
+
+func SupportsInlineDocumentInputs(caps ProviderCapabilities) bool {
+	return caps.ProviderID != string(config.ConnectionDeepSeekAPIKey)
 }

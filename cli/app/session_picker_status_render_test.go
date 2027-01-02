@@ -17,7 +17,6 @@ type sessionPickerFailureProjection struct {
 type sessionPickerStatusFailure struct {
 	Tab        sessioncontract.SessionCategory
 	Operation  sessionPickerOperationKind
-	Generation uint64
 	Kind       sessionPickerFailureKind
 	Diagnostic error
 }
@@ -28,8 +27,8 @@ func newSessionPickerFailureProjection() *sessionPickerFailureProjection {
 
 func (p *sessionPickerFailureProjection) Record(failure sessionPickerStatusFailure) {
 	p.status.Record(startupPickerStatusFailure{
-		Operation: startupPickerSessionOperation{tab: failure.Tab, kind: failure.Operation}, Generation: failure.Generation,
-		Kind: failure.Kind, Diagnostic: failure.Diagnostic,
+		Operation: startupPickerSessionOperation{tab: failure.Tab, kind: failure.Operation},
+		Kind:      failure.Kind, Diagnostic: failure.Diagnostic,
 	})
 }
 
@@ -45,8 +44,8 @@ func sessionFailureOperation(failure *startupPickerStatusFailure) *sessionPicker
 	return &kind
 }
 
-func (p *sessionPickerFailureProjection) Clear(tab sessioncontract.SessionCategory, operation sessionPickerOperationKind, generation uint64) {
-	p.status.Clear(tab, operation, generation)
+func (p *sessionPickerFailureProjection) Clear(tab sessioncontract.SessionCategory, operation sessionPickerOperationKind) {
+	p.status.Clear(startupPickerSessionOperation{tab: tab, kind: operation})
 }
 
 func (p *sessionPickerFailureProjection) Status(activeTab sessioncontract.SessionCategory) *startupPickerStatusFailure {
@@ -61,14 +60,12 @@ func TestSessionPickerFailureProjectionKeepsOverlappingSourcesKeyed(t *testing.T
 	failures.Record(sessionPickerStatusFailure{
 		Tab:        sessioncontract.SessionCategoryMain,
 		Operation:  sessionPickerOperationBodyPage,
-		Generation: 4,
 		Kind:       sessionPickerFailurePageRequest,
 		Diagnostic: errors.New("body failed"),
 	})
 	failures.Record(sessionPickerStatusFailure{
 		Tab:        sessioncontract.SessionCategoryMain,
 		Operation:  sessionPickerOperationDirectionalPage,
-		Generation: 5,
 		Kind:       sessionPickerFailurePageRequest,
 		Diagnostic: errors.New("directional failed"),
 	})
@@ -76,12 +73,12 @@ func TestSessionPickerFailureProjectionKeepsOverlappingSourcesKeyed(t *testing.T
 	if kind := sessionFailureOperation(got); kind == nil || *kind != sessionPickerOperationDirectionalPage {
 		t.Fatalf("newest failure = %+v, want directional page", got)
 	}
-	failures.Clear(sessioncontract.SessionCategoryMain, sessionPickerOperationDirectionalPage, 5)
+	failures.Clear(sessioncontract.SessionCategoryMain, sessionPickerOperationDirectionalPage)
 	got = failures.Status(sessioncontract.SessionCategoryMain)
 	if kind := sessionFailureOperation(got); kind == nil || *kind != sessionPickerOperationBodyPage {
 		t.Fatalf("after directional recovery = %+v, want body page", got)
 	}
-	failures.Clear(sessioncontract.SessionCategoryMain, sessionPickerOperationBodyPage, 4)
+	failures.Clear(sessioncontract.SessionCategoryMain, sessionPickerOperationBodyPage)
 	if got := failures.Status(sessioncontract.SessionCategoryMain); got != nil {
 		t.Fatalf("cleared failure projection = %+v, want empty", got)
 	}
@@ -94,14 +91,12 @@ func TestSessionPickerFailureProjectionPrefersActiveTabThenInactiveRecency(t *te
 	failures.Record(sessionPickerStatusFailure{
 		Tab:        sessioncontract.SessionCategoryMain,
 		Operation:  sessionPickerOperationBodyPage,
-		Generation: 1,
 		Kind:       sessionPickerFailurePageRequest,
 		Diagnostic: errors.New("main"),
 	})
 	failures.Record(sessionPickerStatusFailure{
 		Tab:        sessioncontract.SessionCategorySubagent,
 		Operation:  sessionPickerOperationDirectionalPage,
-		Generation: 2,
 		Kind:       sessionPickerFailurePageRequest,
 		Diagnostic: errors.New("subagent"),
 	})
@@ -128,7 +123,6 @@ func TestSessionPickerFailureRenderProjectionExcludesDiagnostics(t *testing.T) {
 			status := newStartupPickerStatusModel()
 			status.Record(startupPickerStatusFailure{
 				Operation:  startupPickerSessionOperation{tab: sessioncontract.SessionCategoryMain, kind: sessionPickerOperationBodyPage},
-				Generation: 1,
 				Kind:       kind,
 				Diagnostic: diagnostic,
 			})

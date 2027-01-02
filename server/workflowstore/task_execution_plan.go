@@ -65,11 +65,11 @@ func (p taskExecutionPlan) StartContexts() []CurrentNodeStartContext {
 	return append([]CurrentNodeStartContext(nil), p.contexts...)
 }
 
-func (s *Store) PlanTaskResume(ctx context.Context, taskID workflow.TaskID, references []workflow.CurrentNodeReference, candidate *ExecutionTargetCandidate) (TaskResumePlan, error) {
+func (s *Store) PlanTaskResume(ctx context.Context, taskID runtimeids.TaskID, references []workflow.CurrentNodeReference, candidate *ExecutionTargetCandidate) (TaskResumePlan, error) {
 	if len(references) == 0 {
 		return TaskResumePlan{}, errors.New("Task Resume requires selected Current Nodes")
 	}
-	prepared, err := s.prepareTaskResume(ctx, taskID)
+	prepared, err := s.prepareTaskResume(ctx, taskID, references...)
 	if err != nil {
 		return TaskResumePlan{}, err
 	}
@@ -125,7 +125,7 @@ func (s *Store) PlanManualMove(ctx context.Context, prepared ManualMovePreparati
 	defer func() {
 		reportWorkflowInvariantError(s.invariantPolicy, resultErr)
 	}()
-	if prepared.request.TaskID == "" || (!prepared.noOp && prepared.target == nil) {
+	if prepared.request.TaskID.IsZero() || (!prepared.noOp && prepared.target == nil) {
 		return ManualMovePlan{}, errors.New("manual move preparation is invalid")
 	}
 	// Re-resolve the selection after preparation of the Execution Root.
@@ -133,7 +133,7 @@ func (s *Store) PlanManualMove(ctx context.Context, prepared ManualMovePreparati
 	if err != nil {
 		return ManualMovePlan{}, err
 	}
-	task, err := s.queries.GetTask(ctx, string(prepared.request.TaskID))
+	task, err := s.queries.GetTask(ctx, prepared.request.TaskID)
 	if err != nil {
 		return ManualMovePlan{}, err
 	}
@@ -201,7 +201,7 @@ func (s *Store) CommitManualMove(ctx context.Context, prepared ManualMovePlan, s
 		if len(sessions) != 0 {
 			return ManualMoveResult{}, errors.New("no-op Manual Move does not accept Sessions")
 		}
-		nodes, err := s.ListCurrentNodes(ctx, workflow.TaskID(prepared.task.ID))
+		nodes, err := s.ListCurrentNodes(ctx, prepared.task.ID)
 		if err != nil {
 			return ManualMoveResult{}, err
 		}
@@ -219,7 +219,7 @@ func (s *Store) CommitManualMove(ctx context.Context, prepared ManualMovePlan, s
 	return ManualMoveResult{Outcome: ManualMoveResultOutcomeApplied, Mutation: mutation, TaskAttentionResolution: attention}, nil
 }
 
-func (s *Store) PlanTaskStart(ctx context.Context, taskID workflow.TaskID, candidate *ExecutionTargetCandidate) (TaskStartPlan, error) {
+func (s *Store) PlanTaskStart(ctx context.Context, taskID runtimeids.TaskID, candidate *ExecutionTargetCandidate) (TaskStartPlan, error) {
 	prepared, err := s.prepareTaskStart(ctx, taskID)
 	if err != nil {
 		return TaskStartPlan{}, err
@@ -374,7 +374,7 @@ func (s *Store) applyTaskExecution(
 ) (workflow.CurrentNodeMutationResult, TaskAttentionResolution, error) {
 	var empty workflow.CurrentNodeMutationResult
 	var attention TaskAttentionResolution
-	if plan.task.ID == "" || len(plan.sources) == 0 ||
+	if plan.task.ID.IsZero() || len(plan.sources) == 0 ||
 		(len(plan.targets) == 0 && plan.completion == nil && plan.joinArrival == nil) {
 		return empty, attention, errors.New("task execution plan is invalid")
 	}
@@ -442,7 +442,7 @@ func (s *Store) applyTaskExecution(
 		}
 	}
 	if action == taskExecutionMove {
-		attention, err = s.taskAttentionResolution(ctx, q, workflow.TaskID(task.ID))
+		attention, err = s.taskAttentionResolution(ctx, q, task.ID)
 		if err != nil {
 			return empty, attention, err
 		}
@@ -494,7 +494,7 @@ func (s *Store) applyTaskExecution(
 		}
 	}
 	if len(targets) > 1 && action != taskExecutionResume {
-		err = insertTaskFanoutTargets(ctx, q, workflow.TaskID(task.ID), targets, now)
+		err = insertTaskFanoutTargets(ctx, q, task.ID, targets, now)
 	} else {
 		for _, target := range targets {
 			if err = insertTaskCurrentNode(ctx, q, target, now); err != nil {
@@ -543,12 +543,12 @@ func (s *Store) validateTaskExecutionPlan(ctx context.Context, q *sqlitegen.Quer
 	if record.Version != plan.workflowVersion {
 		return task, errors.New("workflow changed after execution preparation")
 	}
-	current, err := s.listTaskCurrentNodes(ctx, q, workflow.TaskID(task.ID))
+	current, err := s.listTaskCurrentNodes(ctx, q, task.ID)
 	if err != nil {
 		return task, err
 	}
 	if action == taskExecutionResume || action == taskExecutionApprove {
-		if err := validateTaskContextSelection(workflow.TaskID(task.ID), current); err != nil {
+		if err := validateTaskContextSelection(task.ID, current); err != nil {
 			return task, err
 		}
 	}

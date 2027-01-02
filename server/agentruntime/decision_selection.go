@@ -3,7 +3,6 @@ package runtime
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"slices"
 	"sort"
 	"strconv"
@@ -19,7 +18,7 @@ func (e *Engine) fitCompactionInstructions(ctx context.Context, out *compactionO
 	if err != nil {
 		return err
 	}
-	request, err := e.requestShape(ctx, locked, generationEstimate, true, nil)
+	request, err := e.requestShape(ctx, locked, generationRequest, true, nil)
 	if err != nil {
 		return err
 	}
@@ -98,7 +97,7 @@ func eligibleDecisionQuestions(limits llm.DecisionLimits, messages []session.Pre
 	for i, message := range messages {
 		text := message.Text
 		name := "m" + strconv.Itoa(i+1)
-		instructions := fmt.Sprintf("Under `policy`, does the user message named `%s` establish a rule the next coding agent should follow?", name)
+		instructions := prompts.RenderMessagePreservationQuestion(name)
 		q := decisionQuestion{i, llm.DecisionCandidate{Name: name, Text: text}, instructions, estimator.EstimateText(text) + 8, estimator.EstimateText(instructions) + 8}
 		if decisionBatchFits(limits, 1, q.stateTokens, q.questionTokens, q.questionTokens) {
 			result = append(result, q)

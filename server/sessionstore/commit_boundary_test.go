@@ -23,7 +23,11 @@ type failingSessionCommitObserver struct {
 	calls                int
 }
 
-func (o *failingSessionCommitObserver) ObservePersistedStore(ctx context.Context, snapshot session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
+func (o *failingSessionCommitObserver) ObservePersistedStore(
+	ctx context.Context,
+	publication session.PersistedStorePublication,
+) (session.CommitReceipt, error) {
+	snapshot := publication.Snapshot
 	o.calls++
 	if o.failure != nil {
 		return session.CommitReceipt{}, session.DefinitelyUncommittedMutation(o.failure)
