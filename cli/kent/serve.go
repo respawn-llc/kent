@@ -36,9 +36,14 @@ func serveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	return runServeServer(ctx, strings.TrimSpace(*persistenceRoot), false, stderr)
+}
+
+func runServeServer(ctx context.Context, persistenceRoot string, userService bool, stderr io.Writer) int {
 	ctx = installServiceShutdownTrigger(ctx)
 	server, err := serverstartup.StartServeServer(ctx, serverstartup.Request{
-		LoadOptions: brand.LoadOptions{ConfigRoot: strings.TrimSpace(*persistenceRoot)},
+		LoadOptions: brand.LoadOptions{ConfigRoot: persistenceRoot},
+		UserService: userService,
 	})
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -48,7 +53,9 @@ func serveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 		return 1
 	}
 	defer func() { _ = server.Close() }()
-	_, _ = fmt.Fprintln(stderr, "Server started, Ctrl+C to stop")
+	if !userService {
+		_, _ = fmt.Fprintln(stderr, "Server started, Ctrl+C to stop")
+	}
 	if err := server.Serve(ctx); err != nil {
 		if errors.Is(err, context.Canceled) {
 			return 130

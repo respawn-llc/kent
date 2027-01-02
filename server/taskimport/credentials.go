@@ -2,7 +2,10 @@ package taskimport
 
 import (
 	"context"
+	"os"
+	"os/exec"
 
+	"core/server/commandenv"
 	"core/shared/githubcredentials"
 	taskimportpb "core/shared/protoapi/gen/kent/api/task_import"
 )
@@ -16,7 +19,13 @@ func selectCredential(cliEnv, serverEnv, cliLogin, serverLogin *string) *string 
 	return nil
 }
 
-func acquireCredential(ctx context.Context, cli *taskimportpb.CredentialCandidates, lookup func(string) (string, bool)) (*string, []string) {
+func acquireCredential(
+	ctx context.Context,
+	cli *taskimportpb.CredentialCandidates,
+	lookup func(string) (string, bool),
+	serviceEnvironment *commandenv.ServiceEnvironment,
+	persistenceRoot string,
+) (*string, []string) {
 	var warnings []string
 	if cli == nil {
 		cli = &taskimportpb.CredentialCandidates{}
@@ -28,9 +37,23 @@ func acquireCredential(ctx context.Context, cli *taskimportpb.CredentialCandidat
 	if token != nil {
 		return token, warnings
 	}
-	token, err := githubcredentials.LoginToken(ctx)
+	token, err := loginToken(ctx, serviceEnvironment, persistenceRoot)
 	if err != nil {
 		warnings = append(warnings, err.Error())
 	}
 	return token, warnings
+}
+
+func loginToken(
+	ctx context.Context,
+	serviceEnvironment *commandenv.ServiceEnvironment,
+	persistenceRoot string,
+) (*string, error) {
+	commandEnvironment, err := serviceEnvironment.ChildCommandEnvironment(os.Environ(), persistenceRoot, false)
+	if err != nil {
+		return nil, err
+	}
+	return githubcredentials.LoginToken(ctx, func(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
+		return commandenv.CommandContext(ctx, commandEnvironment, name, args...)
+	})
 }

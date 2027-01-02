@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"core/server/commandenv"
 	"core/shared/boundedio"
 	"core/shared/runtimeids"
 )
@@ -23,7 +24,7 @@ type ScriptCommand struct {
 	Path              string
 	Args              []string
 	Workdir           *string
-	Env               []string
+	Environment       commandenv.CommandEnvironment
 	Stdin             []byte
 	OutputLimitBytes  *int
 	CancellationGrace *time.Duration
@@ -201,15 +202,15 @@ func prepareAuthorityScriptProcess(command ScriptCommand) (*scriptProcess, error
 		}
 		cancellationGrace = *command.CancellationGrace
 	}
-	cmd := exec.Command(command.Path, command.Args...)
+	cmd, err := commandenv.CommandContext(context.Background(), command.Environment, command.Path, command.Args...)
+	if err != nil {
+		return nil, fmt.Errorf("prepare script command: %w", err)
+	}
 	if command.Workdir != nil {
 		if *command.Workdir == "" {
 			return nil, fmt.Errorf("script workdir must not be empty when present")
 		}
 		cmd.Dir = *command.Workdir
-	}
-	if command.Env != nil {
-		cmd.Env = append([]string(nil), command.Env...)
 	}
 	if command.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(command.Stdin)

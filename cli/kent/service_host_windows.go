@@ -29,6 +29,10 @@ func serviceHostRun(spec serviceSpec, _ io.Writer, stderr io.Writer) int {
 	return 0
 }
 
+func serviceHostArguments(persistenceRoot string) []string {
+	return serviceServeArguments(persistenceRoot)
+}
+
 const (
 	serviceStopWindow         = 30 * time.Second
 	serviceStopWaitHintMillis = uint32(serviceStopWindow / time.Millisecond)

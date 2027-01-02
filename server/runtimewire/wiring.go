@@ -9,6 +9,7 @@ import (
 
 	"core/server/agentruntime"
 	"core/server/authservice"
+	"core/server/commandenv"
 	"core/server/launch"
 	"core/server/llm"
 	"core/server/sessionstore"
@@ -40,6 +41,7 @@ func (w *RuntimeWiring) Close() error {
 // RuntimeInputs describes the resolved settings and invocation overrides for an Engine.
 type RuntimeInputs struct {
 	launch.RuntimeSettings
+	ServiceEnvironment                  *commandenv.ServiceEnvironment
 	MainWorkspaceRoot                   string
 	FilesystemContext                   tools.FilesystemContext
 	Headless                            bool
@@ -263,6 +265,7 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 		WorkflowPrompt:                  deps.WorkflowPrompt,
 		ProjectWorkspaceContextReader:   deps.ProjectWorkspaceContextReader,
 		BackgroundShellManager:          background,
+		ServiceEnvironment:              opts.ServiceEnvironment,
 		TranscriptWorkingDir:            opts.FilesystemContext.Access.WorkingDirectory.LexicalPath,
 		GlobalConfigDir:                 resolver.PersistenceRoot(),
 		WorkflowPreCompactionTokenLimit: config.ResolveWorkflowPreCompactionTokens(active),

@@ -1,7 +1,9 @@
 package githubcredentials
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -27,7 +29,10 @@ func pointer(value string) *string { return &value }
 func TestLoginDiscovery(t *testing.T) {
 	directory := t.TempDir()
 	t.Setenv("PATH", directory)
-	token, err := LoginToken(t.Context())
+	prepare := func(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
+		return exec.CommandContext(ctx, name, args...), nil
+	}
+	token, err := LoginToken(t.Context(), prepare)
 	if err != nil || token != nil {
 		t.Fatalf("missing gh: %v %v", token, err)
 	}
@@ -35,14 +40,14 @@ func TestLoginDiscovery(t *testing.T) {
 	if err := os.WriteFile(executable, []byte("#!/bin/sh\n[ \"$1 $2 $3 $4 $5\" = 'auth token --hostname github.com ' ] || exit 2\necho fake-login\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	token, err = LoginToken(t.Context())
+	token, err = LoginToken(t.Context(), prepare)
 	if err != nil || token == nil || *token != "fake-login" {
 		t.Fatalf("lookup: %v %v", token, err)
 	}
 	if err := os.WriteFile(executable, []byte("#!/bin/sh\necho secret-stdout\necho discovery-failed >&2\nexit 1\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	token, err = LoginToken(t.Context())
+	token, err = LoginToken(t.Context(), prepare)
 	if token != nil || err == nil {
 		t.Fatalf("failed discovery: %v %v", token, err)
 	}

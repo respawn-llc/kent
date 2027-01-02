@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"core/server/commandenv"
 	"core/shared/config"
 	"core/shared/protocol"
 	"core/shared/serverapi"
@@ -18,13 +19,16 @@ import (
 )
 
 const (
-	serviceDisplayName        = config.ServiceDisplayName
-	serviceLaunchdLabel       = config.ServiceLaunchdLabel
-	serviceSystemdUnitName    = config.ServiceSystemdUnitName
-	serviceWindowsServiceName = config.ServiceWindowsServiceName
-	serviceLogDirName         = "logs"
-	serviceStdoutLogName      = "server.log"
-	serviceStderrLogName      = "server.err.log"
+	serviceDisplayName                  = config.ServiceDisplayName
+	serviceLaunchdLabel                 = config.ServiceLaunchdLabel
+	serviceSystemdUnitName              = config.ServiceSystemdUnitName
+	serviceWindowsServiceName           = config.ServiceWindowsServiceName
+	serviceLogDirName                   = "logs"
+	serviceStdoutLogName                = "server.log"
+	serviceStderrLogName                = "server.err.log"
+	serviceCoreReadinessAllowance       = 5 * time.Second
+	serviceStartupReadinessTimeout      = commandenv.DefaultCaptureTimeout + serviceCoreReadinessAllowance
+	serviceStartupReadinessPollInterval = 100 * time.Millisecond
 )
 const serviceNoRestartExitStatus uint32 = 2
 
@@ -107,6 +111,91 @@ type serviceStatus struct {
 	HealthPID    int      `json:"health_pid,omitempty"`
 }
 
+func waitForServiceStartupReadiness(
+	ctx context.Context,
+	probe func(context.Context) error,
+) error {
+	if ctx == nil {
+		return errors.New("service startup context is required")
+	}
+	readinessCtx, cancel := context.WithTimeout(ctx, serviceStartupReadinessTimeout)
+	defer cancel()
+	var lastReason error
+	for {
+		if err := readinessCtx.Err(); err != nil {
+			return errors.Join(lastReason, err)
+		}
+		reason := probe(readinessCtx)
+		if reason == nil {
+			return nil
+		}
+		if err := readinessCtx.Err(); err != nil {
+			// Keep the previous completed probe if cancellation interrupted this one.
+			return errors.Join(lastReason, err)
+		}
+		lastReason = reason
+		timer := time.NewTimer(serviceStartupReadinessPollInterval)
+		select {
+		case <-readinessCtx.Done():
+			timer.Stop()
+			return errors.Join(lastReason, readinessCtx.Err())
+		case <-timer.C:
+		}
+	}
+}
+
+type systemdRuntimeState struct {
+	LoadState   string
+	ActiveState string
+	MainPID     int
+}
+
+func parseSystemdServiceRuntime(output string) (systemdRuntimeState, error) {
+	var (
+		state      systemdRuntimeState
+		loadSet    bool
+		activeSet  bool
+		mainPIDSet bool
+	)
+	for _, line := range strings.Split(output, "\n") {
+		if line == "" {
+			continue
+		}
+		key, value, found := strings.Cut(line, "=")
+		if !found {
+			return systemdRuntimeState{}, errors.New("systemd returned an invalid service property")
+		}
+		switch key {
+		case "LoadState":
+			if loadSet || value == "" {
+				return systemdRuntimeState{}, errors.New("systemd returned an invalid LoadState")
+			}
+			state.LoadState = value
+			loadSet = true
+		case "ActiveState":
+			if activeSet || value == "" {
+				return systemdRuntimeState{}, errors.New("systemd returned an invalid ActiveState")
+			}
+			state.ActiveState = value
+			activeSet = true
+		case "MainPID":
+			if mainPIDSet {
+				return systemdRuntimeState{}, errors.New("systemd returned duplicate MainPID properties")
+			}
+			pid, err := strconv.Atoi(value)
+			if err != nil || pid < 0 {
+				return systemdRuntimeState{}, errors.New("systemd returned an invalid MainPID")
+			}
+			state.MainPID = pid
+			mainPIDSet = true
+		}
+	}
+	if !loadSet || !activeSet || !mainPIDSet {
+		return systemdRuntimeState{}, errors.New("systemd returned incomplete service properties")
+	}
+	return state, nil
+}
+
 type serviceBackend interface {
 	Name() string
 	Install(ctx context.Context, spec serviceSpec, force bool, start bool) error
@@ -170,7 +259,7 @@ func defaultLoadServiceSpec() (serviceSpec, error) {
 	return serviceSpec{
 		Config:        cfg,
 		Executable:    executable,
-		Arguments:     serviceServeArguments(cfg.PersistenceRoot),
+		Arguments:     serviceHostArguments(cfg.PersistenceRoot),
 		LogDir:        logDir,
 		StdoutLogPath: filepath.Join(logDir, serviceStdoutLogName),
 		StderrLogPath: filepath.Join(logDir, serviceStderrLogName),
@@ -210,6 +299,10 @@ func ensureServiceLogDir(spec serviceSpec) error {
 		return fmt.Errorf("create service log dir: %w", err)
 	}
 	return nil
+}
+
+func serviceStartupFailure(spec serviceSpec, cause error) error {
+	return fmt.Errorf("%w; check the service stderr log at %s for the startup cause", cause, spec.StderrLogPath)
 }
 
 func serviceCommand(spec serviceSpec) []string {

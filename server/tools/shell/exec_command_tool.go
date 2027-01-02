@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"core/server/commandenv"
 	"core/server/tools"
 	"core/server/tools/shell/postprocess"
 	"core/shared/runtimeids"
@@ -23,7 +24,7 @@ type execCommandInput struct {
 	Command         string `json:"command,omitempty" jsonschema:"-"`
 	Workdir         string `json:"workdir,omitempty" jsonschema_description:"Optional working directory to run the command in; defaults to the workspace root."`
 	Shell           string `json:"shell,omitempty" jsonschema_description:"Shell binary to launch. Defaults to the user's default shell."`
-	Login           *bool  `json:"login,omitempty" jsonschema_description:"Whether to run the shell with login semantics. Defaults to true."`
+	Login           *bool  `json:"login,omitempty" jsonschema_description:"Whether to run the shell with login semantics. Defaults to false for managed services and true otherwise."`
 	TTY             bool   `json:"tty,omitempty" jsonschema_description:"Whether to keep stdin open for follow-up write_stdin calls. Defaults to false."`
 	Raw             bool   `json:"raw,omitempty" jsonschema_description:"Bypass automatic optimizations that reduce noise. Rerun the command in raw mode if the original output hid important details. Defaults to false."`
 	YieldTimeMS     *int   `json:"yield_time_ms,omitempty" jsonschema_description:"How long to wait for command to finish before backgrounding the process. Omit this for most commands."`
@@ -63,10 +64,11 @@ func NewExecCommandToolWithConfig(workspaceRoot string, outputLimit int, context
 	if outputLimit <= 0 {
 		outputLimit = defaultLimit
 	}
+	defaultLogin := background == nil || background.serviceEnvironment == nil
 	return &ExecCommandTool{
 		workspaceRoot:        workspaceRoot,
 		defaultShell:         defaultShell,
-		defaultLogin:         true,
+		defaultLogin:         defaultLogin,
 		outputLimit:          outputLimit,
 		oversizedOutputGuard: newOversizedOutputGuard(contextWindowTokens, config.EstimateText),
 		background:           background,
@@ -112,19 +114,31 @@ func (t *ExecCommandTool) Call(ctx context.Context, c tools.Call) (tools.Result,
 			return ErrorResult(c, formatNonDirectoryWorkingDirectoryError(workdir)), nil
 		}
 	}
-	resolvedShell := strings.TrimSpace(in.Shell)
-	if resolvedShell == "" {
-		resolvedShell = t.defaultShell
-	}
 	useLogin := t.defaultLogin
 	if in.Login != nil {
 		useLogin = *in.Login
 	}
-	argv := []string{resolvedShell}
-	if useLogin {
-		argv = append(argv, "-lc", cmdText)
+	var (
+		argv         []string
+		managedShell *managedShellInvocation
+	)
+	if t.background.serviceEnvironment != nil {
+		var shell *string
+		if requested := strings.TrimSpace(in.Shell); requested != "" {
+			shell = &requested
+		}
+		managedShell = &managedShellInvocation{shell: shell, command: cmdText, login: useLogin}
 	} else {
-		argv = append(argv, "-c", cmdText)
+		resolvedShell := strings.TrimSpace(in.Shell)
+		if resolvedShell == "" {
+			resolvedShell = t.defaultShell
+		}
+		argv = []string{resolvedShell}
+		if useLogin {
+			argv = append(argv, "-lc", cmdText)
+		} else {
+			argv = append(argv, "-c", cmdText)
+		}
 	}
 	var yieldTime time.Duration
 	if in.YieldTimeMS != nil {
@@ -141,6 +155,7 @@ func (t *ExecCommandTool) Call(ctx context.Context, c tools.Call) (tools.Result,
 	result, err := t.background.Start(ctx, ExecRequest{
 		OwnerSessionShortID:  identity.SessionShortID,
 		Command:              argv,
+		managedShell:         managedShell,
 		DisplayCommand:       cmdText,
 		OwnerSessionID:       t.ownerSessionID,
 		OwnerStepID:          strings.TrimSpace(c.StepID),
@@ -153,6 +168,10 @@ func (t *ExecCommandTool) Call(ctx context.Context, c tools.Call) (tools.Result,
 		Postprocessor:        t.postprocessor,
 	})
 	if err != nil {
+		var captureErr *commandenv.EnvironmentCaptureError
+		if errors.As(err, &captureErr) {
+			return ErrorResult(c, formatEnvironmentCaptureFailure(captureErr)), nil
+		}
 		return ErrorResult(c, formatToolCallErrorBase(err)), nil
 	}
 	if strings.TrimSpace(result.ToolError) != "" {
@@ -179,6 +198,13 @@ func (t *ExecCommandTool) Call(ctx context.Context, c tools.Call) (tools.Result,
 		PresentationDelta: presentation,
 	}
 	return toolResult, nil
+}
+
+func formatEnvironmentCaptureFailure(err *commandenv.EnvironmentCaptureError) string {
+	return fmt.Sprintf(
+		"The service could not capture the account's shell environment, so this command did not run. Tell the user immediately and ask them to fix the account shell startup configuration before retrying. Diagnostic: %v",
+		err,
+	)
 }
 
 func shellResultPresentationDelta(rawRequested bool, truncated bool, movedToBackground bool, shellExitCode *int) *transcript.ToolResultPresentationDelta {

@@ -9,11 +9,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	brand "core/shared/config"
+	"core/shared/protocol"
 )
 
 type systemdServiceBackend struct{}
+
+const systemdManagerQueryTimeout = 2 * time.Second
+const systemdManagerExecutable = "/usr/bin/systemctl"
 
 func currentServiceBackend() serviceBackend {
 	return systemdServiceBackend{}
@@ -23,7 +28,14 @@ func (systemdServiceBackend) Name() string {
 	return "systemd"
 }
 
-func (systemdServiceBackend) Install(ctx context.Context, spec serviceSpec, force bool, start bool) error {
+func (systemdServiceBackend) Install(ctx context.Context, spec serviceSpec, force bool, start bool) (resultErr error) {
+	if start {
+		defer func() {
+			if resultErr != nil {
+				resultErr = serviceStartupFailure(spec, resultErr)
+			}
+		}()
+	}
 	if err := ensureServiceLogDir(spec); err != nil {
 		return err
 	}
@@ -49,12 +61,20 @@ func (systemdServiceBackend) Install(ctx context.Context, spec serviceSpec, forc
 		if installed {
 			return
 		}
+		var rollbackErr error
 		if previousExists {
-			_ = os.WriteFile(path, previousUnit, 0o644)
+			if err := os.WriteFile(path, previousUnit, 0o644); err != nil {
+				rollbackErr = errors.Join(rollbackErr, fmt.Errorf("restore previous systemd unit: %w", err))
+			}
 		} else {
-			_ = os.Remove(path)
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				rollbackErr = errors.Join(rollbackErr, fmt.Errorf("remove rejected systemd unit: %w", err))
+			}
 		}
-		_, _ = runServiceCommand(ctx, "systemctl", "--user", "daemon-reload")
+		if _, err := runServiceCommand(ctx, "systemctl", "--user", "daemon-reload"); err != nil {
+			rollbackErr = errors.Join(rollbackErr, fmt.Errorf("reload systemd after restoring the unit: %w", err))
+		}
+		resultErr = errors.Join(resultErr, rollbackErr)
 	}()
 	if _, err := runServiceCommand(ctx, "systemctl", "--user", "daemon-reload"); err != nil {
 		return err
@@ -66,8 +86,37 @@ func (systemdServiceBackend) Install(ctx context.Context, spec serviceSpec, forc
 		if _, err := runServiceCommand(ctx, "systemctl", "--user", "restart", serviceSystemdUnitName); err != nil {
 			return err
 		}
+		if err := waitForSystemdServiceStartup(ctx, spec); err != nil {
+			return err
+		}
 	}
 	installed = true
+	return nil
+}
+
+func waitForSystemdServiceStartup(ctx context.Context, spec serviceSpec) error {
+	err := waitForServiceStartupReadiness(ctx, func(readinessCtx context.Context) error {
+		runtime, runtimeErr := loadSystemdRuntime(readinessCtx)
+		if runtimeErr != nil {
+			return fmt.Errorf("query systemd service readiness: %w", runtimeErr)
+		}
+		healthStatus, healthPID := probeServiceHealth(readinessCtx, spec)
+		if runtime.LoadState == "loaded" && runtime.ActiveState == "active" && runtime.MainPID > 0 &&
+			healthStatus == protocol.HealthStatusOK && healthPID == runtime.MainPID {
+			return nil
+		}
+		return fmt.Errorf(
+			"systemd loaded=%t running=%t main_pid=%d health=%s health_pid=%d",
+			runtime.LoadState == "loaded",
+			runtime.ActiveState == "active",
+			runtime.MainPID,
+			healthStatus,
+			healthPID,
+		)
+	})
+	if err != nil {
+		return fmt.Errorf("systemd service did not become healthy within the startup readiness window: %w", err)
+	}
 	return nil
 }
 
@@ -123,18 +172,13 @@ func (systemdServiceBackend) Status(ctx context.Context, spec serviceSpec) (serv
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return serviceStatus{}, fmt.Errorf("stat systemd unit: %w", err)
 	}
-	activeResult, _ := runServiceCommand(ctx, "systemctl", "--user", "is-active", serviceSystemdUnitName)
-	running := strings.TrimSpace(activeResult.Stdout) == "active"
-	loadState, _ := systemdLoadState(ctx)
-	loaded := loadState == "loaded"
-	showResult, _ := runServiceCommand(ctx, "systemctl", "--user", "show", serviceSystemdUnitName, "--property=MainPID", "--value")
-	pid := parsePositiveInt(showResult.Stdout)
+	runtime, _ := loadSystemdRuntime(ctx)
 	return serviceStatus{
 		Backend:     "systemd",
 		Installed:   installed,
-		Loaded:      loaded,
-		Running:     running,
-		PID:         pid,
+		Loaded:      runtime.LoadState == "loaded",
+		Running:     runtime.ActiveState == "active",
+		PID:         runtime.MainPID,
 		Command:     readSystemdRegisteredCommand(path),
 		Endpoint:    spec.Endpoint,
 		Logs:        []string{spec.StdoutLogPath, spec.StderrLogPath},
@@ -160,11 +204,33 @@ func requireSystemdUnitInstalled() error {
 }
 
 func systemdLoadState(ctx context.Context) (string, error) {
-	result, err := runServiceCommand(ctx, "systemctl", "--user", "show", serviceSystemdUnitName, "--property=LoadState", "--value")
+	runtime, err := loadSystemdRuntime(ctx)
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(result.Stdout), nil
+	return runtime.LoadState, nil
+}
+
+func loadSystemdRuntime(ctx context.Context) (systemdRuntimeState, error) {
+	if ctx == nil {
+		return systemdRuntimeState{}, errors.New("systemd query context is required")
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, systemdManagerQueryTimeout)
+	defer cancel()
+	result, err := runServiceCommand(
+		queryCtx,
+		systemdManagerExecutable,
+		"--user",
+		"show",
+		serviceSystemdUnitName,
+		"--property=LoadState",
+		"--property=ActiveState",
+		"--property=MainPID",
+	)
+	if err != nil {
+		return systemdRuntimeState{}, err
+	}
+	return parseSystemdServiceRuntime(result.Stdout)
 }
 
 func readSystemdRegisteredCommand(path string) []string {

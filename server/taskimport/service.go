@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"core/server/commandenv"
 	"core/server/metadata"
 	"core/server/workflowstore"
 	"core/server/workflowview"
@@ -24,15 +25,26 @@ import (
 )
 
 type Service struct {
-	metadata  *metadata.Store
-	workflows apicontract.WorkflowService
-	git       *worktree.GitInspector
-	http      *http.Client
-	lookup    func(string) (string, bool)
+	metadata           *metadata.Store
+	workflows          apicontract.WorkflowService
+	git                *worktree.GitInspector
+	http               *http.Client
+	lookup             func(string) (string, bool)
+	serviceEnvironment *commandenv.ServiceEnvironment
 }
 
-func New(store *metadata.Store, workflows apicontract.WorkflowService, git *worktree.GitInspector, client *http.Client, lookup func(string) (string, bool)) *Service {
-	return &Service{metadata: store, workflows: workflows, git: git, http: client, lookup: lookup}
+func New(
+	store *metadata.Store,
+	workflows apicontract.WorkflowService,
+	git *worktree.GitInspector,
+	client *http.Client,
+	lookup func(string) (string, bool),
+	serviceEnvironment *commandenv.ServiceEnvironment,
+) *Service {
+	return &Service{
+		metadata: store, workflows: workflows, git: git, http: client, lookup: lookup,
+		serviceEnvironment: serviceEnvironment,
+	}
 }
 
 func failureDetail(err error, phase taskimportpb.FailurePhase) *taskimportpb.Failure {
@@ -104,7 +116,7 @@ func (s *Service) ImportTasks(ctx context.Context, request *taskimportpb.Request
 			}
 		}
 	}
-	token, warnings := acquireCredential(ctx, request.Credentials, s.lookup)
+	token, warnings := acquireCredential(ctx, request.Credentials, s.lookup, s.serviceEnvironment, s.metadata.PersistenceRoot())
 	github := newGitHubReader(s.http, token)
 	account, err := github.account(ctx)
 	if err != nil {

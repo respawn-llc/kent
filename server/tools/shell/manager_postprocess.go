@@ -27,6 +27,7 @@ func (entry *processEntry) applyPostprocessing(ctx context.Context, output strin
 		CommandText:     entry.command,
 		Workdir:         entry.workdir,
 		OwnerSessionID:  entry.ownerSessionID,
+		Environment:     entry.environment,
 		ExitCode:        textutil.Pointer(snapshot.ExitCode),
 		Raw:             entry.raw,
 		Output:          output,

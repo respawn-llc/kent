@@ -52,7 +52,7 @@ func TestDestinationFromNestedWorkspaceAndExplicitProject(t *testing.T) {
 
 func TestImportReportsMissingProjectKey(t *testing.T) {
 	store := testsetup.OpenStore(t, t.TempDir())
-	service := New(store, nil, nil, nil, nil)
+	service := New(store, nil, nil, nil, nil, nil)
 	const missingKey = "ABSENT"
 	_, err := service.ImportTasks(t.Context(), &taskimportpb.Request{
 		Cwd: t.TempDir(), Project: proto.String(missingKey),

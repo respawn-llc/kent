@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"core/server/commandenv"
 	"core/server/tools"
 	"core/shared/config"
 	"core/shared/runtimeids"
@@ -22,6 +22,7 @@ import (
 
 type Manager struct {
 	persistenceRoot        string
+	serviceEnvironment     *commandenv.ServiceEnvironment
 	mu                     sync.Mutex
 	nextID                 int
 	entries                sync.Map
@@ -39,6 +40,10 @@ type Manager struct {
 }
 
 type ManagerOption func(*Manager)
+
+func WithServiceEnvironment(environment *commandenv.ServiceEnvironment) ManagerOption {
+	return func(m *Manager) { m.serviceEnvironment = environment }
+}
 
 func WithMaxConcurrent(value int) ManagerOption {
 	return func(m *Manager) { m.maxConcurrent = value }
@@ -162,7 +167,7 @@ func (m *Manager) Start(ctx context.Context, req ExecRequest) (ExecResult, error
 }
 
 func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, error) {
-	if len(req.Command) == 0 {
+	if len(req.Command) == 0 && req.managedShell == nil {
 		return processResult{}, errors.New("command is required")
 	}
 	workdir := strings.TrimSpace(req.Workdir)
@@ -184,14 +189,50 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 		return processResult{}, errors.New("shell process postprocessor is required")
 	}
 
+	ownerSessionID := strings.TrimSpace(req.OwnerSessionID)
+	ownerStepID := strings.TrimSpace(req.OwnerStepID)
+	commandEnvironment, environmentErr := m.serviceEnvironment.CommandEnvironmentForCommand(
+		ctx,
+		os.Environ(),
+		m.persistenceRoot,
+		true,
+	)
+	if environmentErr != nil {
+		return processResult{}, fmt.Errorf("prepare shell environment: %w", environmentErr)
+	}
+	hookEnvironment := commandEnvironment
+	baseEnvironment := commandEnvironment.Exports
+	environment := tools.EnrichShellEnvForInvocation(baseEnvironment, ownerSessionID, ownerStepID)
+	environment, err := tools.FilterCredentialEnvironment(m.persistenceRoot, environment)
+	if err != nil {
+		return processResult{}, fmt.Errorf("prepare shell environment: %w", err)
+	}
+	commandEnvironment.Exports = environment
+	commandArgs := req.Command
+	argv0 := ""
+	if req.managedShell != nil {
+		prepared, prepareErr := prepareManagedShell(*req.managedShell, commandEnvironment)
+		if prepareErr != nil {
+			return processResult{}, fmt.Errorf("prepare managed shell command: %w", prepareErr)
+		}
+		commandArgs = prepared.command
+		argv0 = prepared.argv0
+		commandEnvironment = prepared.environment
+	}
+	cmd, err := commandenv.CommandContext(context.Background(), commandEnvironment, commandArgs[0], commandArgs[1:]...)
+	if err != nil {
+		return processResult{}, fmt.Errorf("prepare shell command: %w", err)
+	}
+	if argv0 != "" {
+		cmd.Args[0] = argv0
+	}
+	cmd.Dir = workdir
+	prepareManagedExec(cmd)
+
 	id, capture, err := m.allocateProcessSlot(req.OwnerSessionID, req.OwnerSessionShortID)
 	if err != nil {
 		return processResult{}, err
 	}
-	cmd := exec.Command(req.Command[0], req.Command[1:]...)
-	cmd.Dir = workdir
-	ownerSessionID := strings.TrimSpace(req.OwnerSessionID)
-	ownerStepID := strings.TrimSpace(req.OwnerStepID)
 	now := time.Now().UTC()
 	entry := &processEntry{
 		id:                   id,
@@ -201,6 +242,7 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 		executionCorrelation: cloneExecutionCorrelation(req.ExecutionCorrelation),
 		command:              strings.TrimSpace(req.DisplayCommand),
 		workdir:              workdir,
+		environment:          &hookEnvironment,
 		raw:                  req.Raw,
 		postprocessor:        runner,
 		preserveOutput:       runner.PreservesRawOutput(req.Raw),
@@ -262,13 +304,7 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 
 func (m *Manager) launch(entry *processEntry, interactive bool) error {
 	cmd := entry.cmd
-	env := tools.EnrichShellEnvForInvocation(os.Environ(), entry.ownerSessionID, entry.ownerStepID)
 	var err error
-	cmd.Env, err = tools.FilterCredentialEnvironment(m.persistenceRoot, env)
-	if err != nil {
-		return fmt.Errorf("prepare shell environment: %w", err)
-	}
-	prepareManagedExec(cmd)
 	cmd.Stdout = &outputWriter{entry: entry}
 	cmd.Stderr = cmd.Stdout
 

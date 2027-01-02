@@ -165,6 +165,7 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 	if err != nil {
 		return nil, err
 	}
+	options.ServiceEnvironment = a.options.ServiceEnvironment
 	if err := a.options.ConnectionResolver.RefreshCatalog(&options.ActiveSettings); err != nil {
 		return nil, err
 	}
