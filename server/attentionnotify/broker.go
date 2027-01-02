@@ -35,6 +35,21 @@ func (b *Broker) Subscribe() (*Subscription, error) {
 	return b.events.Subscribe(), nil
 }
 
+func (b *Broker) SubscribeWithInbox() (*Subscription, error) {
+	if b == nil {
+		return nil, fmt.Errorf("attention notification stream is unavailable: %w", serverapi.ErrStreamUnavailable)
+	}
+	return b.events.SubscribeWithWake(), nil
+}
+
+// InvalidateInbox signals membership changes without replaying or displacing an alert.
+func (b *Broker) InvalidateInbox() {
+	b.publishMu.Lock()
+	defer b.publishMu.Unlock()
+	b.nextSeq++
+	b.events.Wake()
+}
+
 func (b *Broker) PublishPending(notification *taskpb.AttentionNotification) error {
 	return b.publish(&taskpb.AttentionNotificationEvent{
 		Payload: &taskpb.AttentionNotificationEvent_Pending{Pending: notification},

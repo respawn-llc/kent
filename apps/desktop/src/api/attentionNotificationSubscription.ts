@@ -104,6 +104,8 @@ function attentionEvent(event: pb.AttentionNotificationEventValid): AttentionNot
         occurredAt: new Date(timestampMillis(value.occurredAt)).toISOString(),
       };
     }
+    case "inboxTaskCount":
+      throw new ContractError("Received an Inbox count on an alerts-only subscription.");
     case undefined:
       throw new ContractError("Attention notification has no event.");
   }

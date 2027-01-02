@@ -13,6 +13,8 @@ import (
 	"core/server/core"
 	"core/server/registry"
 	askquestion "core/server/tools"
+	"core/server/workflow"
+	"core/server/workflowstore"
 	"core/shared/apicontract"
 	remoteclient "core/shared/client"
 	"core/shared/clientui"
@@ -21,7 +23,7 @@ import (
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 	"core/shared/textutil"
-	"google.golang.org/protobuf/types/known/emptypb"
+
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -34,7 +36,7 @@ func TestGatewayAttentionSubscriptionAllowsMissingProviderCredentials(t *testing
 		t.Fatal(err)
 	}
 	defer func() { _ = remote.Close() }()
-	subscription, err := remote.SubscribeAttentionNotifications(t.Context(), &emptypb.Empty{})
+	subscription, err := remote.SubscribeAttentionNotifications(t.Context(), &taskpb.AttentionNotificationSubscribeRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +82,7 @@ func TestGatewayRemoteAttentionBroadcastsAcrossProjectsAndSessionsLiveOnly(t *te
 		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
-	sub, err := remote.SubscribeAttentionNotifications(context.Background(), &emptypb.Empty{})
+	sub, err := remote.SubscribeAttentionNotifications(context.Background(), &taskpb.AttentionNotificationSubscribeRequest{})
 	if err != nil {
 		t.Fatalf("SubscribeAttentionNotifications: %v", err)
 	}
@@ -218,4 +220,80 @@ func shortGatewayAttentionContext(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	t.Cleanup(cancel)
 	return ctx
+}
+
+func TestGatewayInboxCountOnSubscriptionAndTaskResolution(t *testing.T) {
+	appCore, server, _ := newGatewayTestServerWithAuth(t, false)
+	defer func() { _ = appCore.Close() }()
+	defer server.Close()
+	remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = remote.Close() }()
+	subscribe := func() apicontract.AttentionNotificationSubscription {
+		t.Helper()
+		sub, err := remote.SubscribeAttentionNotifications(t.Context(), &taskpb.AttentionNotificationSubscribeRequest{IncludeInboxTaskCount: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sub
+	}
+	assertCount := func(sub apicontract.AttentionNotificationSubscription, want uint32) {
+		t.Helper()
+		event := nextGatewayAttentionEvent(t, sub)
+		count, ok := event.Payload.(*taskpb.AttentionNotificationEvent_InboxTaskCount)
+		if !ok || count.InboxTaskCount != want {
+			t.Fatalf("Inbox count = %v, want %d", event, want)
+		}
+	}
+	empty := subscribe()
+	assertCount(empty, 0)
+	if err := empty.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	first := createGatewaySearchableTask(t, appCore)
+	store := gatewayWorkflowStore(t, appCore)
+	workflowID, err := runtimeids.ParseWorkflowID(first.WorkflowId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := testharness.ProjectForWorkspace(t, appCore.MetadataStore(), t.TempDir())
+	if binding.ProjectID == first.ProjectId {
+		t.Fatal("second Project fixture reused first Project")
+	}
+	if err := appCore.MetadataStore().SetProjectKey(t.Context(), binding.ProjectID, "TWO"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.LinkWorkflowWithDefaultPolicy(t.Context(), binding.ProjectID, workflowID, workflowstore.WorkflowLinkDefaultAlways); err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.CreateTask(t.Context(), workflowstore.CreateTaskRequest{
+		ProjectID: binding.ProjectID, SourceWorkspaceID: binding.WorkspaceID, WorkflowID: &workflowID, Title: "Second Project Task",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, taskID := range []runtimeids.TaskID{idfixture.ParseTaskID(first.Id), second.ID} {
+		started := startGatewayTaskCurrentNode(t, store, appCore.MetadataStore(), taskID, gatewayTaskExecutionCandidate(t, store, taskID))
+		if err := store.InterruptCurrentNode(t.Context(), started, workflow.CurrentNodeInterruptionReason("server_restart"), workflow.NewCurrentNodeInterruptionDetail("server_restart", nil)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A fresh subscription must project durable Inbox membership across
+	// Projects without replaying the old alerts, then follow resolutions.
+	sub := subscribe()
+	defer func() { _ = sub.Close() }()
+	assertCount(sub, 2)
+	for i, id := range []string{first.Id, second.ID.String()} {
+		if _, err := appCore.WorkflowClient().DeleteWorkflowTask(t.Context(), &taskpb.DeleteRequest{TaskId: id}); err != nil {
+			t.Fatal(err)
+		}
+		if event := nextGatewayAttentionEvent(t, sub); event.GetResolved() == nil {
+			t.Fatalf("Task resolution = %v", event)
+		}
+		assertCount(sub, uint32(1-i))
+	}
 }

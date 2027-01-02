@@ -5,6 +5,7 @@ import (
 	"maps"
 	"sort"
 	"strings"
+	"sync"
 
 	"core/shared/runtimeids"
 )
@@ -47,40 +48,71 @@ func (a *Authority) CurrentWorkflowTaskExecutionSnapshots() (TaskExecutions, err
 	if err != nil {
 		return nil, err
 	}
+	return cloneTaskExecutionSnapshots(current), nil
+}
+
+func cloneTaskExecutionSnapshots(current TaskExecutions) TaskExecutions {
 	out := make(TaskExecutions, len(current))
 	for id, executions := range current {
 		out[id] = cloneTaskExecutions(executions)
 	}
-	return out, nil
+	return out
+}
+
+// WorkflowTaskSnapshotBusyError identifies the owner that prevented a
+// nonblocking projection. A subscription may wait for its release outside
+// the read path, without holding the other execution or prompt locks.
+type WorkflowTaskSnapshotBusyError struct {
+	owner sync.Locker
+}
+
+func (*WorkflowTaskSnapshotBusyError) Error() string { return "workflow task snapshot is busy" }
+
+func (e *WorkflowTaskSnapshotBusyError) WaitForRelease() {
+	e.owner.Lock()
+	e.owner.Unlock()
 }
 
 // taskExecutions returns the latest immutable projection without waiting for runtime ownership.
 func (a *Authority) taskExecutions() (TaskExecutions, error) {
+	snapshots, err := a.tryTaskExecutions()
+	var busy *WorkflowTaskSnapshotBusyError
+	if errors.As(err, &busy) {
+		return *a.workflowTaskReads.Load(), nil
+	}
+	return snapshots, err
+}
+
+// TryWorkflowTaskExecutionSnapshots lets an event-driven subscriber distinguish
+// lock contention from a completed, unchanged projection.
+func (a *Authority) TryWorkflowTaskExecutionSnapshots() (TaskExecutions, error) {
+	snapshots, err := a.tryTaskExecutions()
+	if err != nil {
+		return nil, err
+	}
+	return cloneTaskExecutionSnapshots(snapshots), nil
+}
+
+func (a *Authority) tryTaskExecutions() (TaskExecutions, error) {
 	if a == nil {
 		return nil, errors.New("session runtime authority is required")
 	}
-	if a.mu.TryLock() {
-		snapshots, complete, err := a.tryWorkflowTaskExecutionSnapshotsLocked()
-		a.mu.Unlock()
-		if err != nil {
-			return nil, err
-		}
-		if complete {
-			a.workflowTaskReads.Store(&snapshots)
-		}
+	if !a.mu.TryLock() {
+		return nil, &WorkflowTaskSnapshotBusyError{owner: &a.mu}
 	}
-	return *a.workflowTaskReads.Load(), nil
-}
-
-func (a *Authority) tryWorkflowTaskExecutionSnapshotsLocked() (TaskExecutions, bool, error) {
+	defer a.mu.Unlock()
 	snapshots := TaskExecutions{}
 	for _, execution := range a.byScope {
 		ref, live := execution.liveWorkflow()
 		if !live {
 			continue
 		}
-		if complete, err := tryAppendTaskExecutionSnapshot(snapshots, execution, ref); err != nil || !complete {
-			return nil, complete, err
+		complete, err := tryAppendTaskExecutionSnapshot(snapshots, execution, ref)
+		if err != nil {
+			return nil, err
+		}
+		if !complete {
+			return nil, &WorkflowTaskSnapshotBusyError{owner: execution.prompts.mu.RLocker()}
 		}
 	}
 	for _, executions := range snapshots {
@@ -88,7 +120,8 @@ func (a *Authority) tryWorkflowTaskExecutionSnapshotsLocked() (TaskExecutions, b
 			return executions[i].Ref.CurrentNode.Less(executions[j].Ref.CurrentNode)
 		})
 	}
-	return snapshots, true, nil
+	a.workflowTaskReads.Store(&snapshots)
+	return snapshots, nil
 }
 
 func (a *Authority) CurrentScopedTaskExecutions(projectID string, workflowID runtimeids.WorkflowID, taskID runtimeids.TaskID) ([]TaskExecution, error) {

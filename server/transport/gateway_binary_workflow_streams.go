@@ -23,15 +23,15 @@ func registerWorkflowStreamsGatewayBinaryBindings(bindings map[string]gatewayBin
 func registerAttentionNotificationGatewayBinaryBindings(bindings map[string]gatewayBinaryBinding) error {
 	service := taskpb.File_kent_api_workflow_task_attention_proto.Services().ByName("AttentionNotificationService")
 	return registerGlobalBinarySubscription(bindings, service,
-		func(g *Gateway, ctx context.Context, request *emptypb.Empty) (apicontract.AttentionNotificationSubscription, error) {
+		func(g *Gateway, ctx context.Context, request *taskpb.AttentionNotificationSubscribeRequest) (apicontract.AttentionNotificationSubscription, error) {
 			return g.deps.AttentionNotificationClient().SubscribeAttentionNotifications(ctx, request)
 		})
 }
 
-func registerGlobalBinarySubscription[Event proto.Message, Sub gatewaySubscription[Event]](
+func registerGlobalBinarySubscription[Request gatewayRequest[Payload], Payload any, Event proto.Message, Sub gatewaySubscription[Event]](
 	bindings map[string]gatewayBinaryBinding, service protoreflect.ServiceDescriptor,
-	subscribe func(*Gateway, context.Context, *emptypb.Empty) (Sub, error),
+	subscribe func(*Gateway, context.Context, Request) (Sub, error),
 ) error {
 	return registerGatewayBinarySubscription(bindings, service, "Subscribe", binaryStreamCompletion, nil, subscribe,
-		func(_ *emptypb.Empty, err error) proto.Message { return binaryAuthReadinessFailure(err) })
+		func(_ Request, err error) proto.Message { return binaryAuthReadinessFailure(err) })
 }

@@ -975,6 +975,36 @@ func (q *Queries) CountTasksMissingSourceWorkspaceSnapshot(ctx context.Context, 
 	return task_count, err
 }
 
+const countWorkflowAttentionTasks = `-- name: CountWorkflowAttentionTasks :one
+SELECT COUNT(*) AS task_count
+FROM (
+    SELECT task.id AS task_id
+    FROM task_pending_approvals approval
+    JOIN task_records task ON task.id = approval.source_task_id
+
+    UNION
+
+    SELECT task.id AS task_id
+    FROM task_current_nodes current_node
+    JOIN task_records task ON task.id = current_node.task_id
+    WHERE current_node.scheduling_state = 'interrupted'
+      AND current_node.interruption_reason NOT IN ('user_interrupt', 'workflow_runtime_canceled')
+
+    UNION
+
+    SELECT kent_graph_entity_id_blob_v1(value) AS task_id
+    FROM json_each(CAST(?1 AS TEXT))
+)
+`
+
+func (q *Queries) CountWorkflowAttentionTasks(ctx context.Context, liveTaskIdsJson string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countWorkflowAttentionTasks, liveTaskIdsJson)
+	var task_count int64
+	err := recordQueryError(ctx, row.Scan(&task_count), countWorkflowAttentionTasks, 1)
+
+	return task_count, err
+}
+
 const countWorkspaceSessions = `-- name: CountWorkspaceSessions :one
 SELECT CAST(COUNT(*) AS INTEGER) AS session_count
 FROM sessions

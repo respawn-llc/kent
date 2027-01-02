@@ -7,7 +7,7 @@ import (
 
 	"core/shared/apicontract"
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
-	"google.golang.org/protobuf/types/known/emptypb"
+	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 )
 
 type sessionAttentionEvent struct {
@@ -29,7 +29,7 @@ func startSessionAttentionEvents(parent context.Context, id string, client apico
 			case <-ctx.Done():
 			}
 		}
-		subscription, err := client.SubscribeAttentionNotifications(ctx, &emptypb.Empty{})
+		subscription, err := client.SubscribeAttentionNotifications(ctx, &taskpb.AttentionNotificationSubscribeRequest{})
 		if err != nil {
 			if ctx.Err() == nil {
 				publish(sessionAttentionEvent{err: err})

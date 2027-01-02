@@ -10,6 +10,8 @@ use std::{collections::HashMap, sync::Mutex as RegistryLock, time::Duration};
 use tauri::{AppHandle, Emitter, Manager};
 #[cfg(test)]
 use tests::send_system;
+#[cfg(all(test, target_os = "macos"))]
+use tests::set_dock_badge;
 use tokio::sync::Mutex;
 
 mod alert;
@@ -218,6 +220,22 @@ pub(super) enum WindowEvent {
     },
 }
 
+// AppKit owns the Dock tile for the whole application, even when there
+// are no windows. Only the native attention listener writes the badge.
+#[cfg(all(target_os = "macos", not(test)))]
+fn set_dock_badge<R: tauri::Runtime>(app: &AppHandle<R>, count: Option<u32>) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::NSString;
+    let result = app.run_on_main_thread(move || {
+        let marker = MainThreadMarker::new().expect("Dock badge must run on the main thread");
+        let tile = NSApplication::sharedApplication(marker).dockTile();
+        let label = count.map(|value| NSString::from_str(&value.to_string()));
+        tile.setBadgeLabel(label.as_deref());
+    });
+    report("Update Dock badge", result);
+}
+
 impl Owner {
     pub(super) fn start(&self, app: &AppHandle) {
         let mut observation = self.observation.lock().expect("Attention observation");
@@ -348,6 +366,13 @@ impl Owner {
         app: &AppHandle<R>,
         event: AttentionNotificationEvent,
     ) {
+        if let Some(Payload::InboxTaskCount(count)) = event.payload.as_ref() {
+            #[cfg(target_os = "macos")]
+            set_dock_badge(app, (*count > 0).then_some(*count));
+            #[cfg(not(target_os = "macos"))]
+            log("Unexpected Inbox count", &count.to_string());
+            return;
+        }
         let mut delivery = self.delivery.lock().await;
         match event.payload.as_ref() {
             Some(Payload::Resolved(resolved)) => {
@@ -777,12 +802,50 @@ mod tests {
 
     #[derive(Debug, PartialEq)]
     enum DeliveryOutput {
+        #[cfg(target_os = "macos")]
+        Badge(Option<u32>),
         Native,
         Toast(&'static str),
     }
 
     #[derive(Default)]
     struct Output(RegistryLock<Vec<DeliveryOutput>>);
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn set_dock_badge<R: tauri::Runtime>(app: &AppHandle<R>, count: Option<u32>) {
+        app.state::<Output>()
+            .0
+            .lock()
+            .unwrap()
+            .push(DeliveryOutput::Badge(count));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn applies_inbox_snapshots_without_a_window_or_notification_settings() {
+        use buffa::Message;
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(Output::default());
+        let owner = Owner::default();
+        for (index, count) in [2, 1, 0, 3, 0].into_iter().enumerate() {
+            let event = AttentionNotificationEvent {
+                sequence: index as u64 + 1,
+                payload: Some(Payload::InboxTaskCount(count)),
+                ..Default::default()
+            };
+            // Zero must survive on the wire as an explicit count, not a missing payload.
+            let bytes = event.encode_to_vec();
+            let received = AttentionNotificationEvent::decode_from_slice(&bytes).unwrap();
+            owner.receive(app.handle(), received).await;
+        }
+        let actual = std::mem::take(&mut *app.state::<Output>().0.lock().unwrap());
+        assert_eq!(
+            actual,
+            [Some(2), Some(1), None, Some(3), None].map(DeliveryOutput::Badge),
+        );
+    }
 
     pub(super) struct FocusedPopup(pub(super) Option<&'static str>);
 

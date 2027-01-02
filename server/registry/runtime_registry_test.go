@@ -24,6 +24,7 @@ import (
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
+	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
@@ -945,7 +946,7 @@ func TestResourceDrainingResolvesPendingPromptBeforeClosingStreams(t *testing.T)
 	_ = nextTranscriptMessage(t, transcriptSub)
 	attentionSub, err := registry.SubscribeAttentionNotifications(
 		context.Background(),
-		&emptypb.Empty{},
+		&taskpb.AttentionNotificationSubscribeRequest{},
 	)
 	if err != nil {
 		t.Fatalf("subscribe attention notifications: %v", err)

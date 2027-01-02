@@ -23,7 +23,7 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
-	"google.golang.org/protobuf/types/known/emptypb"
+
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -53,7 +53,7 @@ func (s liveWatchPromptSourceStub) ListPendingPrompts(string) []runtimeview.Pend
 
 type failingLiveWatchAttention struct{ err error }
 
-func (f failingLiveWatchAttention) SubscribeAttentionNotifications(context.Context, *emptypb.Empty) (servicecontract.AttentionNotificationSubscription, error) {
+func (f failingLiveWatchAttention) SubscribeAttentionNotifications(context.Context, *taskpb.AttentionNotificationSubscribeRequest) (servicecontract.AttentionNotificationSubscription, error) {
 	return nil, f.err
 }
 
@@ -111,7 +111,7 @@ type liveWatchObservedAttention struct {
 	once       sync.Once
 }
 
-func (s *liveWatchObservedAttention) SubscribeAttentionNotifications(ctx context.Context, req *emptypb.Empty) (servicecontract.AttentionNotificationSubscription, error) {
+func (s *liveWatchObservedAttention) SubscribeAttentionNotifications(ctx context.Context, req *taskpb.AttentionNotificationSubscribeRequest) (servicecontract.AttentionNotificationSubscription, error) {
 	sub, err := s.AttentionNotificationService.SubscribeAttentionNotifications(ctx, req)
 	s.once.Do(func() { close(s.subscribed) })
 	return sub, err

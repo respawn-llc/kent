@@ -22,6 +22,7 @@ import (
 	"core/shared/protoapi"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
+	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
 
@@ -103,7 +104,7 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails, man
 	app := newCoreTestAppWithOptions(t, resolved.Config, auth.EmptyState(), Options{MetadataStore: meta})
 	store := createCoreSettingsSession(t, app, resolved.Config, binding.ProjectID)
 	id := store.Identity().ID.String()
-	attention, err := app.AttentionNotificationClient().SubscribeAttentionNotifications(t.Context(), &emptypb.Empty{})
+	attention, err := app.AttentionNotificationClient().SubscribeAttentionNotifications(t.Context(), &taskpb.AttentionNotificationSubscribeRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}

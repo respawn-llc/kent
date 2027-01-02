@@ -17,13 +17,13 @@ import (
 	"core/shared/clientui"
 	"core/shared/config"
 	onboardingpb "core/shared/protoapi/gen/kent/api/onboarding"
+	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/serverapi"
-	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 type unavailableAttentionNotificationClient struct{}
 
-func (unavailableAttentionNotificationClient) SubscribeAttentionNotifications(context.Context, *emptypb.Empty) (apicontract.AttentionNotificationSubscription, error) {
+func (unavailableAttentionNotificationClient) SubscribeAttentionNotifications(context.Context, *taskpb.AttentionNotificationSubscribeRequest) (apicontract.AttentionNotificationSubscription, error) {
 	return nil, serverapi.ErrStreamUnavailable
 }
 

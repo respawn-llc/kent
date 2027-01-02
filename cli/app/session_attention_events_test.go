@@ -8,14 +8,13 @@ import (
 	"core/shared/apicontract"
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
-	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 type scriptedAttentionBroadcast struct {
 	events []*taskpb.AttentionNotificationEvent
 }
 
-func (s *scriptedAttentionBroadcast) SubscribeAttentionNotifications(context.Context, *emptypb.Empty) (apicontract.AttentionNotificationSubscription, error) {
+func (s *scriptedAttentionBroadcast) SubscribeAttentionNotifications(context.Context, *taskpb.AttentionNotificationSubscribeRequest) (apicontract.AttentionNotificationSubscription, error) {
 	return s, nil
 }
 

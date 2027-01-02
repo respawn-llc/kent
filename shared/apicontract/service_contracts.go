@@ -118,7 +118,7 @@ type ProjectViewService interface {
 }
 
 type AttentionNotificationService interface {
-	SubscribeAttentionNotifications(ctx context.Context, req *emptypb.Empty) (AttentionNotificationSubscription, error)
+	SubscribeAttentionNotifications(ctx context.Context, req *taskpb.AttentionNotificationSubscribeRequest) (AttentionNotificationSubscription, error)
 }
 
 type AttentionNotificationSubscription interface {

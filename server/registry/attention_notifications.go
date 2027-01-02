@@ -19,7 +19,7 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
-	"google.golang.org/protobuf/types/known/emptypb"
+
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -53,11 +53,28 @@ func (r *RuntimeRegistry) WithAttentionNotifications(broker *attentionnotify.Bro
 	return r
 }
 
-func (r *RuntimeRegistry) SubscribeAttentionNotifications(_ context.Context, _ *emptypb.Empty) (apicontract.AttentionNotificationSubscription, error) {
+func (r *RuntimeRegistry) WithInboxTaskCount(count func(context.Context) (uint32, error)) *RuntimeRegistry {
+	r.inboxTaskCount = count
+	return r
+}
+
+func (r *RuntimeRegistry) SubscribeAttentionNotifications(_ context.Context, req *taskpb.AttentionNotificationSubscribeRequest) (apicontract.AttentionNotificationSubscription, error) {
 	if r == nil || r.attentionBroker == nil {
 		return nil, fmt.Errorf("attention notification stream is unavailable: %w", serverapi.ErrStreamUnavailable)
 	}
-	return r.attentionBroker.Subscribe()
+	if req.GetIncludeInboxTaskCount() && r.inboxTaskCount == nil {
+		return nil, fmt.Errorf("Inbox count is unavailable: %w", serverapi.ErrStreamUnavailable)
+	}
+	// Register first. A change during the initial read must still wake the
+	// subscriber, without replaying alerts from before registration.
+	if !req.GetIncludeInboxTaskCount() {
+		return r.attentionBroker.Subscribe()
+	}
+	sub, err := r.attentionBroker.SubscribeWithInbox()
+	if err != nil {
+		return nil, err
+	}
+	return &inboxSubscription{Subscription: sub, registry: r, refresh: true}, nil
 }
 
 func (r *RuntimeRegistry) publishAttentionPending(identity runtimeids.SessionIdentity, snapshot runtimeview.PendingPromptSnapshot) *taskpb.AttentionNotification {
@@ -88,6 +105,7 @@ func (r *RuntimeRegistry) publishPromptAttention(entry *authorityRuntimeEntry, s
 	var count int
 	if isTaskQuestionBatch(req) {
 		if batch.attentionPublished {
+			r.attentionBroker.InvalidateInbox()
 			return
 		}
 		target = attentionnotify.WorkflowTaskTarget(*req.AttentionTarget, identity.ShortID)
@@ -179,6 +197,7 @@ func (r *RuntimeRegistry) publishAttentionResolved(sessionID string, snapshot ru
 	}
 	req := snapshot.Request
 	if isTaskQuestionBatch(req) {
+		r.attentionBroker.InvalidateInbox()
 		return
 	}
 	id := promptNotificationID(snapshot)

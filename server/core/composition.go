@@ -268,6 +268,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 	if err != nil {
 		return nil, fmt.Errorf("workflow bundle: attention: %w", err)
 	}
+	runtimeRegistry.WithInboxTaskCount(workflowAttention.CountTasks)
 	workflowAttentionFinalizer := workflowattention.NewFinalizer(workflowStore, attentionBroker, metadataStore.SessionIdentity)
 	workflowTaskDependencyCounter, err := workflowview.NewTaskDependencyCounter(metadataStore)
 	if err != nil {

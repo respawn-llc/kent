@@ -145,7 +145,7 @@ impl Alert {
                 }),
                 danger: true,
             }),
-            Payload::Resolved(_) => None,
+            Payload::Resolved(_) | Payload::InboxTaskCount(_) => None,
         }
     }
 

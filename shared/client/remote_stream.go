@@ -24,7 +24,7 @@ func streamStartError[F proto.Message](_ F, code string, _ proto.Message) error 
 	return generatedOperationFailure(code)
 }
 
-func (c *Remote) SubscribeAttentionNotifications(ctx context.Context, req *emptypb.Empty) (rpccontract.AttentionNotificationSubscription, error) {
+func (c *Remote) SubscribeAttentionNotifications(ctx context.Context, req *taskpb.AttentionNotificationSubscribeRequest) (rpccontract.AttentionNotificationSubscription, error) {
 	method := taskpb.File_kent_api_workflow_task_attention_proto.Services().ByName("AttentionNotificationService").Methods().ByName("Subscribe")
 	return subscribeGeneratedBinary[taskpb.AttentionNotificationEvent](c, ctx, method, req, &taskpb.AttentionNotificationStartResult{},
 		nil, streamStartError, binaryStreamCompletionError)

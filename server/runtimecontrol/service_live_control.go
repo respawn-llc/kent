@@ -20,7 +20,6 @@ import (
 	"core/shared/serverapi"
 	"core/shared/textutil"
 	"google.golang.org/protobuf/types/known/durationpb"
-	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func retainLiveTargetFailure(identity runtimeids.SessionIdentity, err *error) {
@@ -256,7 +255,7 @@ func (s *Service) LiveWatch(ctx context.Context, req *promptpb.LiveWatchRequest)
 			response.ShortId = protoapi.SessionShortIDToProto(identity.ShortID)
 		}
 	}()
-	sub, err := s.attention.SubscribeAttentionNotifications(ctx, &emptypb.Empty{})
+	sub, err := s.attention.SubscribeAttentionNotifications(ctx, &taskpb.AttentionNotificationSubscribeRequest{})
 	if err != nil {
 		return nil, err
 	}
@@ -312,7 +311,7 @@ func (s *Service) observeCapturedLiveRun(
 			return nil, errors.New("attention notification service is required")
 		}
 		var err error
-		sub, err = s.attention.SubscribeAttentionNotifications(ctx, &emptypb.Empty{})
+		sub, err = s.attention.SubscribeAttentionNotifications(ctx, &taskpb.AttentionNotificationSubscribeRequest{})
 		if err != nil {
 			return nil, err
 		}

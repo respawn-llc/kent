@@ -573,6 +573,12 @@ message ResolvedAttentionNotification {
   ];
 }
 
+message AttentionNotificationSubscribeRequest {
+  // Include a snapshot on subscription and updates when the global Inbox
+  // Task count changes. This never replays pending alerts.
+  bool include_inbox_task_count = 1;
+}
+
 message AttentionNotificationEvent {
   uint64 sequence = 1 [(buf.validate.field).uint64 = {
     gte: 1
@@ -584,6 +590,7 @@ message AttentionNotificationEvent {
     ResolvedAttentionNotification resolved = 5;
     kent.api.attention.SessionNamingFailure session_naming_failure = 6;
     kent.api.attention.SessionTurnEnd session_turn_end = 7;
+    uint32 inbox_task_count = 8;
   }
 }
 
@@ -632,7 +639,7 @@ service AttentionReadService {
 }
 
 service AttentionNotificationService {
-  rpc Subscribe(google.protobuf.Empty) returns (AttentionNotificationStartResult) {
+  rpc Subscribe(AttentionNotificationSubscribeRequest) returns (AttentionNotificationStartResult) {
     option (kent.api.shared.kent_method) = {
       kind: OPERATION_KIND_SUBSCRIPTION
       authentication_stage: AUTHENTICATION_STAGE_SERVER

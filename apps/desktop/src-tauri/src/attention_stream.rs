@@ -354,7 +354,10 @@ async fn establish(endpoint: &str) -> Result<Socket, End> {
         &mut socket,
         &OPERATIONS.subscribe,
         "subscribe",
-        buffa_types::Empty::default(),
+        at::AttentionNotificationSubscribeRequest {
+            include_inbox_task_count: cfg!(target_os = "macos"),
+            ..Default::default()
+        },
     )
     .await?;
     match start.outcome {
