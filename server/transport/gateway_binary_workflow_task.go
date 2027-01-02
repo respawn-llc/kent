@@ -115,6 +115,9 @@ func binaryTaskDependencyMutationFailure[Request proto.Message](request Request,
 }
 
 func binaryTaskCompleteFailure(request *taskpb.CompleteRequest, err error) proto.Message {
+	if blockers := protoapi.ResourceBlockersToProto(err); blockers != nil {
+		return blockers
+	}
 	if errors.Is(err, serverapi.ErrWorkflowTaskCompleteTargetNotFound) {
 		return &taskpb.CompletionTargetNotFoundDetails{}
 	}

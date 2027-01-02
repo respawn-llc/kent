@@ -266,7 +266,7 @@ func (m *defaultMessageLifecycle) settleCompletedShells(stepID string, claim *qu
 		}
 	}
 	m.queue.FinalizeClaimItems(claim, ids)
-	m.engine.liveRun.inputsChanged()
+	m.engine.liveRun.settle()
 	m.engine.publishPendingWorkChanged()
 	return result
 }
@@ -335,7 +335,7 @@ func (m *defaultMessageLifecycle) CommitPreparedUserInjections(ctx context.Conte
 		result.flushed++
 	}
 	m.queue.FinalizeClaimItems(prepared.claim, result.queueItemIDs)
-	m.engine.liveRun.inputsChanged()
+	m.engine.liveRun.settle()
 	m.engine.publishPendingWorkChanged()
 	return result, err
 }
@@ -363,7 +363,7 @@ func (m *defaultMessageLifecycle) restoreFailedPreparedInput(prepared *preparedU
 		restorationErr = errors.Join(restorationErr, err)
 	}
 	e.outputMutationMu.Unlock()
-	e.liveRun.inputsChanged()
+	e.liveRun.settle()
 	e.publishPendingWorkChanged()
 	return restorationErr
 }

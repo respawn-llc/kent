@@ -2,7 +2,6 @@ package projectview
 
 import (
 	"context"
-	"core/shared/runtimeids"
 	"errors"
 	"fmt"
 	"os"
@@ -20,6 +19,7 @@ import (
 	"core/shared/clientui"
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
+	"core/shared/runtimeids"
 	"core/shared/serverapi"
 )
 
@@ -409,9 +409,13 @@ func (s *Service) deleteProject(ctx context.Context, req *projectpb.DeleteProjec
 		for _, artifact := range sessionArtifacts {
 			sessionIDs = append(sessionIDs, artifact.SessionID)
 		}
+		runtimeIDs, err := sessionruntime.ParseSessionIDs(sessionIDs)
+		if err != nil {
+			return nil, err
+		}
 		runtimeBlockers, release, err := withRuntimeBlockers(
 			ctx,
-			sessionIDs,
+			runtimeIDs,
 			s.projectActiveSessionBlockers,
 			s.blockSessionStarts,
 		)
@@ -446,6 +450,11 @@ func (s *Service) deleteProject(ctx context.Context, req *projectpb.DeleteProjec
 		if err != nil || len(blockers) > 0 {
 			return blockers, err
 		}
+		if s.runtimeAuthority != nil && len(runtimeIDs) > 0 {
+			if owner := s.runtimeAuthority.Leases(); owner != nil {
+				owner.RemoveSessions(runtimeIDs...)
+			}
+		}
 		if err := deleteProjectSessionArtifacts(persistenceRoot, projectID, otherSessionDirs...); err != nil {
 			return nil, fmt.Errorf("project %q was deleted, but session artifact cleanup failed: %w", projectID, err)
 		}
@@ -474,15 +483,11 @@ func (s *Service) deleteProject(ctx context.Context, req *projectpb.DeleteProjec
 	return &projectpb.DeleteProjectSuccess{ProjectId: projectID, Deleted: true}, nil
 }
 
-func (s *Service) blockSessionStarts(ctx context.Context, sessionIDs []string) (func(), error) {
-	if s == nil || s.runtimeAuthority == nil {
+func (s *Service) blockSessionStarts(ctx context.Context, sessionIDs []runtimeids.SessionID) (func(), error) {
+	if s == nil || s.runtimeAuthority == nil || len(sessionIDs) == 0 {
 		return func() {}, nil
 	}
-	ids, err := sessionruntime.ParseSessionIDs(sessionIDs)
-	if err != nil || len(ids) == 0 {
-		return func() {}, err
-	}
-	release, err := s.runtimeAuthority.BlockSessionStarts(ctx, ids)
+	release, err := s.runtimeAuthority.BlockSessionStarts(ctx, sessionIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -491,9 +496,9 @@ func (s *Service) blockSessionStarts(ctx context.Context, sessionIDs []string) (
 
 func withRuntimeBlockers[T any](
 	ctx context.Context,
-	sessionIDs []string,
-	check func(context.Context, []string) ([]T, error),
-	block func(context.Context, []string) (func(), error),
+	sessionIDs []runtimeids.SessionID,
+	check func(context.Context, []runtimeids.SessionID) ([]T, error),
+	block func(context.Context, []runtimeids.SessionID) (func(), error),
 ) ([]T, func(), error) {
 	blockers, err := check(ctx, sessionIDs)
 	if err != nil || len(blockers) > 0 {
@@ -511,7 +516,7 @@ func withRuntimeBlockers[T any](
 	return blockers, release, nil
 }
 
-func (s *Service) projectActiveSessionBlockers(ctx context.Context, sessionIDs []string) ([]serverapi.ProjectDeleteBlocker, error) {
+func (s *Service) projectActiveSessionBlockers(ctx context.Context, sessionIDs []runtimeids.SessionID) ([]serverapi.ProjectDeleteBlocker, error) {
 	count, err := s.countBlockingRuntimeActivity(ctx, sessionIDs)
 	if err != nil || count == 0 {
 		return nil, err
@@ -522,7 +527,7 @@ func (s *Service) projectActiveSessionBlockers(ctx context.Context, sessionIDs [
 	}}, nil
 }
 
-func (s *Service) workspaceActiveSessionBlockers(ctx context.Context, sessionIDs []string) ([]serverapi.ProjectWorkspaceUnlinkBlocker, error) {
+func (s *Service) workspaceActiveSessionBlockers(ctx context.Context, sessionIDs []runtimeids.SessionID) ([]serverapi.ProjectWorkspaceUnlinkBlocker, error) {
 	count, err := s.countBlockingRuntimeActivity(ctx, sessionIDs)
 	if err != nil || count == 0 {
 		return nil, err
@@ -533,19 +538,15 @@ func (s *Service) workspaceActiveSessionBlockers(ctx context.Context, sessionIDs
 	}}, nil
 }
 
-func (s *Service) countBlockingRuntimeActivity(ctx context.Context, sessionIDs []string) (int, error) {
+func (s *Service) countBlockingRuntimeActivity(ctx context.Context, sessionIDs []runtimeids.SessionID) (int, error) {
 	if s == nil || s.runtimeAuthority == nil {
 		return 0, nil
 	}
 	if err := context.Cause(ctx); err != nil {
 		return 0, err
 	}
-	ids, err := sessionruntime.ParseSessionIDs(sessionIDs)
-	if err != nil {
-		return 0, err
-	}
 	count := 0
-	for _, id := range ids {
+	for _, id := range sessionIDs {
 		active, err := s.runtimeAuthority.HasBlockingRuntimeActivity(ctx, id.String())
 		if err != nil {
 			return 0, err

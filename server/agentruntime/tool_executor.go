@@ -13,6 +13,7 @@ import (
 	"core/server/tools"
 	shelltool "core/server/tools/shell"
 	"core/server/workflowruntime"
+	"core/shared/serverapi"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
@@ -335,7 +336,8 @@ func askQuestionMaterializable(engine *Engine) bool {
 }
 
 func (e *Engine) executeCompleteNodeTool(ctx context.Context, stepID string, call llm.ToolCall) (tools.Result, error) {
-	result := tools.Result{CallID: call.ID, Name: toolspec.ToolCompleteNode}
+	toolCall := tools.Call{ID: call.ID, Name: toolspec.ToolCompleteNode, Input: call.Input}
+	result := tools.Result{CallID: toolCall.ID, Name: toolCall.Name}
 	execution, active := e.currentNodeExecutionConfig()
 	if !active || execution.Controller == nil {
 		result.IsError = true
@@ -349,15 +351,15 @@ func (e *Engine) executeCompleteNodeTool(ctx context.Context, stepID string, cal
 	}
 	if barrier, ok := tools.EffectBarrierFromContext(ctx); ok {
 		if err := barrier(tools.EffectBarrierCompleteNode); err != nil {
-			return tools.ErrorResult(tools.Call{
-				ID:    call.ID,
-				Name:  toolspec.ToolCompleteNode,
-				Input: call.Input,
-			}, err.Error()), nil
+			return tools.ErrorResult(toolCall, err.Error()), nil
 		}
 	}
 	outcome, err := e.completeWorkflowCurrentNode(ctx, stepID, parsed)
 	if err != nil {
+		var blockers *serverapi.ResourceBlockers
+		if errors.As(err, &blockers) {
+			return tools.ErrorResult(toolCall, resourceCompletionGuidance(blockers)), nil
+		}
 		if isWorkflowCompletionValidationError(err) {
 			return e.workflowCompletionRejectedResult(ctx, result, err), nil
 		}

@@ -58,6 +58,14 @@ func ModelFeedback[R interface{ ModelFeedback(string) error }](text string) Inte
 	return Intent[R]{op: modelFeedback[R]{text: text}, priority: normal}
 }
 
+type resourceReminder[R interface{ ResourceReminder(string) error }] struct{ text string }
+
+func (i resourceReminder[R]) dispatch(r R) error { return r.ResourceReminder(i.text) }
+
+func ResourceReminder[R interface{ ResourceReminder(string) error }](text string) Intent[R] {
+	return Intent[R]{op: resourceReminder[R]{text: text}, priority: normal}
+}
+
 type compactionReminder[R interface{ CompactionReminder(string) error }] struct{ text string }
 
 func (i compactionReminder[R]) dispatch(r R) error { return r.CompactionReminder(i.text) }

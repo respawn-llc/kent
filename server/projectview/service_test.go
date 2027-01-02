@@ -13,6 +13,7 @@ import (
 	"core/internal/testharness/testsetup"
 	"core/server/authservice"
 	"core/server/launch"
+	"core/server/leases"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
@@ -211,45 +212,99 @@ func TestServiceProjectDeleteRevalidatesWorkflowTasksAtCommit(t *testing.T) {
 	}
 }
 
-func TestServiceDeleteProjectBlocksActiveSession(t *testing.T) {
+func TestServiceDeleteProjectClearsSessionLeasesOnlyAfterCommit(t *testing.T) {
 	store, cfg, binding := openProjectViewMetadataFixture(t, t.TempDir(), testsetup.OpenStore)
-	sessionDir := filepath.Join(filepath.Join(cfg.PersistenceRoot, "projects"), binding.ProjectID, "sessions")
-	created, err := session.Create(sessionDir, filepath.Base(sessionDir), cfg.WorkspaceRoot, sessioncontract.SessionCategoryMain, store.AuthoritativeSessionStoreOptions()...)
-	if err != nil {
-		t.Fatalf("create session: %v", err)
-	}
-	if err := created.SetName(new("active")); err != nil {
-		t.Fatalf("persist session: %v", err)
-	}
+	ctx := t.Context()
+	blocking := createProjectViewSession(t, store, cfg, binding.ProjectID, cfg.WorkspaceRoot, "Active")
 	svc := newProjectViewMetadataService(t, store)
-	svc.WithRuntimeAuthority(newProjectViewActiveRuntimeAuthority(t, store, cfg, created))
+	authority := newProjectViewActiveRuntimeAuthority(t, store, cfg, blocking)
+	svc.WithRuntimeAuthority(authority)
+	otherRoot := t.TempDir()
+	other, err := svc.CreateProject(ctx, &projectpb.CreateProjectRequest{
+		WorkspaceRoot: otherRoot, DisplayName: "Survivor", ProjectKey: new("SURV"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder := projectViewSessionID(t, createProjectViewSession(t, store, cfg, binding.ProjectID, cfg.WorkspaceRoot, "Holder"))
+	waiter := projectViewSessionID(t, createProjectViewSession(t, store, cfg, binding.ProjectID, cfg.WorkspaceRoot, "Waiter"))
+	survivor := projectViewSessionID(t, createProjectViewSession(t, store, cfg, other.Binding.ProjectId, otherRoot, "Survivor"))
+	owner := authority.Leases()
+	const resource = "project-device"
+	opts := leases.Options{Wait: new(time.Hour)}
+	held := owner.Claim(runtimeids.SessionIdentity{ID: holder}, resource, opts)
+	waiting := owner.Claim(runtimeids.SessionIdentity{ID: waiter}, resource, opts)
+	surviving := owner.Claim(runtimeids.SessionIdentity{ID: survivor}, resource, opts)
+	if !held.Acquired || waiting.Pending == nil || surviving.Pending == nil {
+		t.Fatalf("initial claims: holder=%+v waiter=%+v survivor=%+v", held, waiting, surviving)
+	}
+	disconnected, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := waiting.Await(disconnected); !errors.Is(err, context.Canceled) {
+		t.Fatalf("disconnected waiter: %v", err)
+	}
+	request := &projectpb.DeleteProjectRequest{ProjectId: binding.ProjectID}
 
-	deleted, err := svc.DeleteProject(context.Background(), &projectpb.DeleteProjectRequest{ProjectId: binding.ProjectID})
+	deleted, err := svc.DeleteProject(ctx, request)
 	if err != nil {
 		t.Fatalf("DeleteProject: %v", err)
 	}
 	if deleted.Deleted || len(deleted.Blockers) != 1 || deleted.Blockers[0].Code != "active_sessions" {
 		t.Fatalf("delete response = %+v, want active_sessions blocker", deleted)
 	}
-	if _, err := os.Stat(created.Dir()); err != nil {
+	if _, err := os.Stat(blocking.Dir()); err != nil {
 		t.Fatalf("session dir should remain: %v", err)
+	}
+	if view := owner.Inspect(resource); view == nil || len(view.Holders) != 1 || view.Holders[0].Session.ID != holder ||
+		len(view.Queue) != 2 || view.Queue[0].Session.ID != waiter || view.Queue[1].Session.ID != survivor {
+		t.Fatalf("resource after blocked deletion: %+v", view)
+	}
+
+	execution, active := authority.SessionExecution(projectViewSessionID(t, blocking))
+	if !active {
+		t.Fatal("blocking session lost its execution")
+	}
+	if err := execution.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	deleted, err = svc.DeleteProject(ctx, request)
+	if err != nil || !deleted.Deleted {
+		t.Fatalf("retry deletion: result=%+v err=%v", deleted, err)
+	}
+	if view := owner.Inspect(resource); view == nil || len(view.Holders) != 1 || view.Holders[0].Session.ID != survivor || len(view.Queue) != 0 {
+		t.Fatalf("resource after committed deletion: %+v", view)
+	}
+	select {
+	case result := <-waiting.Pending:
+		if !result.Canceled {
+			t.Fatalf("deleted waiter result: %+v", result)
+		}
+	default:
+		t.Fatal("deleted waiter did not receive cancellation")
 	}
 }
 
 func TestServiceProjectDeleteSurfacesArtifactCleanupFailureAfterCommit(t *testing.T) {
 	store, cfg, binding := newProjectViewMetadataStore(t)
+	created := createProjectViewSession(t, store, cfg, binding.ProjectID, cfg.WorkspaceRoot, "Cleanup failure")
+	authority, sessionID, _ := newProjectViewRuntimeAuthority(t, store, cfg, created)
+	owner := authority.Leases()
+	const resource = "project-device"
+	if claim := owner.Claim(runtimeids.SessionIdentity{ID: sessionID}, resource, leases.Options{}); !claim.Acquired {
+		t.Fatalf("claim resource: %+v", claim)
+	}
 	outside := t.TempDir()
 	if err := os.WriteFile(filepath.Join(outside, "keep"), []byte("keep"), 0o644); err != nil {
 		t.Fatalf("write outside file: %v", err)
 	}
-	projectRoot := filepath.Join(cfg.PersistenceRoot, "projects", binding.ProjectID)
-	if err := os.MkdirAll(projectRoot, 0o755); err != nil {
-		t.Fatalf("create project dir: %v", err)
+	sessionsRoot := filepath.Dir(created.Dir())
+	if err := os.Rename(sessionsRoot, filepath.Join(outside, "sessions")); err != nil {
+		t.Fatalf("move session directory: %v", err)
 	}
-	if err := os.Symlink(outside, filepath.Join(projectRoot, "sessions")); err != nil {
+	if err := os.Symlink(outside, sessionsRoot); err != nil {
 		t.Fatalf("create symlink: %v", err)
 	}
-	svc := newProjectViewMetadataService(t, store)
+	svc := newProjectViewMetadataService(t, store).WithRuntimeAuthority(authority)
 
 	_, err := svc.DeleteProject(context.Background(), &projectpb.DeleteProjectRequest{ProjectId: binding.ProjectID})
 
@@ -258,6 +313,9 @@ func TestServiceProjectDeleteSurfacesArtifactCleanupFailureAfterCommit(t *testin
 	}
 	if _, err := svc.GetProjectEdit(context.Background(), &projectpb.ProjectEditGetRequest{ProjectId: binding.ProjectID}); err == nil {
 		t.Fatal("project metadata remained after post-commit cleanup failure")
+	}
+	if view := owner.Inspect(resource); view != nil {
+		t.Fatalf("resource after post-commit cleanup failure: %+v", view)
 	}
 	if _, err := os.Stat(filepath.Join(outside, "keep")); err != nil {
 		t.Fatalf("outside file should remain: %v", err)
@@ -1162,6 +1220,15 @@ func newProjectViewActiveRuntimeAuthority(t testing.TB, store *metadata.Store, c
 	return authority
 }
 
+func projectViewSessionID(t testing.TB, sessionStore *session.Store) runtimeids.SessionID {
+	t.Helper()
+	sessionID, err := runtimeids.ParseSessionID(sessionStore.Meta().SessionID)
+	if err != nil {
+		t.Fatalf("parse session ID: %v", err)
+	}
+	return sessionID
+}
+
 func newProjectViewRuntimeAuthority(
 	t testing.TB,
 	store *metadata.Store,
@@ -1169,12 +1236,10 @@ func newProjectViewRuntimeAuthority(
 	sessionStore *session.Store,
 ) (*sessionruntime.Authority, runtimeids.SessionID, sessionruntime.AgentRuntimePlan) {
 	t.Helper()
-	sessionID, err := runtimeids.ParseSessionID(sessionStore.Meta().SessionID)
-	if err != nil {
-		t.Fatalf("parse session ID: %v", err)
-	}
+	sessionID := projectViewSessionID(t, sessionStore)
 	loaders := testsetup.StaticConfigLoaders(cfg)
 	authority := sessionfixture.Authority(t, sessionruntime.AuthorityOptions{
+		Leases:                        leases.New(),
 		ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, loaders),
 		ProjectWorkspaceContextReader: store,
 		StoreOptions:                  store.AuthoritativeSessionStoreOptions(),

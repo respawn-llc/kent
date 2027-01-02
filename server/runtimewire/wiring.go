@@ -10,6 +10,7 @@ import (
 	"core/server/agentruntime"
 	"core/server/authservice"
 	"core/server/launch"
+	"core/server/leases"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -52,6 +53,7 @@ type RuntimeInputs struct {
 }
 
 type RuntimeDependencies struct {
+	Leases                        *leases.Owner
 	Store                         *session.Store
 	EventLog                      session.MaterializedEventLog
 	ConnectionResolver            *authservice.ConnectionResolver
@@ -229,6 +231,7 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 		}
 	}
 	eng, err = runtime.New(store, deps.EventLog, preparedConnection.Client, toolRegistry, runtime.Config{
+		Leases:                          deps.Leases,
 		Decision:                        decision,
 		InitialConnection:               preparedConnection,
 		ResolveConnection:               deps.connectionMaterializer(opts, mainPurpose),

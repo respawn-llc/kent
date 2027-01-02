@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 
 	"core/prompts"
+	"core/server/leases"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -652,7 +653,7 @@ func TestGoalTurnAppendsNudgePromptAndRunsModel(t *testing.T) {
 		t.Fatalf("SetGoal: %v", err)
 	}
 
-	engine.goalLoop.Start()
+	engine.goalLoop.Start(false)
 	if _, err := engine.runGoalTurn(t.Context(), true); err != nil {
 		t.Fatalf("runGoalTurn: %v", err)
 	}
@@ -684,7 +685,7 @@ func TestGoalBlankFinalUsesRegularContinuationNudge(t *testing.T) {
 		t.Fatalf("SetGoal: %v", err)
 	}
 
-	engine.goalLoop.Start()
+	engine.goalLoop.Start(false)
 	msg, err := engine.runGoalTurn(t.Context(), true)
 	if err != nil {
 		t.Fatalf("runGoalTurn: %v", err)
@@ -755,7 +756,7 @@ func TestSurfaceRunError(t *testing.T) {
 	engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
 
 	t.Run("ignores benign terminations", func(t *testing.T) {
-		for _, benign := range []error{nil, context.Canceled, ErrAgentBusy, errGoalLoopInactive, ErrEngineClosed} {
+		for _, benign := range []error{nil, context.Canceled, ErrAgentBusy, ErrEngineClosed} {
 			engine.surfaceRunError(benign)
 		}
 
@@ -854,6 +855,50 @@ func TestGoalLoopStopsAfterPauseOrClearDuringActiveTurn(t *testing.T) {
 			}
 			if got := client.callCount(); got != 1 {
 				t.Fatalf("model calls = %d, want 1", got)
+			}
+		})
+	}
+}
+
+func TestGoalPausedOrClearedBeforeModelPreservesLease(t *testing.T) {
+	for _, action := range []string{"pause", "clear"} {
+		t.Run(action, func(t *testing.T) {
+			store := mustCreateTestSession(t)
+			owner := leases.New()
+			t.Cleanup(owner.Close)
+			if owner.Claim(store.Identity(), "held", leases.Options{}).Grant == nil {
+				t.Fatal("could not acquire test lease")
+			}
+			client := &fakeClient{}
+			events := &liveRunEventCollector{}
+			var engine *Engine
+			engine = mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{
+				Leases: owner, EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}, OnEvent: events.accept,
+				StepLifecycle: func(_ string, snapshot RunSnapshot) error {
+					if snapshot.ActiveKind != ActiveKindGoalLoop || snapshot.Status != RunStatusRunning {
+						return nil
+					}
+					if action == "clear" {
+						_, err := engine.ApplyGoal(t.Context(), CurrentGoalClear{Actor: session.GoalActorUser}, GoalPreserveRuntime)
+						return err
+					}
+					_, err := engine.ApplyGoal(t.Context(), CurrentGoalStatus{Status: session.GoalStatusPaused, Actor: session.GoalActorUser}, GoalPreserveRuntime)
+					return err
+				},
+			})
+			if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "continue working", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
+				t.Fatal(err)
+			}
+			if err := engine.StartGoalLoop(); err != nil {
+				t.Fatal(err)
+			}
+			waitEngineLifecycleTasks(t, engine)
+			assertModelCallCount(t, client, 0)
+			if result := events.single(t); result.Status != RunStatusCompleted || result.Error != nil {
+				t.Fatalf("skipped Goal Step outcome = %+v", result)
+			}
+			if view := owner.Inspect("held"); view == nil || len(view.Holders) != 1 || view.Holders[0].Session.ID != store.Identity().ID {
+				t.Fatalf("lease after Goal %s = %+v", action, view)
 			}
 		})
 	}
@@ -1333,6 +1378,7 @@ type scriptedGoalLoopClient struct {
 	release                  map[int]chan struct{}
 	releaseOnce              map[int]*sync.Once
 	beforeReturn             func(int)
+	response                 func(int, llm.Request) llm.Response
 	ignoreCancelUntilRelease bool
 }
 
@@ -1344,7 +1390,7 @@ func newScriptedGoalLoopClient() *scriptedGoalLoopClient {
 	}
 }
 
-func (c *scriptedGoalLoopClient) Generate(ctx context.Context, _ llm.Request, _ llm.StreamCallbacks) (llm.Response, error) {
+func (c *scriptedGoalLoopClient) Generate(ctx context.Context, req llm.Request, _ llm.StreamCallbacks) (llm.Response, error) {
 	c.mu.Lock()
 	c.calls++
 	call := c.calls
@@ -1369,7 +1415,26 @@ func (c *scriptedGoalLoopClient) Generate(ctx context.Context, _ llm.Request, _ 
 	if beforeReturn != nil {
 		beforeReturn(call)
 	}
+	if c.response != nil {
+		return c.response(call, req), nil
+	}
 	return llm.Response{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value(fmt.Sprintf("reply %d", call)), Phase: textutil.Value(llm.MessagePhaseFinal)}}, nil
+}
+
+func (c *scriptedGoalLoopClient) waitStartedOrRunFinished(ctx context.Context, call int, run *LiveRunWaitHandle) error {
+	c.mu.Lock()
+	started := c.channelLocked(c.started, call)
+	c.mu.Unlock()
+	select {
+	case <-started:
+		return nil
+	case <-run.Done():
+		result, err := run.Wait(ctx)
+		content, _ := textutil.OptionalValue(result.AssistantMessage.Content)
+		return fmt.Errorf("Run ended early with status %v and answer %q: %v", result.Status, content, err)
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
 }
 
 func (c *scriptedGoalLoopClient) ProviderCapabilities(context.Context) (llm.ProviderCapabilities, error) {

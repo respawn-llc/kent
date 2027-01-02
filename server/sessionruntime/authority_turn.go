@@ -471,14 +471,15 @@ func commitContinuation(commit func() (bool, error)) (bool, error) { return comm
 // ContinuationInput is prepared outside Task admission. Resource identifies
 // the generation selected for an ordinary candidate.
 type ContinuationInput struct {
-	Session  runtimeids.SessionID
-	Resource *runtimeids.SessionResourceRef
-	Idle     bool
-	Workflow *WorkflowSteerTarget
-	Observe  func(runtime.Event)
-	Message  runtime.QueuedUserInput
-	Agent    *runtime.AgentSteer
-	Capture  *runtime.QueuedInputCapture
+	Session     runtimeids.SessionID
+	Resource    *runtimeids.SessionResourceRef
+	Idle        bool
+	HeadlessRun bool
+	Workflow    *WorkflowSteerTarget
+	Observe     func(runtime.Event)
+	Message     runtime.QueuedUserInput
+	Agent       *runtime.AgentSteer
+	Capture     *runtime.QueuedInputCapture
 }
 
 type AcceptedContinuation struct {
@@ -632,7 +633,8 @@ func (a *Authority) acceptIdleContinuation(ctx context.Context, resource *agentR
 	execution, err := a.prepareAgentExecution(resource, nil, nil, executionAccepted, func(prepared *execution, register func()) error {
 		return resource.withEngine(ctx, func(ctx context.Context, engine *runtime.Engine) error {
 			scope := prepared.scope.ID()
-			item, err := engine.AdmitExecutionInput(ctx, runtimeinput.PendingWorkLaneSteer, input.Message, input.Agent, runtime.QueueInputOwner{Scope: &scope, Capture: input.Capture}, func(commit func() (bool, error)) (bool, error) {
+			owner := runtime.QueueInputOwner{Scope: &scope, Capture: input.Capture, HeadlessRun: input.HeadlessRun}
+			item, err := engine.AdmitExecutionInput(ctx, runtimeinput.PendingWorkLaneSteer, input.Message, input.Agent, owner, func(commit func() (bool, error)) (bool, error) {
 				if err := context.Cause(prepared.ctx); err != nil {
 					return false, err
 				}

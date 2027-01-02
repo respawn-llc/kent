@@ -11,6 +11,7 @@ import "kent/api/chat/chat.proto";
 import "kent/api/prompt_command/prompt_command.proto";
 import "kent/api/prompt_command/validation.proto";
 import "kent/api/project/session_catalog.proto";
+import "kent/api/resource/resource.proto";
 import "kent/api/server/server.proto";
 import "kent/api/shared/foundation.proto";
 import "kent/api/shared/session_selector.proto";
@@ -400,6 +401,7 @@ message LiveWaitRequest {
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
+  bool force = 3;
 }
 
 message LiveWaitAssistantFinalAnswer {
@@ -424,7 +426,13 @@ message LiveWaitNoFinalAnswer {
   ];
 }
 
+message LiveWaitNoFinalDetails {
+  kent.api.shared.SessionIdentity target = 1 [(buf.validate.field).required = true];
+  kent.api.resource.Cleanup cleanup = 2;
+}
+
 message LiveWaitSuccess {
+  kent.api.resource.Cleanup cleanup = 11;
   optional int64 short_id = 10 [(buf.validate.field).int64 = {gt: 0 lte: 9007199254740991}];
   string session_id = 1 [
     (buf.validate.field).string.uuid = true,
@@ -1034,6 +1042,10 @@ message LiveWaitError {
     (kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR_CODE
   ];
   oneof detail {
+    kent.api.resource.Failure resource_failure = 9 [(kent.api.shared.kent_result_field) = {
+      role: RESULT_FIELD_ROLE_ERROR_DETAIL
+      error_code: "resource_failure"
+    }];
     kent.api.shared.SessionSelfTargetDetails self_target = 8 [(kent.api.shared.kent_result_field) = {
       role: RESULT_FIELD_ROLE_ERROR_DETAIL
       error_code: "self_target"
@@ -1046,7 +1058,7 @@ message LiveWaitError {
       role: RESULT_FIELD_ROLE_ERROR_DETAIL
       error_code: "no_active_run"
     }];
-    kent.api.shared.SessionIdentity no_final_answer = 4 [(kent.api.shared.kent_result_field) = {
+    LiveWaitNoFinalDetails no_final_answer = 4 [(kent.api.shared.kent_result_field) = {
       role: RESULT_FIELD_ROLE_ERROR_DETAIL
       error_code: "no_final_answer"
     }];
@@ -1191,6 +1203,10 @@ message GoalCompleteError {
     (kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR_CODE
   ];
   oneof detail {
+    kent.api.resource.CompletionBlockers resource_blockers = 6 [(kent.api.shared.kent_result_field) = {
+      role: RESULT_FIELD_ROLE_ERROR_DETAIL
+      error_code: "resource_blockers"
+    }];
     RuntimeUnavailableDetails runtime_unavailable = 2 [(kent.api.shared.kent_result_field) = {
       role: RESULT_FIELD_ROLE_ERROR_DETAIL
       error_code: "runtime_unavailable"

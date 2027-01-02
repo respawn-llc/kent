@@ -7,7 +7,7 @@ Area specs:
 - `developer-tooling.md`: test execution, executable reuse, and full-project test disk-write requirements.
 - `speech-input.md`: Desktop speech capture, provider selection, final insertion, and recording recovery.
 - `core-runtime-tools.md`: product scope, sessions, authentication, configuration, tools, runtime control, and compaction.
-- `shared-resource-leases.md`: server-wide resource claims, ownership, waits, completion, reminders, and Task reacquisition.
+- `shared-resource-leases.md`: server-wide resource claims, Session ownership, waits, completion, and reminders.
 - `idle-resume-reminder.md`: idle timing, reminder eligibility, configuration, and conversation placement.
 - `provider-connections.md`: named provider access, connection selection, credentials, Session binding, terminal login, and configuration cutover.
 - `nano-inference.md`: small-model inference configuration, invocation, concurrency, and feature switches.

@@ -12,6 +12,7 @@ import (
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	runpromptpb "core/shared/protoapi/gen/kent/api/run_prompt"
 	"core/shared/runtimeids"
+	"core/shared/serverapi"
 )
 
 type runCompletion interface {
@@ -22,7 +23,7 @@ var errContinuationTimeout = fmt.Errorf("Run continuation timed out: %w", contex
 
 func observationContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	if timeout > 0 {
-		return context.WithTimeout(ctx, timeout)
+		return context.WithTimeoutCause(ctx, timeout, errContinuationTimeout)
 	}
 	return context.WithCancel(ctx)
 }
@@ -89,9 +90,13 @@ func (o *runObservation) observe(ctx context.Context, handle *runtime.LiveRunWai
 			return o.response, errors.New("live run final answer content is required")
 		}
 		o.response.Outcome = &runpromptpb.Success_FinalAnswer{FinalAnswer: *outcome.FinalAnswer.Result}
+		o.response.Cleanup = observed.Cleanup
+		if observed.RetryProvenance != nil {
+			o.response.RetryResponseSequence = &observed.RetryProvenance.EventSequence
+		}
 		return o.response, nil
 	case *promptpb.LiveWatchOutcome_NoFinalResult:
-		return o.response, runtime.ErrLiveRunNoFinalAnswer
+		return o.response, &serverapi.NoFinalAnswerError{Cleanup: observed.Cleanup}
 	case *promptpb.LiveWatchOutcome_ExecutionError:
 		return o.response, liveWatchFailureError(outcome.ExecutionError)
 	case *promptpb.LiveWatchOutcome_Interrupted:

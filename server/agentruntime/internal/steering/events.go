@@ -127,6 +127,13 @@ func StreamingErrorUpdated[R interface{ StreamingErrorUpdated(*string) error }](
 	return Intent[R]{op: streamingErrorUpdated[R]{text}, priority: runtimeEvent}
 }
 
+type runResponseAccepted[R interface{ RunResponseAccepted(T) error }, T any] struct{ response T }
+
+func (i runResponseAccepted[R, T]) dispatch(r R) error { return r.RunResponseAccepted(i.response) }
+func RunResponseAccepted[R interface{ RunResponseAccepted(T) error }, T any](response T) Intent[R] {
+	return Intent[R]{op: runResponseAccepted[R, T]{response}, priority: runtimeEvent}
+}
+
 type liveRunFinished[R interface{ LiveRunFinished(T) error }, T any] struct{ result T }
 
 func (i liveRunFinished[R, T]) dispatch(r R) error { return r.LiveRunFinished(i.result) }

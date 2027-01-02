@@ -128,7 +128,13 @@ func (e *Engine) ApplyWorkflowAgentCompletion(
 		if e.WorkflowCompleted() {
 			return ErrActiveStepInactive
 		}
-		var err error
+		sessionID, err := e.workflowSessionID()
+		if err != nil {
+			return err
+		}
+		if err := e.cfg.Leases.CheckCompletion(sessionID); err != nil {
+			return err
+		}
 		result, err = commit()
 		if err != nil {
 			return err

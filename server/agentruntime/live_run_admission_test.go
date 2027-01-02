@@ -38,7 +38,7 @@ func TestQueueMessageForActiveRunCancellationPreventsAcceptance(t *testing.T) {
 		Status:     RunStatusRunning,
 		ActiveKind: ActiveKindUserTurn,
 		StartedAt:  time.Now().UTC(),
-	})
+	}, exclusiveStepOptions{})
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	done := make(chan error, 1)

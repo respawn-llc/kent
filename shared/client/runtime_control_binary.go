@@ -8,6 +8,7 @@ import (
 	chatpb "core/shared/protoapi/gen/kent/api/chat"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	promptcommandpb "core/shared/protoapi/gen/kent/api/prompt_command"
+	resourcepb "core/shared/protoapi/gen/kent/api/resource"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
@@ -19,6 +20,8 @@ import (
 
 func runtimeControlGeneratedError(code string, detail proto.Message) error {
 	switch typed := detail.(type) {
+	case *resourcepb.CompletionBlockers:
+		return protoapi.ResourceBlockersFromProto(typed)
 	case *sharedpb.SessionSelfTargetDetails:
 		return protoapi.SessionSelfTargetFromProto(typed)
 	case *runtimepb.RuntimeUnavailableDetails:

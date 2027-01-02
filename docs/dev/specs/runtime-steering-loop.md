@@ -261,9 +261,16 @@
 - Kent must not persist, replay, acknowledge, or target the interruption event.
 - A client or server that misses the interruption event loses the removed text.
 
+## Step completion
+
+- Before publishing Step completion, the Step lifecycle must decide whether to continue the Step with feedback, accept the answer and continue the Run, or accept the answer and finish the Run.
+- The Step lifecycle must use the Goal loop's live continuation state. Stop that interrupts the Step before this decision must prevent the Step from starting Goal work.
+- When the last continuation ends between Steps, the Run must apply the same completion checks.
+
 ## Reviewer
 
 - Kent builds Reviewer input from the completed answer and the Session state at that answer boundary.
+- Kent must start eligible review before adding a resource reminder to the Session.
 - The main answer commits and becomes visible before Reviewer execution finishes.
 - The user may submit more input and ordinary model or tool work may continue while Reviewer runs.
 - A Session runs at most one Reviewer request at a time.

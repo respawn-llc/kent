@@ -13,6 +13,7 @@ import (
 	"core/server/agentruntime"
 	"core/server/authservice"
 	"core/server/launch"
+	"core/server/leases"
 	"core/server/llm"
 	"core/server/runlog"
 	"core/server/runtimewire"
@@ -29,6 +30,7 @@ var ErrExecutionNoLongerLive = errors.New("exact execution scope is no longer li
 var ErrAgentRuntimePlanRequired = errors.New("agent runtime plan is required")
 
 type AuthorityOptions struct {
+	Leases                        *leases.Owner
 	AdmitNano                     llm.NanoAdmission
 	SubmitSessionNaming           func(runtimeids.SessionID, string, runtime.SessionNamingInput)
 	ConnectionRotation            *launch.ConnectionRotation
@@ -43,6 +45,21 @@ type AuthorityOptions struct {
 	ResourceLifecycle             AgentResourceLifecycle
 	StepLifecycle                 runtime.StepLifecycle
 	PromptFeed                    ExecutionPromptFeed
+}
+
+func (a *Authority) Leases() *leases.Owner { return a.options.Leases }
+
+func (a *Authority) ClaimResource(ctx context.Context, persisted session.PersistedSessionResolver, id runtimeids.SessionID, name string, options leases.Options) (leases.Result, error) {
+	release, err := a.admitSession(ctx, id)
+	if err != nil {
+		return leases.Result{}, err
+	}
+	defer release()
+	record, err := persisted.ResolvePersistedSession(ctx, id.String())
+	if err != nil {
+		return leases.Result{}, err
+	}
+	return a.options.Leases.Claim(runtimeids.SessionIdentity{ID: id, ShortID: record.ShortID}, name, options), nil
 }
 
 type Authority struct {
@@ -404,6 +421,9 @@ func (a *Authority) Close(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	a.closed = true
+	if a.options.Leases != nil {
+		defer a.options.Leases.Close()
+	}
 	lifecycleCancel := a.lifecycleCancel
 	executions := make([]ExecutionHandle, 0, len(a.byScope))
 	for _, running := range a.byScope {

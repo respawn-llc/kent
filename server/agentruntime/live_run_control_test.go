@@ -363,7 +363,7 @@ func TestTryInterruptActiveRunRecoversOrphanedRunningGroup(t *testing.T) {
 		Status:     RunStatusRunning,
 		ActiveKind: ActiveKindUserTurn,
 		StartedAt:  time.Now().UTC(),
-	})
+	}, exclusiveStepOptions{})
 
 	stopped, err := eng.TryInterruptActiveRun()
 	if err != nil {
@@ -391,7 +391,7 @@ func TestTryInterruptActiveRunPanicsForOrphanedRunningGroupInDebug(t *testing.T)
 	eng := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol", Debug: true})
 	eng.liveRun.beginStep(&RunSnapshot{
 		StepID: uuid.NewString(), Status: RunStatusRunning, ActiveKind: ActiveKindUserTurn, StartedAt: time.Now().UTC(),
-	})
+	}, exclusiveStepOptions{})
 	defer func() {
 		if recover() == nil {
 			t.Fatal("orphaned running group did not trip debug invariant")
@@ -898,7 +898,7 @@ func TestTryInterruptActiveRunPreservesDifferentLiveGroupDuringActiveStep(t *tes
 		Status:     RunStatusRunning,
 		ActiveKind: ActiveKindGoalLoop,
 		StartedAt:  time.Now().UTC(),
-	})
+	}, exclusiveStepOptions{})
 	stale, err := eng.CaptureActiveRunResult()
 	if err != nil {
 		t.Fatal(err)

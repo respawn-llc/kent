@@ -174,11 +174,12 @@ func ResetReasoningState[R interface{ ResetReasoningState() error }]() Intent[R]
 }
 
 type AssistantResponse struct {
-	NativeResponse *llm.NativeResponse
-	Content        *string
-	Phase          *llm.MessagePhase
-	ToolCalls      []llm.ToolCall
-	ReasoningItems []llm.ReasoningItem
+	RunProgressDeferred bool
+	NativeResponse      *llm.NativeResponse
+	Content             *string
+	Phase               *llm.MessagePhase
+	ToolCalls           []llm.ToolCall
+	ReasoningItems      []llm.ReasoningItem
 }
 
 type assistantCommit[R interface {

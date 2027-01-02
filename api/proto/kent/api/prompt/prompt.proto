@@ -7,6 +7,7 @@ import "google/protobuf/duration.proto";
 import "google/protobuf/empty.proto";
 import "google/protobuf/timestamp.proto";
 import "kent/api/auth/auth.proto";
+import "kent/api/resource/resource.proto";
 import "kent/api/runtime/runtime.proto";
 import "kent/api/server/server.proto";
 import "kent/api/shared/foundation.proto";
@@ -489,6 +490,7 @@ message LiveWatchRequest {
         defined_only: true
         not_in: [0]
       }];
+  bool force = 4;
 }
 
 message ObservationQuestion {
@@ -532,6 +534,7 @@ message LiveWatchOutcome {
 }
 
 message LiveWatchSuccess {
+  kent.api.resource.Cleanup cleanup = 4;
   optional int64 short_id = 3 [(buf.validate.field).int64 = {gt: 0 lte: 9007199254740991}];
   string session_id = 1 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
   LiveWatchOutcome outcome = 2 [(buf.validate.field).required = true];
@@ -552,6 +555,10 @@ message LiveWatchError {
     (kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR_CODE
   ];
   oneof detail {
+    kent.api.resource.Failure resource_failure = 10 [(kent.api.shared.kent_result_field) = {
+      role: RESULT_FIELD_ROLE_ERROR_DETAIL
+      error_code: "resource_failure"
+    }];
     kent.api.shared.SessionSelfTargetDetails self_target = 8 [(kent.api.shared.kent_result_field) = {
       role: RESULT_FIELD_ROLE_ERROR_DETAIL
       error_code: "self_target"

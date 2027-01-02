@@ -27,6 +27,7 @@ import (
 	"core/server/authmanager"
 	"core/server/authservice"
 	"core/server/launch"
+	"core/server/leases"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
@@ -75,6 +76,73 @@ func (s *recordingPromptHistoryStore) RecordPromptHistoryEntry(_ context.Context
 		s.recorded <- entry
 	}
 	return nil
+}
+
+func TestIdleHeadlessContinuationSettlesClaimsOnRetry(t *testing.T) {
+	var calls atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		answer := "first"
+		if calls.Add(1) > 1 {
+			answer = "retry"
+		}
+		modelstub.WriteCompletedResponseStream(w, answer, 1, 1)
+	}))
+	defer provider.Close()
+	fixture := newSelectedRunPromptFixture(t, provider.URL, nil)
+	owner := fixture.authority.Leases()
+	identity := fixture.store.Identity()
+	if !owner.Claim(identity, "device", leases.Options{}).Acquired {
+		t.Fatal("could not acquire device")
+	}
+	req := requestfixture.RunPrompt(t, serverapi.RunPromptRequest{Intent: serverapi.OpenExistingSessionLaunchIntent(identity.ID), Prompt: "work"})
+	result, err := fixture.client.RunPrompt(t.Context(), req, nil)
+	if err != nil || result.GetFinalAnswer() != "retry" || calls.Load() != 2 || owner.Inspect("device") != nil {
+		t.Fatalf("continued Run: %v, %v; calls=%d, device=%v", result, err, calls.Load(), owner.Inspect("device"))
+	}
+}
+
+func TestHeadlessDisconnectKeepsAcceptedExecutionAndLease(t *testing.T) {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(cause.Error(), func(t *testing.T) { testHeadlessDisconnect(t, cause) })
+	}
+}
+
+func testHeadlessDisconnect(t *testing.T, cause error) {
+	started, release := make(chan struct{}), make(chan struct{})
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		modelstub.WriteCompletedResponseStream(w, "done", 1, 1)
+	}))
+	defer provider.Close()
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	fixture := newSelectedRunPromptFixture(t, provider.URL, nil)
+	id := mustRunPromptSessionID(t, fixture.store.Meta().SessionID)
+	owner := fixture.authority.Leases()
+	grant := owner.Claim(runtimeids.SessionIdentity{ID: id}, "device", leases.Options{}).Grant
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(context.Canceled)
+	done := make(chan error, 1)
+	req := requestfixture.RunPrompt(t, serverapi.RunPromptRequest{Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "work"})
+	go func() { _, err := fixture.client.RunPrompt(ctx, req, nil); done <- err }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("execution ended early: %v", err)
+	}
+	cancel(cause)
+	if err := <-done; !errors.Is(err, cause) {
+		t.Fatal(err)
+	}
+	handle, active := fixture.authority.SessionExecution(id)
+	if !active || !owner.Release(id, "device", &grant.ID) {
+		t.Fatal("disconnect ended execution or released its grant")
+	}
+	unblock()
+	if err := handle.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRunPromptActiveContinuationWaitsForAcceptingExecution(t *testing.T) {
@@ -461,6 +529,7 @@ func newObservedTestHeadlessRuntime(
 		testsetup.SessionNavigationBinding,
 	)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		Leases:                        leases.New(),
 		ConnectionResolver:            authservice.NewConnectionResolver(root, authManager, nil, config.Loaders{}),
 		Background:                    background,
 		StoreOptions:                  storeOptions,
@@ -559,8 +628,8 @@ func TestHeadlessRuntimeUsesServerManagedWorktreeNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepareRuntime: %v", err)
 	}
-	if err := runtimePlan.CloseWithFailure(true); err != nil {
-		t.Fatalf("CloseWithFailure: %v", err)
+	if err := runtimePlan.abandonSubmission(); err != nil {
+		t.Fatalf("wait for unused launch: %v", err)
 	}
 }
 
@@ -1547,7 +1616,7 @@ type gatedRunOutcomeObserver struct {
 	gate *testsetup.StartBarrier
 }
 
-func (o gatedRunOutcomeObserver) ObserveLiveRun(ctx context.Context, id runtimeids.SessionID, handle *runtime.LiveRunWaitHandle) (*promptpb.LiveWatchSuccess, error) {
+func (o gatedRunOutcomeObserver) ObserveLiveRun(ctx context.Context, id runtimeids.SessionID, handle *runtime.LiveRunWaitHandle) (runtimecontrol.LiveRunObservation, error) {
 	result, err := o.LiveRunObserver.ObserveLiveRun(ctx, id, handle)
 	if err == nil {
 		err = o.gate.ArriveAndWait(ctx)

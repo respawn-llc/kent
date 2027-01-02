@@ -125,6 +125,14 @@ func (e *execution) finish(runErr error, stopErr error) {
 			runErr = errors.Join(runErr, workErr)
 		}
 	}
+	if e.resource != nil && (runErr != nil || context.Cause(e.ctx) != nil) {
+		e.resource.mu.Lock()
+		accepted := e.admission == executionAccepted
+		e.resource.mu.Unlock()
+		if accepted {
+			e.authority.Leases().Interrupt(e.resource.ref.SessionID())
+		}
+	}
 	cleanupErr := e.cleanup()
 	if releaseAdmission != nil {
 		releaseAdmission()

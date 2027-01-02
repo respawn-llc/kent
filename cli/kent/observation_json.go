@@ -241,9 +241,9 @@ func projectRunWaitJSON(targetSessionID string, result *runtimepb.LiveWaitSucces
 		}},
 	}, 0
 }
-func emitRunWaitJSON(w io.Writer, target string, result *runtimepb.LiveWaitSuccess, err error, caller context.Context, closeFn func() error) int {
+func emitRunWaitJSON(w io.Writer, target string, result *runtimepb.LiveWaitSuccess, err error, caller context.Context, closeFn func() error, warnings ...string) int {
 	envelope, code := projectRunWaitJSON(target, result, err, caller)
-	return emitObservationJSONWithCleanup(w, envelope, code, nil, closeFn)
+	return emitObservationJSONWithCleanup(w, envelope, code, warnings, closeFn)
 }
 func projectTaskObservationJSON(targetTaskID string, response *taskpb.ObserveSuccess) (observationJSONEnvelope, int, error) {
 	outcomes := make([]observationJSONOutcome, 0, len(response.Outcomes))
@@ -327,9 +327,13 @@ func projectObservationError(operation observationOperation, target observationJ
 	if code == "interrupted" {
 		exitCode = 130
 	}
+	message := runErrorMessage
+	if operation == observationOperationRunWait || operation == observationOperationRunWatch {
+		message = runObservationErrorMessage
+	}
 	return observationJSONEnvelope{
 		Status: "error", Target: target,
-		Error: &observationJSONError{Code: code, Message: runErrorMessage(err)},
+		Error: &observationJSONError{Code: code, Message: message(err)},
 	}, exitCode
 }
 func emitObservationError(w io.Writer, operation observationOperation, target observationJSONTarget, caller context.Context, err error, warnings []string, closeFn func() error) int {

@@ -84,8 +84,9 @@ type queuedUserMessageAssociation struct {
 }
 
 type QueueInputOwner struct {
-	Scope   *runtimeids.ExecutionScopeID
-	Capture *QueuedInputCapture
+	Scope       *runtimeids.ExecutionScopeID
+	Capture     *QueuedInputCapture
+	HeadlessRun bool
 }
 
 type queuedInputBinding struct {

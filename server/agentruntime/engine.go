@@ -13,6 +13,7 @@ import (
 	"core/server/agentruntime/internal/eiq"
 	"core/server/agentruntime/internal/steering"
 	"core/server/chatcontext"
+	"core/server/leases"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -73,6 +74,7 @@ func normalizeCacheWarningMode(mode config.CacheWarningMode) (config.CacheWarnin
 }
 
 type Config struct {
+	Leases                          *leases.Owner
 	Decision                        *CompactionDecision
 	InitialConnection               *PreparedConnection
 	ConnectionID                    *config.ConnectionID
@@ -329,7 +331,7 @@ func New(
 	eng.stepLifecycle = &defaultExclusiveStepLifecycle{engine: eng}
 	eng.backgroundFlow = &defaultBackgroundNoticeScheduler{engine: eng}
 	eng.messageFlow = newDefaultMessageLifecycle(eng)
-	eng.liveRun = newLiveRunCoordinator(eng.messageFlow.queue, eng.publishLiveRunFinished)
+	eng.liveRun = newLiveRunCoordinator(eng)
 
 	reviewerFrequency, ok := NormalizeReviewerFrequency(eng.cfg.Reviewer.Frequency)
 	if !ok {
@@ -789,7 +791,7 @@ func activeKindInterruptibleByLiveStop(kind ActiveKind) bool {
 
 func (e *Engine) Interrupt() error {
 	goalLoopInterruptPending := false
-	interrupted, err := e.stepLifecycle.InterruptCurrent(func(snapshot *RunSnapshot) {
+	interrupted, err := e.stepLifecycle.InterruptCurrent(func(snapshot *RunSnapshot, _ interruptionTarget) {
 		if e.goalActive() && snapshot != nil && snapshot.ActiveKind == ActiveKindGoalLoop {
 			e.goalLoop.MarkInterruptPending()
 			goalLoopInterruptPending = true
@@ -828,11 +830,25 @@ func (e *Engine) SubmitUserMessageWithHooks(ctx context.Context, text string, on
 }
 
 func (e *Engine) SubmitUserMessageWithOutcomeWithHooks(ctx context.Context, text string, onActive func(), onFlushed func()) (UserTurnResult, error) {
-	return e.submitUserMessageWithOutcome(ctx, text, onActive, onFlushed, nil)
+	return e.submitUserMessageWithOutcome(ctx, text, initialInputHooks{onActive: onActive, onFlushed: onFlushed})
 }
 
 func (e *Engine) SubmitAgentSteerWithHooks(ctx context.Context, steer AgentSteer, onActive func(), onFlushed func()) (assistant llm.Message, err error) {
-	result, err := e.runInitialInput(ctx, initialInputHooks{onActive: onActive, onFlushed: onFlushed}, func(ctx context.Context, accept CommandAcceptance) (QueuedUserMessage, error) {
+	return e.submitAgentSteer(ctx, steer, initialInputHooks{onActive: onActive, onFlushed: onFlushed})
+}
+
+func (e *Engine) SubmitHeadlessPrompt(ctx context.Context, prompt string, steer *AgentSteer, onActive func()) error {
+	hooks := initialInputHooks{onActive: onActive, headless: true}
+	if steer != nil {
+		_, err := e.submitAgentSteer(ctx, *steer, hooks)
+		return err
+	}
+	_, err := e.submitUserMessageWithOutcome(ctx, prompt, hooks)
+	return err
+}
+
+func (e *Engine) submitAgentSteer(ctx context.Context, steer AgentSteer, hooks initialInputHooks) (assistant llm.Message, err error) {
+	result, err := e.runInitialInput(ctx, hooks, func(ctx context.Context, accept CommandAcceptance) (QueuedUserMessage, error) {
 		return e.queueAgentSteer(ctx, steer, false, accept)
 	})
 	if result.FinalAnswer != nil {
@@ -842,18 +858,17 @@ func (e *Engine) SubmitAgentSteerWithHooks(ctx context.Context, steer AgentSteer
 }
 
 func (e *Engine) submitUserMessage(ctx context.Context, text string, onActive func(), onFlushed func(), accept CommandAcceptance) (assistant llm.Message, err error) {
-	outcome, err := e.submitUserMessageWithOutcome(ctx, text, onActive, onFlushed, accept)
+	outcome, err := e.submitUserMessageWithOutcome(ctx, text, initialInputHooks{onActive: onActive, onFlushed: onFlushed, accept: accept})
 	if outcome.FinalAnswer != nil {
 		assistant = *outcome.FinalAnswer
 	}
 	return assistant, err
 }
 
-func (e *Engine) submitUserMessageWithOutcome(ctx context.Context, text string, onActive func(), onFlushed func(), accept CommandAcceptance) (UserTurnResult, error) {
+func (e *Engine) submitUserMessageWithOutcome(ctx context.Context, text string, hooks initialInputHooks) (UserTurnResult, error) {
 	if text == "" {
 		return UserTurnResult{}, errors.New("empty message")
 	}
-	hooks := initialInputHooks{onActive: onActive, onFlushed: onFlushed, accept: accept}
 	result, err := e.runInitialInput(ctx, hooks, func(ctx context.Context, accept CommandAcceptance) (QueuedUserMessage, error) {
 		return e.queueUserInput(ctx, runtimeinput.PendingWorkLaneSteer, plainQueuedUserInput(text), false, accept)
 	})
@@ -861,6 +876,7 @@ func (e *Engine) submitUserMessageWithOutcome(ctx context.Context, text string, 
 }
 
 type initialInputHooks struct {
+	headless  bool
 	onActive  func()
 	onFlushed func()
 	accept    CommandAcceptance
@@ -870,7 +886,7 @@ func (e *Engine) runInitialInput(ctx context.Context, hooks initialInputHooks, q
 	if e.closed.Load() {
 		return result, ErrEngineClosed
 	}
-	err = e.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindUserTurn}, func(stepCtx context.Context, stepID string) error {
+	err = e.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindUserTurn, HeadlessRun: hooks.headless}, func(stepCtx context.Context, stepID string) error {
 		if hooks.onActive != nil {
 			hooks.onActive()
 		}

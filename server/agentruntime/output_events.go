@@ -3,6 +3,7 @@ package runtime
 import (
 	"strings"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/tools"
 	"core/shared/config"
@@ -86,6 +87,18 @@ func (out *outputReducer) StreamingErrorUpdated(text *string) error {
 		out.transcriptState.SetStreamingError(*text)
 	}
 	return out.emitRaw(Event{Kind: EventStreamingErrorUpdated, StepID: out.stepID()})
+}
+
+func isRunFinal(message llm.Message) bool {
+	return message.Phase != nil && *message.Phase == llm.MessagePhaseFinal
+}
+
+func (e *Engine) acceptRunProgress(stepID string, message llm.Message, provenance *TranscriptCommittedRowProvenance) error {
+	return e.steer(stepID, steering.RunResponseAccepted[*outputReducer](steeringCommittedAssistantMessage{message: message, provenance: provenance}))
+}
+
+func (out *outputReducer) RunResponseAccepted(response steeringCommittedAssistantMessage) error {
+	return out.emitStepEvent(Event{Kind: EventRunResponseAccepted, Message: response.message, CommittedProvenance: response.provenance})
 }
 
 func (out *outputReducer) LiveRunFinished(result LiveRunResult) error {

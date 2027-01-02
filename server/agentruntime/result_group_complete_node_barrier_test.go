@@ -35,8 +35,10 @@ func (c *completeNodeBarrierController) CompleteAgentCurrentNode(
 	if c.completeError != nil {
 		return workflowruntime.CompletionResult{}, c.completeError
 	}
-	return applyWorkflowCompletionForTest(c.engine, req, workflowruntime.CompletionResult{
-		TransitionID: "done",
+	return applyWorkflowCompletionForTest(c.engine, req, func() (workflowruntime.CompletionResult, error) {
+		return workflowruntime.CompletionResult{
+			TransitionID: "done",
+		}, nil
 	})
 }
 

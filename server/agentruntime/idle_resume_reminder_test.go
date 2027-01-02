@@ -316,7 +316,7 @@ func TestFreshGoalStartExcludesIdleReminder(t *testing.T) {
 	}
 	now := time.Now().Add(2 * time.Hour)
 	engine.transcriptState.now = func() time.Time { return now }
-	engine.goalLoop.Start()
+	engine.goalLoop.Start(false)
 	if _, err := engine.runGoalTurn(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}

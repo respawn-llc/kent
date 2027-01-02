@@ -17,6 +17,9 @@ func registerRunPromptGatewayBinaryBinding(bindings map[string]gatewayBinaryBind
 	method := runpromptpb.File_kent_api_run_prompt_run_prompt_proto.Services().ByName("RunService").Methods().ByName("Prompt")
 	return registerGatewayProgress(bindings, method,
 		func(request *runpromptpb.Request, err error) proto.Message {
+			if errors.Is(err, serverapi.ErrRuntimeNoFinalAnswer) {
+				return &runpromptpb.NoFinalAnswer{Cleanup: serverapi.NoFinalCleanup(err)}
+			}
 			var rejected *serverapi.RunSelectionRejectedError
 			if errors.As(err, &rejected) {
 				return &chatsettingspb.MutationRejected{Reason: rejected.Reason}

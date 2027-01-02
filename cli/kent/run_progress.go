@@ -16,6 +16,7 @@ type runProgressRenderer struct {
 	stderr               io.Writer
 	wroteStdoutBlock     bool
 	finalResponseEmitted bool
+	lastFinalSequence    *int64
 	mode                 runProgressMode
 	agentFlag            app.RunAgentFlag
 }
@@ -53,6 +54,7 @@ func (r *runProgressRenderer) PublishRunPromptProgress(progress *runpromptpb.Pro
 		r.writeStdoutBlock(event.AssistantMessage.Content)
 		if event.AssistantMessage.Phase == runpromptpb.MessagePhase_MESSAGE_PHASE_FINAL {
 			r.finalResponseEmitted = true
+			r.lastFinalSequence = event.AssistantMessage.ResponseSequence
 		}
 	case *runpromptpb.ProgressEvent_CompactionStarted:
 		_, _ = fmt.Fprintln(r.stderr, "Compacting context")
@@ -73,13 +75,17 @@ func (r *runProgressRenderer) writeFailure(summary string, failure *runpromptpb.
 	_, _ = fmt.Fprintf(r.stderr, "%s: %s\n", summary, strings.TrimSpace(*failure.Error))
 }
 
-func (r *runProgressRenderer) Complete(result string, warnings []string, continueHint string) {
+func (r *runProgressRenderer) Complete(result app.RunPromptFinalAnswer, warnings []string, continueHint string) {
 	if r == nil {
 		return
 	}
 	emitWarnings(r.stderr, warnings)
-	if !r.finalResponseEmitted {
-		r.writeStdoutBlock(result)
+	alreadyPrinted := r.finalResponseEmitted
+	if seq := result.RetryResponseSequence; seq != nil {
+		alreadyPrinted = r.lastFinalSequence != nil && *seq == *r.lastFinalSequence
+	}
+	if !alreadyPrinted {
+		r.writeStdoutBlock(result.Text)
 	}
 	r.writeStdoutBlock(continueHint)
 }

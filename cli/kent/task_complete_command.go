@@ -76,7 +76,9 @@ func taskCompleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 		defer cancel()
 		resp, err := remote.CompleteWorkflowTask(ctx, req)
 		if err != nil {
-			fmt.Fprintln(stderr, taskCompleteErrorMessage(err))
+			if !writeResourceCompletionBlockers(stderr, err) {
+				fmt.Fprintln(stderr, taskCompleteErrorMessage(err))
+			}
 			return 1
 		}
 		if moved := resp.GetForcedMove(); moved != nil {

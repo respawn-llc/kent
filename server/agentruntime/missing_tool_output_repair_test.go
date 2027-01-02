@@ -577,7 +577,7 @@ func TestGenerationMissingToolOutputRebuildKeepsIdentityAndAllocatesFreshState(t
 			_, generateErr := engine.generateWithMissingToolOutputRepair(ctx,
 				stepID,
 				func() (llm.Request, error) {
-					return engine.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(bool))
+					return engine.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(turnInputState))
 				}, llm.StreamCallbacks{}, nil)
 			return generateErr
 		},

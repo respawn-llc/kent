@@ -1,0 +1,275 @@
+syntax = "proto3";
+
+package kent.api.resource;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+import "kent/api/auth/auth.proto";
+import "kent/api/server/server.proto";
+import "kent/api/shared/foundation.proto";
+import "kent/api/shared/session_selector.proto";
+import "kent/api/shared/validation.proto";
+
+option go_package = "core/shared/protoapi/gen/kent/api/resource;resourcepb";
+
+message Cleanup {
+  option (buf.validate.message).cel = {
+    id: "kent.resource.cleanup_nonempty"
+    message: "cleanup requires a released lease or a canceled claim"
+    expression: "this.released.size() > 0 || this.canceled.size() > 0"
+  };
+  repeated string released = 1 [(buf.validate.field).repeated.items.string.min_len = 1];
+  repeated string canceled = 2 [(buf.validate.field).repeated.items.string.min_len = 1];
+}
+
+message ClaimRequest {
+  string caller_session_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
+  string name = 2 [(buf.validate.field).string.min_len = 1];
+  optional uint64 max = 3 [(buf.validate.field).uint64.gt = 0];
+  google.protobuf.Duration wait = 4 [(buf.validate.field).duration = {
+    gt: {}
+    lte: {
+      seconds: 9223372036
+      nanos: 854775807
+    }
+  }];
+  bool force = 5;
+}
+
+message ReleaseRequest {
+  string caller_session_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
+  string name = 2 [(buf.validate.field).string.min_len = 1];
+  optional uint64 grant_id = 3 [(buf.validate.field).uint64.gt = 0];
+}
+
+message CancelRequest {
+  string caller_session_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
+  string name = 2 [(buf.validate.field).string.min_len = 1];
+}
+
+message InspectRequest {
+  string name = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+message Grant {
+  kent.api.shared.SessionIdentity owner = 1 [(buf.validate.field).required = true];
+  uint64 slot = 2 [(buf.validate.field).uint64.gt = 0];
+  uint64 grant_id = 3 [(buf.validate.field).uint64.gt = 0];
+  google.protobuf.Timestamp since = 4 [(buf.validate.field).required = true];
+}
+
+message Waiter {
+  kent.api.shared.SessionIdentity owner = 1 [(buf.validate.field).required = true];
+  google.protobuf.Timestamp deadline = 2 [(buf.validate.field).required = true];
+  repeated kent.api.shared.SessionIdentity blockers = 3 [(buf.validate.field).repeated.items.required = true];
+}
+
+message Pool {
+  string name = 1 [(buf.validate.field).string.min_len = 1];
+  uint64 capacity = 2 [(buf.validate.field).uint64.gt = 0];
+  repeated Grant holders = 3 [(buf.validate.field).repeated.items.required = true];
+  repeated Waiter queue = 4 [(buf.validate.field).repeated.items.required = true];
+}
+
+enum Warning {
+  WARNING_UNSPECIFIED = 0;
+  WARNING_CAPACITY_IGNORED = 1;
+  WARNING_OVERFLOW = 2;
+}
+
+message ClaimSuccess {
+  string name = 1 [(buf.validate.field).string.min_len = 1];
+  uint64 capacity = 2 [(buf.validate.field).uint64.gt = 0];
+  Grant grant = 3 [(buf.validate.field).required = true];
+  bool acquired = 4;
+  repeated Warning warnings = 5 [(buf.validate.field).repeated.items.enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+}
+
+message ReleaseSuccess {
+  bool released = 1;
+}
+
+message CancelSuccess {
+  bool canceled = 1;
+}
+
+message ListSuccess {
+  repeated Pool resources = 1 [(buf.validate.field).repeated.items.required = true];
+}
+
+message InspectSuccess {
+  Pool pool = 1 [(buf.validate.field).required = true];
+}
+
+message Dependency {
+  kent.api.shared.SessionIdentity from = 1 [(buf.validate.field).required = true];
+  kent.api.shared.SessionIdentity to = 2 [(buf.validate.field).required = true];
+  // Absent for an explicit Run observation.
+  optional string resource = 3 [(buf.validate.field).string.min_len = 1];
+}
+
+message Cycle {
+  repeated Dependency edges = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    items: {required: true}
+  }];
+}
+
+message CompletionBlockers {
+  repeated string held = 1 [(buf.validate.field).repeated.items.string.min_len = 1];
+  repeated string pending = 2 [(buf.validate.field).repeated.items.string.min_len = 1];
+  option (buf.validate.message).cel = {
+    id: "kent.resource.completion_blockers_nonempty"
+    message: "at least one held resource or pending claim is required"
+    expression: "size(this.held) + size(this.pending) > 0"
+  };
+}
+
+enum FailureKind {
+  FAILURE_KIND_UNSPECIFIED = 0;
+  FAILURE_KIND_UNAVAILABLE = 1;
+  FAILURE_KIND_ALREADY_PENDING = 2;
+  FAILURE_KIND_WAIT_EXPIRED = 3;
+  FAILURE_KIND_WAIT_CANCELED = 4;
+  FAILURE_KIND_LIMIT_REACHED = 5;
+  FAILURE_KIND_NOT_FOUND = 6;
+  FAILURE_KIND_POSSIBLE_DEADLOCK = 7;
+  FAILURE_KIND_CALLER_UNAVAILABLE = 8;
+}
+
+message Failure {
+  FailureKind kind = 1 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  Pool pool = 2;
+  Cycle cycle = 3;
+  optional uint64 ignored_max_capacity = 4 [(buf.validate.field).uint64.gt = 0];
+}
+
+message ResourceError {
+  string code = 1 [
+    (buf.validate.field).string.min_len = 1,
+    (kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR_CODE
+  ];
+  oneof detail {
+    Failure resource_failure = 2 [(kent.api.shared.kent_result_field) = {
+      role: RESULT_FIELD_ROLE_ERROR_DETAIL
+      error_code: "resource_failure"
+    }];
+    kent.api.shared.InternalFailureDetails internal_failure = 3 [(kent.api.shared.kent_result_field) = {
+      role: RESULT_FIELD_ROLE_ERROR_DETAIL
+      error_code: "internal_failure"
+    }];
+    kent.api.auth.AuthRequiredDetails auth_required = 4 [(kent.api.shared.kent_result_field) = {
+      role: RESULT_FIELD_ROLE_ERROR_DETAIL
+      error_code: "auth_required"
+    }];
+    kent.api.server.ServerNotReadyDetails server_not_ready = 5 [(kent.api.shared.kent_result_field) = {
+      role: RESULT_FIELD_ROLE_ERROR_DETAIL
+      error_code: "server_not_ready"
+    }];
+  }
+}
+
+message ClaimResult {
+  oneof outcome {
+    option (buf.validate.oneof).required = true;
+    ClaimSuccess success = 1 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_SUCCESS];
+    ResourceError error = 2 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR];
+  }
+}
+
+message ReleaseResult {
+  oneof outcome {
+    option (buf.validate.oneof).required = true;
+    ReleaseSuccess success = 1 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_SUCCESS];
+    ResourceError error = 2 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR];
+  }
+}
+
+message CancelResult {
+  oneof outcome {
+    option (buf.validate.oneof).required = true;
+    CancelSuccess success = 1 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_SUCCESS];
+    ResourceError error = 2 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR];
+  }
+}
+
+message ListResult {
+  oneof outcome {
+    option (buf.validate.oneof).required = true;
+    ListSuccess success = 1 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_SUCCESS];
+    ResourceError error = 2 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR];
+  }
+}
+
+message InspectResult {
+  oneof outcome {
+    option (buf.validate.oneof).required = true;
+    InspectSuccess success = 1 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_SUCCESS];
+    ResourceError error = 2 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR];
+  }
+}
+
+service ResourceService {
+  rpc ClaimResource(ClaimRequest) returns (ClaimResult) {
+    option (kent.api.shared.kent_method) = {
+      kind: OPERATION_KIND_UNARY
+      authentication_stage: AUTHENTICATION_STAGE_SERVER
+      scope_policy: SCOPE_POLICY_NONE
+      direction: DIRECTION_CLIENT_TO_SERVER
+      unary_connection: UNARY_CONNECTION_DEDICATED
+    };
+  }
+  rpc ReleaseResource(ReleaseRequest) returns (ReleaseResult) {
+    option (kent.api.shared.kent_method) = {
+      kind: OPERATION_KIND_UNARY
+      authentication_stage: AUTHENTICATION_STAGE_SERVER
+      scope_policy: SCOPE_POLICY_NONE
+      direction: DIRECTION_CLIENT_TO_SERVER
+      unary_connection: UNARY_CONNECTION_MULTIPLEXED
+    };
+  }
+  rpc CancelResourceClaim(CancelRequest) returns (CancelResult) {
+    option (kent.api.shared.kent_method) = {
+      kind: OPERATION_KIND_UNARY
+      authentication_stage: AUTHENTICATION_STAGE_SERVER
+      scope_policy: SCOPE_POLICY_NONE
+      direction: DIRECTION_CLIENT_TO_SERVER
+      unary_connection: UNARY_CONNECTION_MULTIPLEXED
+    };
+  }
+  rpc ListResources(google.protobuf.Empty) returns (ListResult) {
+    option (kent.api.shared.kent_method) = {
+      kind: OPERATION_KIND_UNARY
+      authentication_stage: AUTHENTICATION_STAGE_SERVER
+      scope_policy: SCOPE_POLICY_NONE
+      direction: DIRECTION_CLIENT_TO_SERVER
+      unary_connection: UNARY_CONNECTION_MULTIPLEXED
+    };
+  }
+  rpc InspectResource(InspectRequest) returns (InspectResult) {
+    option (kent.api.shared.kent_method) = {
+      kind: OPERATION_KIND_UNARY
+      authentication_stage: AUTHENTICATION_STAGE_SERVER
+      scope_policy: SCOPE_POLICY_NONE
+      direction: DIRECTION_CLIENT_TO_SERVER
+      unary_connection: UNARY_CONNECTION_MULTIPLEXED
+    };
+  }
+}

@@ -37,6 +37,9 @@ func registerRuntimeLiveGatewayBinaryBindings(bindings map[string]gatewayBinaryB
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeLiveControlClient, service, "Wait",
 			apicontract.RuntimeLiveControlService.LiveWait,
 			func(_ *runtimepb.LiveWaitRequest, err error) proto.Message {
+				if failure := serverapi.ResourceFailureDetails(err); failure != nil {
+					return failure
+				}
 				if !errors.Is(err, serverapi.ErrRuntimeNoActiveRun) && !errors.Is(err, serverapi.ErrRuntimeNoFinalAnswer) {
 					return nil
 				}
@@ -48,13 +51,16 @@ func registerRuntimeLiveGatewayBinaryBindings(bindings map[string]gatewayBinaryB
 				case errors.Is(err, serverapi.ErrRuntimeNoActiveRun):
 					return &runtimepb.LiveWaitError{Code: "no_active_run", Detail: &runtimepb.LiveWaitError_NoActiveRun{NoActiveRun: identity}}
 				case errors.Is(err, serverapi.ErrRuntimeNoFinalAnswer):
-					return &runtimepb.LiveWaitError{Code: "no_final_answer", Detail: &runtimepb.LiveWaitError_NoFinalAnswer{NoFinalAnswer: identity}}
+					return &runtimepb.LiveWaitNoFinalDetails{Target: identity, Cleanup: serverapi.NoFinalCleanup(err)}
 				}
 				return nil
 			}),
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeLiveControlClient, promptpb.File_kent_api_prompt_prompt_proto.Services().ByName("LiveWatchService"), "Watch",
 			apicontract.RuntimeLiveControlService.LiveWatch,
 			func(_ *promptpb.LiveWatchRequest, err error) proto.Message {
+				if failure := serverapi.ResourceFailureDetails(err); failure != nil {
+					return failure
+				}
 				switch {
 				case errors.Is(err, serverapi.ErrRuntimeWatchPromptsExcluded),
 					errors.Is(err, serverapi.ErrRuntimeNoActiveRun):

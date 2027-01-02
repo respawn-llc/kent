@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"core/server/operation"
+	"core/server/sessionruntime"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	"core/shared/serverapi"
 )
@@ -56,7 +57,11 @@ func (s *Service) unlinkWorkspaceFromProject(ctx context.Context, req *projectpb
 		workspaceID = &binding.WorkspaceID
 	}
 	runtimeBlocker := func(ctx context.Context, sessionIDs []string) ([]serverapi.ProjectWorkspaceUnlinkBlocker, func(), error) {
-		return withRuntimeBlockers(ctx, sessionIDs, s.workspaceActiveSessionBlockers, s.blockSessionStarts)
+		ids, err := sessionruntime.ParseSessionIDs(sessionIDs)
+		if err != nil {
+			return nil, nil, err
+		}
+		return withRuntimeBlockers(ctx, ids, s.workspaceActiveSessionBlockers, s.blockSessionStarts)
 	}
 	blockers, err := s.metadata.UnlinkProjectWorkspaceWithRuntimeBlockers(ctx, req.ProjectId, *workspaceID, nil, runtimeBlocker)
 	if err != nil {

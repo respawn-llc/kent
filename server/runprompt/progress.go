@@ -49,7 +49,10 @@ func PublishRunPromptProgress(progress serverapi.RunPromptProgressSink, evt runt
 
 func RunPromptProgressFromRuntimeEvent(evt runtime.Event) (*runpromptpb.ProgressEvent, bool) {
 	switch evt.Kind {
-	case runtime.EventAssistantMessage:
+	case runtime.EventAssistantMessage, runtime.EventRunResponseAccepted:
+		if evt.RunProgressDeferred {
+			return nil, false
+		}
 		content := evt.Message.Content
 		if evt.Message.Role != llm.RoleAssistant ||
 			content == nil ||
@@ -66,12 +69,11 @@ func RunPromptProgressFromRuntimeEvent(evt runtime.Event) (*runpromptpb.Progress
 		default:
 			return nil, false
 		}
-		return &runpromptpb.ProgressEvent{
-			Payload: &runpromptpb.ProgressEvent_AssistantMessage{AssistantMessage: &runpromptpb.AssistantMessage{
-				Phase:   phase,
-				Content: *content,
-			}},
-		}, true
+		message := &runpromptpb.AssistantMessage{Phase: phase, Content: *content}
+		if *evt.Message.Phase == llm.MessagePhaseFinal && evt.CommittedProvenance != nil {
+			message.ResponseSequence = &evt.CommittedProvenance.EventSequence
+		}
+		return &runpromptpb.ProgressEvent{Payload: &runpromptpb.ProgressEvent_AssistantMessage{AssistantMessage: message}}, true
 	case runtime.EventCompactionStarted:
 		return &runpromptpb.ProgressEvent{Payload: &runpromptpb.ProgressEvent_CompactionStarted{CompactionStarted: &emptypb.Empty{}}}, true
 	case runtime.EventCompactionFailed:

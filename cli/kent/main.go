@@ -106,6 +106,9 @@ func rootCommand(args []string, stdin io.Reader, stdout io.Writer, stderr io.Wri
 	if len(args) > 0 && args[0] == "session" {
 		return sessionSubcommand(args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "resource" {
+		return resourceSubcommand(args[1:], stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "goal" {
 		return goalSubcommand(args[1:], stdout, stderr)
 	}
@@ -387,6 +390,7 @@ func runSubcommand(args []string) int {
 		}
 	}
 	result, runErr := runPromptApp(ctx, opts, prompt, timeout, progress)
+	result.Warnings = reportRunCleanup(outputMode, result.Warnings, result.Cleanup)
 	continueRoot := continueCommandPersistenceRoot(flags.PersistenceRoot)
 	var continueID, continueCmd *string
 	continueHint := ""
@@ -449,7 +453,7 @@ func runSubcommand(args []string) int {
 	switch outcome := result.Outcome.(type) {
 	case app.RunPromptFinalAnswer:
 		if progressRenderer != nil {
-			progressRenderer.Complete(outcome.Text, result.Warnings, continueHint)
+			progressRenderer.Complete(outcome, result.Warnings, continueHint)
 		} else {
 			emitRunFinalText(os.Stdout, result.Warnings, outcome.Text, continueHint)
 		}

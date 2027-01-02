@@ -539,7 +539,6 @@
 - When Agent and Script Nodes are both eligible within their applicable capacity, Kent gives neither kind priority. The same-Task continuation preference applies across both kinds.
 - Explicit Start, Resume, approval, and executable manual move may exceed the agent concurrency limit without preempting other work.
 - Resuming a Task whose automatic Agent Current Nodes are waiting for capacity promotes those queued Nodes into explicit admission. The same Resume action covers an automatically queued first execution and a queued continuation.
-- Workflow Execution must apply [Task lease release and reacquisition](shared-resource-leases.md#task-interruption-and-continuation) independently of the Agent concurrency limit.
 - Public Task Resume must select every eligible interrupted Current Node on the Task.
 - Resume must complete Execution Target and execution-plan preparation before its atomic cutover. It must report applied only after that cutover, without waiting for Agent or Script execution to finish.
 - Send/Steer to a saved Session resolves one exact Session, Current Node, and parallel branch.
@@ -598,7 +597,7 @@
 - One primary status uses this precedence: done, live question, live or persisted workflow approval, running, queued, interrupted, backlog, active.
 - All interruption causes must use the same interrupted status and offer Resume. When a server restart stops a Current Node's running or queued execution, that Node must show interrupted and offer Resume.
 - An interruption reason must be optional. Manual interruption and server restart must not expose copyable error diagnostics. Interruptions caused by errors must include their diagnostic details.
-- Running and live-Question status require matching Exact Execution Scope evidence. `queued` requires a matching queued Exact Execution Scope or a live Workflow Execution queue entry for Agent capacity or Task resource reacquisition. `running` means an agent loop or Script process is actively executing. `waiting_question` is not running and is not interruptible. Durable Current Node scheduling state and interruption metadata never prove liveness.
+- Running and live-Question status require matching Exact Execution Scope evidence. `queued` requires a matching queued Exact Execution Scope or Workflow Execution's live automatic-concurrency queue ownership. `running` means an agent loop or Script process is actively executing. `waiting_question` is not running and is not interruptible. Durable Current Node scheduling state and interruption metadata never prove liveness.
 - Task information exposes `can_delete` from the same live state. Delete treats this as a hint and checks Quiescence again before making changes.
 - When parallel branches differ, Task status must report every applicable attention kind and its Session and Current Node references.
 - Workflow validity is workflow-level state and is not a task status.

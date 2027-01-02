@@ -49,6 +49,10 @@ func (out *outputReducer) ModelFeedback(text string) error {
 	})
 }
 
+func (out *outputReducer) ResourceReminder(text string) error {
+	return out.publish(llm.Message{Role: llm.RoleDeveloper, Content: &text})
+}
+
 func (out *outputReducer) CompactionReminder(text string) error {
 	return out.publish(llm.Message{
 		Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeCompactionSoonReminder), Content: &text,

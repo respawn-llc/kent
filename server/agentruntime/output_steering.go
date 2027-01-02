@@ -26,8 +26,9 @@ type steeringAssistantCommitResult struct {
 }
 
 type steeringCommittedAssistantMessage struct {
-	message    llm.Message
-	provenance *TranscriptCommittedRowProvenance
+	runProgressDeferred bool
+	message             llm.Message
+	provenance          *TranscriptCommittedRowProvenance
 }
 
 type steeringPreparedModelInput struct {
@@ -512,7 +513,7 @@ func (e *outputReducer) AssistantCommit(response steering.AssistantResponse, res
 		return err
 	}
 	if len(visible) > 0 {
-		committed := steeringCommittedAssistantMessage{message: message, provenance: result.provenance}
+		committed := steeringCommittedAssistantMessage{message: message, provenance: result.provenance, runProgressDeferred: response.RunProgressDeferred}
 		if finalizes {
 			err = e.resolveCompletedResponseStreamRaw(stepID, &committed)
 		} else {

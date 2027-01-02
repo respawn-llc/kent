@@ -14,6 +14,7 @@ import (
 
 	"core/server/agentruntime"
 	"core/server/authservice"
+	"core/server/leases"
 	"core/server/metadata"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
@@ -78,6 +79,7 @@ func newSessionRemovalServiceFixture(t *testing.T) sessionRemovalServiceFixture 
 	t.Helper()
 	cfg, metadataStore, _, persisted := createAuthoritativeSessionLifecycleSession(t, t.TempDir())
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		Leases:             leases.New(),
 		ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, config.Loaders{}),
 		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 	})
@@ -93,18 +95,30 @@ func newSessionRemovalServiceFixture(t *testing.T) sessionRemovalServiceFixture 
 }
 
 func TestSessionLifecycleRemovalReportsDurableOutcomes(t *testing.T) {
-	t.Run("successful delete", func(t *testing.T) {
+	claim := func(t *testing.T) sessionRemovalServiceFixture {
 		fixture := newSessionRemovalServiceFixture(t)
+		id := runtimeids.SessionIDFromProto(fixture.session.Meta().SessionID)
+		if _, err := fixture.authority.ClaimResource(t.Context(), fixture.metadata, id, "device", leases.Options{}); err != nil {
+			t.Fatal(err)
+		}
+		return fixture
+	}
+	t.Run("successful delete", func(t *testing.T) {
+		fixture := claim(t)
 		if err := fixture.service.Delete(context.Background(), fixture.session.Meta().SessionID); err != nil {
 			t.Fatalf("Delete: %v", err)
 		}
 		if _, err := fixture.metadata.ResolvePersistedSession(t.Context(), fixture.session.Meta().SessionID); !errors.Is(err, session.ErrSessionNotFound) {
 			t.Fatalf("resolve deleted Session = %v, want Session not found", err)
 		}
+		id := runtimeids.SessionIDFromProto(fixture.session.Meta().SessionID)
+		if _, err := fixture.authority.ClaimResource(t.Context(), fixture.metadata, id, "device", leases.Options{}); !errors.Is(err, session.ErrSessionNotFound) || fixture.authority.Leases().Inspect("device") != nil {
+			t.Fatalf("deleted Session still owns device: %v", err)
+		}
 	})
 
 	t.Run("archive metadata not removed", func(t *testing.T) {
-		fixture := newSessionRemovalServiceFixture(t)
+		fixture := claim(t)
 		blocker := &metadata.SessionInUseError{SessionID: fixture.session.Meta().SessionID}
 		fixture.service = newTestGlobalSessionLifecycleService(t, fixture.metadata.PersistenceRoot(), fixture.authority, sessionRemovalMetadataDelegate{
 			Store: fixture.metadata,
@@ -124,10 +138,13 @@ func TestSessionLifecycleRemovalReportsDurableOutcomes(t *testing.T) {
 		if _, err := fixture.metadata.ResolvePersistedSession(t.Context(), fixture.session.Meta().SessionID); err != nil {
 			t.Fatalf("Session was removed after metadata blocker: %v", err)
 		}
+		if fixture.authority.Leases().Inspect("device") == nil {
+			t.Fatal("blocked archive released device")
+		}
 	})
 
 	t.Run("archive metadata removed cleanup failed", func(t *testing.T) {
-		fixture := newSessionRemovalServiceFixture(t)
+		fixture := claim(t)
 		eventsPath := filepath.Join(fixture.session.Dir(), "events.jsonl")
 		fixture.service = newTestGlobalSessionLifecycleService(t, fixture.metadata.PersistenceRoot(), fixture.authority, sessionRemovalMetadataDelegate{
 			Store: fixture.metadata,
@@ -159,6 +176,9 @@ func TestSessionLifecycleRemovalReportsDurableOutcomes(t *testing.T) {
 		}
 		if _, err := fixture.metadata.ResolvePersistedSession(t.Context(), fixture.session.Meta().SessionID); !errors.Is(err, session.ErrSessionNotFound) {
 			t.Fatalf("resolve Session after metadata commit = %v, want Session not found", err)
+		}
+		if fixture.authority.Leases().Inspect("device") != nil {
+			t.Fatal("archived Session still owns device")
 		}
 	})
 }

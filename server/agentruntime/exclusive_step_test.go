@@ -703,8 +703,8 @@ func TestExclusiveStepLifecycleInterruptCancelsDespitePersistenceFailure(t *test
 	gate.FailNext(persistErr)
 
 	snapshot, err := lifecycle.InterruptCurrent(nil)
-	if snapshot != nil || !errors.Is(err, persistErr) {
-		t.Fatalf("agent-turn interrupt = (%+v, %v), want persistence failure", snapshot, err)
+	if snapshot == nil || snapshot.StepID != lifecycle.active.stepID || !errors.Is(err, persistErr) {
+		t.Fatalf("agent-turn interrupt = (%+v, %v), want accepted Step and persistence failure", snapshot, err)
 	}
 	if !canceled {
 		t.Fatal("persistence failure prevented cancellation")

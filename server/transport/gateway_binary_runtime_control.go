@@ -100,7 +100,13 @@ func registerRuntimeControlGatewayBinaryBindings(bindings map[string]gatewayBina
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeControlClient, runtimepb.File_kent_api_runtime_runtime_proto.Services().ByName("GoalService"), "Resume",
 			apicontract.RuntimeControlService.ResumeGoal),
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeControlClient, runtimepb.File_kent_api_runtime_runtime_proto.Services().ByName("GoalService"), "Complete",
-			apicontract.RuntimeControlService.CompleteGoal),
+			apicontract.RuntimeControlService.CompleteGoal,
+			func(_ *runtimepb.GoalMutationRequest, err error) proto.Message {
+				if blockers := protoapi.ResourceBlockersToProto(err); blockers != nil {
+					return blockers
+				}
+				return nil
+			}),
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeControlClient, runtimepb.File_kent_api_runtime_runtime_proto.Services().ByName("GoalService"), "Clear",
 			apicontract.RuntimeControlService.ClearGoal),
 	)

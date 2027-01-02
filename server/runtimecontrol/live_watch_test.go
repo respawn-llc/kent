@@ -2,8 +2,6 @@ package runtimecontrol
 
 import (
 	"context"
-	promptpb "core/shared/protoapi/gen/kent/api/prompt"
-	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"errors"
 	"sync"
 	"testing"
@@ -16,9 +14,12 @@ import (
 	"core/server/llm"
 	"core/server/registry"
 	"core/server/runtimeview"
+	"core/server/sessionstore/sessiontest"
 	"core/server/tools"
 	servicecontract "core/shared/apicontract"
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
+	promptpb "core/shared/protoapi/gen/kent/api/prompt"
+	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
@@ -108,13 +109,30 @@ func liveWatchAccessApprovalSnapshot(toolCallID, stepID, question string, create
 type liveWatchObservedAttention struct {
 	servicecontract.AttentionNotificationService
 	subscribed chan struct{}
+	receiving  chan struct{}
 	once       sync.Once
 }
 
 func (s *liveWatchObservedAttention) SubscribeAttentionNotifications(ctx context.Context, req *emptypb.Empty) (servicecontract.AttentionNotificationSubscription, error) {
 	sub, err := s.AttentionNotificationService.SubscribeAttentionNotifications(ctx, req)
-	s.once.Do(func() { close(s.subscribed) })
+	if s.subscribed != nil {
+		s.once.Do(func() { close(s.subscribed) })
+	}
+	if err == nil && s.receiving != nil {
+		sub = &liveWatchObservedSubscription{AttentionNotificationSubscription: sub, receiving: s.receiving}
+	}
 	return sub, err
+}
+
+type liveWatchObservedSubscription struct {
+	servicecontract.AttentionNotificationSubscription
+	receiving chan struct{}
+	once      sync.Once
+}
+
+func (s *liveWatchObservedSubscription) Next(ctx context.Context) (*taskpb.AttentionNotificationEvent, error) {
+	s.once.Do(func() { close(s.receiving) })
+	return s.AttentionNotificationSubscription.Next(ctx)
 }
 
 type liveWatchBlockingClient struct {
@@ -473,6 +491,8 @@ type liveWatchFixtureResult struct {
 
 type liveWatchFixture struct {
 	sessionID runtimeids.SessionID
+	service   *Service
+	persisted *sessiontest.Persistence
 	ctx       context.Context
 	prompts   *liveWatchMutablePromptSource
 	broker    *attentionnotify.Broker
@@ -490,7 +510,24 @@ func startLiveWatchFixture(
 	excluded []promptpb.ObservationPromptKind,
 ) *liveWatchFixture {
 	t.Helper()
-	store, engine, service := newRuntimeControlTestService(t, model, nil, runtime.Config{})
+	fixture := startLiveObservationRun(t, model, started, initialPrompts)
+	ctx := fixture.ctx
+	sessionSelector := requestfixture.Selector(t, fixture.sessionID.String())
+	go func() {
+		response, err := fixture.service.LiveWatch(ctx, &promptpb.LiveWatchRequest{
+			SessionId:           sessionSelector,
+			ExcludedPromptKinds: append([]promptpb.ObservationPromptKind(nil), excluded...),
+		})
+		fixture.watchDone <- liveWatchFixtureResult{response: response, err: err}
+	}()
+	fixture.waitForProjection(t)
+	return fixture
+}
+
+func startLiveObservationRun(t *testing.T, model llm.Client, started <-chan struct{}, initialPrompts []runtimeview.PendingPromptSnapshot) *liveWatchFixture {
+	t.Helper()
+	persisted := newRuntimeControlTestPersistence()
+	store, engine, service := newRuntimeControlTestServiceWithPersistence(t, persisted, model, nil, runtime.Config{}, nil, nil)
 	runDone := make(chan error, 1)
 	go func() {
 		_, err := service.SubmitUserTurn(
@@ -502,6 +539,8 @@ func startLiveWatchFixture(
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	fixture := &liveWatchFixture{
 		sessionID: mustRuntimeControlSessionID(t, store.Meta().SessionID),
+		service:   service,
+		persisted: persisted,
 		ctx:       ctx,
 		prompts: &liveWatchMutablePromptSource{
 			items:  append([]runtimeview.PendingPromptSnapshot(nil), initialPrompts...),
@@ -543,15 +582,6 @@ func startLiveWatchFixture(
 		fixture.broker, testharness.SessionNavigationBinding,
 	)
 	service.WithLiveWatchPromptSources(fixture.prompts, attention)
-	sessionSelector := requestfixture.Selector(t, fixture.sessionID.String())
-	go func() {
-		response, err := service.LiveWatch(ctx, &promptpb.LiveWatchRequest{
-			SessionId:           sessionSelector,
-			ExcludedPromptKinds: append([]promptpb.ObservationPromptKind(nil), excluded...),
-		})
-		fixture.watchDone <- liveWatchFixtureResult{response: response, err: err}
-	}()
-	fixture.waitForProjection(t)
 	return fixture
 }
 

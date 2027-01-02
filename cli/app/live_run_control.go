@@ -36,7 +36,7 @@ func RunLiveWatchWithCleanup(
 	}
 	response, err := liveClient.LiveWatch(ctx, &promptpb.LiveWatchRequest{
 		SessionId: protoapi.SessionSelectorToProto(targetSessionID), CallerSessionId: caller,
-		ExcludedPromptKinds: excludedPromptKinds,
+		ExcludedPromptKinds: excludedPromptKinds, Force: opts.ForceRunObservation,
 	})
 	return RunLiveWatchResult{Response: response, Error: err, Close: closeFn}
 }
@@ -120,7 +120,9 @@ func RunLiveWaitWithCleanup(ctx context.Context, opts Options, targetSessionID r
 	if err != nil {
 		return RunLiveWaitResult{Error: err, Close: closeFn}
 	}
-	resp, err := liveClient.LiveWait(ctx, &runtimepb.LiveWaitRequest{SessionId: protoapi.SessionSelectorToProto(targetSessionID), CallerSessionId: caller})
+	resp, err := liveClient.LiveWait(ctx, &runtimepb.LiveWaitRequest{
+		SessionId: protoapi.SessionSelectorToProto(targetSessionID), CallerSessionId: caller, Force: opts.ForceRunObservation,
+	})
 	return RunLiveWaitResult{
 		Result: resp,
 		Error:  err,

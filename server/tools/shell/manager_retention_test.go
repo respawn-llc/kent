@@ -258,7 +258,9 @@ func startAndCompleteRetainedShell(
 ) string {
 	t.Helper()
 	result := startRetainedShell(t, manager, runner, workdir, index)
-	_, err := manager.WriteStdin(context.Background(), WriteRequest{
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	_, err := manager.WriteStdin(ctx, WriteRequest{
 		SessionID: result.SessionID,
 		Input:     "\n",
 		YieldTime: time.Millisecond,
@@ -269,13 +271,13 @@ func startAndCompleteRetainedShell(
 	var event Event
 	select {
 	case event = <-completed:
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for shell completion")
+	case <-ctx.Done():
+		t.Fatalf("waiting for retained shell %s (index %d): %v", result.SessionID, index, ctx.Err())
 	}
 	if event.Type != EventCompleted || event.Snapshot.ID != result.SessionID {
 		t.Fatalf("unexpected retained shell completion: %+v, want process %s", event, result.SessionID)
 	}
-	if _, err := manager.WriteStdin(context.Background(), WriteRequest{SessionID: result.SessionID}); err != nil {
+	if _, err := manager.WriteStdin(ctx, WriteRequest{SessionID: result.SessionID}); err != nil {
 		t.Fatalf("collect completed shell %s: %v", result.SessionID, err)
 	}
 	return result.SessionID

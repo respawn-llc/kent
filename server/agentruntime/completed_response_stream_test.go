@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"core/internal/testharness/scriptedllm"
+	"core/server/leases"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/workflow"
@@ -704,6 +705,72 @@ func assertSupersededStreamPrecedesFinalContinuation(t *testing.T, events []Even
 	}
 }
 
+func TestHeadlessRunLeaseAcceptsRetryAfterTools(t *testing.T) {
+	const answer = "finished after checking"
+	t.Run("final phase", func(t *testing.T) {
+		testHeadlessRunRetryAfterTools(t, scriptedllm.FinalAnswer(answer))
+	})
+	t.Run("explicit end turn", func(t *testing.T) {
+		retry := scriptedllm.FinalAnswer(answer)
+		retry.Response.Assistant.Phase = textutil.Value(llm.MessagePhaseCommentary)
+		retry.Response.EndTurn = new(true)
+		testHeadlessRunRetryAfterTools(t, retry)
+	})
+}
+
+func testHeadlessRunRetryAfterTools(t *testing.T, retry scriptedllm.Step) {
+	store := mustCreateTestSession(t)
+	owner := leases.New()
+	t.Cleanup(owner.Close)
+	owner.Claim(store.Identity(), "held", leases.Options{})
+	answer := messageContent(retry.Response.Assistant)
+	client := scriptedllm.NewClient(scriptedllm.Script{Steps: []scriptedllm.Step{
+		scriptedllm.FinalAnswer("premature"),
+		scriptedllm.ToolBatch("", llm.ToolCall{ID: "check", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"cmd":"true"}`)}),
+		retry,
+	}})
+	events := &liveRunEventCollector{}
+	engine := mustNewExecTestEngine(t, store, client, Config{
+		Model: "gpt-6-sol", Leases: owner, OnEvent: events.accept,
+	})
+	if err := engine.SubmitHeadlessPrompt(t.Context(), "finish", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	result := events.single(t)
+	if result.Status != RunStatusCompleted || messageContent(result.AssistantMessage) != answer || owner.Inspect("held") != nil {
+		t.Fatalf("retry result = %+v; lease = %+v", result, owner.Inspect("held"))
+	}
+}
+
+func TestHeadlessRunLeaseEscapeAfterFinalAnswerWithTools(t *testing.T) {
+	store := mustCreateTestSession(t)
+	owner := leases.New()
+	t.Cleanup(owner.Close)
+	if !owner.Claim(store.Identity(), "held", leases.Options{}).Acquired {
+		t.Fatal("could not acquire test lease")
+	}
+	const answer = "answer with attached tool"
+	step := scriptedllm.ToolBatch(answer, llm.ToolCall{
+		ID:    "attached-tool",
+		Name:  string(toolspec.ToolExecCommand),
+		Input: json.RawMessage(`{"cmd":"true"}`),
+	})
+	step.Response.Assistant.Phase = textutil.Value(llm.MessagePhaseFinal)
+	client := scriptedllm.NewClient(scriptedllm.Script{Steps: []scriptedllm.Step{step, scriptedllm.FinalAnswer("")}})
+	events := &liveRunEventCollector{}
+	engine := mustNewExecTestEngine(t, store, client, Config{
+		Model: "gpt-6-sol", Leases: owner, OnEvent: events.accept,
+	})
+	if err := engine.SubmitHeadlessPrompt(t.Context(), "finish", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	result := events.single(t)
+	if result.Status != RunStatusCompleted || result.RetryProvenance == nil ||
+		messageContent(result.AssistantMessage) != answer || owner.Inspect("held") != nil {
+		t.Fatalf("tool-assisted empty exit result = %+v; lease = %+v", result, owner.Inspect("held"))
+	}
+}
+
 func TestCompletedResponseFinalAnswerWithToolsFinalizesAfterToolPersistence(t *testing.T) {
 	t.Parallel()
 	const callID = "final-tool"
@@ -1264,7 +1331,9 @@ func (c *externallyCompletedWorkflowController) CompleteAgentCurrentNode(
 	_ context.Context,
 	req workflowruntime.AgentCompletionRequest,
 ) (workflowruntime.CompletionResult, error) {
-	return applyWorkflowCompletionForTest(c.engine, req, workflowruntime.CompletionResult{})
+	return applyWorkflowCompletionForTest(c.engine, req, func() (workflowruntime.CompletionResult, error) {
+		return workflowruntime.CompletionResult{}, nil
+	})
 }
 
 func (c *externallyCompletedWorkflowController) RecordProtocolViolation(

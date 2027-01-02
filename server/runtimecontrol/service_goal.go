@@ -156,7 +156,7 @@ func (s *Service) mutateGoal(
 				return nil
 			}
 		}
-		result, err := runtime.ApplyDormantGoal(store, mutation)
+		result, err := runtime.ApplyDormantGoal(store, mutation, s.authority.Leases())
 		dormant, dormantErr = &result, err
 		if dormant.Accepted() {
 			return nil

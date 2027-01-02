@@ -8,6 +8,7 @@ import "google/protobuf/empty.proto";
 import "kent/api/auth/auth.proto";
 import "kent/api/chat_settings/chat_settings.proto";
 import "kent/api/prompt/prompt.proto";
+import "kent/api/resource/resource.proto";
 import "kent/api/server/server.proto";
 import "kent/api/session_launch/session_launch.proto";
 import "kent/api/invocation/invocation.proto";
@@ -67,6 +68,8 @@ message Request {
 }
 
 message Success {
+  optional int64 retry_response_sequence = 9 [(buf.validate.field).int64.gt = 0];
+  kent.api.resource.Cleanup cleanup = 10;
   optional int64 short_id = 8 [(buf.validate.field).int64 = {gt: 0 lte: 9007199254740991}];
   string session_id = 1 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
   optional string session_name = 2 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
@@ -82,12 +85,20 @@ message Success {
   }
 }
 
+message NoFinalAnswer {
+  kent.api.resource.Cleanup cleanup = 1;
+}
+
 message Error {
   string code = 1 [
     (buf.validate.field).string.min_len = 1,
     (kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR_CODE
   ];
   oneof detail {
+    NoFinalAnswer no_final_answer = 8 [(kent.api.shared.kent_result_field) = {
+      role: RESULT_FIELD_ROLE_ERROR_DETAIL
+      error_code: "no_final_answer"
+    }];
     kent.api.session_launch.SubagentLaunchDeniedDetails subagent_launch_denied = 6 [(kent.api.shared.kent_result_field) = {
       role: RESULT_FIELD_ROLE_ERROR_DETAIL
       error_code: "subagent_launch_denied"
@@ -132,6 +143,7 @@ message SessionStarted {
 }
 
 message AssistantMessage {
+  optional int64 response_sequence = 3 [(buf.validate.field).int64.gt = 0];
   MessagePhase phase = 1 [(buf.validate.field).enum = {
     defined_only: true
     not_in: [0]

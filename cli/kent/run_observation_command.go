@@ -17,6 +17,7 @@ import (
 	"core/shared/config"
 	"core/shared/protoapi"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
+	resourcepb "core/shared/protoapi/gen/kent/api/resource"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
@@ -25,7 +26,7 @@ import (
 func runLiveWaitSubcommand(args []string) int {
 	var diagnostics bytes.Buffer
 	fs := newCommandFlagSet(config.Command+" run wait", &diagnostics, leafCommandUsage(
-		config.Command+" run wait [--output-mode <mode>] [--persistence-root <root>] <session-id>",
+		config.Command+" run wait [--output-mode <mode>] [--persistence-root <root>] [--force] <session-id>",
 		"Wait for the active run to finish and print its final answer.",
 		"This command ignores questions and access requests.",
 		"To handle them yourself, use "+config.Command+" run watch.",
@@ -37,6 +38,7 @@ func runLiveWaitSubcommand(args []string) int {
 	))
 	persistenceRoot := fs.String("persistence-root", "", persistenceRootFlagUsage)
 	outputModeRaw := fs.String("output-mode", string(runOutputModeFinalText), "result format: final-text|json")
+	force := registerRunObservationForce(fs)
 	outputMode, ok, code := parseObservationFlags(fs, args, outputModeRaw, &diagnostics)
 	if !ok {
 		return code
@@ -54,36 +56,35 @@ func runLiveWaitSubcommand(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	opts := app.Options{ConfigRoot: strings.TrimSpace(*persistenceRoot), ForceRunObservation: *force}
+	warnings := runObservationForceWarnings(outputMode, *force)
 	var result *runtimepb.LiveWaitSuccess
 	var runErr error
 	var closeFn func() error
 	if outputMode == runOutputModeJSON {
-		observed := app.RunLiveWaitWithCleanup(ctx, app.Options{ConfigRoot: strings.TrimSpace(*persistenceRoot)}, sessionID)
+		observed := app.RunLiveWaitWithCleanup(ctx, opts, sessionID)
 		result, runErr, closeFn = observed.Result, observed.Error, observed.Close
 	} else {
-		result, runErr = runLiveWaitApp(ctx, app.Options{ConfigRoot: strings.TrimSpace(*persistenceRoot)}, sessionID)
+		result, runErr = runLiveWaitApp(ctx, opts, sessionID)
 	}
+	cleanup := result.GetCleanup()
+	if runErr != nil {
+		cleanup = serverapi.NoFinalCleanup(runErr)
+	}
+	warnings = reportRunCleanup(outputMode, warnings, cleanup)
 	continueRoot := continueCommandPersistenceRoot(*persistenceRoot)
 	continueHint := buildRunContinueHint(liveErrorSelector(sessionID, runErr), continueRoot)
 	if runErr != nil {
-		if code, denied := emitLiveSelfTargetUsage(outputMode, "kent run wait "+strings.Join(args, " "), runErr, closeFn); denied {
+		if code, denied := emitLiveSelfTargetUsage(outputMode, "kent run wait "+strings.Join(args, " "), runErr, closeFn, warnings...); denied {
 			return code
 		}
 		if outputMode == runOutputModeJSON {
-			return emitRunWaitJSON(os.Stdout, sessionID.String(), result, runErr, ctx, closeFn)
+			return emitRunWaitJSON(os.Stdout, sessionID.String(), result, runErr, ctx, closeFn, warnings...)
 		}
-		fmt.Fprintln(os.Stderr, runErrorMessage(runErr))
-		if continueHint != "" {
-			fmt.Fprintln(os.Stderr)
-			fmt.Fprintln(os.Stderr, continueHint)
-		}
-		if runErrorCode(runErr) == "interrupted" {
-			return 130
-		}
-		return 1
+		return writeRunObservationError(os.Stderr, runErr, continueHint)
 	}
 	if outputMode == runOutputModeJSON {
-		return emitRunWaitJSON(os.Stdout, sessionID.String(), result, nil, ctx, closeFn)
+		return emitRunWaitJSON(os.Stdout, sessionID.String(), result, nil, ctx, closeFn, warnings...)
 	}
 	identity := protoapi.SessionIdentityFromProto(result.SessionId, result.ShortId)
 	continueHint = buildRunContinueHint(identity.String(), continueRoot)
@@ -105,7 +106,7 @@ type liveWatchCleanupRunner func(
 func runLiveWatchSubcommandWithCleanup(args []string, runWithCleanup liveWatchCleanupRunner) int {
 	var diagnostics bytes.Buffer
 	fs := newCommandFlagSet(config.Command+" run watch", &diagnostics, leafCommandUsage(
-		config.Command+" run watch [--output-mode <mode>] [--persistence-root <root>] [--ignore-questions] [--ignore-approvals] <session-id>",
+		config.Command+" run watch [--output-mode <mode>] [--persistence-root <root>] [--ignore-questions] [--ignore-approvals] [--force] <session-id>",
 		"Wait for a question, an access request, or the end of the run.",
 		"Print the first matching prompt and exit 0, even if it was already pending.",
 		"Ignored prompts stay pending. To skip all prompts, use "+config.Command+" run wait.",
@@ -120,6 +121,7 @@ func runLiveWatchSubcommandWithCleanup(args []string, runWithCleanup liveWatchCl
 	))
 	persistenceRoot := fs.String("persistence-root", "", persistenceRootFlagUsage)
 	outputModeRaw := fs.String("output-mode", string(runOutputModeFinalText), "result format: final-text|json")
+	force := registerRunObservationForce(fs)
 	filters := registerObservationPromptFilterFlags(fs)
 	outputMode, ok, code := parseObservationFlags(fs, args, outputModeRaw, &diagnostics)
 	if !ok {
@@ -138,19 +140,22 @@ func runLiveWatchSubcommandWithCleanup(args []string, runWithCleanup liveWatchCl
 	excludedPromptKinds := filters.excludedKinds()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	result := runWithCleanup(ctx, app.Options{ConfigRoot: strings.TrimSpace(*persistenceRoot)}, sessionID, excludedPromptKinds)
+	opts := app.Options{ConfigRoot: strings.TrimSpace(*persistenceRoot), ForceRunObservation: *force}
+	warnings := runObservationForceWarnings(outputMode, *force)
+	result := runWithCleanup(ctx, opts, sessionID, excludedPromptKinds)
 	response := result.Response
+	warnings = reportRunCleanup(outputMode, warnings, response.GetCleanup())
 	if result.Error != nil {
-		if code, denied := emitLiveSelfTargetUsage(outputMode, "kent run watch "+strings.Join(args, " "), result.Error, result.Close); denied {
+		if code, denied := emitLiveSelfTargetUsage(outputMode, "kent run watch "+strings.Join(args, " "), result.Error, result.Close, warnings...); denied {
 			return code
 		}
 		if outputMode == runOutputModeJSON {
-			return emitObservationError(os.Stdout, observationOperationRunWatch, observationSessionErrorTarget(sessionID.String(), result.Error), ctx, result.Error, nil, result.Close)
+			return emitObservationError(os.Stdout, observationOperationRunWatch, observationSessionErrorTarget(sessionID.String(), result.Error), ctx, result.Error, warnings, result.Close)
 		}
 		if result.Close != nil {
 			_ = result.Close()
 		}
-		fmt.Fprintln(os.Stderr, runErrorMessage(result.Error))
+		fmt.Fprintln(os.Stderr, runObservationErrorMessage(result.Error))
 		if errors.Is(result.Error, context.Canceled) {
 			return 130
 		}
@@ -161,9 +166,9 @@ func runLiveWatchSubcommandWithCleanup(args []string, runWithCleanup liveWatchCl
 		if projectionErr != nil {
 			return emitObservationError(os.Stdout, observationOperationRunWatch, observationSessionErrorTarget(sessionID.String(), projectionErr), ctx, &client.InvalidResponseError{
 				Operation: "runtime live watch", Cause: projectionErr,
-			}, nil, result.Close)
+			}, warnings, result.Close)
 		}
-		return emitObservationJSONWithCleanup(os.Stdout, envelope, exitCode, nil, result.Close)
+		return emitObservationJSONWithCleanup(os.Stdout, envelope, exitCode, warnings, result.Close)
 	}
 	if result.Close != nil {
 		_ = result.Close()
@@ -180,7 +185,55 @@ func runLiveWatchSubcommandWithCleanup(args []string, runWithCleanup liveWatchCl
 	)
 }
 
-func emitLiveSelfTargetUsage(mode runOutputMode, command string, err error, closeFn func() error) (int, bool) {
+func reportRunCleanup(mode runOutputMode, warnings []string, cleanup *resourcepb.Cleanup) []string {
+	if cleanup == nil {
+		return warnings
+	}
+	var actions []string
+	for _, name := range cleanup.Released {
+		actions = append(actions, fmt.Sprintf("released %q", name))
+	}
+	for _, name := range cleanup.Canceled {
+		actions = append(actions, fmt.Sprintf("canceled the pending claim for %q", name))
+	}
+	warning := "Warning: when the Run ended, Kent " + strings.Join(actions, "; ") + "."
+	if mode == runOutputModeJSON {
+		return append(warnings, warning)
+	}
+	fmt.Fprintln(os.Stderr, warning)
+	return warnings
+}
+
+func registerRunObservationForce(fs *flag.FlagSet) *bool {
+	return fs.Bool("force", false, "wait even if Kent detects a possible deadlock")
+}
+
+func runObservationForceWarnings(mode runOutputMode, force bool) []string {
+	if !force {
+		return nil
+	}
+	const warning = "--force allows this Run observation even if Kent detects a possible deadlock."
+	if mode == runOutputModeJSON {
+		return []string{warning}
+	}
+	fmt.Fprintln(os.Stderr, "Warning:", warning)
+	return nil
+}
+
+func runObservationErrorMessage(err error) string {
+	switch failure := serverapi.ResourceFailureDetails(err); failure.GetKind() {
+	case resourcepb.FailureKind_FAILURE_KIND_CALLER_UNAVAILABLE:
+		return unavailableResourceCallerMessage
+	case resourcepb.FailureKind_FAILURE_KIND_POSSIBLE_DEADLOCK:
+		var message strings.Builder
+		message.WriteString("Observing this Run would create a possible deadlock. Use --force to wait anyway.\n")
+		writeResourceCycle(&message, failure.Cycle)
+		return strings.TrimSuffix(message.String(), "\n")
+	}
+	return runErrorMessage(err)
+}
+
+func emitLiveSelfTargetUsage(mode runOutputMode, command string, err error, closeFn func() error, warnings ...string) (int, bool) {
 	var denied *serverapi.SessionSelfTargetError
 	if !errors.As(err, &denied) {
 		return 0, false
@@ -194,7 +247,7 @@ func emitLiveSelfTargetUsage(mode runOutputMode, command string, err error, clos
 				Error:  &observationJSONError{Code: "usage", Message: message},
 			},
 			2,
-			nil,
+			warnings,
 			closeFn,
 		), true
 	}

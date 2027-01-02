@@ -10,6 +10,7 @@ import (
 	"core/cli/app/internal/startupconfig"
 	"core/shared/apicontract"
 	"core/shared/protoapi"
+	resourcepb "core/shared/protoapi/gen/kent/api/resource"
 	runpromptpb "core/shared/protoapi/gen/kent/api/run_prompt"
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
 	"core/shared/runtimeids"
@@ -18,6 +19,7 @@ import (
 )
 
 type RunPromptResult struct {
+	Cleanup           *resourcepb.Cleanup
 	Identity          *runtimeids.SessionIdentity
 	SessionName       *string
 	Outcome           RunPromptOutcome
@@ -35,7 +37,8 @@ type RunPromptOutcome interface {
 }
 
 type RunPromptFinalAnswer struct {
-	Text string
+	RetryResponseSequence *int64
+	Text                  string
 }
 
 func (RunPromptFinalAnswer) runPromptOutcome() {}
@@ -77,12 +80,13 @@ func runPrompt(ctx context.Context, client apicontract.RunPromptService, opts Op
 		err = startupconfig.WorkspaceContextSessionError(*callerSessionID, err)
 	}
 	if response == nil && err != nil {
-		return RunPromptResult{}, err
+		return RunPromptResult{Cleanup: serverapi.NoFinalCleanup(err)}, err
 	}
 	warnings, warningErr := runPromptWarnings(response)
 	identity := protoapi.SessionIdentityFromProto(response.SessionId, response.ShortId)
 	if err != nil && response.GetOutcome() == nil {
 		return RunPromptResult{
+			Cleanup:     serverapi.NoFinalCleanup(err),
 			Identity:    &identity,
 			SessionName: response.SessionName,
 			Duration:    response.Duration.AsDuration(),
@@ -95,7 +99,7 @@ func runPrompt(ctx context.Context, client apicontract.RunPromptService, opts Op
 	var outcome RunPromptOutcome
 	switch selected := response.GetOutcome().(type) {
 	case *runpromptpb.Success_FinalAnswer:
-		outcome = RunPromptFinalAnswer{Text: selected.FinalAnswer}
+		outcome = RunPromptFinalAnswer{Text: selected.FinalAnswer, RetryResponseSequence: response.RetryResponseSequence}
 	case *runpromptpb.Success_Question:
 		question, conversionErr := protoapi.ObservationQuestionFromProto(selected.Question)
 		if conversionErr != nil {
@@ -106,6 +110,7 @@ func runPrompt(ctx context.Context, client apicontract.RunPromptService, opts Op
 		return RunPromptResult{}, errors.Join(err, errors.New("Run response has no outcome"))
 	}
 	result = RunPromptResult{
+		Cleanup:     response.Cleanup,
 		Identity:    &identity,
 		SessionName: response.SessionName,
 		Outcome:     outcome,
