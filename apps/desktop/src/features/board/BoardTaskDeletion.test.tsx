@@ -191,7 +191,7 @@ it("keeps deletion admission when its confirmation is closed and reopened", asyn
   });
   view.rerender(
     <TestAppProviders services={services}>
-      <Board confirmation />
+      <Board key="reopened" confirmation />
     </TestAppProviders>,
   );
   fireEvent.click(screen.getByRole("button", { name: "confirm" }));

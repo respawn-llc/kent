@@ -266,7 +266,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 	if err != nil {
 		return nil, fmt.Errorf("workflow bundle: attention: %w", err)
 	}
-	workflowAttentionFinalizer := workflowattention.NewFinalizer(workflowStore, attentionBroker)
+	workflowAttentionFinalizer := workflowattention.NewFinalizer(workflowStore, attentionBroker, metadataStore.SessionIdentity)
 	workflowTaskDependencyCounter, err := workflowview.NewTaskDependencyCounter(metadataStore)
 	if err != nil {
 		return nil, fmt.Errorf("workflow bundle: task dependencies: %w", err)
@@ -276,7 +276,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 		return nil, fmt.Errorf("session catalog: %w", err)
 	}
 	workflowTaskMutations := workflowexecution.NewTaskMutationCoordinator()
-	workflowRuntimeStarter, err := workflowrunner.NewStarter(cfg.Settings, metadataStore, workflowStore, connections, runtimeRegistry, workflowrunner.StarterOptions{
+	workflowRuntimeStarter, err := workflowrunner.NewStarter(cfg.Settings, metadataStore, workflowStore, connections, workflowrunner.StarterOptions{
 		ConnectionRotation:   connectionRotation,
 		WorkspaceConfig:      workspaceConfigResolver,
 		RuntimeClientFactory: opts.RuntimeClientFactory,
@@ -344,7 +344,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 		TaskSessions:     workflowTaskSessions,
 		Activity:         workflowActivity,
 		Attention:        workflowAttention,
-	}, workflowRoleResolver, workflowTaskMutations, workflowsvc.WithExecutionTargetInfrastructure(worktreeService), workflowsvc.WithTaskWorktreeDeleter(worktreeService), workflowsvc.WithCurrentNodeExecution(workflowController), workflowsvc.WithWorkflowAttentionFinalizer(workflowAttentionFinalizer), workflowsvc.WithWorkflowTaskSetupEventPublisher(worktreeService))
+	}, workflowRoleResolver, workflowTaskMutations, workflowsvc.WithExecutionTargetInfrastructure(worktreeService), workflowsvc.WithTaskWorktreeDeleter(worktreeService), workflowsvc.WithCurrentNodeExecution(workflowController), workflowsvc.WithWorkflowAttentionFinalizer(workflowAttentionFinalizer))
 	if err != nil {
 		return nil, fmt.Errorf("workflow bundle: service: %w", err)
 	}
@@ -372,7 +372,9 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 	core.imports = imports
 	core.worktrees = worktreeService
 	runtimeControlService.WithSessionSettingsPublisher(chatSettingsService{core: core})
-	namingConsumer = sessionnaming.NewService(nanoInference, runtimeAuthority, workspaceConfigResolver.Resolve, chatSettingsService{core: core}.PublishSessionSettings,
+	namingConsumer = sessionnaming.NewService(
+		nanoInference, runtimeAuthority, workspaceConfigResolver.Resolve, metadataStore.SessionHasWorkflowTask,
+		chatSettingsService{core: core}.PublishSessionSettings,
 		func(ctx context.Context, id string, cause error) {
 			binding, err := metadataStore.ResolveSessionNavigationBinding(ctx, id)
 			if err == nil {

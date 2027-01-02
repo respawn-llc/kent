@@ -3,8 +3,7 @@ import { Check, Folder, Plus, Settings, Workflow } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { ProjectSummary } from "@/api";
-import { errorMessage } from "@/api";
-import { useAppNavigation, useOwnedSidebarRoots } from "@/app-facade";
+import { requestFailureMessage, useAppNavigation, useOwnedSidebarRoots } from "@/app-facade";
 import { WorkflowRow, useWorkflowPages } from "@/shared/workflow-library";
 import {
   cx,
@@ -60,7 +59,11 @@ export function HomeSidebar({
       : directionalBoundary({
           failed: activeQuery.isError,
           loading: activeQuery.isPending,
-          message: activeQuery.isError ? errorMessage(activeQuery.error) : "",
+          message: requestFailureMessage(
+            activeQuery.error,
+            t,
+            t(selectedCategory === "projects" ? "home.projectsLoadFailed" : "workflowLibrary.loadFailed"),
+          ),
           onRetry: () => {
             activeQuery.refetch();
           },

@@ -3,12 +3,13 @@ import {
   binaryFramePayload,
   completeDescriptorResponse,
   decodeDescriptorResponse,
-  descriptorResponseCorrelation,
   encodeDescriptorCall,
+  type DescriptorResponse,
 } from "./descriptorRpc";
-import { TransportError } from "./errors";
+import { RequestTransportError, TransportError } from "./errors";
 import {
   classifyResultFailure,
+  decodeEnvelopeCorrelation,
   unaryConnectionPolicy,
   type DescMessage,
   type DescMethod,
@@ -50,7 +51,7 @@ type PendingRequestBase = Readonly<{
 
 type PendingRequest = PendingRequestBase &
   Readonly<{
-    complete(response: ReturnType<typeof decodeDescriptorResponse>): void;
+    complete(response: DescriptorResponse): void;
   }>;
 
 export function createRpcTransport(
@@ -293,7 +294,7 @@ class RpcWebSocketTransport implements RpcTransport {
               if (!this.#pending.delete(id)) {
                 return;
               }
-              reject(new TransportError(`${operation} request timed out.`));
+              reject(new RequestTransportError("reply_deadline", `${operation} request timed out.`));
             }, timeoutMs);
       this.#pending.set(id, {
         label: operation,
@@ -324,30 +325,26 @@ class RpcWebSocketTransport implements RpcTransport {
   }
 
   #handleBinaryControlMessage(bytes: Uint8Array): void {
+    let response: DescriptorResponse;
     try {
-      const response = decodeDescriptorResponse(bytes);
-      const pending = this.#pending.get(response.correlation);
-      if (pending === undefined) {
-        return;
-      }
-      try {
-        pending.complete(response);
-        this.#takePending(response.correlation);
-      } catch (error) {
-        this.#takePending(response.correlation);
-        pending.reject(
-          error instanceof Error ? error : new TransportError("Binary response completion failed."),
-        );
-      }
+      response = decodeDescriptorResponse(bytes);
     } catch (error) {
       this.#reportInvalidResponse(error);
-      const correlation = descriptorResponseCorrelation(bytes);
-      if (correlation === undefined) {
-        return;
-      }
-      const pending = this.#takePending(correlation);
-      pending?.reject(
-        error instanceof Error ? error : new TransportError("Binary response decoding failed."),
+      const correlation = decodeEnvelopeCorrelation(bytes);
+      if (correlation === undefined) return;
+      response = { kind: "malformed_reply", correlation, cause: error };
+    }
+    const pending = this.#pending.get(response.correlation);
+    if (pending === undefined) return;
+    try {
+      pending.complete(response);
+      this.#takePending(response.correlation);
+    } catch (error) {
+      this.#takePending(response.correlation);
+      pending.reject(
+        error instanceof Error
+          ? error
+          : new TransportError("Kent could not handle the server reply.", { cause: error }),
       );
     }
   }

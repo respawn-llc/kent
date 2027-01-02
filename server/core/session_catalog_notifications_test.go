@@ -27,6 +27,7 @@ import (
 	"core/shared/runtimeinput"
 	"core/shared/textutil"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func TestSessionCatalogPendingPromptTransitions(t *testing.T) {
@@ -133,16 +134,16 @@ func runCatalogPromptTransitions(t *testing.T, firstApproval, secondApproval, sa
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	openCatalogRuntime(t, app, cfg, binding.ProjectID, id, model, nil, true, false)
-	subscribe := func(projectID string) apicontract.WorkflowEventSubscription {
+	subscribe := func() apicontract.WorkflowEventSubscription {
 		t.Helper()
-		sub, err := app.WorkflowClient().SubscribeWorkflowProject(ctx, &workflowpb.ProjectSubscribeRequest{ProjectId: &projectID})
+		sub, err := app.WorkflowClient().SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = sub.Close() })
 		return sub
 	}
-	catalog, otherCatalog := subscribe(binding.ProjectID), subscribe(control.ProjectID)
+	catalog, otherCatalog := subscribe(), subscribe()
 	// The transcript is a separate verification observer: prove the provider's
 	// callbacks crossed the real runtime event path, not just the script gate.
 	transcript, err := app.SessionTranscriptClient().SubscribeSessionTranscript(ctx, &transcriptpb.SubscribeRequest{
@@ -213,13 +214,9 @@ func runCatalogPromptTransitions(t *testing.T, firstApproval, secondApproval, sa
 			}
 			return
 		}
-		var payload sessionruntime.PromptAnswerPayload = sessionruntime.PromptQuestionAnswerCommand{
-			Answer: tools.AskQuestionAnswer{Freeform: textutil.Value("Continue")},
-		}
+		var payload tools.PromptAnswerPayload = tools.AskQuestionAnswer{Freeform: textutil.Value("Continue")}
 		if approval {
-			payload = sessionruntime.PromptApprovalAnswerCommand{
-				Answer: tools.AskQuestionApproval{Decision: tools.AskQuestionApprovalDecisionDeny},
-			}
+			payload = tools.AskQuestionApproval{Decision: tools.AskQuestionApprovalDecisionDeny}
 		}
 		results, err := authority.ResolvePromptBatch(ctx, id, step, []sessionruntime.PromptAnswerCommand{{
 			ToolCallID: runtimeids.ToolCallID(toolCallID), Payload: payload,
@@ -281,11 +278,11 @@ func runCatalogPromptTransitions(t *testing.T, firstApproval, secondApproval, sa
 					}
 					return
 				}
-				if event.Resource != workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG {
+				if event.GetProjectId() != projectID || event.Resource != workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG {
 					continue
 				}
 				if event.Action != workflowpb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_UPDATED ||
-					event.GetProjectId() != projectID || event.PrimaryEntityId != projectID {
+					event.PrimaryEntityId != projectID {
 					t.Errorf("unexpected catalog event: %v", event)
 				}
 				select {

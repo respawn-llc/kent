@@ -246,173 +246,99 @@ var chatSettingsSupervisorNotices = map[chatsettingspb.SupervisorValue]string{ch
 
 var chatSettingsRejectionNotices = map[chatsettingspb.MutationRejectionReason]string{chatsettingspb.MutationRejectionReason_MUTATION_REJECTION_REASON_AGENT_LOCKED: "Agent is locked", chatsettingspb.MutationRejectionReason_MUTATION_REJECTION_REASON_AGENT_UNAVAILABLE: "Agent is unavailable", chatsettingspb.MutationRejectionReason_MUTATION_REJECTION_REASON_THINKING_UNAVAILABLE: "Thinking is unavailable", chatsettingspb.MutationRejectionReason_MUTATION_REJECTION_REASON_FAST_UNAVAILABLE: "Fast mode is unavailable", chatsettingspb.MutationRejectionReason_MUTATION_REJECTION_REASON_AUTO_COMPACTION_POLICY_LOCKED: "Auto-compaction is unavailable"}
 
-type runtimeControlPendingState struct {
-	sessionID    string
-	inFlight     bool
-	inFlightName *runtimepb.SessionNameMutation
-	desiredName  *runtimepb.SessionNameMutation
+type sessionRename struct {
+	request *runtimepb.SetSessionNameRequest
+	desired *runtimepb.SessionNameMutation
 }
 
-func (m *uiModel) nextRuntimeControlToken(operation runtimeControlOperation) uint64 {
-	m.runtimeControlToken++
-	if m.runtimeControlToken == 0 {
-		m.runtimeControlToken++
-	}
-	if m.runtimeControlTokens == nil {
-		m.runtimeControlTokens = make(map[runtimeControlOperation]uint64)
-	}
-	m.runtimeControlTokens[operation] = m.runtimeControlToken
-	return m.runtimeControlToken
-}
-
-func (m *uiModel) runtimeControlTokenFor(operation runtimeControlOperation) uint64 {
-	if m == nil || m.runtimeControlTokens == nil {
-		return 0
-	}
-	return m.runtimeControlTokens[operation]
-}
-
-func (m *uiModel) beginRuntimeControlMutation(operation runtimeControlOperation, sessionID string, mutation *runtimepb.SessionNameMutation) (uint64, bool) {
-	if m == nil {
-		return 0, false
-	}
-	sessionID = strings.TrimSpace(sessionID)
-	if m.runtimeControlPending == nil {
-		m.runtimeControlPending = make(map[runtimeControlOperation]runtimeControlPendingState)
-	}
-	if pending, ok := m.runtimeControlPending[operation]; ok && pending.inFlight && pending.sessionID == sessionID {
-		pending.desiredName = mutation
-		m.runtimeControlPending[operation] = pending
-		return 0, false
-	}
-	token := m.nextRuntimeControlToken(operation)
-	m.runtimeControlPending[operation] = runtimeControlPendingState{
-		sessionID:    sessionID,
-		inFlight:     true,
-		inFlightName: mutation,
-		desiredName:  mutation,
-	}
-	return token, true
-}
-
-func (m *uiModel) clearRuntimeControlPending(operation runtimeControlOperation) {
-	if m == nil || m.runtimeControlPending == nil {
-		return
-	}
-	delete(m.runtimeControlPending, operation)
-}
-
-func runtimeControlOperationUsesTextTarget(operation runtimeControlOperation) bool {
-	switch operation {
-	case runtimeControlSetSessionName:
-		return true
-	default:
-		return false
-	}
-}
-
-func (m *uiModel) runtimeControlCommand(operation runtimeControlOperation, mutation *runtimepb.SessionNameMutation) tea.Cmd {
-	if m == nil {
+func (m *uiModel) renameCommand(mutation *runtimepb.SessionNameMutation) tea.Cmd {
+	if m == nil || m.newSessionTarget() != nil {
 		return nil
 	}
+	sessionID := m.currentRuntimeSessionID()
+	if pending := m.pendingRename; pending != nil && pending.request.SessionId == sessionID {
+		pending.desired = mutation
+		return nil
+	}
+	rename := &sessionRename{
+		request: &runtimepb.SetSessionNameRequest{SessionId: sessionID, Mutation: mutation},
+		desired: mutation,
+	}
+	m.pendingRename = rename
 	controls := m.sessionControls
-	liveControls := m.sessionLiveControls
-	if m.newSessionTarget() != nil {
-		return nil
-	}
-	sessionID := strings.TrimSpace(m.currentRuntimeSessionID())
-	var token uint64
-	var interrupt *uiPendingInterrupt
-	if operation == runtimeControlInterrupt {
-		interrupt = &uiPendingInterrupt{sessionID: runtimeids.SessionIDFromProto(sessionID)}
-		if step := m.runtimeControlStep(); step != nil {
-			stepID, err := runtimeids.ParseStepID(step.StepId)
-			if err != nil {
-				panic(err)
-			}
-			interrupt.stepID = &stepID
-		}
-		m.pendingInterrupt = interrupt
-	} else {
-		var shouldStart bool
-		token, shouldStart = m.beginRuntimeControlMutation(operation, sessionID, mutation)
-		if !shouldStart {
-			return nil
-		}
-	}
 	return func() tea.Msg {
-		msg := runtimeControlDoneMsg{interrupt: interrupt, token: token, sessionID: sessionID, operation: operation, name: mutation}
-		switch operation {
-		case runtimeControlSetSessionName:
-			msg.err = runtimeControlCallNoResult(func(ctx context.Context) error {
-				return controls.SetSessionName(ctx, &runtimepb.SetSessionNameRequest{SessionId: sessionID, Mutation: mutation})
-			})
-		case runtimeControlInterrupt:
-			msg.err = runtimeControlCallNoResult(func(ctx context.Context) error {
-				_, err := liveControls.LiveStop(ctx, &runtimepb.LiveStopRequest{SessionId: protoapi.SessionSelectorToProto(runtimeids.SessionIDFromProto(sessionID))})
-				return err
-			})
-		}
-		return msg
+		err := runtimeControlCallNoResult(func(ctx context.Context) error {
+			return controls.SetSessionName(ctx, rename.request)
+		})
+		return renameDoneMsg{rename: rename, err: err}
 	}
 }
 
-func (m *uiModel) applyRuntimeControlDone(msg runtimeControlDoneMsg) tea.Cmd {
-	if m == nil {
+func (m *uiModel) applyRenameDone(msg renameDoneMsg) tea.Cmd {
+	rename := msg.rename
+	if rename == nil || rename != m.pendingRename {
 		return nil
 	}
-	if msg.operation == runtimeControlInterrupt {
-		if msg.interrupt == nil || msg.interrupt != m.pendingInterrupt ||
-			msg.interrupt.sessionID.String() != m.currentRuntimeSessionID() {
-			return nil
-		}
-	} else {
-		if msg.token != m.runtimeControlTokenFor(msg.operation) {
-			return nil
-		}
-		if msg.sessionID != "" && strings.TrimSpace(m.currentRuntimeSessionID()) != "" && msg.sessionID != strings.TrimSpace(m.currentRuntimeSessionID()) {
-			m.clearRuntimeControlPending(msg.operation)
-			return nil
-		}
+	m.pendingRename = nil
+	if rename.request.SessionId != m.currentRuntimeSessionID() {
+		return nil
 	}
 	m.observeRuntimeRequestResult(msg.err)
 	if msg.err != nil {
-		var recovery tea.Cmd
-		if msg.operation == runtimeControlInterrupt {
-			m.pendingInterrupt = nil
-			recovery = m.startRuntimeMainViewRefresh()
-		} else {
-			m.clearRuntimeControlPending(msg.operation)
-		}
-		errText := runtimeattach.FormatSubmissionError(msg.err)
-		return sequenceCmds(
-			recovery,
-			m.reportOperatorFeedback(feedbackCommandError, errText),
-			m.sendTransientStatusWithNoticeID(errText, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""),
-		)
+		return m.runtimeControlFailure(msg.err)
 	}
-	var followUpCmd tea.Cmd
-	if runtimeControlOperationUsesTextTarget(msg.operation) {
-		pending := m.runtimeControlPending[msg.operation]
-		if pending.inFlight && !proto.Equal(pending.desiredName, pending.inFlightName) {
-			pending.inFlight = false
-			m.runtimeControlPending[msg.operation] = pending
-			followUpCmd = m.runtimeControlCommand(msg.operation, pending.desiredName)
-		} else {
-			m.clearRuntimeControlPending(msg.operation)
-		}
+	name, err := protoapi.SessionNameFromMutation(rename.request.Mutation)
+	if err != nil {
+		return m.sendTransientStatusWithNoticeID(err.Error(), uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, "")
 	}
-	switch msg.operation {
-	case runtimeControlSetSessionName:
-		name, err := protoapi.SessionNameFromMutation(msg.name)
+	m.sessionName = name
+	var followUp tea.Cmd
+	if !proto.Equal(rename.desired, rename.request.Mutation) {
+		followUp = m.renameCommand(rename.desired)
+	}
+	return sequenceCmds(tea.SetWindowTitle(m.sessionTitle()), followUp)
+}
+
+func (m *uiModel) interruptCommand() tea.Cmd {
+	if m == nil || m.newSessionTarget() != nil {
+		return nil
+	}
+	interrupt := &uiPendingInterrupt{sessionID: runtimeids.SessionIDFromProto(m.currentRuntimeSessionID())}
+	if step := m.runtimeControlStep(); step != nil {
+		stepID, err := runtimeids.ParseStepID(step.StepId)
 		if err != nil {
-			return m.sendTransientStatusWithNoticeID(err.Error(), uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, "")
+			panic(err)
 		}
-		m.sessionName = name
-		return sequenceCmds(tea.SetWindowTitle(m.sessionTitle()), followUpCmd)
-	case runtimeControlInterrupt:
-		return tea.Batch(followUpCmd, m.startRuntimeMainViewRefresh())
-	default:
-		return followUpCmd
+		interrupt.stepID = &stepID
 	}
+	m.pendingInterrupt = interrupt
+	controls := m.sessionLiveControls
+	return func() tea.Msg {
+		err := runtimeControlCallNoResult(func(ctx context.Context) error {
+			_, err := controls.LiveStop(ctx, &runtimepb.LiveStopRequest{SessionId: protoapi.SessionSelectorToProto(interrupt.sessionID)})
+			return err
+		})
+		return interruptDoneMsg{interrupt: interrupt, err: err}
+	}
+}
+
+func (m *uiModel) applyInterruptDone(msg interruptDoneMsg) tea.Cmd {
+	if msg.interrupt == nil || msg.interrupt != m.pendingInterrupt ||
+		msg.interrupt.sessionID.String() != m.currentRuntimeSessionID() {
+		return nil
+	}
+	m.observeRuntimeRequestResult(msg.err)
+	if msg.err != nil {
+		m.pendingInterrupt = nil
+		return sequenceCmds(m.startRuntimeMainViewRefresh(), m.runtimeControlFailure(msg.err))
+	}
+	return m.startRuntimeMainViewRefresh()
+}
+
+func (m *uiModel) runtimeControlFailure(err error) tea.Cmd {
+	errText := runtimeattach.FormatSubmissionError(err)
+	return sequenceCmds(
+		m.reportOperatorFeedback(feedbackCommandError, errText),
+		m.sendTransientStatusWithNoticeID(errText, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""),
+	)
 }

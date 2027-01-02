@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { ButtonHTMLAttributes, ReactElement, ReactNode } from "react";
 import { beforeEach, describe, expect, it, mock, vi } from "bun:test";
 
@@ -113,9 +113,7 @@ describe("TaskDetailLabels", () => {
     assignment.isPending = false;
     assignment.error = new Error("assignment unavailable");
     view.rerender(<TaskDetailLabels />);
-    fireEvent.click(screen.getByRole("button", { name: "app.retry" }));
-
-    expect(screen.getByText("assignment unavailable")).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "app.retry" }));
     expect(assignment.retryLoad).toHaveBeenCalledTimes(1);
   });
 
@@ -138,8 +136,7 @@ describe("TaskDetailLabels", () => {
     ];
     render(<TaskDetailLabels />);
 
-    expect(screen.getByText("save failed")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "app.retry" }));
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "app.retry" }));
     expect(assignment.retry).toHaveBeenCalledWith(ids.alpha);
   });
 });

@@ -23,6 +23,9 @@ func workflowPostCompletionMessageActivity(message llm.Message) workflowPostComp
 	if *message.MessageType == llm.MessageTypeCompactionSoonReminder {
 		return workflowPostCompletionNoActivity
 	}
+	if *message.MessageType == llm.MessageTypeBackgroundNotice {
+		return workflowPostCompletionNoActivity
+	}
 	if _, ok := classifyMetaContextMessage(message); ok {
 		return workflowPostCompletionNoActivity
 	}

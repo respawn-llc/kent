@@ -293,7 +293,7 @@ func createPausedGoalSession(t *testing.T, app *Core, cfg config.App, projectID 
 	if _, _, err := store.SetGoal("finish the task", session.GoalActorUser); err != nil {
 		t.Fatal(err)
 	}
-	goal, _, _, err := store.SetGoalStatus(session.GoalStatusPaused, session.GoalActorUser)
+	goal, _, err := store.SetGoalStatus(session.GoalStatusPaused)
 	if err != nil {
 		t.Fatal(err)
 	}

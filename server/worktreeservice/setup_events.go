@@ -79,7 +79,6 @@ func (b *setupEventBroker) Publish(evt *worktreepb.SetupEvent) {
 func setupEventTerminal(evt *worktreepb.SetupEvent) bool {
 	switch evt.GetPhase().(type) {
 	case *worktreepb.SetupEvent_Completed,
-		*worktreepb.SetupEvent_NotRequired,
 		*worktreepb.SetupEvent_Failed:
 		return true
 	default:

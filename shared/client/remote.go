@@ -310,7 +310,7 @@ func (c *Remote) SaveWorkflowGraph(ctx context.Context, req *workflowpb.GraphSav
 		workflowGeneratedError)
 }
 
-func (c *Remote) CreateWorkflowTask(ctx context.Context, req *taskpb.CreateRequest) (*taskpb.CreateSuccess, error) {
+func (c *Remote) CreateWorkflowTask(ctx context.Context, req *taskpb.CreateRequest) (*taskpb.TaskDetail, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskLifecycleService").Methods().ByName("Create")
 	return callGeneratedBinary(c, ctx, method, req, &taskpb.CreateResult{},
 		func(failure *taskpb.CreateError) error {

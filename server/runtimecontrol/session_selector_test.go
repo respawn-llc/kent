@@ -41,7 +41,7 @@ func TestLiveControlsRejectResolvedSelfTargets(t *testing.T) {
 		target := protoapi.SessionSelectorToProto(selector)
 		for _, operation := range []func() error{
 			func() error {
-				_, err := service.LiveSteer(t.Context(), &runtimepb.LiveSteerRequest{QueueItemId: runtimeids.NewQueueItemID().String(), SessionId: target, CallerSessionId: &caller, Text: "continue"})
+				_, err := service.PrepareLiveSteer(t.Context(), target, &caller, "continue")
 				return err
 			},
 			func() error {

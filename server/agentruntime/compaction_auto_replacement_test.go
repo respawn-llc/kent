@@ -24,7 +24,7 @@ func TestAutoCompactionRecomputesUsageFromReplacementHistory(t *testing.T) {
 		ContextWindowTokens:   200_000,
 		AutoCompactTokenLimit: autoCompactLimit,
 	})
-	if _, err := engine.SetGoal(t.Context(), "goal", session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "goal", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatalf("set active goal: %v", err)
 	}
 	// SetGoal accepts asynchronous notice delivery; finish setup before compaction.
@@ -48,7 +48,7 @@ func TestAutoCompactionRecomputesUsageFromReplacementHistory(t *testing.T) {
 	usage := engine.ContextUsage()
 	activeGoalContinuations := 0
 	preservedUserMessages := 0
-	for _, item := range engine.transcriptRuntimeState().SnapshotItems() {
+	for _, item := range engine.transcriptState.SnapshotItems() {
 		if item.Type == llm.ResponseItemTypeMessage &&
 			item.MessageType != nil &&
 			*item.MessageType == llm.MessageTypeActiveGoalContinuation {

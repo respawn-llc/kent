@@ -15,7 +15,7 @@ import { ChatPromptPresenceProvider, queryKeys } from "@/app-facade";
 import { BoardTaskChatContext, useBoardTaskChat } from "./BoardTaskChat";
 
 function ChatEntry() {
-  const chat = useBoardTaskChat("task-1");
+  const chat = useBoardTaskChat("00000000-0000-4000-8000-000000000001");
   return (
     <Popover open={chat.pickerOpen} onOpenChange={chat.setPickerOpen}>
       <PopoverAnchor asChild>
@@ -35,7 +35,7 @@ function ChatEntry() {
 }
 
 const card: KanbanCardVM = {
-  id: "task-1",
+  id: "00000000-0000-4000-8000-000000000001",
   shortID: "KNT-1",
   title: "Task",
   preview: { markdown: "", truncated: false },
@@ -115,7 +115,7 @@ it("does not mark the card busy while opening Task Detail reads the shared Task"
 
 it.each([0, 1, 2])("opens only an existing selected Session with %s choices", async (count) => {
   const { services, openSession } = mount();
-  const base = await services.api.getTask("task-1");
+  const base = await services.api.getTask("00000000-0000-4000-8000-000000000001");
   const sessions = [
     { sessionID: "session-a", displayName: "First session" },
     { sessionID: "session-b", displayName: "Second session" },
@@ -140,7 +140,7 @@ it.each([0, 1, 2])("opens only an existing selected Session with %s choices", as
 
 it("shows an in-flight read, coalesces repeated activation, and permits retry after a read failure", async () => {
   const { services, openSession, report } = mount();
-  const base = await services.api.getTask("task-1");
+  const base = await services.api.getTask("00000000-0000-4000-8000-000000000001");
   const result = deferred<TaskDetail>();
   const get = vi
     .spyOn(services.api, "getTask")
@@ -171,7 +171,7 @@ it("shows an in-flight read, coalesces repeated activation, and permits retry af
 
 it("keeps ordinary card clicks on Detail and Shift-clicks on existing Chat", async () => {
   const { services, openSession, openDetail } = mount(card);
-  const base = await services.api.getTask("task-1");
+  const base = await services.api.getTask("00000000-0000-4000-8000-000000000001");
   const get = vi.spyOn(services.api, "getTask").mockResolvedValue({
     ...base,
     liveSessions: [{ sessionID: "session-a", displayName: "First" }],
@@ -191,7 +191,7 @@ it.each(["running", "interrupted"] as const)(
   "opens the shared Session picker from the %s card context menu",
   async (statusKind) => {
     const { services, openSession, openDetail } = mount({ ...card, statusKind });
-    const base = await services.api.getTask("task-1");
+    const base = await services.api.getTask("00000000-0000-4000-8000-000000000001");
     vi.spyOn(services.api, "getTask").mockResolvedValue({
       ...base,
       liveSessions: [

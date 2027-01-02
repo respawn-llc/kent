@@ -110,11 +110,11 @@ func (p PathDenyPolicy) Check(request PathDenyCheck) (PathDenyMatch, bool, error
 	if denied {
 		return match, true, nil
 	}
-	lexicalPath, lexicalErr := LexicalPathForDenyPolicy(request.WorkingDirectoryReal, request.RequestedPath)
+	lexical, lexicalErr := lexicalPath(request.WorkingDirectoryReal, request.RequestedPath)
 	if lexicalErr != nil {
 		return PathDenyMatch{}, false, fmt.Errorf("path deny policy lexical check for %q: %w", request.RequestedPath, lexicalErr)
 	}
-	match, denied, err = p.MatchLexical(lexicalPath)
+	match, denied, err = p.MatchLexical(lexical)
 	if err != nil {
 		return PathDenyMatch{}, false, fmt.Errorf("path deny policy lexical check for %q: %w", request.RequestedPath, err)
 	}

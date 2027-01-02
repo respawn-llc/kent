@@ -14,7 +14,6 @@ export type TaskInitiatingAction =
   | Readonly<{
       kind: "start";
       taskID: string;
-      setupOperationID: SetupOperationID;
       proceedDespiteDependencies: boolean;
     }>
   | Readonly<{
@@ -25,7 +24,6 @@ export type TaskInitiatingAction =
   | Readonly<{
       kind: "resume";
       taskID: string;
-      setupOperationID: SetupOperationID;
       branchName?: string | undefined;
     }>;
 
@@ -48,14 +46,10 @@ export type ExecutionTargetSelectionDraft = Readonly<{
   customRef: string | null;
 }>;
 
-export function startTaskInitiatingAction(
-  taskID: string,
-  setupOperationID: SetupOperationID = newSetupOperationID(),
-): Extract<TaskInitiatingAction, { kind: "start" }> {
+export function startTaskInitiatingAction(taskID: string): Extract<TaskInitiatingAction, { kind: "start" }> {
   return {
     kind: "start",
     taskID,
-    setupOperationID,
     proceedDespiteDependencies: false,
   };
 }
@@ -69,9 +63,8 @@ export function moveTaskInitiatingAction(
 
 export function resumeTaskInitiatingAction(
   taskID: string,
-  setupOperationID: SetupOperationID = newSetupOperationID(),
 ): Extract<TaskInitiatingAction, { kind: "resume" }> {
-  return { kind: "resume", taskID, setupOperationID };
+  return { kind: "resume", taskID };
 }
 
 export function proceedWithTaskInitiatingAction(action: TaskInitiatingAction): TaskInitiatingAction {
@@ -144,7 +137,6 @@ export async function executeTaskInitiatingAction(
         kind: action.kind,
         response: await api.startTask({
           taskID: action.taskID,
-          setupOperationID: action.setupOperationID,
           executionTarget: selection,
           proceedDespiteDependencies: action.proceedDespiteDependencies,
         }),
@@ -162,7 +154,6 @@ export async function executeTaskInitiatingAction(
         kind: action.kind,
         response: await api.resumeTask({
           taskID: action.taskID,
-          setupOperationID: action.setupOperationID,
           executionTarget: selection,
           branchName: action.branchName,
         }),

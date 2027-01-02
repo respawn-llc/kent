@@ -12,6 +12,7 @@ import (
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func TestServiceTaskDependencyMutationEventsAreTypedAndIdempotent(t *testing.T) {
@@ -34,15 +35,15 @@ func TestServiceTaskDependencyMutationEventsAreTypedAndIdempotent(t *testing.T) 
 	if err != nil {
 		t.Fatalf("create blocked: %v", err)
 	}
-	sub, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{ProjectId: proto.String(projectID)})
+	sub, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("subscribe project: %v", err)
 	}
 	defer func() { _ = sub.Close() }()
 
 	added, err := service.AddWorkflowTaskDependency(ctx, &taskpb.DependencyAddRequest{
-		BlockerTaskId: createdBlocker.Task.Id,
-		BlockedTaskId: createdBlocked.Task.Id,
+		BlockerTaskId: createdBlocker.Summary.Id,
+		BlockedTaskId: createdBlocked.Summary.Id,
 	})
 	if err != nil {
 		t.Fatalf("add dependency: %v", err)
@@ -53,11 +54,11 @@ func TestServiceTaskDependencyMutationEventsAreTypedAndIdempotent(t *testing.T) 
 	event := nextWorkflowProjectEvent(t, sub)
 	if event.Resource != pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_TASK ||
 		event.Action != pb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_DEPENDENCIES_CHANGED ||
-		event.PrimaryEntityId != createdBlocker.Task.Id ||
-		len(event.RelatedIds) != 1 || event.RelatedIds[0] != createdBlocked.Task.Id {
+		event.PrimaryEntityId != createdBlocker.Summary.Id ||
+		len(event.RelatedIds) != 1 || event.RelatedIds[0] != createdBlocked.Summary.Id {
 		t.Fatalf("dependency event = %+v", event)
 	}
-	list, err := service.ListWorkflowTaskDependencies(ctx, &taskpb.DependencyListRequest{TaskId: createdBlocked.Task.Id})
+	list, err := service.ListWorkflowTaskDependencies(ctx, &taskpb.DependencyListRequest{TaskId: createdBlocked.Summary.Id})
 	if err != nil {
 		t.Fatalf("list dependencies: %v", err)
 	}
@@ -70,8 +71,8 @@ func TestServiceTaskDependencyMutationEventsAreTypedAndIdempotent(t *testing.T) 
 	}
 
 	idempotent, err := service.AddWorkflowTaskDependency(ctx, &taskpb.DependencyAddRequest{
-		BlockerTaskId: createdBlocker.Task.Id,
-		BlockedTaskId: createdBlocked.Task.Id,
+		BlockerTaskId: createdBlocker.Summary.Id,
+		BlockedTaskId: createdBlocked.Summary.Id,
 	})
 	if err != nil {
 		t.Fatalf("idempotent add: %v", err)
@@ -82,8 +83,8 @@ func TestServiceTaskDependencyMutationEventsAreTypedAndIdempotent(t *testing.T) 
 	assertNoWorkflowEvent(t, sub)
 
 	removed, err := service.RemoveWorkflowTaskDependency(ctx, &taskpb.DependencyRemoveRequest{
-		BlockerTaskId: createdBlocker.Task.Id,
-		BlockedTaskId: createdBlocked.Task.Id,
+		BlockerTaskId: createdBlocker.Summary.Id,
+		BlockedTaskId: createdBlocked.Summary.Id,
 	})
 	if err != nil {
 		t.Fatalf("remove dependency: %v", err)
@@ -97,8 +98,8 @@ func TestServiceTaskDependencyMutationEventsAreTypedAndIdempotent(t *testing.T) 
 	}
 
 	absent, err := service.RemoveWorkflowTaskDependency(ctx, &taskpb.DependencyRemoveRequest{
-		BlockerTaskId: createdBlocker.Task.Id,
-		BlockedTaskId: createdBlocked.Task.Id,
+		BlockerTaskId: createdBlocker.Summary.Id,
+		BlockedTaskId: createdBlocked.Summary.Id,
 	})
 	if err != nil {
 		t.Fatalf("idempotent remove: %v", err)
@@ -123,7 +124,7 @@ func TestServiceTaskCreatePublishesOneDependencyEventForEveryAffectedTask(t *tes
 	if err != nil {
 		t.Fatalf("create blocker: %v", err)
 	}
-	sub, err := service.SubscribeWorkflowProject(ctx, &pb.ProjectSubscribeRequest{ProjectId: proto.String(projectID)})
+	sub, err := service.SubscribeWorkflowProject(ctx, &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("subscribe project: %v", err)
 	}
@@ -135,8 +136,8 @@ func TestServiceTaskCreatePublishesOneDependencyEventForEveryAffectedTask(t *tes
 		Title:      "mixed",
 		LabelIds:   []string{},
 		DependencyIntents: []*taskpb.DependencyCreateIntent{
-			{RelatedTaskId: blocked.Task.Id, NewTaskRole: taskpb.DependencyRole_DEPENDENCY_ROLE_BLOCKER},
-			{RelatedTaskId: blocker.Task.Id, NewTaskRole: taskpb.DependencyRole_DEPENDENCY_ROLE_BLOCKED},
+			{RelatedTaskId: blocked.Summary.Id, NewTaskRole: taskpb.DependencyRole_DEPENDENCY_ROLE_BLOCKER},
+			{RelatedTaskId: blocker.Summary.Id, NewTaskRole: taskpb.DependencyRole_DEPENDENCY_ROLE_BLOCKED},
 		},
 	})
 	if err != nil {
@@ -144,19 +145,19 @@ func TestServiceTaskCreatePublishesOneDependencyEventForEveryAffectedTask(t *tes
 	}
 	createdEvent := nextWorkflowProjectEvent(t, sub)
 	if createdEvent.Action != pb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_CREATED ||
-		createdEvent.PrimaryEntityId != created.Task.Id {
+		createdEvent.PrimaryEntityId != created.Summary.Id {
 		t.Fatalf("created event = %+v", createdEvent)
 	}
 	dependencyEvent := nextWorkflowProjectEvent(t, sub)
 	if dependencyEvent.Action != pb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_DEPENDENCIES_CHANGED ||
-		dependencyEvent.PrimaryEntityId != created.Task.Id {
+		dependencyEvent.PrimaryEntityId != created.Summary.Id {
 		t.Fatalf("dependency event = %+v", dependencyEvent)
 	}
 	gotRelated := map[string]bool{}
 	for _, taskID := range dependencyEvent.RelatedIds {
 		gotRelated[taskID] = true
 	}
-	if len(gotRelated) != 2 || !gotRelated[blocked.Task.Id] || !gotRelated[blocker.Task.Id] {
+	if len(gotRelated) != 2 || !gotRelated[blocked.Summary.Id] || !gotRelated[blocker.Summary.Id] {
 		t.Fatalf("dependency event related IDs = %+v, want both affected Tasks", dependencyEvent.RelatedIds)
 	}
 	assertNoWorkflowEvent(t, sub)

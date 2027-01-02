@@ -2,6 +2,7 @@ package runtimeview
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"errors"
 	"testing"
 
@@ -119,7 +120,7 @@ func newRuntimeViewEngine(t *testing.T, store *session.Store, client llm.Client,
 func TestStatusFromRuntimeShowsStoppedGoalAsActive(t *testing.T) {
 	client := newProjectionBlockingClient()
 	engine := newRuntimeViewEngine(t, newRuntimeViewStore(t), client, runtime.Config{Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
-	if _, err := engine.SetGoal(t.Context(), "ship feature", session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(t.Context(), runtime.CurrentGoalSet{Objective: "ship feature", Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime); err != nil {
 		t.Fatalf("set goal: %v", err)
 	}
 	if err := engine.StartGoalLoop(); err != nil {
@@ -276,7 +277,7 @@ func TestMainViewFromWorkflowRuntimeIncludesWorkflowStatus(t *testing.T) {
 			PromptContract: workflowruntime.PromptContract{
 				Instructions: workflowruntime.TaskInstructions{
 					CurrentNode: workflow.CurrentNodeReference{
-						TaskID: workflow.TaskID(projectionWorkflowTask),
+						TaskID: idfixture.ParseTaskID(projectionWorkflowTask),
 						NodeID: workflow.NodeID("10000000-0000-4000-8000-000000000007"),
 					},
 					WorkflowID: testsetup.WorkflowID(t, "runtimeview-projection"),

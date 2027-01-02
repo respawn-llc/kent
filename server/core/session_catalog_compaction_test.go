@@ -214,7 +214,7 @@ func TestSessionCatalogRetainedGoalBetweenSteps(t *testing.T) {
 			defer nextRelease()
 			defer gap.Unblock()
 			h := f.startWith(t, ctx, func(ctx context.Context, engine *runtime.Engine) error {
-				if _, err := engine.SetGoalAndStartLoop(ctx, "finish work", session.GoalActorUser); err != nil {
+				if _, err := engine.ApplyGoal(ctx, runtime.CurrentGoalSet{Objective: "finish work", Actor: session.GoalActorUser}, runtime.GoalStartOrContinue); err != nil {
 					return err
 				}
 				return engine.WaitForGoalLoop(ctx)
@@ -271,7 +271,7 @@ func TestSessionCatalogRetainedGoalBetweenSteps(t *testing.T) {
 			}
 			continued := f.capture(t, ctx)
 			if err := f.authority.WithCurrentRuntime(ctx, f.id, func(ctx context.Context, engine *runtime.Engine) error {
-				_, err := engine.SetGoalStatusWithoutGoalLoopStart(ctx, session.GoalStatusComplete, session.GoalActorUser)
+				_, err := engine.ApplyGoal(ctx, runtime.CurrentGoalStatus{Status: session.GoalStatusComplete, Actor: session.GoalActorUser}, runtime.GoalPreserveRuntime)
 				return err
 			}); err != nil {
 				t.Fatal(err)

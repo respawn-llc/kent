@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
 
@@ -168,6 +167,14 @@ func (e *Engine) CaptureActiveRunResult() (*LiveRunWaitHandle, error) {
 }
 
 func (e *Engine) TryInterruptActiveRun() (bool, error) {
+	return e.interruptRun(nil)
+}
+
+func (e *Engine) TryInterruptActiveRunForExecution(scope runtimeids.ExecutionScopeID) (bool, error) {
+	return e.interruptRun(&scope)
+}
+
+func (e *Engine) interruptRun(scope *runtimeids.ExecutionScopeID) (bool, error) {
 	if e == nil {
 		return false, nil
 	}
@@ -179,25 +186,21 @@ func (e *Engine) TryInterruptActiveRun() (bool, error) {
 	)
 	tracker := goalLoopInterruptTracker{engine: e}
 	interruptedSnapshot, err := e.stepLifecycle.InterruptCurrent(func(snapshot *RunSnapshot) {
-		var stoppedRun *liveRunGroup
-		if snapshot == nil {
-			liveRunInterrupted, stoppedRun, goalLoop = e.liveRun.interruptWhere(func(group *liveRunGroup) bool {
+		var stopped []queuedUserMessage
+		liveRunInterrupted, stopped, goalLoop = e.liveRun.interruptWhere(scope, func(group *liveRunGroup) bool {
+			if snapshot == nil {
 				orphaned = group.step.Status == RunStatusRunning && !e.liveRun.hasPendingContinuationLocked(group)
 				return true
-			})
-		} else if !activeKindUsesLiveRun(snapshot.ActiveKind) {
-			// These Steps do not replace the retained Agent Step's Live Run.
-			liveRunInterrupted, stoppedRun, goalLoop = e.liveRun.interrupt()
-		} else {
-			liveRunInterrupted, stoppedRun, goalLoop = e.liveRun.interruptMatchingStep(snapshot)
+			}
+			return !activeKindUsesLiveRun(snapshot.ActiveKind) || group.step.StepID == snapshot.StepID
+		})
+		for _, item := range stopped {
+			stoppedMessages = append(stoppedMessages, item.message)
 		}
-		// Cancellation can finish compaction and make queued work eligible.
-		// Remove this run's inputs before that boundary can be released.
-		stoppedMessages = e.messageFlow.DrainStoppedInputs(stoppedRun)
 		tracker.match = !liveRunInterrupted || goalLoop
 		tracker.onSnapshot(snapshot)
 		if goalLoop && !tracker.pending {
-			e.goalLoopState().Stop()
+			e.goalLoop.Stop()
 		}
 	})
 	tracker.resolve(err, interruptedSnapshot)
@@ -229,7 +232,7 @@ func (t *goalLoopInterruptTracker) onSnapshot(snapshot *RunSnapshot) {
 	if t == nil || !t.match || t.engine == nil || !t.engine.goalActive() || snapshot == nil || snapshot.ActiveKind != ActiveKindGoalLoop {
 		return
 	}
-	t.engine.goalLoopState().MarkInterruptPending()
+	t.engine.goalLoop.MarkInterruptPending()
 	t.pending = true
 }
 
@@ -238,68 +241,59 @@ func (t *goalLoopInterruptTracker) resolve(err error, snapshot *RunSnapshot) {
 		return
 	}
 	if err == nil && t.engine.goalActive() && snapshot != nil && snapshot.ActiveKind == ActiveKindGoalLoop {
-		t.engine.goalLoopState().CommitInterrupt()
+		t.engine.goalLoop.CommitInterrupt()
 		return
 	}
-	t.engine.goalLoopState().ClearInterruptPending()
+	t.engine.goalLoop.ClearInterruptPending()
 }
 
-func (e *Engine) QueueUserMessageForActiveRun(ctx context.Context, id string, text string, accept CommandAcceptance) (QueuedUserMessage, *LiveRunWaitHandle, bool, error) {
-	return e.queueMessageForActiveRun(ctx, id, llm.Message{Role: llm.RoleUser, Content: textutil.Value(text)}, textutil.Value(text), accept)
-}
-
-func (e *Engine) QueueAgentSteerForActiveRun(ctx context.Context, id string, steer AgentSteer, accept CommandAcceptance) (QueuedUserMessage, *LiveRunWaitHandle, bool, error) {
-	return e.queueMessageForActiveRun(ctx, id, steer.Message(), steer.initialPrompt, accept)
-}
-
-func (e *Engine) queueMessageForActiveRun(ctx context.Context, id string, message llm.Message, namingTask *string, accept CommandAcceptance) (QueuedUserMessage, *LiveRunWaitHandle, bool, error) {
+func (e *Engine) QueueSteerForActiveRun(ctx context.Context, id string, text string, steer *AgentSteer, owner QueueInputOwner, accept CommandAcceptance) (QueuedUserMessage, error) {
 	if e == nil {
-		return QueuedUserMessage{}, nil, false, ErrNoActiveLiveRun
+		return QueuedUserMessage{}, ErrNoActiveLiveRun
 	}
 	if e.closed.Load() {
-		return QueuedUserMessage{}, nil, false, ErrEngineClosed
+		return QueuedUserMessage{}, ErrEngineClosed
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := context.Cause(ctx); err != nil {
-		return QueuedUserMessage{}, nil, false, err
+		return QueuedUserMessage{}, err
 	}
-	if message.Content == nil || strings.TrimSpace(*message.Content) == "" {
-		return QueuedUserMessage{}, nil, false, errors.New("empty message")
+	item, namingTask, err := queuedMessage(QueuedUserInput{ID: id, ExecutionText: text, CanonicalPresentation: text}, steer)
+	if err != nil {
+		return QueuedUserMessage{}, err
 	}
 	if err := e.requirePendingWorkCapacity(); err != nil {
-		return QueuedUserMessage{}, nil, false, err
+		return QueuedUserMessage{}, err
 	}
 	group, err := e.liveRun.beginAdmission()
 	if err != nil {
-		return QueuedUserMessage{}, nil, false, err
+		return QueuedUserMessage{}, err
 	}
 	defer e.liveRun.endAdmission(group)
 	if err := context.Cause(ctx); err != nil {
-		return QueuedUserMessage{}, nil, false, err
+		return QueuedUserMessage{}, err
 	}
-	item := QueuedUserMessage{
-		ID:                    id,
-		Message:               &message,
-		CanonicalPresentation: *message.Content,
-	}
+	capture := owner.Capture
+	owner.Capture = nil
 	accepted, err := runCommandAcceptance(accept, func() (bool, error) {
 		if err := context.Cause(ctx); err != nil {
 			return false, err
 		}
-		queuedItem, queueErr := e.acceptPendingMessage(ctx, item, runtimeinput.PendingWorkLaneSteer, namingTask, true, group)
+		queuedItem, queueErr := e.acceptPendingMessage(ctx, item, runtimeinput.PendingWorkLaneSteer, namingTask, queuedUserMessageAssociation{autoStart: true, run: group, owner: owner})
 		if queueErr != nil {
 			return false, queueErr
 		}
 		item = queuedItem
+		capture.resolve(group.outcome, nil)
 		e.scheduleQueuedUserInjections()
 		return true, nil
 	})
 	if err := commandAcceptanceResult(accepted, err); err != nil {
-		return QueuedUserMessage{}, nil, false, err
+		return QueuedUserMessage{}, err
 	}
-	return item, group.outcome, true, nil
+	return item, nil
 }
 
 func (e *Engine) finishLiveRunStep(snapshot *RunSnapshot, err error) func() {
@@ -558,27 +552,13 @@ func (c *liveRunCoordinator) inputsChanged() {
 	c.settleAndUnlock()
 }
 
-func (c *liveRunCoordinator) interrupt() (bool, *liveRunGroup, bool) {
-	return c.interruptWhere(func(*liveRunGroup) bool {
-		return true
-	})
-}
-
-func (c *liveRunCoordinator) interruptMatchingStep(snapshot *RunSnapshot) (bool, *liveRunGroup, bool) {
-	if snapshot == nil {
-		return false, nil, false
-	}
-	return c.interruptWhere(func(group *liveRunGroup) bool {
-		return group.step.StepID == snapshot.StepID
-	})
-}
-
-func (c *liveRunCoordinator) interruptWhere(matches func(*liveRunGroup) bool) (bool, *liveRunGroup, bool) {
+func (c *liveRunCoordinator) interruptWhere(scope *runtimeids.ExecutionScopeID, matches func(*liveRunGroup) bool) (bool, []queuedUserMessage, bool) {
 	c.mu.Lock()
 	group := c.current
 	if group == nil || !matches(group) {
+		stopped := c.queue.drain(nil, scope, true)
 		c.mu.Unlock()
-		return false, nil, false
+		return false, stopped, false
 	}
 	defer c.settleAndUnlock()
 	goalLoop := group.step.ActiveKind == ActiveKindGoalLoop || group.goalLoopHolding
@@ -586,7 +566,7 @@ func (c *liveRunCoordinator) interruptWhere(matches func(*liveRunGroup) bool) (b
 	group.step.FinishedAt = time.Now().UTC()
 	group.err = context.Canceled
 	group.reply = nil
-	return true, group, goalLoop
+	return true, c.queue.drain(group, scope, true), goalLoop
 }
 
 func (h *LiveRunWaitHandle) Done() <-chan struct{} { return h.done }

@@ -33,7 +33,8 @@ type EventAction =
   | "question_cleared"
   | "renamed"
   | "graph_saved"
-  | "linked";
+  | "linked"
+  | "unlinked";
 type EventResource = "task" | "label" | "workflow" | "workflow_link" | "session_catalog";
 
 const actions: Record<EventAction, pb.ProjectEventAction> = {
@@ -47,6 +48,7 @@ const actions: Record<EventAction, pb.ProjectEventAction> = {
   renamed: pb.ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_RENAMED,
   graph_saved: pb.ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_GRAPH_SAVED,
   linked: pb.ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_LINKED,
+  unlinked: pb.ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_UNLINKED,
 };
 
 const resources: Record<EventResource, pb.ProjectEventResource> = {
@@ -86,7 +88,7 @@ export function projectEventsFixture(transport: FakeRpcTransport) {
         action: EventAction;
         entityID?: string;
         resource?: EventResource;
-        projectID?: string;
+        projectID?: string | null;
         workflowID?: string;
         relatedIDs?: readonly string[];
       }>,
@@ -98,8 +100,8 @@ export function projectEventsFixture(transport: FakeRpcTransport) {
         create(pb.ProjectEventSchema, {
           resource: resources[resource],
           action: actions[input.action],
-          primaryEntityId: input.entityID ?? "task-1",
-          projectId: input.projectID ?? "project-1",
+          primaryEntityId: input.entityID ?? "00000000-0000-4000-8000-000000000001",
+          projectId: input.projectID === null ? undefined : (input.projectID ?? "project-1"),
           workflowId:
             resource === "label" || resource === "session_catalog"
               ? undefined

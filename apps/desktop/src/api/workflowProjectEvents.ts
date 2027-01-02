@@ -1,8 +1,8 @@
-import { create } from "@app/server-api-contract";
+import { create, validate } from "@app/server-api-contract";
 import {
+  GetRequestSchema,
   ProjectEventSchema,
   ProjectSubscriptionService,
-  WorkflowSubscriptionService,
   type ProjectEvent,
 } from "@app/server-api-contract/gen/kent/api/workflow_definition/workflow_definition_pb";
 import {
@@ -36,33 +36,36 @@ export type WorkflowProjectEventHandler = Readonly<{
   onError(error: Error): void;
 }>;
 
+export type WorkflowEventScope = Readonly<{ workflowID: string; projectID: string | null }>;
+
+export function isValidProjectEventScope(projectID: string): boolean {
+  return projectID.length > 0 && projectID === projectID.trim();
+}
+
 export function subscribeWorkflow(
   transport: RpcTransport,
-  workflowId: string,
+  { workflowID, projectID }: WorkflowEventScope,
   handler: WorkflowProjectEventHandler,
 ) {
-  const method = WorkflowSubscriptionService.method.subscribe;
-  return transport.subscribeDescriptor({
-    method,
-    request: create(method.input, { workflowId }),
-    eventDescriptor: ProjectEventSchema,
-    completionDescriptor: StreamCompletionSchema,
-    onStart(result) {
-      requireUnarySuccess(method, result);
+  validate(GetRequestSchema, create(GetRequestSchema, { workflowId: workflowID }));
+  if (projectID !== null && !isValidProjectEventScope(projectID)) {
+    throw new Error("Project ID must be nonempty and trimmed.");
+  }
+  return subscribeWorkflowEvents(transport, {
+    ...handler,
+    onEvent(event) {
+      if (event.workflowID === workflowID && (event.projectID === null || event.projectID === projectID)) {
+        handler.onEvent(event);
+      }
     },
-    handler: workflowEventHandler(handler),
   });
 }
 
-export function subscribeWorkflowProject(
-  transport: RpcTransport,
-  projectId: string,
-  handler: WorkflowProjectEventHandler,
-) {
+export function subscribeWorkflowEvents(transport: RpcTransport, handler: WorkflowProjectEventHandler) {
   const method = ProjectSubscriptionService.method.subscribe;
   return transport.subscribeDescriptor({
     method,
-    request: create(method.input, { projectId }),
+    request: create(method.input),
     eventDescriptor: ProjectEventSchema,
     completionDescriptor: StreamCompletionSchema,
     onStart(result) {

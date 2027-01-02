@@ -1,7 +1,7 @@
 import { useAtomMount, useAtomSet } from "@effect/atom-react";
 import { MutationObserver } from "@tanstack/react-query";
 import type { WorktreeDeletePreview } from "@/api";
-import { mutationPendingAtom, queryAtom } from "@/app-facade";
+import { concurrentQueryAction } from "@/app-facade";
 import { createWorktreeDeletion } from "./WorktreeDelete";
 import { worktreeErrorMessage } from "./worktreeErrorMessage";
 
@@ -14,9 +14,7 @@ export function createWorktreeCommandDelete({
   }>) {
   const { client, api, scope, push, t } = dependencies;
   const deletion = createWorktreeDeletion(dependencies);
-  const mutationKey = ["worktree-command-preview", scope, crypto.randomUUID()];
   const observer = new MutationObserver(client, {
-    mutationKey,
     mutationFn: async (selector: string | null) => {
       if (scope.kind === "workspace") {
         const resolved =
@@ -50,16 +48,15 @@ export function createWorktreeCommandDelete({
       });
     },
   });
-  const preparation = queryAtom(observer);
-  const requestPending = mutationPendingAtom(client, { mutationKey });
-  const prepare = async (selector: string | null) => {
-    await observer.mutate(selector).catch(() => undefined);
-  };
+  const {
+    request: preparation,
+    pending: requestPending,
+    submit: prepare,
+  } = concurrentQueryAction(client, observer);
   return { preparation, requestPending, prepare, deletion };
 }
 
 export function useWorktreeCommandDelete(model: ReturnType<typeof createWorktreeCommandDelete>) {
   useAtomMount(model.preparation);
-  useAtomMount(model.deletion.deletion);
   return { confirm: useAtomSet(model.deletion.confirm, { mode: "value" }) };
 }

@@ -1,8 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
-import type { TaskDetail, WorkflowProjectEvent } from "@/api";
+import type { TaskDependencyDirectionProjection, WorkflowProjectEvent } from "@/api";
 import {
-  optimisticTaskDependencyRemoval,
   requiredTaskDependencyDirection,
   workflowProjectEventAffectsDependencyDetail,
   workflowProjectEventAffectsDependencyBoard,
@@ -27,33 +26,22 @@ function taskEvent(
 
 describe("task dependency presentation authority", () => {
   it("provides the canonical required direction projection", () => {
-    const dependencies = detailFixture().dependencies;
-
-    const blockedBy = dependencies.directions[0];
-    if (blockedBy === undefined) throw new Error("Expected required dependency direction.");
-    expect(requiredTaskDependencyDirection(dependencies, "blocked-by")).toBe(blockedBy);
-    expect(() =>
-      requiredTaskDependencyDirection(
-        { ...dependencies, directions: dependencies.directions.slice(1) },
-        "blocked-by",
-      ),
-    ).toThrow();
-  });
-
-  it("optimistically removes only the open task direction using server satisfaction", () => {
-    const detail = detailFixture();
-    const updated = optimisticTaskDependencyRemoval(detail, {
-      blockerTaskID: "blocker-1",
-      blockedTaskID: "task-1",
-    });
-
-    expect(updated.dependencies).toMatchObject({
+    const blockedBy: TaskDependencyDirectionProjection = {
+      direction: "blocked-by",
+      totalCount: 0,
+      unsatisfiedCount: 0,
+      addAvailability: { kind: "available", remainingCapacity: 50 },
+      items: [],
+    };
+    const dependencies = {
       blockerCount: 0,
       unsatisfiedBlockerCount: 0,
-      directlyBlockedTaskCount: 1,
-    });
-    expect(updated.dependencies.directions[0]?.items).toEqual([]);
-    expect(updated.dependencies.directions[1]?.items).toHaveLength(1);
+      directlyBlockedTaskCount: 0,
+      directions: [blockedBy],
+    };
+
+    expect(requiredTaskDependencyDirection(dependencies, "blocked-by")).toBe(blockedBy);
+    expect(() => requiredTaskDependencyDirection(dependencies, "blocks")).toThrow();
   });
 
   it.each(["dependencies_changed", "deleted", "moved", "approved", "completed"] as const)(
@@ -89,111 +77,32 @@ describe("task dependency presentation authority", () => {
     expect(
       workflowProjectEventAffectsDependencyDetail(
         taskEvent("updated", "workflow-foreign", "blocker-1"),
-        "task-1",
+        "00000000-0000-4000-8000-000000000001",
         relatedIDs,
       ),
     ).toBe(true);
     expect(
       workflowProjectEventAffectsDependencyDetail(
         taskEvent("comment_added", "workflow-foreign", "blocker-1"),
-        "task-1",
+        "00000000-0000-4000-8000-000000000001",
         relatedIDs,
       ),
     ).toBe(false);
     expect(
       workflowProjectEventAffectsDependencyDetail(
         taskEvent("dependencies_changed", "workflow-foreign", "blocker-1", ["third-task"]),
-        "task-1",
+        "00000000-0000-4000-8000-000000000001",
         relatedIDs,
       ),
     ).toBe(false);
     expect(
       workflowProjectEventAffectsDependencyDetail(
-        taskEvent("dependencies_changed", "workflow-foreign", "blocker-1", ["task-1"]),
-        "task-1",
+        taskEvent("dependencies_changed", "workflow-foreign", "blocker-1", [
+          "00000000-0000-4000-8000-000000000001",
+        ]),
+        "00000000-0000-4000-8000-000000000001",
         relatedIDs,
       ),
     ).toBe(true);
   });
 });
-
-function detailFixture(): TaskDetail {
-  return {
-    id: "task-1",
-    shortID: "KENT-1",
-    projectID: "project-1",
-    projectName: "Kent",
-    workflowID: "workflow-board",
-    workflowName: "Board",
-    workflowVersion: 1,
-    title: "Ship",
-    body: "",
-    sourceURL: null,
-    prURL: null,
-    sourceWorkspace: {
-      id: "workspace-1",
-      name: "Main",
-      rootPath: "/workspace",
-      availability: "available",
-      isPrimary: true,
-      updatedAt: 1,
-    },
-    status: { kind: "backlog", nodeIDs: [], attentionTypes: [] },
-    actions: {
-      canStart: true,
-      canInterrupt: false,
-      canResume: false,
-      canDelete: true,
-    },
-    labelIDs: [],
-    attentionCount: 0,
-    dependencies: {
-      blockerCount: 1,
-      unsatisfiedBlockerCount: 1,
-      directlyBlockedTaskCount: 1,
-      directions: [
-        {
-          direction: "blocked-by",
-          totalCount: 1,
-          unsatisfiedCount: 1,
-          addAvailability: { kind: "available", remainingCapacity: 4 },
-          items: [
-            {
-              taskID: "blocker-1",
-              shortID: "KENT-2",
-              title: "Prepare",
-              workflowID: "workflow-foreign",
-              satisfaction: "unsatisfied",
-              status: { kind: "backlog", nodeIDs: [], attentionTypes: [] },
-            },
-          ],
-        },
-        {
-          direction: "blocks",
-          totalCount: 1,
-          unsatisfiedCount: null,
-          addAvailability: { kind: "available", remainingCapacity: 3 },
-          items: [
-            {
-              taskID: "blocked-1",
-              shortID: "KENT-3",
-              title: "Publish",
-              workflowID: "workflow-foreign",
-              satisfaction: null,
-              status: { kind: "active", nodeIDs: [], attentionTypes: [] },
-            },
-          ],
-        },
-      ],
-    },
-    executionTarget: null,
-    worktreePath: null,
-    currentNodes: [],
-    liveSessions: [],
-    currentScripts: [],
-    retainedSessionCount: 0,
-    createdAt: 1,
-    updatedAt: 1,
-    done: false,
-  };
-}

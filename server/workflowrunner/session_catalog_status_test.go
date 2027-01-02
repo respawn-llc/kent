@@ -22,7 +22,7 @@ import (
 	"core/shared/toolspec"
 )
 
-func requireCatalogWorkflowTerminal(t *testing.T, f *currentNodeRunnerFixture, workflowID runtimeids.WorkflowID, taskID workflow.TaskID) {
+func requireCatalogWorkflowTerminal(t *testing.T, f *currentNodeRunnerFixture, workflowID runtimeids.WorkflowID, taskID runtimeids.TaskID) {
 	t.Helper()
 	definition, _, err := f.store.GetDefinition(t.Context(), workflowID)
 	if err != nil {

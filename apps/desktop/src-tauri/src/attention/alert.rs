@@ -1,6 +1,7 @@
 use super::log;
 use crate::attention_contract::kent::api::workflow_task::{
-    self as at, attention_notification_event::Payload, AttentionNotificationEvent,
+    self as at, attention_notification_event::Payload, attention_notification_id::Value as IDValue,
+    AttentionNotificationEvent,
 };
 use crate::AttentionNotificationActivation;
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,7 @@ pub(crate) enum Focus {
 pub(super) struct Alert {
     pub(super) id: String,
     pub(super) revision: Option<u64>,
+    question_batch_notification_id: Option<String>,
     pub(super) title: String,
     pub(super) body: Option<String>,
     pub(super) target: Target,
@@ -61,7 +63,7 @@ struct AttentionCopy {
     session_naming_failed: String,
     session_naming_failure_help: String,
     question_title: String,
-    questions_title: String,
+    question_batch_description: String,
     approval_title: String,
     question_fallback: String,
     approval_fallback: String,
@@ -121,6 +123,7 @@ impl Alert {
                 Some(Self {
                     id: format!("session-turn-end-{}", event.sequence),
                     revision: None,
+                    question_batch_notification_id: None,
                     title: truncate(COPY.session_ended.replace("{{name}}", &name)),
                     body: nonempty(preview(&end.assistant_content)).map(truncate),
                     target: Target::SessionPrompt(Chat {
@@ -133,6 +136,7 @@ impl Alert {
             Payload::SessionNamingFailure(failure) => Some(Self {
                 id: format!("session-naming-{}", event.sequence),
                 revision: None,
+                question_batch_notification_id: None,
                 title: COPY.session_naming_failed.clone(),
                 body: Some(COPY.session_naming_failure_help.clone()),
                 target: Target::SessionPrompt(Chat {
@@ -156,21 +160,29 @@ impl Alert {
             Some(WireTarget::WorkflowTask(task)) => Some(task),
             _ => None,
         };
+        let id = pending.id.as_option().ok_or("Missing pending attention ID")?;
+        let question_batch_notification_id = match &id.value {
+            Some(IDValue::BatchUuid(uuid)) => Some(uuid.clone()),
+            _ => None,
+        };
         let (other_title, body) = match pending.state.ok_or("Missing pending attention state")? {
             State::Question(q) => {
-                let title = task.is_none().then(|| {
-                    if q.display_count > 1 {
-                        COPY.questions_title
-                            .replace("{{count}}", &q.display_count.to_string())
-                    } else {
-                        COPY.question_title.clone()
-                    }
-                });
+                let title = task.is_none().then(|| COPY.question_title.clone());
                 let body = match q.access_file_count {
                     Some(count) => file_approval(
                         usize::try_from(count).map_err(|_| "Invalid approval file count")?,
                     )?,
-                    None => nonempty(q.preview).unwrap_or_else(|| COPY.question_fallback.clone()),
+                    None => {
+                        let preview = nonempty(q.preview).unwrap_or_else(|| COPY.question_fallback.clone());
+                        if question_batch_notification_id.is_some() {
+                            interpolate(
+                                &COPY.question_batch_description,
+                                &[("count", &q.display_count.to_string()), ("preview", &preview)],
+                            )
+                        } else {
+                            preview
+                        }
+                    }
                 };
                 (title, body)
             }
@@ -204,13 +216,9 @@ impl Alert {
             None => other_title.ok_or("Missing Task target for pending attention")?,
         };
         Ok(Self {
-            id: id_key(
-                pending
-                    .id
-                    .as_option()
-                    .ok_or("Missing pending attention ID")?,
-            )?,
+            id: id_key(id)?,
             revision: Some(pending.revision),
+            question_batch_notification_id,
             title,
             body: Some(body),
             target: target.try_into()?,
@@ -222,6 +230,7 @@ impl Alert {
         AttentionNotificationActivation {
             id: self.id.clone(),
             target: self.target.clone(),
+            question_batch_notification_id: self.question_batch_notification_id.clone(),
         }
     }
 
@@ -238,7 +247,10 @@ pub(super) fn id_key(id: &at::AttentionNotificationID) -> Result<String, &'stati
         .as_known()
         .filter(|kind| *kind != Kind::Unspecified)
         .ok_or("Unknown attention ID kind")?;
-    Ok(format!("{}:{}", kind as i32, id.uuid))
+    let value = match id.value.as_ref().ok_or("Missing attention ID value")? {
+        IDValue::Uuid(value) | IDValue::BatchUuid(value) => value,
+    };
+    Ok(format!("{}:{}", kind as i32, value))
 }
 
 fn nonempty(value: String) -> Option<String> {
@@ -382,7 +394,7 @@ mod tests {
             payload: Some(Payload::Pending(Box::new(at::AttentionNotification {
                 id: at::AttentionNotificationID {
                     kind: kind.into(),
-                    uuid: "notification-id".into(),
+                    value: Some(IDValue::Uuid("notification-id".into())),
                     ..Default::default()
                 }
                 .into(),

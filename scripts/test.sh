@@ -14,7 +14,7 @@ esac
 
 usage() {
 	cat <<'USAGE'
-Usage: just test [server|desktop|integration|docs|mobile|tui|rust] [--timeout SECONDS] [--workers COUNT] [--inherit-env] [--dom|--plain] [-- TOOL-ARGS...]
+Usage: just test [server|desktop|integration|docs|mobile|tui] [--timeout SECONDS] [--workers COUNT] [--inherit-env] [--dom|--plain] [-- TOOL-ARGS...]
 
 The timeout controls Go package and Bun per-test execution, not total command runtime.
 Without an explicit timeout, Bun uses its native per-test default.
@@ -34,7 +34,7 @@ desktop_environment=all
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
-	server | desktop | integration | docs | mobile | tui | rust)
+	server | desktop | integration | docs | mobile | tui)
 		[ "$target" = "default" ] || { echo "Select one test target" >&2; exit 2; }
 		target="$1"
 		shift
@@ -261,12 +261,8 @@ run_docs() {
 
 run_mobile_tests() (
 	cd apps/mobile
-	exec ./gradlew :shared:testAndroidHostTest "$@"
+	exec ./gradlew testAndroidHostTest :detekt-rules:test "$@"
 )
-
-run_rust() {
-	run_suite rust cargo test --manifest-path tui-rs/Cargo.toml --workspace --locked "${tool_args[@]}"
-}
 
 case "$target" in
 default)
@@ -280,7 +276,6 @@ integration) run_integration ;;
 docs) run_docs ;;
 mobile) run_suite mobile run_mobile_tests "${tool_args[@]}" ;;
 tui) run_tui ;;
-rust) run_rust ;;
 esac
 finish_suites
 

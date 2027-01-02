@@ -417,7 +417,7 @@ describe("ProjectTasksSurface", () => {
     if (destination.kind !== "newTask") throw new Error("Expected New Task destination.");
 
     await act(async () => {
-      await destination.onCreated?.("task-created");
+      await destination.onCreated?.("00000000-0000-4000-8000-000000002002");
     });
 
     expect(memory.read().disclosure.backlog).toBe(false);
@@ -578,13 +578,12 @@ describe("ProjectTasksSurface", () => {
   });
 
   it("replaces the complete Tasks surface when initial exact counts fail", () => {
-    const countsError = new Error("Counts unavailable");
-    fixture.countsError = countsError;
+    fixture.countsError = new Error("Counts unavailable");
     fixture.countsEstablished = false;
 
     renderSurface();
 
-    expect(screen.getByRole("alert")).toHaveTextContent(countsError.message);
+    expect(screen.getByRole("alert")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: appI18n.t("app.retry") })).toBeInTheDocument();
     expect(
       screen.queryByRole("grid", { name: appI18n.t("home.prototype.projectTasksGrid") }),

@@ -13,7 +13,7 @@ import (
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
 	"core/server/tools"
-	"core/server/workflow"
+
 	"core/server/workflowruntime"
 	"core/shared/runtimeids"
 	"core/shared/sessioncontract"
@@ -54,7 +54,7 @@ func TestReplaceHistoryDoesNotMutateRuntimeStateWhenEventAppendFails(t *testing.
 		t.Fatalf("uncommitted history replacement outcome: receipt=%+v error=%v", receipt, err)
 	}
 
-	items := engine.transcriptRuntimeState().SnapshotItems()
+	items := engine.transcriptState.SnapshotItems()
 	if len(items) != 1 ||
 		items[0].Type != llm.ResponseItemTypeMessage ||
 		items[0].Role == nil ||
@@ -335,7 +335,7 @@ func TestHistoryReplacementAppendObserverFailureUpdatesLiveActiveListForNextTurn
 		t.Fatalf("committed replacement outcome: receipt=%+v error=%v", receipt, err)
 	}
 
-	active := engine.transcriptRuntimeState().SnapshotItems()
+	active := engine.transcriptState.SnapshotItems()
 	if len(active) != 1 ||
 		active[0].Type != llm.ResponseItemTypeMessage ||
 		active[0].Role == nil ||
@@ -596,10 +596,6 @@ func TestCompactNowClearsContractWhenMetadataObserverFails(t *testing.T) {
 		t.Fatalf("compactNow outcome: receipt=%+v error=%v", receipt, err)
 	}
 
-	locked, ok := fixture.engine.lockedContractState().Snapshot()
-	if ok {
-		t.Fatalf("live contract after committed replacement = %+v, want absent", locked)
-	}
 	if persisted := fixture.store.Meta().Locked; persisted != nil {
 		t.Fatalf("persisted contract after committed replacement = %+v, want absent", persisted)
 	}
@@ -629,7 +625,7 @@ func TestCompactNowClearsContractWhenMetadataObserverFails(t *testing.T) {
 	}
 }
 
-func TestRealCompactionClearsPersistedCompactionSoonReminderStateAcrossReopenAndFork(t *testing.T) {
+func TestRealCompactionResetsCompactionSoonReminderAcrossReopenAndFork(t *testing.T) {
 	t.Parallel()
 	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{responses: []llm.Response{{
@@ -668,22 +664,14 @@ func TestRealCompactionClearsPersistedCompactionSoonReminderStateAcrossReopenAnd
 			reminders++
 		}
 	}
-	if reminders != 1 || !store.Meta().CompactionSoonReminderIssued {
-		t.Fatalf(
-			"pre-compaction reminder records=%d persisted=%v, want one and true",
-			reminders,
-			store.Meta().CompactionSoonReminderIssued,
-		)
+	if reminders != 1 || !engine.compaction.SoonReminderIssued() {
+		t.Fatalf("pre-compaction reminder records=%d issued=%v, want one and true", reminders, engine.compaction.SoonReminderIssued())
 	}
 
 	completeManualEligibilityAgentStep(t, engine)
 	scheduleManualCompactionAndWait(t, engine)
-	if engine.compaction.SoonReminderIssued() || store.Meta().CompactionSoonReminderIssued {
-		t.Fatalf(
-			"committed compaction reminder state runtime=%v persisted=%v, want both false",
-			engine.compaction.SoonReminderIssued(),
-			store.Meta().CompactionSoonReminderIssued,
-		)
+	if engine.compaction.SoonReminderIssued() {
+		t.Fatal("committed compaction did not reset reminder admission")
 	}
 	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("continue")}); err != nil {
 		t.Fatalf("persist post-compaction fork target: %v", err)
@@ -696,12 +684,8 @@ func TestRealCompactionClearsPersistedCompactionSoonReminderStateAcrossReopenAnd
 		AutoCompactTokenLimit: 1_000,
 		CompactionMode:        "local",
 	})
-	if reopened.compaction.SoonReminderIssued() || reopenedStore.Meta().CompactionSoonReminderIssued {
-		t.Fatalf(
-			"reopened compaction reminder state runtime=%v persisted=%v, want both false",
-			reopened.compaction.SoonReminderIssued(),
-			reopenedStore.Meta().CompactionSoonReminderIssued,
-		)
+	if reopened.compaction.SoonReminderIssued() {
+		t.Fatal("reopened compacted session restored reminder from its earlier generation")
 	}
 
 	reopenedLog := mustMaterializeTestEventLog(t, reopenedStore)
@@ -750,12 +734,8 @@ func TestRealCompactionClearsPersistedCompactionSoonReminderStateAcrossReopenAnd
 			forkedReplacements++
 		}
 	}
-	if forkedReplacements != 1 || forkedStore.Meta().CompactionSoonReminderIssued {
-		t.Fatalf(
-			"forked typed history replacements=%d persisted=%v, want one and false",
-			forkedReplacements,
-			forkedStore.Meta().CompactionSoonReminderIssued,
-		)
+	if forkedReplacements != 1 {
+		t.Fatalf("forked history replacements = %d, want one", forkedReplacements)
 	}
 	forked := mustNewTestEngine(t, forkedStore, &fakeClient{}, tools.NewRegistry(), Config{
 		Model:                 "gpt-6-sol",
@@ -812,7 +792,7 @@ func TestCompactionDispatchTaskAwarenessErrorRetainsPendingSummary(t *testing.T)
 		t.Fatalf("pending compaction outcome: receipt=%+v error=%v", receipt, err)
 	}
 	awareness.err = countErr
-	before := engine.transcriptRuntimeState().SnapshotItems()
+	before := engine.transcriptState.SnapshotItems()
 	err = withActiveTestRun(t, engine, ActiveKindUserTurn, func(ctx context.Context, stepID string) error {
 		_, err := engine.buildActiveTurnDispatchRequest(ctx, stepID, nil, true)
 		return err
@@ -820,7 +800,7 @@ func TestCompactionDispatchTaskAwarenessErrorRetainsPendingSummary(t *testing.T)
 	if !errors.Is(err, countErr) {
 		t.Fatalf("comment-count failure dispatch outcome: %v", err)
 	}
-	if after := engine.transcriptRuntimeState().SnapshotItems(); !reflect.DeepEqual(after, before) {
+	if after := engine.transcriptState.SnapshotItems(); !reflect.DeepEqual(after, before) {
 		t.Fatalf("comment-count failure changed pending items: before=%+v after=%+v", before, after)
 	}
 
@@ -843,7 +823,7 @@ type failingWorkflowTaskAwarenessSource struct {
 	err error
 }
 
-func (c failingWorkflowTaskAwarenessSource) TaskAwareness(context.Context, workflow.TaskID) (workflowruntime.TaskAwareness, error) {
+func (c failingWorkflowTaskAwarenessSource) TaskAwareness(context.Context, runtimeids.TaskID) (workflowruntime.TaskAwareness, error) {
 	return workflowruntime.TaskAwareness{}, c.err
 }
 
@@ -943,7 +923,7 @@ func TestWorkflowBudgetResetFailureKeepsCommittedReplacementLive(t *testing.T) {
 		t.Fatalf("committed replacement generation = %d, want 1", engine.compaction.Count())
 	}
 
-	items := engine.transcriptRuntimeState().SnapshotItems()
+	items := engine.transcriptState.SnapshotItems()
 	if len(items) != 1 ||
 		items[0].Type != llm.ResponseItemTypeMessage ||
 		items[0].Role == nil ||

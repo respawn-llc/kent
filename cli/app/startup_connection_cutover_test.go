@@ -252,11 +252,11 @@ func TestPreSessionChatSettingsUseServerBaselineWithoutCreatingSession(t *testin
 	planner.pickSession = func(ctx context.Context, loader sessionPageLoader, theme string, header sessionPickerHeaderInfo) (sessionPickerResult, error) {
 		model := newSessionPickerModel(ctx, loader, theme, header)
 		model.Init()
-		if model.main.bodyRequest == nil || model.subagents.bodyRequest == nil {
+		if !model.main.hasPendingRequest() || !model.subagents.hasPendingRequest() {
 			t.Fatal("both tab loads must start independently of header settings")
 		}
 		model.Update(model.collectHeaderFactsCmd()())
-		if model.main.bodyRequest == nil || model.subagents.bodyRequest == nil ||
+		if !model.main.hasPendingRequest() || !model.subagents.hasPendingRequest() ||
 			!errors.Is(model.headerFactsErr, readErr) {
 			t.Fatal("header failure must remain visible without stopping tab loads")
 		}

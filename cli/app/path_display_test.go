@@ -88,7 +88,7 @@ func TestWorktreeSetupProgressPathDisplay(t *testing.T) {
 	script := filepath.Join(home, "setup.sh")
 	root := filepath.Join(home, "feature")
 	model := sizedTestUIModel(newProjectedStaticUIModel(), 120, 50)
-	model.worktrees.create.submitting = true
+	model.worktrees.create.setupProgress = &uiWorktreeSetupProgressState{}
 	model.worktrees.create.setupEvent = &worktreepb.SetupEvent{
 		Phase: &worktreepb.SetupEvent_Started{Started: &worktreepb.SetupStarted{
 			ScriptPath: script, WorktreeRoot: root,

@@ -176,7 +176,7 @@ func TestRuntimeClientStopTargetsSessionWithoutCommittingRuntimeTuple(t *testing
 
 	model := newProjectedTestUIModel(runtimeClient, WithUISessionID(ongoingTestSessionID().String()))
 	model.sessionLiveControls = controls
-	if result := model.runtimeControlCommand(runtimeControlInterrupt, nil)().(runtimeControlDoneMsg); result.err != nil {
+	if result := model.interruptCommand()().(interruptDoneMsg); result.err != nil {
 		t.Fatalf("interrupt: %v", result.err)
 	}
 	if controls.stopReq.GetSessionId().GetSessionId() != ongoingTestSessionID().String() {

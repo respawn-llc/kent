@@ -1,8 +1,12 @@
 import type { StreamFailureCode } from "@app/server-api-contract/gen/kent/api/shared/foundation_pb";
-import type * as Stream from "effect/Stream";
+import * as Stream from "effect/Stream";
 import { subscriptionStream } from "./subscriptionStream";
 import type { RpcTransport } from "./transport";
-import { subscribeWorkflowProject, type WorkflowProjectEvent } from "./workflowProjectEvents";
+import {
+  isValidProjectEventScope,
+  subscribeWorkflowEvents,
+  type WorkflowProjectEvent,
+} from "./workflowProjectEvents";
 
 export type ProjectObservation =
   | Readonly<{ kind: "open" }>
@@ -21,14 +25,17 @@ export function projectEvents(
   projectID: string,
   reportOverflow: ProjectOverflowReporter,
 ): Stream.Stream<ProjectObservation> {
+  if (!isValidProjectEventScope(projectID)) {
+    return Stream.succeed({ kind: "error", error: new Error("Project ID must be nonempty and trimmed.") });
+  }
   return subscriptionStream<ProjectObservation>(
     (offer) =>
-      subscribeWorkflowProject(transport, projectID, {
+      subscribeWorkflowEvents(transport, {
         onOpen: () => {
           offer({ kind: "open" });
         },
         onEvent: (event) => {
-          if (event.projectID === null || event.projectID === projectID) offer({ kind: "event", event });
+          if (event.projectID === projectID) offer({ kind: "event", event });
         },
         onComplete: (code, message) => {
           offer({ kind: "complete", code, message });

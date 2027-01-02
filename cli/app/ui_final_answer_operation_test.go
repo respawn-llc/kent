@@ -7,158 +7,204 @@ import (
 	"testing"
 	"time"
 
+	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/textutil"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-type blockingClipboardCopier struct {
-	started chan struct{}
-	release chan struct{}
-	mu      sync.Mutex
-	writes  []string
-	active  int
-	max     int
+func runFinalAnswerLookup(t *testing.T, cmd tea.Cmd) (lookup, deadline func() tea.Msg) {
+	t.Helper()
+	if cmd == nil {
+		t.Fatal("expected a final-answer lookup")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	results := make(chan tea.Msg, 1)
+	deadlines := make(chan tea.Msg, 1)
+	var run func(tea.Cmd)
+	run = func(cmd tea.Cmd) {
+		if cmd == nil {
+			return
+		}
+		msg := cmd()
+		var destination chan<- tea.Msg
+		switch result := msg.(type) {
+		case tea.BatchMsg:
+			for _, child := range result {
+				go run(child)
+			}
+		case latestFinalAnswerDoneMsg:
+			destination = results
+		case latestFinalAnswerTimeoutMsg:
+			destination = deadlines
+		}
+		if destination != nil {
+			select {
+			case destination <- msg:
+			case <-ctx.Done():
+			}
+		}
+	}
+	go run(cmd)
+	await := func(messages <-chan tea.Msg, description string) func() tea.Msg {
+		return func() tea.Msg {
+			t.Helper()
+			select {
+			case msg := <-messages:
+				return msg
+			case <-time.After(10 * time.Second):
+				t.Fatalf("timed out waiting for the final-answer %s", description)
+				return nil
+			}
+		}
+	}
+	return await(results, "lookup result"), await(deadlines, "deadline")
 }
 
-func (c *blockingClipboardCopier) CopyText(ctx context.Context, text string) error {
-	c.mu.Lock()
-	c.active++
-	if c.active > c.max {
-		c.max = c.active
-	}
-	c.mu.Unlock()
-	select {
-	case c.started <- struct{}{}:
-	default:
-	}
-	select {
-	case <-c.release:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	c.mu.Lock()
-	c.active--
-	c.writes = append(c.writes, text)
-	c.mu.Unlock()
-	return nil
-}
-
-func TestCopyFinalAnswerOperationBlocksInputUntilClipboardCompletes(t *testing.T) {
-	answer := "exact durable answer"
-	views := &countingSessionViewClient{finalAnswer: &answer}
-	copier := &stubClipboardTextCopier{}
-	m := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID), WithUIClipboardTextCopier(copier))
-	m.statusConfig.SessionViews = views
-
-	_, cmd := m.inputController().handleCopyCommand()
-	if cmd == nil || m.finalAnswerOperation == nil {
-		t.Fatal("expected final-answer lookup operation")
-	}
-	op := *m.finalAnswerOperation
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("blocked")})
-	m = next.(*uiModel)
-	if testMainInput(m) != "" {
-		t.Fatalf("input = %q, want blocked input", testMainInput(m))
-	}
-
-	next, clipboardCmd := m.Update(latestFinalAnswerDoneMsg{token: op.token, purpose: op.purpose, sessionID: op.sessionID, parentSessionID: op.parentSessionID, answer: &answer})
-	m = next.(*uiModel)
-	if clipboardCmd == nil || m.finalAnswerOperation == nil || m.finalAnswerOperation.phase != uiFinalAnswerOperationClipboard {
-		t.Fatal("expected exclusive clipboard phase")
-	}
-	next, _ = m.Update(clipboardCmd())
-	m = next.(*uiModel)
-	if m.finalAnswerOperation != nil {
-		t.Fatal("expected clipboard completion to release operation")
-	}
-	if copier.text != answer || copier.calls != 1 {
-		t.Fatalf("clipboard = %q calls=%d, want exact one copy", copier.text, copier.calls)
-	}
-}
-
-func TestFinalAnswerLookupTimeoutAndStaleResultDoNotNavigate(t *testing.T) {
-	m := newProjectedStaticUIModel(WithUISessionID("11111111-1111-4111-8111-111111111111"))
-	m.statusConfig.SessionViews = &countingSessionViewClient{}
-	testSetMainInput(m, "editable child draft")
-	_ = m.startFinalAnswerOperation(uiFinalAnswerOperationBack, "parent-1")
-	op := *m.finalAnswerOperation
-
-	next, _ := m.Update(latestFinalAnswerTimeoutMsg{token: op.token})
-	m = next.(*uiModel)
-	if m.finalAnswerOperation != nil {
-		t.Fatal("timeout must restore input ownership")
-	}
-	if testMainInput(m) != "editable child draft" {
-		t.Fatalf("timeout child input = %q, want preserved draft", testMainInput(m))
-	}
-	answer := "late answer"
-	next, _ = m.Update(latestFinalAnswerDoneMsg{token: op.token, purpose: op.purpose, sessionID: op.sessionID, parentSessionID: op.parentSessionID, answer: &answer})
-	m = next.(*uiModel)
-	if m.exitAction != UIActionNone {
-		t.Fatalf("stale result transitioned with %q", m.exitAction)
-	}
-	next, editCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
-	m = next.(*uiModel)
-	if editCmd != nil || testMainInput(m) != "editable child draftx" {
-		t.Fatalf("child input after timeout edit = %q cmd=%v, want editable draft", testMainInput(m), editCmd)
-	}
-}
-
-func TestFinalAnswerOperationRejectsEveryStaleLookupCorrelation(t *testing.T) {
-	answer := "answer"
-	m := newProjectedStaticUIModel(WithUISessionID("11111111-1111-4111-8111-111111111111"))
-	m.statusConfig.SessionViews = &countingSessionViewClient{}
-	_ = m.startFinalAnswerOperation(uiFinalAnswerOperationBack, "parent-1")
-	op := *m.finalAnswerOperation
-
-	stale := []latestFinalAnswerDoneMsg{
-		{token: op.token + 1, purpose: op.purpose, sessionID: op.sessionID, parentSessionID: op.parentSessionID, answer: &answer},
-		{token: op.token, purpose: uiFinalAnswerOperationCopy, sessionID: op.sessionID, parentSessionID: op.parentSessionID, answer: &answer},
-		{token: op.token, purpose: op.purpose, sessionID: "other-session", parentSessionID: op.parentSessionID, answer: &answer},
-		{token: op.token, purpose: op.purpose, sessionID: op.sessionID, parentSessionID: "other-parent", answer: &answer},
-	}
-	for _, msg := range stale {
-		next, _ := m.Update(msg)
-		m = next.(*uiModel)
-		if m.finalAnswerOperation == nil || m.exitAction != UIActionNone || m.transientStatus != "" {
-			t.Fatalf("stale result mutated model: msg=%+v op=%+v transition=%+v status=%q", msg, m.finalAnswerOperation, m.Transition(), m.transientStatus)
+func assertFinalAnswerInputBlocked(t *testing.T, m *uiModel) {
+	t.Helper()
+	draft := testMainInput(m)
+	for _, key := range []tea.KeyMsg{
+		{Type: tea.KeyCtrlC},
+		{Type: tea.KeyEnter},
+		{Type: tea.KeyEsc},
+		{Type: tea.KeyRunes, Runes: []rune("/new")},
+	} {
+		m = updateUIModel(t, m, key)
+		if testMainInput(m) != draft || m.Transition().Action != UIActionNone {
+			t.Fatalf("key %v changed draft or navigated: draft=%q transition=%+v", key, testMainInput(m), m.Transition())
 		}
 	}
 }
 
-func TestBackFinalAnswerOperationOpensParentWithExactPrefill(t *testing.T) {
-	answer := "child final"
-	m := newProjectedStaticUIModel(WithUISessionID("11111111-1111-4111-8111-111111111111"))
-	m.statusConfig.SessionViews = &countingSessionViewClient{}
-	_ = m.startFinalAnswerOperation(uiFinalAnswerOperationBack, "parent-1")
-	op := *m.finalAnswerOperation
-
-	next, cmd := m.Update(latestFinalAnswerDoneMsg{token: op.token, purpose: op.purpose, sessionID: op.sessionID, parentSessionID: op.parentSessionID, answer: &answer})
-	m = next.(*uiModel)
-	if cmd == nil || m.exitAction != UIActionOpenSession || m.nextSessionID != "parent-1" ||
-		m.nextSessionInitialInput == nil || *m.nextSessionInitialInput != answer {
-		t.Fatalf("transition = %+v", m.Transition())
+func assertFinalAnswerInputEditable(t *testing.T, m *uiModel) {
+	t.Helper()
+	want := testMainInput(m) + "x"
+	m = updateUIModel(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	if testMainInput(m) != want || m.Transition().Action != UIActionNone {
+		t.Fatalf("child input=%q, want %q; transition=%+v", testMainInput(m), want, m.Transition())
 	}
 }
 
-func TestBackFinalAnswerOperationAbsenceOpensParentWithoutPrefill(t *testing.T) {
-	m := newProjectedStaticUIModel(WithUISessionID("11111111-1111-4111-8111-111111111111"))
-	m.statusConfig.SessionViews = &countingSessionViewClient{}
-	m.nextSessionInitialInput = textutil.Value("must not survive")
-	_ = m.startFinalAnswerOperation(uiFinalAnswerOperationBack, "parent-1")
-	op := *m.finalAnswerOperation
+func TestCopyFinalAnswerOperationBlocksInputUntilClipboardCompletes(t *testing.T) {
+	answer := "\nexact durable answer  \n"
+	copier := &stubClipboardTextCopier{}
+	m := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID), WithUIClipboardTextCopier(copier))
+	m.statusConfig.SessionViews = &countingSessionViewClient{finalAnswer: &answer}
 
-	next, cmd := m.Update(latestFinalAnswerDoneMsg{token: op.token, purpose: op.purpose, sessionID: op.sessionID, parentSessionID: op.parentSessionID})
-	m = next.(*uiModel)
-	if cmd == nil || m.finalAnswerOperation != nil || m.exitAction != UIActionOpenSession ||
-		m.nextSessionID != "parent-1" || m.nextSessionInitialInput != nil {
-		t.Fatalf("absence transition = %+v", m.Transition())
+	_, cmd := m.inputController().handleCopyCommand()
+	lookup, deadline := runFinalAnswerLookup(t, cmd)
+	assertFinalAnswerInputBlocked(t, m)
+	if cmd := m.startFinalAnswerOperation(textutil.Value("parent-1")); cmd != nil {
+		t.Fatal("Back started while a lookup was active")
 	}
+
+	next, write := m.Update(lookup())
+	m = next.(*uiModel)
+	if write == nil {
+		t.Fatal("lookup did not start a clipboard write")
+	}
+	m = updateUIModel(t, m, deadline())
+	assertFinalAnswerInputBlocked(t, m)
+	if _, cmd := m.inputController().handleCopyCommand(); cmd != nil {
+		t.Fatal("second Copy started before the clipboard write completed")
+	}
+
+	m = updateUIModel(t, m, write())
+	if copier.text != answer || copier.calls != 1 || m.transientStatusKind != uiStatusNoticeSuccess {
+		t.Fatalf("clipboard=%q calls=%d status=%v, want one successful exact copy", copier.text, copier.calls, m.transientStatusKind)
+	}
+	assertFinalAnswerInputEditable(t, m)
+}
+
+func TestFinalAnswerLookupTimeoutIgnoresLateBackDuringRetry(t *testing.T) {
+	copier := &stubClipboardTextCopier{}
+	m := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID), WithUIClipboardTextCopier(copier))
+	releaseLookup := make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseLookup) })
+	t.Cleanup(release)
+	m.statusConfig.SessionViews = stubSessionViewClient{
+		getLatestFinalAnswer: func(context.Context, *transcriptpb.LatestFinalAnswerRequest) (*transcriptpb.LatestFinalAnswerSuccess, error) {
+			<-releaseLookup
+			return &transcriptpb.LatestFinalAnswerSuccess{Answer: textutil.Value("late child answer")}, nil
+		},
+	}
+	testSetMainInput(m, "editable child draft")
+	late, deadline := runFinalAnswerLookup(t, m.startFinalAnswerOperation(textutil.Value("parent-1")))
+
+	m = updateUIModel(t, m, deadline())
+	if testMainInput(m) != "editable child draft" || m.transientStatusKind != uiStatusNoticeError {
+		t.Fatalf("timeout draft=%q status=%v", testMainInput(m), m.transientStatusKind)
+	}
+	assertFinalAnswerInputEditable(t, m)
+
+	answer := "answer from retry"
+	m.statusConfig.SessionViews = &countingSessionViewClient{finalAnswer: &answer}
+	_, cmd := m.inputController().handleCopyCommand()
+	retry, _ := runFinalAnswerLookup(t, cmd)
+	release()
+	m = updateUIModel(t, m, late())
+	assertFinalAnswerInputBlocked(t, m)
+	next, write := m.Update(retry())
+	if write == nil {
+		t.Fatal("late lookup prevented the retry from reaching the clipboard")
+	}
+	m = updateUIModel(t, next.(*uiModel), write())
+	if copier.calls != 1 || copier.text != answer {
+		t.Fatalf("clipboard=%q calls=%d, want exactly the retry answer", copier.text, copier.calls)
+	}
+	assertFinalAnswerInputEditable(t, m)
+}
+
+func TestFinalAnswerOperationIgnoresCompletionFromAnotherSession(t *testing.T) {
+	first := newProjectedStaticUIModel(WithUISessionID("11111111-1111-4111-8111-111111111111"), WithUIClipboardTextCopier(&stubClipboardTextCopier{}))
+	first.statusConfig.SessionViews = &countingSessionViewClient{finalAnswer: textutil.Value("first answer")}
+	firstLookup, deadline := runFinalAnswerLookup(t, first.startFinalAnswerOperation(nil))
+	firstResult := firstLookup()
+	first.setKnownSessionTarget(first.currentRuntimeSessionID())
+	_, firstWrite := first.Update(firstResult)
+	if firstWrite == nil {
+		t.Fatal("first Session did not start its clipboard write")
+	}
+	first.setKnownSessionTarget("22222222-2222-4222-8222-222222222222")
+	first = updateUIModel(t, first, firstResult)
+	first = updateUIModel(t, first, deadline())
+	assertFinalAnswerInputEditable(t, first)
+
+	copier := &stubClipboardTextCopier{}
+	second := newProjectedStaticUIModel(WithUISessionID("22222222-2222-4222-8222-222222222222"), WithUIClipboardTextCopier(copier))
+	second.statusConfig.SessionViews = &countingSessionViewClient{finalAnswer: textutil.Value("second answer")}
+	secondLookup, _ := runFinalAnswerLookup(t, second.startFinalAnswerOperation(nil))
+	second = updateUIModel(t, second, firstResult)
+	next, secondWrite := second.Update(secondLookup())
+	if secondWrite == nil {
+		t.Fatal("unrelated lookup prevented the second Session from copying")
+	}
+	second = updateUIModel(t, next.(*uiModel), firstWrite())
+	if second.transientStatus != "" || copier.calls != 0 {
+		t.Fatalf("unrelated write produced clipboard feedback or a write: status=%q calls=%d", second.transientStatus, copier.calls)
+	}
+	assertFinalAnswerInputBlocked(t, second)
+	second = updateUIModel(t, second, secondWrite())
+	if copier.calls != 1 || copier.text != "second answer" {
+		t.Fatalf("second clipboard=%q calls=%d", copier.text, copier.calls)
+	}
+	assertFinalAnswerInputEditable(t, second)
+}
+
+func TestBackLookupCannotBlockOrNavigateReplacementSession(t *testing.T) {
+	m := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID))
+	m.statusConfig.SessionViews = &countingSessionViewClient{finalAnswer: textutil.Value("previous answer")}
+	lookup, deadline := runFinalAnswerLookup(t, m.startFinalAnswerOperation(textutil.Value("parent")))
+	m.setKnownSessionTarget("22222222-2222-4222-8222-222222222222")
+	m = updateUIModel(t, m, lookup())
+	m = updateUIModel(t, m, deadline())
+	assertFinalAnswerInputEditable(t, m)
 }
 
 func TestBackCommandMissingParentPreservesEditableChildWithoutLookupOrTransition(t *testing.T) {
-	m := newProjectedStaticUIModel(WithUISessionID("11111111-1111-4111-8111-111111111111"))
+	m := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID))
 	controls := &runtimeControlFakeClient{}
 	m.sessionControls = controls
 	testSetMainInput(m, "editable child draft")
@@ -172,206 +218,59 @@ func TestBackCommandMissingParentPreservesEditableChildWithoutLookupOrTransition
 	if controls.appendCalls != 1 || controls.feedback.GetKind() != feedbackCommandInfo || controls.feedback.GetNoticeId() == "" || controls.feedback.GetText() == "" {
 		t.Fatal("missing parent did not publish its ordinary Session notice")
 	}
-	if m.finalAnswerOperation != nil {
-		t.Fatalf("missing parent started final-answer operation %+v", m.finalAnswerOperation)
-	}
-	if transition := m.Transition(); transition.Action != UIActionNone || transition.Exit {
-		t.Fatalf("missing parent emitted transition %+v", transition)
-	}
 	if testMainInput(m) != "editable child draft" {
 		t.Fatalf("child input = %q, want preserved draft", testMainInput(m))
 	}
-
-	next, editCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
-	m = next.(*uiModel)
-	if editCmd != nil {
-		t.Fatal("normal child edit after missing parent created a command")
-	}
-	if testMainInput(m) != "editable child draftx" {
-		t.Fatalf("edited child input = %q, want editable draft", testMainInput(m))
-	}
+	assertFinalAnswerInputEditable(t, m)
 }
 
 func TestFinalAnswerLookupErrorRestoresInputWithoutNavigation(t *testing.T) {
-	lookupErr := errors.New("durable lookup failed")
-	m := newProjectedStaticUIModel(WithUISessionID("11111111-1111-4111-8111-111111111111"))
-	m.statusConfig.SessionViews = &countingSessionViewClient{}
+	m := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID))
+	m.statusConfig.SessionViews = &countingSessionViewClient{finalAnswerErr: errors.New("durable lookup failed")}
 	testSetMainInput(m, "editable child draft")
-	_ = m.startFinalAnswerOperation(uiFinalAnswerOperationBack, "parent-1")
-	op := *m.finalAnswerOperation
+	lookup, _ := runFinalAnswerLookup(t, m.startFinalAnswerOperation(textutil.Value("parent-1")))
 
-	next, _ := m.Update(latestFinalAnswerDoneMsg{token: op.token, purpose: op.purpose, sessionID: op.sessionID, parentSessionID: op.parentSessionID, err: lookupErr})
-	m = next.(*uiModel)
-	if m.finalAnswerOperation != nil || m.exitAction != UIActionNone || m.transientStatus == "" {
-		t.Fatalf("lookup failure state op=%+v transition=%+v status=%q", m.finalAnswerOperation, m.Transition(), m.transientStatus)
+	m = updateUIModel(t, m, lookup())
+	if testMainInput(m) != "editable child draft" || m.transientStatusKind != uiStatusNoticeError {
+		t.Fatalf("lookup failure draft=%q status=%v", testMainInput(m), m.transientStatusKind)
 	}
-	if testMainInput(m) != "editable child draft" {
-		t.Fatalf("lookup failure child input = %q, want preserved draft", testMainInput(m))
-	}
-	next, editCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
-	m = next.(*uiModel)
-	if editCmd != nil || testMainInput(m) != "editable child draftx" {
-		t.Fatalf("child input after lookup failure edit = %q cmd=%v, want editable draft", testMainInput(m), editCmd)
-	}
+	assertFinalAnswerInputEditable(t, m)
 }
 
-func TestFinalAnswerOperationRejectsWrongCorrelationAndBlocksNavigation(t *testing.T) {
-	answer := "answer"
-	m := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID))
-	m.statusConfig.SessionViews = &countingSessionViewClient{}
-	_ = m.startFinalAnswerOperation(uiFinalAnswerOperationCopy, "")
-	op := *m.finalAnswerOperation
+type timeoutFinalAnswerClipboardCopier struct{}
 
-	next, _ := m.Update(latestFinalAnswerDoneMsg{token: op.token, purpose: uiFinalAnswerOperationBack, sessionID: op.sessionID, parentSessionID: "parent-1", answer: &answer})
-	m = next.(*uiModel)
-	if m.finalAnswerOperation == nil || m.exitAction != UIActionNone {
-		t.Fatalf("wrong-purpose result mutated state: op=%+v transition=%+v", m.finalAnswerOperation, m.Transition())
-	}
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
-	m = next.(*uiModel)
-	if m.exitAction != UIActionNone {
-		t.Fatalf("Ctrl+C escaped owned operation: %q", m.exitAction)
-	}
-	for _, key := range []tea.KeyMsg{
-		{Type: tea.KeyEnter},
-		{Type: tea.KeyEsc},
-		{Type: tea.KeyRunes, Runes: []rune("/new")},
+func (timeoutFinalAnswerClipboardCopier) CopyText(ctx context.Context, _ string) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestClipboardFailureAndTimeoutReleaseInputWhenCopyReturns(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		copier uiClipboardTextCopier
+	}{
+		{"failure", &stubClipboardTextCopier{err: errors.New("clipboard failed")}},
+		{"timeout", timeoutFinalAnswerClipboardCopier{}},
 	} {
-		next, _ = m.Update(key)
-		m = next.(*uiModel)
-		if testMainInput(m) != "" || m.exitAction != UIActionNone || m.finalAnswerOperation == nil {
-			t.Fatalf("key escaped owned operation: key=%+v input=%q transition=%+v op=%+v", key, testMainInput(m), m.Transition(), m.finalAnswerOperation)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			previousTimeout := clipboardTextCopyTimeout
+			clipboardTextCopyTimeout = time.Millisecond
+			t.Cleanup(func() { clipboardTextCopyTimeout = previousTimeout })
+
+			m := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID), WithUIClipboardTextCopier(tt.copier))
+			m.statusConfig.SessionViews = &countingSessionViewClient{finalAnswer: textutil.Value("answer")}
+			lookup, _ := runFinalAnswerLookup(t, m.startFinalAnswerOperation(nil))
+			next, write := m.Update(lookup())
+			m = next.(*uiModel)
+			if write == nil {
+				t.Fatal("lookup did not start a clipboard write")
+			}
+			assertFinalAnswerInputBlocked(t, m)
+			m = updateUIModel(t, m, write())
+			if m.transientStatusKind != uiStatusNoticeError {
+				t.Fatalf("clipboard failure status=%v", m.transientStatusKind)
+			}
+			assertFinalAnswerInputEditable(t, m)
+		})
 	}
-}
-
-func TestClipboardOwnershipSerializesCopies(t *testing.T) {
-	answerA := "A"
-	answerB := "B"
-	copier := &blockingClipboardCopier{started: make(chan struct{}, 2), release: make(chan struct{}, 2)}
-	m := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID), WithUIClipboardTextCopier(copier))
-	m.statusConfig.SessionViews = &countingSessionViewClient{}
-
-	_ = m.startFinalAnswerOperation(uiFinalAnswerOperationCopy, "")
-	opA := *m.finalAnswerOperation
-	next, cmdA := m.Update(latestFinalAnswerDoneMsg{token: opA.token, purpose: opA.purpose, sessionID: opA.sessionID, answer: &answerA})
-	m = next.(*uiModel)
-	doneA := make(chan tea.Msg, 1)
-	go func() { doneA <- cmdA() }()
-	<-copier.started
-
-	if cmd := m.startFinalAnswerOperation(uiFinalAnswerOperationCopy, ""); cmd != nil {
-		t.Fatal("second copy started while clipboard ownership was active")
-	}
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	m = next.(*uiModel)
-	if m.exitAction != UIActionNone {
-		t.Fatalf("navigation escaped clipboard ownership: %q", m.exitAction)
-	}
-	copier.release <- struct{}{}
-	next, _ = m.Update(<-doneA)
-	m = next.(*uiModel)
-	if m.finalAnswerOperation != nil {
-		t.Fatal("first clipboard completion did not release ownership")
-	}
-
-	_ = m.startFinalAnswerOperation(uiFinalAnswerOperationCopy, "")
-	opB := *m.finalAnswerOperation
-	next, cmdB := m.Update(latestFinalAnswerDoneMsg{token: opB.token, purpose: opB.purpose, sessionID: opB.sessionID, answer: &answerB})
-	m = next.(*uiModel)
-	doneB := make(chan tea.Msg, 1)
-	go func() { doneB <- cmdB() }()
-	<-copier.started
-	next, _ = m.Update(clipboardTextCopyDoneMsg{operationToken: &opA.token})
-	m = next.(*uiModel)
-	if m.finalAnswerOperation == nil || m.finalAnswerOperation.token != opB.token {
-		t.Fatal("stale clipboard completion released newer ownership")
-	}
-	copier.release <- struct{}{}
-	next, _ = m.Update(<-doneB)
-	m = next.(*uiModel)
-
-	copier.mu.Lock()
-	defer copier.mu.Unlock()
-	if copier.max != 1 || len(copier.writes) != 2 || copier.writes[0] != answerA || copier.writes[1] != answerB {
-		t.Fatalf("clipboard writes=%v max=%d", copier.writes, copier.max)
-	}
-}
-
-func TestFinalAnswerOperationRejectsDuplicateStartsAndStaleLookupAfterRetry(t *testing.T) {
-	answerA := "A"
-	answerB := "B"
-	m := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID))
-	m.statusConfig.SessionViews = &countingSessionViewClient{}
-
-	_ = m.startFinalAnswerOperation(uiFinalAnswerOperationCopy, "")
-	opA := *m.finalAnswerOperation
-	if cmd := m.startFinalAnswerOperation(uiFinalAnswerOperationBack, "parent-1"); cmd != nil {
-		t.Fatal("back lookup started while copy lookup was owned")
-	}
-	if _, cmd := m.inputController().handleCopyCommand(); cmd != nil {
-		t.Fatal("duplicate copy lookup started while copy lookup was owned")
-	}
-	next, _ := m.Update(latestFinalAnswerTimeoutMsg{token: opA.token})
-	m = next.(*uiModel)
-
-	_ = m.startFinalAnswerOperation(uiFinalAnswerOperationCopy, "")
-	opB := *m.finalAnswerOperation
-	next, _ = m.Update(latestFinalAnswerDoneMsg{token: opA.token, purpose: opA.purpose, sessionID: opA.sessionID, answer: &answerA})
-	m = next.(*uiModel)
-	if m.finalAnswerOperation == nil || m.finalAnswerOperation.token != opB.token {
-		t.Fatalf("stale A lookup cleared B ownership: op=%+v", m.finalAnswerOperation)
-	}
-	next, clipboardCmd := m.Update(latestFinalAnswerDoneMsg{token: opB.token, purpose: opB.purpose, sessionID: opB.sessionID, answer: &answerB})
-	m = next.(*uiModel)
-	if clipboardCmd == nil || m.finalAnswerOperation == nil || m.finalAnswerOperation.token != opB.token {
-		t.Fatalf("current B lookup did not start clipboard phase: op=%+v", m.finalAnswerOperation)
-	}
-}
-
-func TestClipboardFailureAndTimeoutReleaseOwnershipOnlyWhenCopyReturns(t *testing.T) {
-	t.Run("failure", func(t *testing.T) {
-		answer := "answer"
-		copyErr := errors.New("clipboard failed")
-		m := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID), WithUIClipboardTextCopier(&stubClipboardTextCopier{err: copyErr}))
-		m.statusConfig.SessionViews = &countingSessionViewClient{}
-		_ = m.startFinalAnswerOperation(uiFinalAnswerOperationCopy, "")
-		op := *m.finalAnswerOperation
-		next, clipboardCmd := m.Update(latestFinalAnswerDoneMsg{token: op.token, purpose: op.purpose, sessionID: op.sessionID, answer: &answer})
-		m = next.(*uiModel)
-		if m.finalAnswerOperation == nil {
-			t.Fatal("clipboard failure cleared ownership before the command ran")
-		}
-		next, _ = m.Update(clipboardCmd())
-		m = next.(*uiModel)
-		if m.finalAnswerOperation != nil || m.transientStatus == "" {
-			t.Fatalf("clipboard failure state op=%+v status=%q", m.finalAnswerOperation, m.transientStatus)
-		}
-	})
-
-	t.Run("timeout", func(t *testing.T) {
-		previousTimeout := clipboardTextCopyTimeout
-		clipboardTextCopyTimeout = time.Millisecond
-		t.Cleanup(func() { clipboardTextCopyTimeout = previousTimeout })
-
-		answer := "answer"
-		copier := &blockingClipboardCopier{started: make(chan struct{}, 1), release: make(chan struct{})}
-		m := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID), WithUIClipboardTextCopier(copier))
-		m.statusConfig.SessionViews = &countingSessionViewClient{}
-		_ = m.startFinalAnswerOperation(uiFinalAnswerOperationCopy, "")
-		op := *m.finalAnswerOperation
-		next, clipboardCmd := m.Update(latestFinalAnswerDoneMsg{token: op.token, purpose: op.purpose, sessionID: op.sessionID, answer: &answer})
-		m = next.(*uiModel)
-		done := make(chan tea.Msg, 1)
-		go func() { done <- clipboardCmd() }()
-		<-copier.started
-		if m.finalAnswerOperation == nil {
-			t.Fatal("clipboard timeout released ownership before CopyText returned")
-		}
-		next, _ = m.Update(<-done)
-		m = next.(*uiModel)
-		if m.finalAnswerOperation != nil || m.transientStatus == "" {
-			t.Fatalf("clipboard timeout state op=%+v status=%q", m.finalAnswerOperation, m.transientStatus)
-		}
-	})
 }

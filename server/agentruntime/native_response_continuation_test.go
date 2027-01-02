@@ -326,7 +326,7 @@ func TestEmptyNativeFinalPublishesCommittedRowsOnce(t *testing.T) {
 			}
 		},
 	})
-	if _, err := engine.SetGoal(t.Context(), "finish", session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "finish", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := engine.SubmitUserMessage(t.Context(), "finish"); err != nil {
@@ -514,7 +514,7 @@ func nativeBytes(items []json.RawMessage) [][]byte {
 func TestNativeCustomPatchExecutesOnceAndReplaysToGrokAfterReload(t *testing.T) {
 	t.Parallel()
 	workspace := t.TempDir()
-	patch, err := patchtool.New(runtimewirefixture.FilesystemContext(t, workspace))
+	patch, err := patchtool.New(tools.FileAccessPolicyConfig{Context: runtimewirefixture.FilesystemContext(t, workspace)})
 	if err != nil {
 		t.Fatal(err)
 	}

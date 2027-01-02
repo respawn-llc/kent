@@ -85,12 +85,11 @@ func (r *agentResource) updateIdleLocked(pending bool) {
 }
 
 func (a *Authority) closeIdleResource(ctx context.Context, resource *agentResource) error {
-	gate, releaseGate := a.gateFor(resource.ref.SessionID())
-	defer releaseGate()
-	if err := gate.lock.LockContext(ctx); err != nil {
+	gate, err := a.lockSession(ctx, resource.ref.SessionID())
+	if err != nil {
 		return err
 	}
-	defer gate.lock.Unlock()
+	defer gate.unlock()
 
 	a.mu.Lock()
 	current := a.resources[resource.ref.SessionID()] == resource

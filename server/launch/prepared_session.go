@@ -101,7 +101,13 @@ func (p Planner) ResolveExecutionContext(ctx context.Context, sessionID string) 
 	return PreparedExecutionContext{ExecutionTarget: target, ProjectID: projectID, ManagedWorktreeRoots: roots}, err
 }
 
-func (p Planner) prepareCreation(ctx context.Context, origin serverapi.SessionCreateOrigin, mode Mode, id runtimeids.SessionID, initialChat *session.ChatDraftState) (session.CreationPlan, error) {
+func (p Planner) prepareCreation(
+	ctx context.Context,
+	origin serverapi.SessionCreateOrigin,
+	mode Mode,
+	id runtimeids.SessionID,
+	initialChat *session.ChatDraftState,
+) (session.CreationPlan, error) {
 	if err := ctx.Err(); err != nil {
 		return session.CreationPlan{}, err
 	}

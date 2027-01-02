@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"core/shared/runtimeids"
 	"testing"
 
 	"github.com/google/uuid"
@@ -11,7 +12,7 @@ func TestChatSettingsTaskIdentityForSessionReturnsRetainedPairAndOmitsAbsentTask
 	projectID := "project-chat-settings-task"
 	workflowID := uuid.New()
 	linkID := "project-workflow-link-chat-settings-task"
-	taskID := "task-" + uuid.NewString()
+	taskID := runtimeids.NewTaskID()
 	sessionID := uuid.NewString()
 	sessionWithoutTaskID := uuid.NewString()
 
@@ -38,7 +39,7 @@ func TestChatSettingsTaskIdentityForSessionReturnsRetainedPairAndOmitsAbsentTask
 	}
 	for _, input := range []struct {
 		sessionID string
-		taskID    *string
+		taskID    *runtimeids.TaskID
 	}{
 		{sessionID: sessionID, taskID: &taskID},
 		{sessionID: sessionWithoutTaskID},
@@ -54,7 +55,7 @@ func TestChatSettingsTaskIdentityForSessionReturnsRetainedPairAndOmitsAbsentTask
 	if err != nil {
 		t.Fatalf("ChatSettingsTaskIdentityForSession retained Task: %v", err)
 	}
-	if identity == nil || identity.TaskID != taskID || identity.TaskShortID != "KENT-416" {
+	if identity == nil || identity.TaskID != taskID.String() || identity.TaskShortID != "KENT-416" {
 		t.Fatalf("retained Task identity = %+v, want %s / KENT-416", identity, taskID)
 	}
 

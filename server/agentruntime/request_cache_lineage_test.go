@@ -207,7 +207,7 @@ func TestPromptCacheResponseAppliesLineageByCommitReceipt(t *testing.T) {
 	if !errors.Is(err, observerErr) {
 		t.Fatalf("cache response error = %v, want observer error", err)
 	}
-	tracker := eng.modelRequests().RequestCache()
+	tracker := eng.requestCache
 	tracker.mu.Lock()
 	lineage := tracker.lineage[*prepared.request.CacheKey]
 	tracker.mu.Unlock()
@@ -220,7 +220,7 @@ func TestHistoryReplacementPreservesReuseBaselineWhileSuppressingShapeWarning(t 
 	t.Parallel()
 	tracker := newRequestCacheTracker()
 	before := cacheLineageRequest("cache-key", transcript.CacheWarningScopeConversation, "before")
-	if _, err := tracker.Prepare(before, modelcontract.ProviderOperationPurposeGeneration); err != nil {
+	if _, err := tracker.Prepare(before, modelcontract.ProviderOperationPurposeGeneration, nil); err != nil {
 		t.Fatalf("prepare pre-compaction request: %v", err)
 	}
 	tracker.RecordResponse(session.CacheResponseObservationRecord{
@@ -231,9 +231,9 @@ func TestHistoryReplacementPreservesReuseBaselineWhileSuppressingShapeWarning(t 
 		TerminalHash:      textutil.Value("before"),
 		CachedInputTokens: textutil.Value(7),
 	})
-	tracker.ResetAfterHistoryReplacement("cache-key")
+	tracker.ReplaceHistory(nil, "cache-key")
 
-	after, err := tracker.Prepare(cacheLineageRequest("cache-key", transcript.CacheWarningScopeConversation, "after"), modelcontract.ProviderOperationPurposeGeneration)
+	after, err := tracker.Prepare(cacheLineageRequest("cache-key", transcript.CacheWarningScopeConversation, "after"), modelcontract.ProviderOperationPurposeGeneration, nil)
 	if err != nil {
 		t.Fatalf("prepare post-compaction request: %v", err)
 	}

@@ -38,11 +38,22 @@ func BindNanoDecision(settings config.Settings, admit NanoAdmission) NanoDecisio
 			if err != nil {
 				return Request{}, err
 			}
-			input, err := json.Marshal(b)
+			input, err := json.Marshal(struct {
+				Messages []DecisionCandidate `json:"messages"`
+			}{b.State.Messages})
 			if err != nil {
 				return Request{}, err
 			}
-			return Request{Purpose: textutil.Value(modelcontract.ProviderOperationPurposeCompactionDecision), Model: target.Settings.Model, ObserveAttempt: observe(*id, target.Settings.Model), MaxTokens: 32 + len(properties)*20, ToolChoiceMode: ToolChoiceModeAutomatic, SystemPrompt: "Return the yes-probability for each named question about the supplied state.", Items: ItemsFromMessages([]Message{{Role: RoleUser, Content: textutil.Value(string(input))}}), StructuredOutput: &StructuredOutput{Name: "compaction_decision", Schema: schema}}, nil
+			return Request{
+				Purpose:          textutil.Value(modelcontract.ProviderOperationPurposeCompactionDecision),
+				Model:            target.Settings.Model,
+				ObserveAttempt:   observe(*id, target.Settings.Model),
+				MaxTokens:        32 + len(properties)*20,
+				ToolChoiceMode:   ToolChoiceModeAutomatic,
+				SystemPrompt:     b.State.Policy,
+				Items:            ItemsFromMessages([]Message{{Role: RoleUser, Content: textutil.Value(string(input))}}),
+				StructuredOutput: &StructuredOutput{Name: "compaction_decision", Schema: schema},
+			}, nil
 		})
 		if err != nil {
 			return DecisionResult{}, connection, err

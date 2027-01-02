@@ -42,7 +42,8 @@ export function WorktreeControl({
     <div className="chat-composer-worktree">
       <InteractiveChip
         variant="ghost"
-        className="flex max-w-full items-center gap-[var(--space-2)] text-sm"
+        className="chat-composer-chip flex max-w-full items-center gap-[var(--space-2)] text-sm"
+        title={label.title}
         onClick={(event) => {
           const returnFocus = event.currentTarget;
           const handle = roots.toggle({

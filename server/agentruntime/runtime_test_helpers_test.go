@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -327,13 +329,13 @@ type testPersistenceObserver struct {
 
 func (o testPersistenceObserver) ObservePersistedStore(
 	ctx context.Context,
-	snapshot session.PersistedStoreSnapshot,
+	publication session.PersistedStorePublication,
 ) (session.CommitReceipt, error) {
-	receipt, err := o.reconciler.ObservePersistedStore(ctx, snapshot)
+	receipt, err := o.reconciler.ObservePersistedStore(ctx, publication)
 	if err != nil {
 		return receipt, err
 	}
-	_, observationErr := o.observer.ObservePersistedStore(ctx, snapshot)
+	_, observationErr := o.observer.ObservePersistedStore(ctx, publication)
 	return receipt, observationErr
 }
 
@@ -399,7 +401,9 @@ func appendRawCurrentEventLine(t *testing.T, store *session.Store, line []byte) 
 	}
 	meta := store.Meta()
 	meta.LastSequence = record.Seq
-	if _, err := runtimeTestSessionPersistence.ObservePersistedStore(t.Context(), session.PersistedStoreSnapshot{SessionDir: store.Dir(), Meta: meta}); err != nil {
+	if _, err := runtimeTestSessionPersistence.ObservePersistedStore(t.Context(), session.PersistedStorePublication{
+		Snapshot: session.PersistedStoreSnapshot{SessionDir: store.Dir(), Meta: meta},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	return mustOpenFileTestSession(t, store.Dir())
@@ -797,8 +801,8 @@ func publishTestWorkflowExecution(t *testing.T, engine *Engine, workflowCfg *wor
 		workflowCfg.ScopeID = runtimeids.NewExecutionScopeID()
 	}
 	instructions := &workflowCfg.Instructions
-	if instructions.CurrentNode.TaskID == "" && instructions.CurrentNode.NodeID == "" {
-		reference, err := workflow.NewCurrentNodeReference("test-task", "test-current-node", nil)
+	if instructions.CurrentNode.TaskID.IsZero() && instructions.CurrentNode.NodeID == "" {
+		reference, err := workflow.NewCurrentNodeReference(idfixture.TaskID("test-task"), "test-current-node", nil)
 		if err != nil {
 			t.Fatalf("create test current node reference: %v", err)
 		}
@@ -824,7 +828,7 @@ func publishTestWorkflowAgentAssociation(t *testing.T, engine *Engine, workflowC
 
 func mustTestCurrentNodeReference(t *testing.T, taskID string, nodeID string, branchKey *workflow.TransitionBranchKey) workflow.CurrentNodeReference {
 	t.Helper()
-	reference, err := workflow.NewCurrentNodeReference(workflow.TaskID(taskID), workflow.NodeID(nodeID), branchKey)
+	reference, err := workflow.NewCurrentNodeReference(idfixture.TaskID(taskID), workflow.NodeID(nodeID), branchKey)
 	if err != nil {
 		t.Fatalf("NewCurrentNodeReference: %v", err)
 	}

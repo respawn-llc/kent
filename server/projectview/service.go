@@ -2,6 +2,7 @@ package projectview
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"errors"
 	"fmt"
 	"os"
@@ -13,7 +14,7 @@ import (
 	"core/server/operation"
 	"core/server/registry"
 	"core/server/sessionruntime"
-	"core/server/workflow"
+
 	"core/server/workflowexecution"
 	"core/server/workflowstore"
 	servicecontract "core/shared/apicontract"
@@ -24,13 +25,13 @@ import (
 )
 
 type Service struct {
+	sessionCatalogRuntime *registry.RuntimeRegistry
 	metadata              *metadata.Store
 	operations            *operation.OperationOwner
-	sessionCatalogRuntime *registry.RuntimeRegistry
 	runtimeAuthority      *sessionruntime.Authority
 	taskMutations         *workflowexecution.TaskMutationCoordinator
 	workflowExecution     interface {
-		EnsureTaskQuiescent(workflow.TaskID) error
+		EnsureTaskQuiescent(runtimeids.TaskID) error
 	}
 	workflowStore *workflowstore.Store
 }
@@ -69,7 +70,7 @@ func (s *Service) WithSessionCatalogRuntime(runtime *registry.RuntimeRegistry) *
 }
 
 func (s *Service) WithWorkflowExecution(taskMutations *workflowexecution.TaskMutationCoordinator, execution interface {
-	EnsureTaskQuiescent(workflow.TaskID) error
+	EnsureTaskQuiescent(runtimeids.TaskID) error
 }, store *workflowstore.Store) *Service {
 	if s == nil {
 		return nil
@@ -400,7 +401,7 @@ func (s *Service) deleteProject(ctx context.Context, req *projectpb.DeleteProjec
 
 	deleteProject := func(ctx context.Context) ([]serverapi.ProjectDeleteBlocker, error) {
 		for _, taskID := range taskIDs {
-			if err := s.workflowExecution.EnsureTaskQuiescent(workflow.TaskID(taskID)); err != nil {
+			if err := s.workflowExecution.EnsureTaskQuiescent(taskID); err != nil {
 				return nil, err
 			}
 		}
@@ -431,7 +432,7 @@ func (s *Service) deleteProject(ctx context.Context, req *projectpb.DeleteProjec
 		if err != nil {
 			return nil, err
 		}
-		if !metadata.StringSetsEqual(taskIDs, currentTaskIDs) {
+		if !metadata.SetsEqual(taskIDs, currentTaskIDs) {
 			return nil, workflowstore.ErrProjectDeletePreparationInvalidated
 		}
 		persistenceRoot := s.metadata.PersistenceRoot()
@@ -457,12 +458,8 @@ func (s *Service) deleteProject(ctx context.Context, req *projectpb.DeleteProjec
 		}
 		return nil, nil
 	}
-	workflowTaskIDs := make([]workflow.TaskID, 0, len(taskIDs))
-	for _, taskID := range taskIDs {
-		workflowTaskIDs = append(workflowTaskIDs, workflow.TaskID(taskID))
-	}
 	var blockers []serverapi.ProjectDeleteBlocker
-	err = s.taskMutations.RunMany(ctx, workflowTaskIDs, func(ctx context.Context) error {
+	err = s.taskMutations.RunMany(ctx, taskIDs, func(ctx context.Context) error {
 		var runErr error
 		blockers, runErr = deleteProject(ctx)
 		return runErr

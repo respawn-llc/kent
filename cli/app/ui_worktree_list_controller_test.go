@@ -1,13 +1,17 @@
 package app
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"core/cli/app/internal/worktreeui"
 	chatpb "core/shared/protoapi/gen/kent/api/chat"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
+	"core/shared/runtimeids"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestNewSessionWorktreeDeletionExcludesDistinctGitMainWorktree(t *testing.T) {
@@ -97,6 +101,7 @@ type worktreeListFixture struct {
 func newWorktreeListFixture(t *testing.T, client *worktreeCommandTestClient) *worktreeListFixture {
 	t.Helper()
 	model := newWorktreeControllerTestModel(t, client, uiWorktreeOverlayPhaseList)
+	model.openWorktreeOverlay(uiWorktreeOpenIntent{})
 	model.worktrees.entries = []worktreeui.Item{
 		mustProjectWorktreeItem(t, testRegisteredWorktreeListEntry("wt-feature", "feature", "/wt/feature", "feature", false, false, true, true)),
 		mustProjectWorktreeItem(t, testRegisteredWorktreeListEntry("wt-current", "current", "/wt/current", "current", false, true, true, true)),
@@ -182,9 +187,6 @@ func TestWorktreeListControllerEnterWorktreeSubmitsSwitch(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("expected switch command")
 	}
-	if !fixture.model.worktrees.switchPending {
-		t.Fatal("expected switch pending state")
-	}
 	result := cmd()
 	if _, ok := result.(worktreeSwitchDoneMsg); !ok {
 		t.Fatalf("command message type = %T, want worktreeSwitchDoneMsg", result)
@@ -194,19 +196,63 @@ func TestWorktreeListControllerEnterWorktreeSubmitsSwitch(t *testing.T) {
 	}
 }
 
-func TestWorktreeListControllerQueuesStableSwitchTarget(t *testing.T) {
-	fixture := newWorktreeListFixture(t, nil)
+func TestWorktreePickerSubmitsEverySwitchInOrder(t *testing.T) {
+	client := &worktreeCommandTestClient{}
+	fixture := newWorktreeListFixture(t, client)
 	fixture.model.worktrees.selection = 1
-	fixture.model.worktrees.switchPending = true
-
-	cmd := fixture.press(tea.KeyMsg{Type: tea.KeyEnter})
-	if cmd != nil {
-		t.Fatal("queued switch returned a command while another switch is pending")
+	first := fixture.press(tea.KeyMsg{Type: tea.KeyEnter})
+	if first == nil {
+		t.Fatal("first switch did not start")
 	}
-	if fixture.model.worktrees.queuedTransition == nil ||
-		fixture.model.worktrees.queuedTransition.Selector == nil ||
-		*fixture.model.worktrees.queuedTransition.Selector != "wt-feature" {
-		t.Fatalf("queued transition = %+v, want stable worktree ID", fixture.model.worktrees.queuedTransition)
+	for _, selector := range []string{"feature-two", "feature-three"} {
+		if _, cmd := fixture.model.inputController().handleWorktreeSwitchCommand(selector); cmd != nil {
+			t.Fatalf("switch to %q started before the first acknowledgement", selector)
+		}
+	}
+	fixture.model = applyWorktreeCmdMessages(t, fixture.model, first)
+	want := []string{"wt-feature", "feature-two", "feature-three"}
+	if len(client.enterRequests) != len(want) {
+		t.Fatalf("got %d switch requests, want %d", len(client.enterRequests), len(want))
+	}
+	for i, req := range client.enterRequests {
+		if req.Selector != want[i] {
+			t.Fatalf("switch %d selected %q, want %q", i, req.Selector, want[i])
+		}
+	}
+}
+
+func TestWorktreeSwitchAcknowledgementPreservesOpenedCreateForm(t *testing.T) {
+	fixture := newWorktreeListFixture(t, &worktreeCommandTestClient{})
+	fixture.model.worktrees.selection = 1
+	switchCmd := fixture.press(tea.KeyMsg{Type: tea.KeyEnter})
+
+	fixture.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	fixture.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("feature/draft")})
+	fixture.update(switchCmd())
+
+	if !fixture.model.worktrees.open || fixture.model.worktrees.phase != uiWorktreeOverlayPhaseCreate {
+		t.Fatal("acknowledging the switch closed the newly opened create form")
+	}
+	if got := fixture.model.worktrees.create.branchTarget.Text(); got != "feature/draft" {
+		t.Fatalf("branch draft = %q, want feature/draft", got)
+	}
+}
+
+func TestWorktreeSwitchAcknowledgementRefreshesSessionHydratedAfterSubmission(t *testing.T) {
+	fixture := newWorktreeListFixture(t, &worktreeCommandTestClient{})
+	fixture.model.worktrees.selection = 1
+	selectedSession, err := runtimeids.ParseSessionID(fixture.model.currentRuntimeSessionID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	switchCmd := fixture.press(tea.KeyMsg{Type: tea.KeyEnter})
+	fixture.model.resetPendingWorkRefreshScope(selectedSession)
+	msgs := collectCmdMessages(t, fixture.update(switchCmd()))
+	if !slices.ContainsFunc(msgs, func(msg tea.Msg) bool {
+		_, ok := msg.(pendingWorkRefreshDoneMsg)
+		return ok
+	}) {
+		t.Fatal("the acknowledged switch did not refresh Pending Work for the Session")
 	}
 }
 
@@ -302,13 +348,12 @@ func TestWorktreeListControllerMainWorkspaceDeleteKeysShowNotice(t *testing.T) {
 
 func TestWorktreeListDeleteIntentSurvivesSelectorChangeDuringRefresh(t *testing.T) {
 	entry := testRefreshedWorktreeListResponse().Worktrees[1]
-	fixture := newWorktreeListFixture(t, &worktreeCommandTestClient{previewResp: &worktreepb.DeletePreviewSuccess{Worktree: entry.Topology, DeletionSelector: entry.Projection.Selector}})
-	fixture.model.worktrees.selection = 1
-	fixture.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
-	cmd := fixture.update(worktreeListDoneMsg{
-		token:     fixture.model.worktreeListGeneration,
-		workspace: &worktreepb.WorkspaceListSuccess{Worktrees: testRefreshedWorktreeListResponse().Worktrees},
+	fixture := newWorktreeListFixture(t, &worktreeCommandTestClient{
+		workspaceResp: &worktreepb.WorkspaceListSuccess{Worktrees: testRefreshedWorktreeListResponse().Worktrees},
+		previewResp:   &worktreepb.DeletePreviewSuccess{Worktree: entry.Topology, DeletionSelector: entry.Projection.Selector},
 	})
+	fixture.model.worktrees.selection = 1
+	cmd := fixture.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
 	fixture.model = applyWorktreeCmdMessages(t, fixture.model, cmd)
 	if fixture.model.worktrees.phase != uiWorktreeOverlayPhaseDeleteConfirm {
 		t.Fatalf("phase = %q, want delete confirmation", fixture.model.worktrees.phase)
@@ -534,8 +579,52 @@ func TestClosedWorktreeListResultCannotHydrateReplacementOverlay(t *testing.T) {
 	if len(updated.worktrees.entries) != 0 {
 		t.Fatalf("replacement entries = %+v, want pending replacement list", updated.worktrees.entries)
 	}
-	if !updated.worktrees.listPending {
+	if !updated.worktrees.isLoading() {
 		t.Fatal("stale list result cleared replacement list pending state")
+	}
+}
+
+func TestOverlappingWorktreeListsShowEachSameWorkspaceResult(t *testing.T) {
+	client := &worktreeCommandTestClient{workspaceResp: workspaceListFixture(testLinkedWorktreeListResponse())}
+	fixture := newWorktreeListFixture(t, client)
+	earlier := fixture.listDone(fixture.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}}))
+	client.workspaceResp = workspaceListFixture(testRefreshedWorktreeListResponse())
+	later := fixture.listDone(fixture.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}}))
+
+	fixture.update(later)
+	if !fixture.model.worktrees.isLoading() || len(fixture.model.worktrees.entries) != 2 ||
+		fixture.model.worktrees.entries[1].CanonicalRoot != "/wt/feature" {
+		t.Fatalf("the refreshed Worktree list should be visible while the earlier read is pending: %+v", fixture.model.worktrees.entries)
+	}
+	word := worktreeui.DisplayName(fixture.model.worktrees.entries[1])
+	lines := fixture.model.layout().renderWorktreeList(100, 18, uiStyles{})
+	if !slices.Contains(strings.Fields(ansi.Strip(strings.Join(lines, "\n"))), word) {
+		t.Fatalf("the pending read hides the refreshed Worktree %q", word)
+	}
+	fixture.update(earlier)
+	if fixture.model.worktrees.isLoading() || len(fixture.model.worktrees.entries) != 2 ||
+		fixture.model.worktrees.entries[1].CanonicalRoot != "/wt/feature-a" {
+		t.Fatalf("the earlier result still describes the same Workspace and should be displayed: %+v", fixture.model.worktrees.entries)
+	}
+}
+
+func TestWorktreeListIgnoresReadFromPreviousWorkspace(t *testing.T) {
+	client := &worktreeCommandTestClient{workspaceResp: workspaceListFixture(testLinkedWorktreeListResponse())}
+	fixture := newWorktreeListFixture(t, client)
+	oldWorkspace := fixture.listDone(fixture.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}}))
+
+	fixture.model.workspaceContext = uiWorkspaceContext{projectID: "project-2", workspaceID: "workspace-2", root: "/second"}
+	client.workspaceResp = &worktreepb.WorkspaceListSuccess{
+		Worktrees: []*worktreepb.ListEntry{
+			testRegisteredWorktreeListEntry("wt-second", "second", "/wt/second", "second", false, false, true, true),
+		},
+	}
+	currentWorkspace := fixture.listDone(fixture.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}}))
+	fixture.update(currentWorkspace)
+	fixture.update(oldWorkspace)
+
+	if len(fixture.model.worktrees.entries) != 1 || fixture.model.worktrees.entries[0].CanonicalRoot != "/wt/second" {
+		t.Fatalf("read from the previous Workspace replaced the displayed list: %+v", fixture.model.worktrees.entries)
 	}
 }
 

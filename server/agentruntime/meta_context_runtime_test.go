@@ -145,7 +145,7 @@ func TestFreshWorkflowMetaContextRetriesCommittedObserverFailureWithoutDuplicate
 	}
 
 	counts := make(map[llm.MessageType]int)
-	for _, message := range engine.transcriptRuntimeState().SnapshotMessages() {
+	for _, message := range engine.transcriptState.SnapshotMessages() {
 		if message.MessageType != nil {
 			counts[*message.MessageType]++
 		}

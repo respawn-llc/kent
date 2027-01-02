@@ -4,9 +4,56 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { appI18n } from "@/i18n";
-import { createTaskDetailTestServices, taskDetailResponse } from "@/test-support/task-detail";
+import {
+  createTaskDetailTestServices,
+  taskActionFixture,
+  taskDetailResponse,
+} from "@/test-support/task-detail";
 import { deferred } from "@/test-support/chat-runtime";
 import { createTaskDetailViewModel, useTaskDetailActions, useTaskDetailReads } from "./TaskDetailViewModel";
+
+it("shares a pending deletion across Task Detail destinations in the same window", async () => {
+  const services = createTaskDetailTestServices(taskActionFixture(taskDetailResponse, { canDelete: true }));
+  const response = deferred<Awaited<ReturnType<typeof services.api.deleteTask>>>();
+  const remove = vi.spyOn(services.api, "deleteTask").mockReturnValue(response.promise);
+  const client = new QueryClient();
+  function open() {
+    const model = createTaskDetailViewModel({
+      services,
+      client,
+      taskID: "00000000-0000-4000-8000-000000000001",
+      enabled: true,
+      t: appI18n.t,
+      push: vi.fn(),
+    });
+    return renderHook(
+      () => ({ reads: useTaskDetailReads(model, true), actions: useTaskDetailActions(model) }),
+      { wrapper: ({ children }: { children: ReactNode }) => <RegistryProvider>{children}</RegistryProvider> },
+    );
+  }
+  const { result: first, unmount } = open();
+  await waitFor(() => {
+    expect(first.current.reads.detail.isSuccess).toBe(true);
+  });
+  const dismiss = vi.fn(async () => ({ kind: "accepted" as const }));
+  await act(async () => {
+    first.current.actions.remove({ dismiss });
+  });
+  unmount();
+  const { result: second } = open();
+  await waitFor(() => {
+    expect(second.current.reads.detail.isSuccess).toBe(true);
+    expect(second.current.actions.deletionPending).toBe(true);
+  });
+  await act(async () => {
+    second.current.actions.remove({ dismiss });
+  });
+  await act(async () => {
+    response.resolve({});
+  });
+  expect(remove).toHaveBeenCalledTimes(1);
+  expect(dismiss).toHaveBeenCalledTimes(1);
+});
 
 it("admits only one comment submission when invoked twice in the same turn", async () => {
   const services = createTaskDetailTestServices(taskDetailResponse);
@@ -16,7 +63,7 @@ it("admits only one comment submission when invoked twice in the same turn", asy
   const model = createTaskDetailViewModel({
     services,
     client,
-    taskID: "task-1",
+    taskID: "00000000-0000-4000-8000-000000000001",
     enabled: true,
     t: appI18n.t,
     push: vi.fn(),
@@ -60,7 +107,7 @@ it("does not submit blank comment input", async () => {
   const model = createTaskDetailViewModel({
     services,
     client,
-    taskID: "task-1",
+    taskID: "00000000-0000-4000-8000-000000000001",
     enabled: true,
     t: appI18n.t,
     push: vi.fn(),
@@ -84,7 +131,7 @@ it("does not submit blank comment input", async () => {
 
 it("completes an accepted comment for its originating Task without clearing the replacement Task draft", async () => {
   const services = createTaskDetailTestServices(taskDetailResponse);
-  const task = await services.api.getTask("task-1");
+  const task = await services.api.getTask("00000000-0000-4000-8000-000000000001");
   vi.spyOn(services.api, "getTask").mockImplementation(async (id) => ({ ...task, id }));
   const response = deferred<Awaited<ReturnType<typeof services.api.addComment>>>();
   const addComment = vi.spyOn(services.api, "addComment").mockReturnValue(response.promise);
@@ -105,7 +152,7 @@ it("completes an accepted comment for its originating Task without clearing the 
       body: useAtomValue(model.editing.state).newCommentBody,
     }),
     {
-      initialProps: { model: createModel("task-1") },
+      initialProps: { model: createModel("00000000-0000-4000-8000-000000000001") },
       wrapper: ({ children }: { children: ReactNode }) => <RegistryProvider>{children}</RegistryProvider>,
     },
   );
@@ -118,11 +165,11 @@ it("completes an accepted comment for its originating Task without clearing the 
     view.result.current.actions.submitComment({ onChanged });
   });
   await waitFor(() => {
-    expect(addComment).toHaveBeenCalledWith("task-1", "Task A comment");
+    expect(addComment).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000001", "Task A comment");
   });
-  view.rerender({ model: createModel("task-2") });
+  view.rerender({ model: createModel("00000000-0000-4000-8000-000000000002") });
   await waitFor(() => {
-    expect(view.result.current.reads.detail.data?.id).toBe("task-2");
+    expect(view.result.current.reads.detail.data?.id).toBe("00000000-0000-4000-8000-000000000002");
   });
   act(() => {
     view.result.current.actions.editNewComment("Task B draft");

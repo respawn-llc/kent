@@ -5,7 +5,7 @@ import * as Atom from "effect/reactivity/Atom";
 import type { TFunction } from "i18next";
 
 import { type ApiService, type WorktreeSwitch, type WorktreeScope } from "@/api";
-import { mutationPendingAtom, queryAtom, type StatusController } from "@/app-facade";
+import { concurrentQueryAction, type StatusController } from "@/app-facade";
 import { worktreeErrorMessage } from "./worktreeErrorMessage";
 
 export function createWorktreeActions({
@@ -25,9 +25,7 @@ export function createWorktreeActions({
   t: TFunction;
   refreshOpenWorktreeList(scope: WorktreeScope): void | Promise<void>;
 }>) {
-  const mutationKey = ["worktree-switch", sessionID, crypto.randomUUID()];
   const observer = new MutationObserver(client, {
-    mutationKey,
     mutationFn: async (operation: WorktreeSwitchRequest) => {
       if (sessionID === null) throw new Error("Worktree transition requires a Session");
       if (operation.kind === "selector") {
@@ -51,11 +49,11 @@ export function createWorktreeActions({
       });
     },
   });
-  const switching = queryAtom(observer);
-  const requestPending = mutationPendingAtom(client, { mutationKey });
-  const submitSwitch = async (operation: WorktreeSwitchRequest) => {
-    await observer.mutate(operation).catch(() => undefined);
-  };
+  const {
+    request: switching,
+    pending: requestPending,
+    submit: submitSwitch,
+  } = concurrentQueryAction(client, observer);
   const switchWorktree = Atom.fn<WorktreeSwitchRequest>()(
     (operation) =>
       Effect.promise(async () => {

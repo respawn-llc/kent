@@ -27,7 +27,7 @@ func TestBoundedOverlayFramesFitTerminal(t *testing.T) {
 	_ = list.activateSurface(uiSurfaceWorktree)
 
 	create := sizedTestUIModel(newWorktreeCreateControllerTestModel(t, nil), width, height)
-	create.worktrees.create.submitting = true
+	create.worktrees.create.setupProgress = &uiWorktreeSetupProgressState{}
 	create.worktrees.create.setupEvent = &worktreepb.SetupEvent{
 		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
 		Phase: &worktreepb.SetupEvent_Started{

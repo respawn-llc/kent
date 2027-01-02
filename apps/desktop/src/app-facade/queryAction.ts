@@ -2,13 +2,46 @@ import { useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react";
 import type {
   InfiniteQueryObserver,
   MutationObserver,
+  MutationKey,
+  MutationOptions,
+  QueryClient,
   QueryObserver,
   QueryObserverResult,
   QueryKey,
 } from "@tanstack/react-query";
 import * as Effect from "effect/Effect";
 import * as Atom from "effect/reactivity/Atom";
-import { queryAtom } from "./queryAtom";
+import { mutationPendingAtom, queryAtom } from "./queryAtom";
+
+// Actions shared across mounts must check the same cache entry their readers observe.
+export function submitKeyedMutation<A, E, V, C>(
+  client: QueryClient,
+  mutationKey: MutationKey,
+  options: MutationOptions<A, E, V, C>,
+  input: V,
+) {
+  return Effect.gen(function* () {
+    if (client.isMutating({ mutationKey, exact: true }) > 0) return;
+    yield* Effect.tryPromise(async () =>
+      client
+        .getMutationCache()
+        .build(client, { ...options, mutationKey })
+        .execute(input),
+    ).pipe(Effect.ignore);
+  });
+}
+
+export function keyedQueryAction<A, E, V = void, C = unknown>(
+  client: QueryClient,
+  mutationKey: MutationKey,
+  options: MutationOptions<A, E, V, C>,
+) {
+  const filters = { mutationKey, exact: true };
+  const submit = Atom.fn<V>()((input) => submitKeyedMutation(client, mutationKey, options, input), {
+    concurrent: true,
+  });
+  return { submit, pending: mutationPendingAtom(client, filters) } as const;
+}
 
 export function queryReadActions<Q, E, A, D, K extends QueryKey>(observer: QueryObserver<Q, E, A, D, K>) {
   return {
@@ -47,6 +80,23 @@ function guardedReadAction<R extends Pick<QueryObserverResult, "isEnabled" | "is
       }),
     { concurrent: true },
   );
+}
+
+// The observer reports only its latest call. Each destination supplies its own
+// mutation function, so earlier concurrent calls also count toward its spinner.
+export function concurrentQueryAction<A, E, V, C>(
+  client: QueryClient,
+  observer: MutationObserver<A, E, V, C>,
+) {
+  const { mutationFn } = observer.options;
+  if (!mutationFn) throw new Error("Concurrent actions require a mutation function");
+  const pending = mutationPendingAtom(client, {
+    predicate: (mutation) => mutation.options.mutationFn === mutationFn,
+  });
+  const submit = async (input: V) => {
+    await observer.mutate(input).catch(() => undefined);
+  };
+  return { request: queryAtom(observer), pending, submit };
 }
 
 export function queryAction<A, E, V, C>(observer: MutationObserver<A, E, V, C>) {

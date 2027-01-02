@@ -4,7 +4,8 @@ import { useTranslation } from "react-i18next";
 import { useAtomValue, useAtomSuspense, useAtomRefresh } from "@effect/atom-react";
 import { useQueryClient } from "@tanstack/react-query";
 
-import { errorMessage, isProjectMissingError, type WorkflowGraphSavePreview } from "@/api";
+import { isProjectMissingError, type WorkflowGraphSavePreview } from "@/api";
+import { requestFailureMessage } from "@/app-facade";
 import type { SidebarPageNavigator } from "@/app-facade";
 import {
   SidebarRootOwner,
@@ -108,12 +109,16 @@ function WorkflowSettingsRoute({ navigator, projectID, workflowID }: WorkflowEdi
   if (data.workflowQuery.isError) {
     return (
       <ErrorState
-        body={errorMessage(data.workflowQuery.error)}
+        body={requestFailureMessage(data.workflowQuery.error, t, t("app.requestFailure.generic"), {
+          surface: "full",
+        })}
         onRetry={() => {
           save.retryLoad(undefined);
         }}
         retryLabel={t("app.retry")}
-        title={t("workflowEditor.loadFailed")}
+        title={t(
+          data.workflowQuery.isRefetchError ? "workflowEditor.refreshFailed" : "workflowEditor.loadFailed",
+        )}
       />
     );
   }
@@ -122,7 +127,7 @@ function WorkflowSettingsRoute({ navigator, projectID, workflowID }: WorkflowEdi
   }
   return (
     <>
-      <WorkflowEditorObservationFailures model={model} />
+      <WorkflowEditorObservationFailure model={model} />
       <WorkflowSettingsSurface
         controller={controller}
         navigator={navigator}
@@ -223,6 +228,7 @@ function WorkflowEditorRouteContent({
   if (viewState.kind !== "ready") {
     return (
       <WorkflowEditorNonReadyState
+        refreshFailed={data.workflowQuery.isRefetchError}
         onRetryLinks={() => {
           save.retryLinks(undefined);
         }}
@@ -238,7 +244,7 @@ function WorkflowEditorRouteContent({
 
   return (
     <>
-      <WorkflowEditorObservationFailures model={model} />
+      <WorkflowEditorObservationFailure model={model} />
       <WorkflowEditorReadyView
         activeEmbeddedInspectorInitialFocus={activeEmbeddedInspector?.initialFocus}
         activeEmbeddedInspectorSelection={activeEmbeddedInspector?.selection ?? null}
@@ -263,31 +269,18 @@ function WorkflowEditorRouteContent({
   );
 }
 
-function WorkflowEditorObservationFailures({ model }: Readonly<{ model: WorkflowEditorViewModel }>) {
+function WorkflowEditorObservationFailure({ model }: Readonly<{ model: WorkflowEditorViewModel }>) {
   const { t } = useTranslation();
-  const workflowError = useAtomSuspense(model.workflowObservation).value;
-  const projectError = useAtomSuspense(model.projectObservation).value;
-  const retryWorkflow = useAtomRefresh(model.workflowObservation);
-  const retryProject = useAtomRefresh(model.projectObservation);
-  const observations = [
-    { key: "workflow", error: workflowError, retry: retryWorkflow },
-    { key: "project", error: projectError, retry: retryProject },
-  ];
-  return (
-    <>
-      {observations.map((observation) => {
-        return observation.error === null ? null : (
-          <ErrorState
-            key={observation.key}
-            fullPage={false}
-            body={errorMessage(observation.error)}
-            title={t("workflowEditor.loadFailed")}
-            onRetry={observation.retry}
-            retryLabel={t("app.retry")}
-          />
-        );
-      })}
-    </>
+  const error = useAtomSuspense(model.observation).value;
+  const retry = useAtomRefresh(model.observation);
+  return error === null ? null : (
+    <ErrorState
+      fullPage={false}
+      body={requestFailureMessage(error, t, t("app.requestFailure.generic"))}
+      title={t("workflowEditor.observationFailed")}
+      onRetry={retry}
+      retryLabel={t("app.retry")}
+    />
   );
 }
 
@@ -476,10 +469,12 @@ function embeddedSelectionMatchesNode(
 function WorkflowEditorNonReadyState({
   onRetryLinks,
   onRetryLoad,
+  refreshFailed,
   viewState,
 }: Readonly<{
   onRetryLinks: () => void;
   onRetryLoad: () => void;
+  refreshFailed: boolean;
   viewState: Exclude<ReturnType<typeof workflowEditorViewState>, { kind: "ready" }>;
 }>) {
   const { t } = useTranslation();
@@ -489,9 +484,8 @@ function WorkflowEditorNonReadyState({
   if (viewState.kind === "linkError") {
     return (
       <ErrorState
-        body={errorMessage(viewState.error)}
+        body={requestFailureMessage(viewState.error, t, t("app.requestFailure.generic"), { surface: "full" })}
         chromePadding
-        contentWidth="full"
         onRetry={onRetryLinks}
         retryLabel={t("app.retry")}
         title={t("workflowEditor.linkLoadFailed")}
@@ -503,7 +497,6 @@ function WorkflowEditorNonReadyState({
       <ErrorState
         body={t("workflowEditor.unlinkedBody")}
         chromePadding
-        contentWidth="full"
         reveal={false}
         title={t("workflowEditor.unlinkedTitle")}
       />
@@ -511,12 +504,11 @@ function WorkflowEditorNonReadyState({
   }
   return (
     <ErrorState
-      body={errorMessage(viewState.error)}
+      body={requestFailureMessage(viewState.error, t, t("app.requestFailure.generic"), { surface: "full" })}
       chromePadding
-      contentWidth="full"
       onRetry={onRetryLoad}
       retryLabel={t("app.retry")}
-      title={t("workflowEditor.loadFailed")}
+      title={t(refreshFailed ? "workflowEditor.refreshFailed" : "workflowEditor.loadFailed")}
     />
   );
 }

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react";
+import { useAtomSet } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import * as Effect from "effect/Effect";
 import type {
@@ -27,7 +27,7 @@ import {
   type TaskInitiatingAction,
   type TaskInitiatingActionResult,
 } from "./executionTargetContinuation";
-import { createTaskRequests } from "./taskRequests";
+import { submitTaskRequest, usePendingTaskIDs } from "./taskRequests";
 
 export type PendingTaskInitiatingAction =
   | Readonly<{
@@ -74,7 +74,6 @@ type Preview = Readonly<{
 }>;
 
 function createTaskInitiatingActions(client: QueryClient) {
-  const requests = createTaskRequests(client);
   const run = Atom.fn<
     Options &
       Readonly<{
@@ -88,7 +87,7 @@ function createTaskInitiatingActions(client: QueryClient) {
       Effect.gen(function* () {
         const { action, selection } = input;
         const taskID = taskInitiatingActionTaskID(action);
-        const operation = requests.start(taskID, action.kind === "resume" ? "resume" : "start-move", {
+        yield* submitTaskRequest(client, taskID, action.kind === "resume" ? "resume" : "start-move", {
           mutationFn: async () => input.execute(action, selection),
           async onSuccess(result) {
             const { response } = result;
@@ -132,8 +131,6 @@ function createTaskInitiatingActions(client: QueryClient) {
             } else input.onError(action, error);
           },
         });
-        if (operation === null) return;
-        yield* Effect.tryPromise(async () => operation).pipe(Effect.ignore);
       }),
     { concurrent: true },
   );
@@ -142,7 +139,7 @@ function createTaskInitiatingActions(client: QueryClient) {
   >()(
     (input) =>
       Effect.gen(function* () {
-        const operation = requests.start(input.taskID, "start-move", {
+        yield* submitTaskRequest(client, input.taskID, "start-move", {
           mutationFn: input.execute,
           onSuccess(response) {
             if (response.outcome === "no_op") return;
@@ -158,31 +155,30 @@ function createTaskInitiatingActions(client: QueryClient) {
           },
           onError: input.onError,
         });
-        if (operation !== null) yield* Effect.tryPromise(async () => operation).pipe(Effect.ignore);
       }),
     { concurrent: true },
   );
-  return { requests: requests.pending, run, preview } as const;
+  return { run, preview } as const;
 }
 
 export function useTaskInitiatingActionController(options: Options) {
   const { logger } = useAppServices();
   const client = useQueryClient();
   const model = useMemo(() => createTaskInitiatingActions(client), [client]);
-  useAtomMount(model.requests);
   const [pending, setPending] = useState<PendingTaskInitiatingAction | null>(null);
-  const requests = useAtomValue(model.requests);
+  const pendingStartMoveTaskIDs = usePendingTaskIDs("start-move");
+  const pendingResumeTaskIDs = usePendingTaskIDs("resume");
   const submit = useAtomSet(model.run, { mode: "value" });
   const preview = useAtomSet(model.preview, { mode: "value" });
   const confirmationTaskID = pending === null ? null : taskInitiatingActionTaskID(pending.action);
   return {
     pending,
     confirmationTaskID,
-    pendingStartMoveTaskIDs: requests.startMove,
-    pendingResumeTaskIDs: requests.resume,
+    pendingStartMoveTaskIDs,
+    pendingResumeTaskIDs,
     running:
       pending !== null &&
-      (pending.action.kind === "resume" ? requests.resume : requests.startMove).has(
+      (pending.action.kind === "resume" ? pendingResumeTaskIDs : pendingStartMoveTaskIDs).has(
         taskInitiatingActionTaskID(pending.action),
       ),
     run: (action: TaskInitiatingAction, selection?: WorkflowExecutionTargetSelection) => {

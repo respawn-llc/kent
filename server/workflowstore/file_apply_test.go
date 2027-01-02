@@ -13,7 +13,6 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
-	"sigs.k8s.io/kustomize/kyaml/yaml"
 	"slices"
 	"testing"
 )
@@ -69,18 +68,25 @@ func TestFileApplyRevisions(t *testing.T) {
 		baseline = issues
 	}
 	req.Definition.Transitions["finish"].Branches["done"] = branch
+	assertAuthoredIssue := func(check func(workflow.ValidationError) bool) {
+		t.Helper()
+		result, err := s.ApplyWorkflowFile(ctx, req)
+		if err != nil || result.Outcome != FileBlocked || !slices.ContainsFunc(result.Graph.Blockers, func(b WorkflowGraphSaveBlocker) bool {
+			var issues FileAuthoredNodeIssues
+			return errors.As(b.CandidateError, &issues) && slices.ContainsFunc(issues, check)
+		}) {
+			t.Fatal(result, err)
+		}
+	}
 	for _, k := range []workflow.NodeKind{"agent", "terminal", "script"} {
 		req.Definition.Nodes["extra"] = workflowfile.Node{Kind: k, CompletionMode: new("unknown")}
-		result, err := s.ApplyWorkflowFile(ctx, req)
-		if err != nil || result.Outcome != FileBlocked || !slices.ContainsFunc(result.Graph.ValidationResults[workflow.ValidationContextDraft].BlockingErrors(), func(v workflow.ValidationError) bool {
+		assertAuthoredIssue(func(v workflow.ValidationError) bool {
 			reason := workflow.CodeNonAgentCompletionMode
 			if k == "agent" {
 				reason = workflow.CodeUnsupportedCompletionMode
 			}
 			return v.Code == reason && v.FieldName == "completion_mode" && v.NodeID != nil && v.CompletionMode != nil && *v.CompletionMode == "unknown" && v.NodeKey != nil && *v.NodeKey == "extra" && v.NodeKind != nil && *v.NodeKind == k
-		}) {
-			t.Fatal(k, result.Outcome, err)
-		}
+		})
 	}
 	delete(req.Definition.Nodes, "extra")
 	for _, tc := range []struct {
@@ -92,12 +98,9 @@ func TestFileApplyRevisions(t *testing.T) {
 		{"subagent_role", workflowfile.Node{Kind: "terminal", Assignee: new("coder")}},
 	} {
 		req.Definition.Nodes["extra"] = tc.n
-		r, err := s.ApplyWorkflowFile(ctx, req)
-		if err != nil || r.Outcome != FileBlocked || !slices.ContainsFunc(r.Graph.ValidationResults[workflow.ValidationContextDraft].BlockingErrors(), func(v workflow.ValidationError) bool {
-			return v.FieldName == tc.field && v.NodeKey != nil && *v.NodeKey == "extra" && v.NodeID != nil
-		}) {
-			t.Fatal(tc.field, r.Outcome, err)
-		}
+		assertAuthoredIssue(func(v workflow.ValidationError) bool {
+			return v.Code == workflow.CodeInapplicableNodeField && v.FieldName == tc.field && v.NodeID != nil && v.NodeKey != nil && *v.NodeKey == "extra" && v.NodeKind != nil && *v.NodeKind == tc.n.Kind
+		})
 	}
 	delete(req.Definition.Nodes, "extra")
 	assertIssue := func(check func(FileGraphIssue) bool) {
@@ -147,12 +150,8 @@ func TestFileApplyBindsExistingWorkflow(t *testing.T) {
 	}
 	start := workflowfile.Key(workflow.NodeKey(nodeByKind(t, before, workflow.NodeKindStart)))
 	end := workflowfile.Key(workflow.NodeKey(nodeByKind(t, before, workflow.NodeKindTerminal)))
-	var prompt yaml.Node
-	if err := prompt.Encode(map[string]string{"text": "Do work."}); err != nil {
-		t.Fatal(err)
-	}
 	d := workflowfile.Definition{ID: id, Revision: record.Version, Name: "From file", Nodes: workflowfile.Keyed[workflowfile.Node]{start: {Kind: "start"}, end: {Kind: "terminal"}, "agent": {Kind: "agent", Assignee: new("coder")}}, Transitions: workflowfile.Keyed[workflowfile.Transition]{
-		"start": {Source: start, Name: new("Start"), Branches: workflowfile.Keyed[workflowfile.Branch]{"start": {Target: "agent", Prompt: prompt}}},
+		"start": {Source: start, Name: new("Start"), Branches: workflowfile.Keyed[workflowfile.Branch]{"start": {Target: "agent", Prompt: &workflowfile.InlinePrompt{Text: "Do work."}}}},
 		"done":  {Source: "agent", Name: new("Done"), Branches: workflowfile.Keyed[workflowfile.Branch]{"done": {Target: end}}},
 	}}
 	req := FileApplyRequest{Definition: d, Path: filepath.Join(b.CanonicalRoot, "owned.kwf"), Hash: sha256.Sum256([]byte("owned"))}
@@ -196,7 +195,7 @@ func TestFileApplyBindsExistingWorkflow(t *testing.T) {
 		`{"transition_parameters":{"done":{"summary":"approved"}}}`, task.ID); err != nil {
 		t.Fatal(err)
 	}
-	raw, _, err := (workflowfile.Document{Definition: req.Definition}).Render(workflowfile.Renames{})
+	raw, _, err := req.Definition.Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,19 +203,13 @@ func TestFileApplyBindsExistingWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	opened.Revision++
-	opened.Transitions["finish"] = opened.Transitions["done"]
-	opened.Transitions["done"] = opened.Transitions["start"]
-	delete(opened.Transitions, "start")
-	raw, req.SavedEdit, err = opened.Render(workflowfile.Renames{Transitions: map[workflowfile.Key]workflowfile.Key{"start": "done", "done": "finish"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	saved, err := workflowfile.Decode(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Definition, req.Hash = saved.Definition, sha256.Sum256(raw)
+	req.Definition.Revision++
+	transitions := req.Definition.Transitions
+	transitions["finish"] = transitions["done"]
+	transitions["done"] = transitions["start"]
+	delete(transitions, "start")
+	raw, saved, evidence := saveEditedDefinition(t, opened, req.Definition, workflow.KeyPairs{Transitions: map[workflow.ModelKey]workflow.ModelKey{"start": "done", "done": "finish"}})
+	req.Definition, req.Hash, req.SavedEdit = saved.Definition, sha256.Sum256(raw), evidence
 	apply(FileApplied)
 	nodes, err := s.ListCurrentNodes(ctx, task.ID)
 	if err != nil || len(nodes) != 1 {
@@ -247,7 +240,7 @@ func TestFileApplyChecksBothSourceOwnersAtCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	var conflict metadata.WorkflowSourceConflict
-	if _, err := s.publishFile(ctx, r, p, f, first); !errors.As(err, &conflict) {
+	if _, err := s.publishFile(ctx, r, p, f, &first); !errors.As(err, &conflict) {
 		t.Fatal(err)
 	}
 	if _, err := s.queries.GetWorkflow(ctx, d.ID); !errors.Is(err, sql.ErrNoRows) {
@@ -261,7 +254,7 @@ func TestFileApplyChecksBothSourceOwnersAtCommit(t *testing.T) {
 	if err := s.queries.SetWorkflowAbsoluteSource(ctx, sqlitegen.SetWorkflowAbsoluteSourceParams{WorkflowID: other.Definition.ID, Path: f.Path + ".moved"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.publishFile(ctx, r, p, other, first); !errors.As(err, &conflict) {
+	if _, err := s.publishFile(ctx, r, p, other, &first); !errors.As(err, &conflict) {
 		t.Fatal(err)
 	}
 	row, err := s.queries.GetWorkflow(ctx, other.Definition.ID)

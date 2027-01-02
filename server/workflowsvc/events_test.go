@@ -18,7 +18,7 @@ func workflowEventID() *runtimeids.WorkflowID {
 
 func TestWorkflowProjectEventBrokerRetainsBoundAndClosesOnGap(t *testing.T) {
 	broker := newWorkflowProjectEventBroker()
-	sub := broker.subscribe(stringPtr("project-1"), nil)
+	sub := broker.Subscribe()
 	defer func() { _ = sub.Close() }()
 
 	for index := 0; index <= workflowProjectEventBufferSize; index++ {
@@ -46,7 +46,7 @@ func TestWorkflowProjectEventBrokerRetainsBoundAndClosesOnGap(t *testing.T) {
 
 func TestSessionCatalogBurstPreservesWorkflowEventCapacity(t *testing.T) {
 	broker := newWorkflowProjectEventBroker()
-	sub := broker.subscribe(nil, nil)
+	sub := broker.Subscribe()
 	defer func() { _ = sub.Close() }()
 	publish := func(project string, resource workflowcontract.EventResource, entity string) {
 		t.Helper()

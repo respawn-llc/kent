@@ -64,15 +64,15 @@ func (e *Engine) transcriptHydrationSegmentLocked() TranscriptHydrationSnapshot 
 	if e == nil {
 		return TranscriptHydrationSnapshot{}
 	}
-	streaming, _ := e.transcriptRuntimeState().StreamingSnapshot()
-	thinkingStatus, reasoningTraces := e.transcriptRuntimeState().ReasoningSnapshot()
+	streaming, _ := e.transcriptState.StreamingSnapshot()
+	thinkingStatus, reasoningTraces := e.transcriptState.ReasoningSnapshot()
 	usage := e.ContextUsage()
 	return TranscriptHydrationSnapshot{
-		ConnectionReplacement: e.transcriptRuntimeState().ConnectionReplacement(),
+		ConnectionReplacement: e.transcriptState.ConnectionReplacement(),
 		ActiveAssistants:      streaming,
 		ActiveThinkingStatus:  thinkingStatus,
 		ActiveReasoningTraces: reasoningTraces,
-		InFlightTools:         e.transcriptRuntimeState().LiveToolSnapshot(),
+		InFlightTools:         e.transcriptState.LiveToolSnapshot(),
 		ActiveCompaction:      e.compaction.ActiveSnapshot(),
 		ContextUsage:          &usage,
 		Goal:                  e.Goal(),

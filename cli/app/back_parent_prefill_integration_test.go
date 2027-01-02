@@ -154,9 +154,8 @@ func TestRemoteBackRebindsToParentProjectBeforeRuntimePreparation(t *testing.T) 
 	childModel.statusConfig.SessionViews = sourceServer.SessionViewClient()
 	next, lookupCmd := childModel.inputController().handleBackCommand()
 	childModel = next.(*uiModel)
-	batch := lookupCmd().(tea.BatchMsg)
-	lookupDone := batch[0]().(latestFinalAnswerDoneMsg)
-	next, _ = childModel.Update(lookupDone)
+	lookup, _ := runFinalAnswerLookup(t, lookupCmd)
+	next, _ = childModel.Update(lookup())
 	transition := next.(*uiModel).Transition()
 	handoff, err := resolveSessionAction(context.Background(), sourceServer, nil, child.Meta().SessionID, transition)
 	if err != nil {
@@ -313,20 +312,8 @@ func runBackParentPrefillScenario(t *testing.T, store *metadata.Store, server ba
 
 			next, lookupCmd := childModel.inputController().handleBackCommand()
 			childModel = next.(*uiModel)
-			if lookupCmd == nil || childModel.finalAnswerOperation == nil {
-				t.Fatal("/back did not start the final-answer lookup")
-			}
-			lookupBatchMsg := lookupCmd()
-			batch, ok := lookupBatchMsg.(tea.BatchMsg)
-			if !ok || len(batch) == 0 {
-				t.Fatalf("/back command result = %T, want lookup batch", lookupBatchMsg)
-			}
-			firstLookupMsg := batch[0]()
-			lookupDone, ok := firstLookupMsg.(latestFinalAnswerDoneMsg)
-			if !ok {
-				t.Fatalf("first /back operation result = %T, want final-answer lookup result", firstLookupMsg)
-			}
-			next, quitCmd := childModel.Update(lookupDone)
+			lookup, _ := runFinalAnswerLookup(t, lookupCmd)
+			next, quitCmd := childModel.Update(lookup())
 			childModel = next.(*uiModel)
 			if quitCmd == nil {
 				t.Fatal("successful /back lookup did not request child UI exit")

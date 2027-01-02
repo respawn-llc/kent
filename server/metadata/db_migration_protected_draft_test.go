@@ -51,11 +51,11 @@ func TestProtectedDraftMigrationPreservesActiveDraft(t *testing.T) {
 	want := "  unsent\nmultiline draft  "
 	execSeed(t, db, "session", `INSERT INTO sessions (id, project_id, artifact_relpath, input_draft, created_at_unix_ms, updated_at_unix_ms) VALUES ('draft-session', 'draft-project', 'sessions/draft-session', ?, 1000, 1000)`, want)
 	store := migrateMetadataTestStore(t, root, db)
-	var active string
-	var protected *string
-	if err := store.DB().QueryRowContext(t.Context(), `SELECT input_draft, protected_input_draft FROM sessions WHERE id = 'draft-session'`).Scan(&active, &protected); err != nil {
+	record, err := store.ResolvePersistedSession(t.Context(), "draft-session")
+	if err != nil {
 		t.Fatal(err)
 	}
+	active, protected := record.Meta.InputDraft, record.Meta.ProtectedInputDraft
 	if active != want || protected != nil {
 		t.Fatalf("migrated drafts = %q, %v", active, protected)
 	}

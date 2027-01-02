@@ -51,7 +51,7 @@ describe("New Chat Goal binding", () => {
     const owner = createGoalFixtureOwner({ api: { setGoal }, target });
     const { result } = renderHook(() => useGoalFixtureActions(owner, delivery));
     await act(async () => {
-      expect(result.current.setGoal("ship")).resolves.toEqual(committedResult);
+      await expect(result.current.setGoal("ship")).resolves.toEqual(committedResult);
     });
 
     const expectedTarget: ChatSessionTarget = {
@@ -91,7 +91,7 @@ describe("New Chat Goal binding", () => {
     const owner = createGoalFixtureOwner({ api: { setGoal: vi.fn(async () => rejected) }, target });
     const { result } = renderHook(() => useGoalFixtureActions(owner, delivery));
     await act(async () => {
-      expect(result.current.setGoal("ship")).resolves.toEqual(rejected);
+      await expect(result.current.setGoal("ship")).resolves.toEqual(rejected);
     });
 
     expect(delivery).toHaveBeenCalledTimes(1);

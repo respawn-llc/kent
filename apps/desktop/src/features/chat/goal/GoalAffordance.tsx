@@ -15,7 +15,8 @@ export function GoalAffordance({ goal, onActivate }: GoalAffordanceProps) {
     <InteractiveChip
       variant="ghost"
       aria-label={t("chat.goal.objective")}
-      className="shrink-0 whitespace-nowrap"
+      className="chat-composer-chip shrink-0 whitespace-nowrap"
+      title={t("chat.goal.objective")}
       onClick={onActivate}
       size="default"
       tone={goal.goal?.status === "active" ? "primary" : "neutral"}

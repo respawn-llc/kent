@@ -1,6 +1,6 @@
 import { Image } from "lucide-react";
 import { useState } from "react";
-import { AnimatePresence, motion, useIsPresent } from "motion/react";
+import { motion, useIsPresent } from "motion/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
@@ -114,44 +114,33 @@ function ImagePreview(props: PreviewContext) {
       className="relative max-w-full"
       initial={false}
       animate={{ width: loaded ? preview.state.width * scale : 300 }}
-      style={loaded ? {} : { aspectRatio: 2 }}
       transition={transition}
     >
-      <AnimatePresence initial={false}>
-        {!loaded ? (
-          <motion.div
-            key="loading"
-            className="absolute inset-0"
-            exit={{ opacity: 0 }}
-            transition={transition}
-          >
-            <Shimmer className="block size-full rounded-[var(--radius-s)]" />
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
-      {imageURL === null ? null : (
-        <motion.img
-          src={imageURL}
-          alt=""
-          onLoad={(event) => {
-            preview.loaded({
-              width: event.currentTarget.naturalWidth,
-              height: event.currentTarget.naturalHeight,
-            });
-          }}
-          onError={() => {
-            void preview.failed(undefined).catch((cause: unknown) => {
-              reportError(cause);
-            });
-          }}
-          initial={{ opacity: 0 }}
-          animate={{ opacity: loaded ? 1 : 0 }}
-          transition={transition}
-          className={
-            loaded ? "transcript-viewed-image" : "transcript-viewed-image absolute inset-0 size-full"
-          }
-        />
-      )}
+      <Shimmer
+        loading={!loaded}
+        className={loaded ? "rounded-[var(--radius-s)]" : "aspect-2/1 rounded-[var(--radius-s)]"}
+      >
+        {imageURL === null ? null : (
+          <img
+            src={imageURL}
+            alt=""
+            onLoad={(event) => {
+              preview.loaded({
+                width: event.currentTarget.naturalWidth,
+                height: event.currentTarget.naturalHeight,
+              });
+            }}
+            onError={() => {
+              void preview.failed(undefined).catch((cause: unknown) => {
+                reportError(cause);
+              });
+            }}
+            className={
+              loaded ? "transcript-viewed-image" : "transcript-viewed-image absolute inset-0 size-full"
+            }
+          />
+        )}
+      </Shimmer>
     </motion.div>
   );
 }
@@ -192,10 +181,11 @@ function ViewedPDFRow({
             variant="ghost"
             onClick={() => {
               void nativeBridge.files.openDefault(fileTarget).catch((cause: unknown) => {
+                void logger.append("warn", "Viewed PDF could not be opened.", { error: errorMessage(cause) });
                 showStatusToast({
                   id: "viewed-pdf-open-failed",
                   title: t("chat.toolRows.pdfOpenFailed"),
-                  body: errorMessage(cause),
+                  body: t("app.checkFileAvailability"),
                   tone: "danger",
                 });
               });

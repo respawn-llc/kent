@@ -9,12 +9,15 @@ import (
 
 	"core/shared/apicontract"
 	"core/shared/config"
+	"core/shared/protoapi"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 )
 
 type workflowTaskNotFoundError struct{ error }
+
+const taskProjectFlagHelp = "Disambiguate a shared Task Short ID with a Project key, UUID, or Workspace path"
 
 func (e workflowTaskNotFoundError) Unwrap() error { return serverapi.ErrWorkflowTaskNotFound }
 
@@ -35,10 +38,24 @@ func classifyWorkflowTaskSelector(ref string) (workflowTaskSelector, error) {
 	if trimmed == "" {
 		return workflowTaskSelector{}, errors.New("task id is required")
 	}
-	if taskID, err := runtimeids.ParseTaskID(trimmed); err == nil {
-		return workflowTaskSelector{kind: workflowTaskSelectorTaskID, value: taskID}, nil
+	upper := strings.ToUpper(trimmed)
+	if key, sequence, ok := strings.Cut(upper, "-"); ok && protoapi.IsProjectKey(key) && sequence != "" {
+		decimal := true
+		for _, digit := range sequence {
+			if digit < '0' || digit > '9' {
+				decimal = false
+				break
+			}
+		}
+		if decimal {
+			return workflowTaskSelector{kind: workflowTaskSelectorShortID, value: upper}, nil
+		}
 	}
-	return workflowTaskSelector{kind: workflowTaskSelectorShortID, value: trimmed}, nil
+	taskID, err := runtimeids.ParseTaskID(ref)
+	if err != nil {
+		return workflowTaskSelector{}, err
+	}
+	return workflowTaskSelector{kind: workflowTaskSelectorTaskID, value: taskID.String()}, nil
 }
 
 func workflowTaskList(ctx context.Context, remote apicontract.WorkflowService, req *taskpb.ListRequest) (*taskpb.ListSuccess, error) {
@@ -52,7 +69,7 @@ func resolveWorkflowTaskID(
 	cfg config.Connection,
 	projects apicontract.ProjectViewService,
 	workflows apicontract.WorkflowService,
-	projectRef string,
+	projectRef *string,
 	ref string,
 ) (string, error) {
 	task, err := resolveWorkflowTask(ctx, cfg, projects, workflows, projectRef, ref)
@@ -67,7 +84,7 @@ func resolveWorkflowTask(
 	cfg config.Connection,
 	projects apicontract.ProjectViewService,
 	workflows apicontract.WorkflowService,
-	projectRef string,
+	projectRef *string,
 	ref string,
 ) (*taskpb.TaskDetail, error) {
 	selector, err := classifyWorkflowTaskSelector(ref)
@@ -75,20 +92,33 @@ func resolveWorkflowTask(
 		return nil, err
 	}
 	if selector.kind == workflowTaskSelectorTaskID {
-		detail, err := getWorkflowTaskByID(ctx, workflows, selector.value)
+		detail, err := getWorkflowTask(ctx, workflows, &taskpb.GetRequest{TaskId: &selector.value})
 		if err != nil && isWorkflowTaskNotFound(err) {
 			return nil, workflowTaskNotFoundError{err}
 		}
 		return detail, err
 	}
-	projectID, err := resolveWorkflowProjectID(ctx, cfg, projects, projectRef)
-	if err != nil {
-		return nil, err
+	detail, err := getWorkflowTask(ctx, workflows, &taskpb.GetRequest{ShortId: &selector.value})
+	if errors.Is(err, serverapi.ErrWorkflowTaskShortIDAmbiguous) {
+		if projectRef == nil {
+			return nil, fmt.Errorf("%w; use --project or the full Task UUID", err)
+		}
+		if strings.TrimSpace(*projectRef) == "" {
+			return nil, fmt.Errorf("%w; provide a Project with --project or use the full Task UUID", err)
+		}
+		projectID, projectErr := resolveWorkflowProjectID(ctx, cfg, projects, *projectRef)
+		if projectErr != nil {
+			return nil, fmt.Errorf("%w; use a Project with a matching Task or the full Task UUID", projectErr)
+		}
+		detail, err = getWorkflowTask(ctx, workflows, &taskpb.GetRequest{ProjectId: &projectID, ShortId: &selector.value})
+		if isWorkflowTaskNotFound(err) {
+			return nil, workflowTaskNotFoundError{fmt.Errorf("task %q not found in the selected Project; use a Project with a matching Task or the full Task UUID", selector.value)}
+		}
+		return detail, err
 	}
-	detail, err := getWorkflowTaskByProjectShortID(ctx, workflows, projectID, selector.value)
 	if err != nil {
-		if errors.Is(err, serverapi.ErrWorkflowTaskNotFound) || errors.Is(err, sql.ErrNoRows) {
-			return nil, workflowTaskNotFoundError{fmt.Errorf("task %q not found in the selected Project", selector.value)}
+		if isWorkflowTaskNotFound(err) {
+			return nil, workflowTaskNotFoundError{fmt.Errorf("task %q not found", selector.value)}
 		}
 		return nil, err
 	}
@@ -99,30 +129,10 @@ func isWorkflowTaskNotFound(err error) bool {
 	return errors.Is(err, sql.ErrNoRows) || errors.Is(err, serverapi.ErrWorkflowTaskNotFound)
 }
 
-func getWorkflowTaskByID(ctx context.Context, remote apicontract.WorkflowService, taskID string) (*taskpb.TaskDetail, error) {
+func getWorkflowTask(ctx context.Context, remote apicontract.WorkflowService, req *taskpb.GetRequest) (*taskpb.TaskDetail, error) {
 	rpcCtx, cancel := context.WithTimeout(ctx, workflowCommandTimeout)
 	defer cancel()
-	resp, err := remote.GetWorkflowTask(rpcCtx, &taskpb.GetRequest{TaskId: &taskID})
-	if err != nil {
-		return nil, err
-	}
-	return resp.Task, nil
-}
-
-func getWorkflowTaskByProjectShortID(ctx context.Context, remote apicontract.WorkflowService, projectID string, shortID string) (*taskpb.TaskDetail, error) {
-	rpcCtx, cancel := context.WithTimeout(ctx, workflowCommandTimeout)
-	defer cancel()
-	resp, err := remote.GetWorkflowTask(rpcCtx, &taskpb.GetRequest{ProjectId: &projectID, ShortId: &shortID})
-	if err != nil {
-		return nil, err
-	}
-	return resp.Task, nil
-}
-
-func getWorkflowTaskByShortID(ctx context.Context, remote apicontract.WorkflowService, shortID string) (*taskpb.TaskDetail, error) {
-	rpcCtx, cancel := context.WithTimeout(ctx, workflowCommandTimeout)
-	defer cancel()
-	resp, err := remote.GetWorkflowTask(rpcCtx, &taskpb.GetRequest{ShortId: &shortID})
+	resp, err := remote.GetWorkflowTask(rpcCtx, req)
 	if err != nil {
 		return nil, err
 	}

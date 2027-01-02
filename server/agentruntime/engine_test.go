@@ -133,6 +133,7 @@ type fakeCompactionClient struct {
 	compactionErr       error
 	compactionErrors    []error
 	compactionCalls     []llm.CompactionRequest
+	onCompact           func()
 
 	caps llm.ProviderCapabilities
 }
@@ -157,6 +158,9 @@ func (f *fakeCompactionClient) Generate(_ context.Context, req llm.Request, _ ll
 }
 
 func (f *fakeCompactionClient) Compact(_ context.Context, req llm.CompactionRequest) (llm.CompactionResponse, error) {
+	if f.onCompact != nil {
+		f.onCompact()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.compactionCalls = append(f.compactionCalls, req)
