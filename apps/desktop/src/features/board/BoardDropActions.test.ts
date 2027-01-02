@@ -31,7 +31,7 @@ const baseDragPayload: BoardCardDragPayload = {
   activeNodeIDs: ["node-current"],
   canStart: false,
   statusKind: "active",
-  taskID: "task-1",
+  taskID: "00000000-0000-4000-8000-000000000001",
 };
 
 const baseColumn: BoardColumn = {
@@ -62,7 +62,7 @@ describe("toKanbanCardVM", () => {
       activeNodeIDs: [],
       dependencyProgress: null,
       prURL: null,
-      id: "task-1",
+      id: "00000000-0000-4000-8000-000000000001",
       labelIDs: [betaID, alphaID],
       preview: { markdown: "", truncated: false },
       shortID: "KNT-1",

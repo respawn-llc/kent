@@ -26,21 +26,6 @@ jobs:
 
       - uses: extractions/setup-just@v3
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1.95.0
-        with:
-          components: clippy,rustfmt
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2.9.1
-        with:
-          workspaces: tui-rs
-
-      - name: Run Rust lints
-        run: |
-          cargo install cargo-deny --locked
-          just lint rust --dry-run
-
       - name: Run server lint
         run: just lint server --dry-run
 

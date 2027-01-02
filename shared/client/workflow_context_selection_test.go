@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"errors"
 	"testing"
 	"time"
@@ -9,7 +10,6 @@ import (
 	"core/internal/testharness/httpclient"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/serverapi"
-	"core/shared/worktreecontract"
 	"golang.org/x/net/websocket"
 )
 
@@ -21,7 +21,7 @@ func TestRemoteWorkflowContextSelectionRestriction(t *testing.T) {
 		call := receiveRemoteGeneratedCall(t, ws, "TaskLifecycleService", "Resume", &taskpb.ResumeRequest{})
 		sendRemoteGeneratedResult(t, ws, call, &taskpb.ResumeResult{Outcome: &taskpb.ResumeResult_Error{Error: &taskpb.ResumeError{
 			Code:   "context_selection_required",
-			Detail: &taskpb.ResumeError_ContextSelectionRequired{ContextSelectionRequired: &taskpb.ContextSelectionRequiredDetails{TaskId: "task-restricted"}},
+			Detail: &taskpb.ResumeError_ContextSelectionRequired{ContextSelectionRequired: &taskpb.ContextSelectionRequiredDetails{TaskId: idfixture.UUID("task-restricted")}},
 		}}})
 	})
 	remote, err := DialRemote(ctx, WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
@@ -30,10 +30,10 @@ func TestRemoteWorkflowContextSelectionRestriction(t *testing.T) {
 	}
 	defer func() { _ = remote.Close() }()
 	_, err = remote.ResumeWorkflowTask(ctx, &taskpb.ResumeRequest{
-		TaskId: "task-restricted", SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+		TaskId: idfixture.UUID("task-restricted"),
 	})
 	var restriction *serverapi.WorkflowTaskContextSelectionRequiredError
-	if !errors.As(err, &restriction) || restriction.TaskID != "task-restricted" {
+	if !errors.As(err, &restriction) || restriction.TaskID != idfixture.UUID("task-restricted") {
 		t.Fatalf("restriction lost across transport: %v", err)
 	}
 }

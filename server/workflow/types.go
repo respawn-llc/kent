@@ -11,7 +11,6 @@ import (
 type NodeID string
 type TransitionGroupID string
 type EdgeID string
-type TaskID string
 type TransitionID string
 type ModelKey string
 

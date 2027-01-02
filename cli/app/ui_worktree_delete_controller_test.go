@@ -111,7 +111,7 @@ func TestWorktreeDeleteControllerSubmitSchedulesSpinnerTick(t *testing.T) {
 			if cmd == nil {
 				t.Fatal("expected delete command")
 			}
-			if !updated.worktrees.deleteConfirm.submitting {
+			if updated.worktrees.deleteConfirm.deletion == nil {
 				t.Fatal("expected delete submitting state")
 			}
 			if updated.spinnerTickToken == 0 {
@@ -188,7 +188,7 @@ func TestWorktreeDeleteControllerPendingSpinnerAdvancesFromReturnedTick(t *testi
 
 	next, _ := updated.Update(tick)
 	advanced := next.(*uiModel)
-	if !advanced.worktrees.deleteConfirm.submitting {
+	if advanced.worktrees.deleteConfirm.deletion == nil {
 		t.Fatal("expected delete to remain submitting after spinner tick")
 	}
 	if advanced.spinnerFrame == initialFrame {
@@ -217,7 +217,7 @@ func TestWorktreeDeleteCompletionStopsSpinnerAfterOverlayError(t *testing.T) {
 
 	next, _ := updated.Update(done)
 	completed := next.(*uiModel)
-	if completed.worktrees.deleteConfirm.submitting {
+	if completed.worktrees.deleteConfirm.deletion != nil {
 		t.Fatal("expected delete completion to clear submitting state")
 	}
 	if completed.spinnerTickToken != 0 {
@@ -248,7 +248,7 @@ func TestWorktreeDeleteCompletionPreservesSpinnerForFollowUpListLoading(t *testi
 
 	next, _ := updated.Update(done)
 	completed := next.(*uiModel)
-	if completed.worktrees.deleteConfirm.submitting {
+	if completed.worktrees.deleteConfirm.deletion != nil {
 		t.Fatal("expected delete completion to clear submitting state")
 	}
 	if !completed.worktrees.isLoading() {
@@ -281,7 +281,7 @@ func TestWorktreeDeleteControllerSubmitsDelete(t *testing.T) {
 			if cmd == nil {
 				t.Fatal("expected delete command")
 			}
-			if !updated.worktrees.deleteConfirm.submitting {
+			if updated.worktrees.deleteConfirm.deletion == nil {
 				t.Fatal("expected delete submitting state")
 			}
 			msgs := collectCmdMessages(t, cmd)
@@ -340,7 +340,7 @@ func TestWorktreeDeleteControllerUpdateRoutesToDeleteDialog(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("expected delete command through uiModel.Update")
 	}
-	if !updated.worktrees.deleteConfirm.submitting {
+	if updated.worktrees.deleteConfirm.deletion == nil {
 		t.Fatal("expected submitting state through uiModel.Update")
 	}
 	msgs := collectCmdMessages(t, cmd)
@@ -349,6 +349,31 @@ func TestWorktreeDeleteControllerUpdateRoutesToDeleteDialog(t *testing.T) {
 	}
 	if len(client.deleteRequests) != 1 || client.deleteRequests[0].Selector != "wt-feature" {
 		t.Fatalf("delete requests = %+v, want stable worktree ID delete", client.deleteRequests)
+	}
+}
+
+func TestWorktreeDeleteCompletionRefreshesReopenedPicker(t *testing.T) {
+	client := &worktreeCommandTestClient{
+		workspaceResp: workspaceListFixture(testLinkedWorktreeListResponse()),
+		deleteResp:    &worktreepb.DeleteSuccess{Cleanup: &worktreepb.BranchCleanupOutcome{}},
+	}
+	model := newWorktreeDeleteControllerTestModel(t, client)
+	model.worktrees.deleteConfirm.selectedAction = uiWorktreeDeleteActionDelete
+	model, deleting := applyWorktreeDeleteControllerKey(model, tea.KeyMsg{Type: tea.KeyEnter})
+	model.setRuntimeActivityBusyForTest(true)
+	model, _ = applyWorktreeDeleteControllerKey(model, tea.KeyMsg{Type: tea.KeyCtrlC})
+	if model.worktrees.open || model.exitAction != UIActionNone {
+		t.Fatal("Ctrl+C should close the delete dialog and keep the busy Session open")
+	}
+
+	model = applyWorktreeCmdMessages(t, model, model.inputController().startWorktreeOverlayCmd(uiWorktreeOpenIntent{}))
+	if len(model.worktrees.entries) != 2 {
+		t.Fatalf("opened picker did not include the Worktree being deleted: %+v", model.worktrees.entries)
+	}
+	client.workspaceResp = workspaceListFixture(testMainWorktreeListResponse())
+	model = applyWorktreeCmdMessages(t, model, deleting)
+	if !model.worktrees.open || len(model.worktrees.entries) != 1 || !model.worktrees.entries[0].IsMainWorkspace {
+		t.Fatalf("reopened picker did not refresh after deletion: open=%t entries=%+v", model.worktrees.open, model.worktrees.entries)
 	}
 }
 

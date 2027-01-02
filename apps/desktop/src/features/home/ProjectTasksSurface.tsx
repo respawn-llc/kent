@@ -11,9 +11,10 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 
-import { errorMessage, type WorkflowExecutionTargetSelection } from "@/api";
+import type { WorkflowExecutionTargetSelection } from "@/api";
 import {
   reportNonCancelledError,
+  requestFailureMessage,
   useAppServices,
   useAppNavigation,
   useOwnedSidebarRoots,
@@ -28,6 +29,7 @@ import {
   useTaskInitiatingActionController,
   resumeTaskInitiatingAction,
 } from "@/shared/execution-target";
+import { taskActionErrorPresentation } from "@/shared/task-mutations";
 import {
   Button,
   createVirtualizedPixelOffsetRequest,
@@ -128,7 +130,7 @@ export function ProjectTasksSurface({
           id: "project-task-list-resume-error",
           tone: "danger",
           title: t("board.resumeFailed"),
-          body: errorMessage(failure),
+          ...taskActionErrorPresentation(failure, t),
           durationMs: Infinity,
         });
       });
@@ -160,7 +162,7 @@ export function ProjectTasksSurface({
   const workflowsBoundary = directionalBoundary({
     failed: workflowsInitialState.failed,
     loading: workflowsInitialState.loading,
-    message: workflowsQuery.isError ? errorMessage(workflowsQuery.error) : "",
+    message: requestFailureMessage(workflowsQuery.error, t, t("workflowLibrary.loadFailed")),
     onRetry: () => {
       workflowsQuery.refetch();
     },
@@ -169,7 +171,7 @@ export function ProjectTasksSurface({
   const previousWorkflowsBoundary = directionalBoundary({
     failed: workflowsQuery.isFetchPreviousPageError,
     loading: workflowsQuery.isFetchingPreviousPage,
-    message: workflowsQuery.isError ? errorMessage(workflowsQuery.error) : "",
+    message: requestFailureMessage(workflowsQuery.error, t, t("workflowLibrary.loadFailed")),
     onRetry: () => {
       workflowsQuery.fetchPreviousPage();
     },
@@ -178,7 +180,7 @@ export function ProjectTasksSurface({
   const nextWorkflowsBoundary = directionalBoundary({
     failed: workflowsQuery.isFetchNextPageError,
     loading: workflowsQuery.isFetchingNextPage,
-    message: workflowsQuery.isError ? errorMessage(workflowsQuery.error) : "",
+    message: requestFailureMessage(workflowsQuery.error, t, t("workflowLibrary.loadFailed")),
     onRetry: () => {
       workflowsQuery.fetchNextPage();
     },
@@ -196,7 +198,7 @@ export function ProjectTasksSurface({
   const countsBoundary = directionalBoundary({
     failed: data.counts.isError,
     loading: data.counts.isPending,
-    message: data.counts.isError ? errorMessage(data.counts.error) : "",
+    message: requestFailureMessage(data.counts.error, t, t("home.taskCountsFailed")),
     onRetry: () => {
       data.counts.refetch();
     },
@@ -291,8 +293,8 @@ export function ProjectTasksSurface({
       {observation.error === null ? null : (
         <ErrorState
           fullPage={false}
-          title={t("states.error")}
-          body={errorMessage(observation.error)}
+          title={t("home.projectUpdatesFailed")}
+          body={requestFailureMessage(observation.error, t, t("app.requestFailure.generic"))}
           onRetry={observation.retry}
           retryLabel={t("app.retry")}
         />

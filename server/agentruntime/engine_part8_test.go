@@ -72,6 +72,9 @@ func (c *backgroundCompletionGatedClient) Generate(ctx context.Context, req llm.
 func forwardBackgroundEvents(t *testing.T, manager *shelltool.Manager, eng *Engine, ownerSessionID string, completed chan<- struct{}) {
 	t.Helper()
 	manager.SetEventHandler(func(evt shelltool.Event) bool {
+		if strings.TrimSpace(evt.Snapshot.OwnerSessionID) != ownerSessionID {
+			return false
+		}
 		summary, err := shelltool.SummarizeBackgroundEvent(evt, shelltool.BackgroundNoticeOptions{MaxChars: 16_000, SuccessOutputMode: shelltool.BackgroundOutputDefault})
 		if err != nil {
 			t.Errorf("SummarizeBackgroundEvent: %v", err)
@@ -87,8 +90,7 @@ func forwardBackgroundEvents(t *testing.T, manager *shelltool.Manager, eng *Engi
 			Type: backgroundShellEventTypeForTest(evt.Type), ID: evt.Snapshot.ID, State: evt.Snapshot.State,
 			Command: evt.Snapshot.Command, Workdir: evt.Snapshot.Workdir, LogPath: evt.Snapshot.LogPath,
 			Preview: preview, PreviewRemoved: previewRemoved, ExitCode: exitCode,
-			NoticeSuppressed: evt.NoticeSuppressed,
-		}, strings.TrimSpace(evt.Snapshot.OwnerSessionID) == ownerSessionID && !evt.NoticeSuppressed)
+		})
 		if evt.Type == shelltool.EventCompleted {
 			close(completed)
 		}
@@ -160,7 +162,7 @@ func TestMultipleBackgroundShellNoticesFlushTogetherOnFirstAvailableSlot(t *test
 		},
 	} {
 		go func() {
-			eng.HandleBackgroundShellUpdate(update, true)
+			eng.HandleBackgroundShellUpdate(update)
 			updateDone <- update.ID
 		}()
 	}
@@ -319,7 +321,7 @@ func TestCompletedWriteStdinPollConsumesPendingBackgroundNotice(t *testing.T) {
 		t.Fatalf("model call count = %d, want 3 without an extra background continuation", callCount)
 	}
 	var backgroundNoticeCount int
-	for _, msg := range eng.transcriptRuntimeState().SnapshotMessages() {
+	for _, msg := range eng.transcriptState.SnapshotMessages() {
 		if msg.Role == llm.RoleDeveloper && msg.MessageType != nil && *msg.MessageType == llm.MessageTypeBackgroundNotice {
 			backgroundNoticeCount++
 		}
@@ -327,7 +329,7 @@ func TestCompletedWriteStdinPollConsumesPendingBackgroundNotice(t *testing.T) {
 	if backgroundNoticeCount != 0 {
 		t.Fatalf("background notice count = %d, want 0", backgroundNoticeCount)
 	}
-	completion, ok := eng.transcriptRuntimeState().ToolCompletionSnapshot("call_stdin_1")
+	completion, ok := eng.transcriptState.ToolCompletionSnapshot("call_stdin_1")
 	if !ok {
 		t.Fatal("expected persisted completed poll")
 	}
@@ -759,7 +761,7 @@ func TestExecuteToolCallsAppliesToolCompletionByCommitReceipt(t *testing.T) {
 			if !errors.As(err, &fatal) || fatal.Committed {
 				t.Fatalf("expected uncommitted result group fatal, got %v", err)
 			}
-			if got := eng.transcriptRuntimeState().ToolCompletionCount(); got != 0 {
+			if got := eng.transcriptState.ToolCompletionCount(); got != 0 {
 				t.Fatalf("uncommitted tool completions = %d, want 0", got)
 			}
 		})
@@ -782,7 +784,7 @@ func TestExecuteToolCallsAppliesToolCompletionByCommitReceipt(t *testing.T) {
 				!errors.Is(fatal.Cause, observerErr) {
 				t.Fatalf("tool completion error = %v, want committed observer fatal", err)
 			}
-			if got := eng.transcriptRuntimeState().ToolCompletionCount(); got != 1 {
+			if got := eng.transcriptState.ToolCompletionCount(); got != 1 {
 				t.Fatalf("committed tool completions = %d, want 1", got)
 			}
 		})

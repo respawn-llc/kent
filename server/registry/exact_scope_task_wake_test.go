@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"core/internal/testharness/idfixture"
 	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"errors"
@@ -115,7 +116,7 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 	if err != nil {
 		t.Fatalf("new session descriptor: %v", err)
 	}
-	node, err := workflow.NewCurrentNodeReference("task-exact-scope", "node-exact-scope", nil)
+	node, err := workflow.NewCurrentNodeReference(idfixture.TaskID("task-exact-scope"), "node-exact-scope", nil)
 	if err != nil {
 		t.Fatalf("new current node: %v", err)
 	}
@@ -131,10 +132,9 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 	}
 	workflowID := workflowRef.WorkflowID
 	request.AttentionTarget = &clientui.AttentionNotificationTarget{
-		Kind:       clientui.AttentionNotificationTargetWorkflowTask,
 		ProjectID:  workflowRef.ProjectID,
 		WorkflowID: &workflowID,
-		TaskID:     string(workflowRef.CurrentNode.TaskID),
+		TaskID:     workflowRef.CurrentNode.TaskID.String(),
 		SessionID:  sessionID.String(),
 	}
 	workflowPromptDone := make(chan error, 1)
@@ -205,7 +205,7 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 		event.WorkflowID == nil || *event.WorkflowID != workflowRef.WorkflowID ||
 		event.Resource != workflowcontract.EventResourceTask ||
 		event.Action != workflowcontract.EventActionQuestionWaiting ||
-		event.PrimaryEntityID != string(workflowRef.CurrentNode.TaskID) ||
+		event.PrimaryEntityID != workflowRef.CurrentNode.TaskID.String() ||
 		len(event.RelatedIDs) != 2 ||
 		event.RelatedIDs[0] != sessionID.String() ||
 		event.RelatedIDs[1] != string(request.ToolCallID) {
@@ -223,7 +223,7 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 		cleared.WorkflowID == nil || *cleared.WorkflowID != workflowRef.WorkflowID ||
 		cleared.Resource != workflowcontract.EventResourceTask ||
 		cleared.Action != workflowcontract.EventActionQuestionCleared ||
-		cleared.PrimaryEntityID != string(workflowRef.CurrentNode.TaskID) ||
+		cleared.PrimaryEntityID != workflowRef.CurrentNode.TaskID.String() ||
 		len(cleared.RelatedIDs) != 2 ||
 		cleared.RelatedIDs[0] != sessionID.String() ||
 		cleared.RelatedIDs[1] != string(request.ToolCallID) {

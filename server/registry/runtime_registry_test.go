@@ -21,10 +21,10 @@ import (
 	askquestion "core/server/tools"
 	"core/shared/clientui"
 	"core/shared/protoapi"
-	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
+	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
@@ -109,7 +109,6 @@ func projectPendingPromptResourceForTest(
 	request askquestion.AskQuestionRequest,
 	createdAt time.Time,
 ) {
-	id := resource.SessionID().String()
 	entry := registry.authorityEntryByRef(resource)
 	if entry == nil {
 		return
@@ -119,16 +118,12 @@ func projectPendingPromptResourceForTest(
 		entry.publicationMu.Unlock()
 		return
 	}
-	if batch := request.QuestionBatch; batch != nil && (entry.batch == nil || entry.batch.stepID != batch.StepID) {
-		if err := entry.prepareBatch(batch.StepID, batch.BatchToolCallIDs); err != nil {
+	if batch := request.QuestionBatch; batch != nil && (entry.batch == nil || entry.batch.stepID != request.StepID) {
+		if err := entry.prepareBatch(request.StepID, batch); err != nil {
 			panic(err)
 		}
 	}
-	snapshot, admitted := entry.beginPrompt(scopeID, request, createdAt)
-	if admitted {
-		publishPendingPrompt(entry.sessionFeed, id, snapshot, pendingPromptEventPending)
-		registry.publishPromptAttention(entry, snapshot)
-	}
+	_, admitted := registry.projectPendingPrompt(entry, scopeID, request, createdAt)
 	entry.publicationMu.Unlock()
 	if admitted {
 		_ = registry.publishCurrentRuntimeActivity(entry)
@@ -147,13 +142,12 @@ func resolvePendingPromptResourceForTest(
 		return
 	}
 	entry.publicationMu.Lock()
-	snapshot, resolved := entry.completePrompt(scopeID, requestID)
-	if resolved {
-		registry.finishQuestionBatchIfIdle(entry)
-	}
+	snapshot, resolved := registry.projectResolvedPrompt(entry, scopeID, requestID)
 	entry.publicationMu.Unlock()
 	if resolved {
-		registry.publishPromptResolution(entry, id, snapshot)
+		if err := registry.publishTaskQuestionCleared(id, snapshot); err != nil {
+			panic(err)
+		}
 		_ = registry.publishCurrentRuntimeActivity(entry)
 	}
 }
@@ -950,12 +944,12 @@ func TestResourceDrainingResolvesPendingPromptBeforeClosingStreams(t *testing.T)
 	transcriptSub := subscribeTranscriptForTest(t, registry, engine.SessionID())
 	defer func() { _ = transcriptSub.Close() }()
 	_ = nextTranscriptMessage(t, transcriptSub)
-	attentionSub, err := registry.SubscribeSessionAttentionNotifications(
+	attentionSub, err := registry.SubscribeAttentionNotifications(
 		context.Background(),
-		&attentionpb.SubscribeRequest{SessionId: engine.SessionID()},
+		&taskpb.AttentionNotificationSubscribeRequest{},
 	)
 	if err != nil {
-		t.Fatalf("subscribe session attention notifications: %v", err)
+		t.Fatalf("subscribe attention notifications: %v", err)
 	}
 	defer func() { _ = attentionSub.Close() }()
 
@@ -987,13 +981,8 @@ func TestResourceDrainingResolvesPendingPromptBeforeClosingStreams(t *testing.T)
 		resolvedPrompt.GetQuestion().ToolCallId != "ask-draining" {
 		t.Fatalf("resolved transcript prompt = %+v", resolvedPrompt)
 	}
-	resolvedAttention, err := attentionSub.Next(t.Context())
-	if err != nil {
-		t.Fatalf("next resolved attention event: %v", err)
-	}
-	if resolvedAttention.GetResolved() == nil ||
-		resolvedAttention.GetResolved().Id.Kind != attentionpb.Kind_ATTENTION_KIND_QUESTION ||
-		resolvedAttention.GetResolved().Id.Uuid != "ask-draining" {
+	resolvedAttention := nextRegistryAttentionEvent(t, attentionSub)
+	if !resolvedQuestionIDMatches(resolvedAttention, "ask-draining") || resolvedAttention.GetResolved().GetSessionId() != engine.SessionID() {
 		t.Fatalf("resolved attention event = %+v", resolvedAttention)
 	}
 	if prompts := registry.ListPendingPrompts(engine.SessionID()); len(prompts) != 0 {

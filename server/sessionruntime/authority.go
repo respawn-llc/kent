@@ -58,14 +58,22 @@ type Authority struct {
 	workflowSessions  WorkflowSessionExecutionOwner
 	options           AuthorityOptions
 	invariantPolicy   invariant.Policy
-	workflowTaskReads atomic.Pointer[workflowTaskExecutionReadSnapshot]
+	workflowTaskReads atomic.Pointer[TaskExecutions]
 }
 
 // WorkflowSessionExecutionOwner resolves durable Current Node ownership before
 // input admission. A nil handle means the Session is not a Current Node.
 type WorkflowSessionExecutionOwner interface {
 	ResolveSessionWorkflow(context.Context, runtimeids.SessionID) (*workflow.CurrentNodeReference, error)
-	EnsureSessionExecution(context.Context, runtimeids.SessionID) (ExecutionHandle, error)
+	EnsureSessionExecution(context.Context, runtimeids.SessionID) (WorkflowSessionExecution, error)
+	SelectWorkflowSteer(context.Context, runtimeids.SessionID) (*WorkflowSteerSelection, error)
+	EnsureSelectedSessionExecution(context.Context, runtimeids.SessionID, workflow.CurrentNodeReference) (WorkflowSessionExecution, error)
+	AdmitOrdinarySteer(context.Context, runtimeids.SessionID, func(context.Context) error) error
+}
+
+type WorkflowSessionExecution struct {
+	Handle  ExecutionHandle
+	Resumed bool
 }
 
 func (a *Authority) SetWorkflowSessionExecutionOwner(owner WorkflowSessionExecutionOwner) {
@@ -89,9 +97,7 @@ func NewAuthority(options AuthorityOptions) *Authority {
 	if authority.options.Background != nil {
 		authority.options.Background.SetEventHandler(authority.routeBackgroundEvent)
 	}
-	authority.workflowTaskReads.Store(&workflowTaskExecutionReadSnapshot{
-		executions: map[workflow.TaskID]TaskExecutionSnapshot{},
-	})
+	authority.workflowTaskReads.Store(&TaskExecutions{})
 	return authority
 }
 
@@ -157,11 +163,11 @@ func (a *Authority) ExecutionByCurrentNode(
 // HasLiveWorkflowTaskExecution checks the live execution authority for a
 // safety-critical Task mutation precondition. Read projections must use the
 // stale-tolerant snapshot APIs instead.
-func (a *Authority) HasLiveWorkflowTaskExecution(taskID workflow.TaskID) (bool, error) {
+func (a *Authority) HasLiveWorkflowTaskExecution(taskID runtimeids.TaskID) (bool, error) {
 	if a == nil {
 		return false, errors.New("session runtime authority is required")
 	}
-	if strings.TrimSpace(string(taskID)) == "" {
+	if taskID.IsZero() {
 		return false, errors.New("workflow task id is required")
 	}
 	a.mu.Lock()
@@ -169,7 +175,7 @@ func (a *Authority) HasLiveWorkflowTaskExecution(taskID workflow.TaskID) (bool, 
 	return len(a.workflowTaskExecutionsLocked(taskID)) != 0, nil
 }
 
-func (a *Authority) workflowTaskExecutionsLocked(taskID workflow.TaskID) []*execution {
+func (a *Authority) workflowTaskExecutionsLocked(taskID runtimeids.TaskID) []*execution {
 	executions := make([]*execution, 0)
 	for _, execution := range a.byScope {
 		ref, workflowScoped := execution.scope.Workflow()
@@ -208,6 +214,20 @@ func (a *Authority) ExecutionByScope(id runtimeids.ExecutionScopeID) (ExecutionH
 		return nil, false
 	}
 	return execution, true
+}
+
+// WorkflowRetirement returns the completion signal of a canceled execution
+// that still owns its scope. Active siblings do not delay Resume.
+func (a *Authority) WorkflowRetirement(taskID runtimeids.TaskID, selected *workflow.CurrentNodeReference) <-chan struct{} {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, execution := range a.workflowTaskExecutionsLocked(taskID) {
+		scope, _ := execution.scope.Workflow()
+		if execution.ctx.Err() != nil && (selected == nil || scope.CurrentNode.Equal(*selected)) {
+			return execution.Done()
+		}
+	}
+	return nil
 }
 
 func lockExactExecutions(executions []*execution) {
@@ -304,9 +324,33 @@ func (a *Authority) ValidateLiveWorkflowAgentExecution(
 	if handle == nil {
 		return nil, errors.New("workflow execution is absent")
 	}
-	scope := handle.Scope()
+	if err := validateWorkflowAgentScope(handle.Scope(), sessionID, currentNode); err != nil {
+		return nil, err
+	}
+	live, exists := a.SessionExecution(sessionID)
+	if !exists || live.Scope().ID() != handle.Scope().ID() {
+		return nil, ErrExecutionNoLongerLive
+	}
+	return live, nil
+}
+
+func (a *Authority) LiveWorkflowAgentExecution(
+	sessionID runtimeids.SessionID,
+	currentNode workflow.CurrentNodeReference,
+) (ExecutionHandle, error) {
+	handle, live := a.SessionExecution(sessionID)
+	if !live {
+		return nil, ErrSessionWorkflowActivationActive
+	}
+	if err := validateWorkflowAgentScope(handle.Scope(), sessionID, currentNode); err != nil {
+		return nil, err
+	}
+	return handle, nil
+}
+
+func validateWorkflowAgentScope(scope ExecutionScope, sessionID runtimeids.SessionID, currentNode workflow.CurrentNodeReference) error {
 	if scope.Kind() != ExecutionScopeAgent {
-		return nil, fmt.Errorf(
+		return fmt.Errorf(
 			"workflow Session %s started non-Agent execution scope %s",
 			sessionID,
 			scope.ID(),
@@ -318,36 +362,13 @@ func (a *Authority) ValidateLiveWorkflowAgentExecution(
 		resource.SessionID() != sessionID ||
 		!workflowScoped ||
 		!workflowRef.CurrentNode.Equal(currentNode) {
-		return nil, fmt.Errorf(
+		return fmt.Errorf(
 			"workflow Session %s started mismatched execution scope %s",
 			sessionID,
 			scope.ID(),
 		)
 	}
-	live, exists := a.SessionExecution(sessionID)
-	if !exists {
-		return nil, fmt.Errorf(
-			"workflow Session %s no longer has execution scope %s: %w",
-			sessionID,
-			scope.ID(),
-			ErrExecutionNoLongerLive,
-		)
-	}
-	liveScope := live.Scope()
-	if liveScope.ID() != scope.ID() {
-		return nil, ErrExecutionNoLongerLive
-	}
-	liveWorkflowRef, liveWorkflowScoped := liveScope.Workflow()
-	if !liveWorkflowScoped ||
-		!liveWorkflowRef.CurrentNode.Equal(currentNode) {
-		return nil, fmt.Errorf(
-			"workflow Session %s returned execution scope %s that does not match live scope %s",
-			sessionID,
-			scope.ID(),
-			liveScope.ID(),
-		)
-	}
-	return live, nil
+	return nil
 }
 
 func (a *Authority) StopWorkflowExecutions(ctx context.Context) error {

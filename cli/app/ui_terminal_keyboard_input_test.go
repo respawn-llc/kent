@@ -107,8 +107,8 @@ func TestProgramXtermCtrlEnterSubmitsDraft(t *testing.T) {
 }
 
 func TestProgramAltEnterInsertsNewlineWithVisiblePathCompletion(t *testing.T) {
-	model, _ := newPathReferenceTestModel("inspect @ab")
-	model = deliverPathReferenceTestMatches(t, model, 1, []uiPathReferenceCandidate{{Path: "cli/app/ui.go"}})
+	model, search := newPathReferenceTestModel("inspect @ab")
+	model = deliverPathReferenceTestMatches(t, model, search.requests[0], []uiPathReferenceCandidate{{Path: "cli/app/ui.go"}})
 	if !model.pathReferencePicker().visible {
 		t.Fatal("expected a visible path completion")
 	}

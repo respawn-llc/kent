@@ -58,7 +58,9 @@ func TestCommittedCloneReplaysThroughTheOwningSourceStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sessionTestPersistence.ObservePersistedStore(t.Context(), plan.Snapshot()); err != nil {
+	if _, err := sessionTestPersistence.ObservePersistedStore(
+		t.Context(), PersistedStorePublication{Snapshot: plan.Snapshot()},
+	); err != nil {
 		t.Fatal(err)
 	}
 	foreign := newSessionTestStoreAt(t, t.TempDir())
@@ -126,7 +128,9 @@ func TestResumeCreationPreservesCommittedCloneAndSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sessionTestPersistence.ObservePersistedStore(t.Context(), plan.Snapshot()); err != nil {
+	if _, err := sessionTestPersistence.ObservePersistedStore(
+		t.Context(), PersistedStorePublication{Snapshot: plan.Snapshot()},
+	); err != nil {
 		t.Fatal(err)
 	}
 	record, err := ResolvePersistedSessionRecord(t.Context(), sessionTestPersistence, id.String())
@@ -193,14 +197,13 @@ func TestCommittedCreationPreservesExistingConversation(t *testing.T) {
 	if _, err := os.Stat(snapshot.SessionDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("preparation created artifacts: %v", err)
 	}
-	options := []StoreOption{
-		WithPersistenceObserver(sessionTestPersistence),
-		WithPersistedSessionResolver(sessionTestPersistence),
-	}
+	options := sessionTestPersistence.options()
 	if _, err := MaterializeCommittedCreation(t.Context(), plan, options...); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("uncommitted creation = %v", err)
 	}
-	if _, err := sessionTestPersistence.ObservePersistedStore(t.Context(), snapshot); err != nil {
+	if _, err := sessionTestPersistence.ObservePersistedStore(
+		t.Context(), PersistedStorePublication{Snapshot: snapshot},
+	); err != nil {
 		t.Fatal(err)
 	}
 	store, err := MaterializeCommittedCreation(t.Context(), plan, options...)
@@ -284,7 +287,9 @@ func TestCommittedClonePreservesSourceContextAndDoesNotReplayTwice(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sessionTestPersistence.ObservePersistedStore(t.Context(), plan.Snapshot()); err != nil {
+	if _, err := sessionTestPersistence.ObservePersistedStore(
+		t.Context(), PersistedStorePublication{Snapshot: plan.Snapshot()},
+	); err != nil {
 		t.Fatal(err)
 	}
 	options := []StoreOption{WithPersistenceObserver(sessionTestPersistence), WithPersistedSessionResolver(sessionTestPersistence)}
@@ -317,7 +322,7 @@ func TestCommittedCreationRejectsDamagedEstablishedArtifacts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			options := []StoreOption{WithPersistenceObserver(sessionTestPersistence), WithPersistedSessionResolver(sessionTestPersistence)}
+			options := sessionTestPersistence.options()
 			store, err := MaterializeCreation(t.Context(), plan, options...)
 			if err != nil {
 				t.Fatal(err)
@@ -366,7 +371,7 @@ func TestCommittedCreationRejectsDamagedEstablishedArtifacts(t *testing.T) {
 
 type failedCloneObserver struct{}
 
-func (failedCloneObserver) ObservePersistedStore(context.Context, PersistedStoreSnapshot) (CommitReceipt, error) {
+func (failedCloneObserver) ObservePersistedStore(context.Context, PersistedStorePublication) (CommitReceipt, error) {
 	return CommitReceipt{}, DefinitelyUncommittedMutation(os.ErrPermission)
 }
 
@@ -389,7 +394,9 @@ func TestCommittedCloneDoesNotHideFailedMetadataPublication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sessionTestPersistence.ObservePersistedStore(t.Context(), plan.Snapshot()); err != nil {
+	if _, err := sessionTestPersistence.ObservePersistedStore(
+		t.Context(), PersistedStorePublication{Snapshot: plan.Snapshot()},
+	); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := MaterializeCommittedClone(t.Context(), plan, log, WithPersistenceObserver(failedCloneObserver{}), WithPersistedSessionResolver(sessionTestPersistence)); err == nil {
@@ -421,7 +428,9 @@ func TestResumeCommittedCloneOpensSourceInItsPersistedContainer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sessionTestPersistence.ObservePersistedStore(t.Context(), plan.Snapshot()); err != nil {
+	if _, err := sessionTestPersistence.ObservePersistedStore(
+		t.Context(), PersistedStorePublication{Snapshot: plan.Snapshot()},
+	); err != nil {
 		t.Fatal(err)
 	}
 	record, err := ResolvePersistedSessionRecord(t.Context(), sessionTestPersistence, target.SessionID.String())
@@ -496,7 +505,9 @@ func TestConcurrentCommittedCreationUsesOneArtifact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sessionTestPersistence.ObservePersistedStore(t.Context(), plan.Snapshot()); err != nil {
+	if _, err := sessionTestPersistence.ObservePersistedStore(
+		t.Context(), PersistedStorePublication{Snapshot: plan.Snapshot()},
+	); err != nil {
 		t.Fatal(err)
 	}
 	var workers sync.WaitGroup
@@ -520,7 +531,9 @@ func TestCommittedCreationDoesNotAdoptIncompleteEmptyFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sessionTestPersistence.ObservePersistedStore(t.Context(), plan.Snapshot()); err != nil {
+	if _, err := sessionTestPersistence.ObservePersistedStore(
+		t.Context(), PersistedStorePublication{Snapshot: plan.Snapshot()},
+	); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(plan.Snapshot().SessionDir, 0o755); err != nil {

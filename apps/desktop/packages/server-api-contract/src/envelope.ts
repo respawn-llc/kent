@@ -13,12 +13,9 @@ export function decodeEnvelopeCorrelation(bytes: Uint8Array): string | undefined
   } catch {
     return undefined;
   }
-  const correlation =
-    envelope.frame.case === "call" ||
-    envelope.frame.case === "result" ||
-    envelope.frame.case === "transportFailure"
-      ? envelope.frame.value.correlation
-      : undefined;
+  const frame = envelope.frame;
+  if (frame.case !== "call" && frame.case !== "result" && frame.case !== "transportFailure") return undefined;
+  const correlation = frame.value.correlation;
   return correlation === undefined || correlation.trim().length === 0 ? undefined : correlation;
 }
 

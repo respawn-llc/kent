@@ -325,11 +325,11 @@ describe("Desktop Worktree client", () => {
     expect(topologies[4]).toMatchObject({
       topology: { value: { git: { pathAvailable: false } } },
     });
-    expect(client.getWorktreeStatus("33333333-3333-4333-8333-333333333333")).resolves.toMatchObject({
+    await expect(client.getWorktreeStatus("33333333-3333-4333-8333-333333333333")).resolves.toMatchObject({
       worktree: { recordedRoot: "/repo" },
       problems,
     });
-    expect(
+    await expect(
       client.listWorktrees({ kind: "session", sessionID: "33333333-3333-4333-8333-333333333333" }),
     ).resolves.toMatchObject({
       worktrees: [
@@ -554,10 +554,10 @@ describe("Desktop Worktree client", () => {
       [newBranch, null],
       [existing, "HEAD"],
     ] as const) {
-      expect(invokeCreate(authority, baseRef)).rejects.toThrow(TypeError);
+      await expect(invokeCreate(authority, baseRef)).rejects.toThrow(TypeError);
     }
     const callsBeforeForgery = transport.descriptorCalls.length;
-    expect(
+    await expect(
       Reflect.apply(client.createWorktree, client, [
         {
           sessionID: "66666666-6666-4666-8666-666666666666",
@@ -567,7 +567,7 @@ describe("Desktop Worktree client", () => {
         },
       ]),
     ).rejects.toThrow("decoded authority");
-    expect(
+    await expect(
       client.deleteWorktree(
         { kind: "session", sessionID: "66666666-6666-4666-8666-666666666666" },
         branchless,
@@ -594,7 +594,7 @@ describe("Desktop Worktree client", () => {
         }),
       },
     ]);
-    expect(
+    await expect(
       new ApiClient(transport, unexpectedProjectOverflow).createWorktree({
         sessionID: "77777777-7777-4777-8777-777777777777",
         setupOperationID: newSetupOperationID(),
@@ -610,7 +610,7 @@ describe("Desktop Worktree client", () => {
       "Test WT",
     );
     const transport = new FakeRpcTransport([]);
-    expect(
+    await expect(
       new ApiClient(transport, unexpectedProjectOverflow).createWorktree({
         sessionID: "s",
         setupOperationID: newSetupOperationID(),
@@ -625,7 +625,7 @@ describe("Desktop Worktree client", () => {
     const operation = await resolveSwitch(entry);
     vi.spyOn(crypto, "randomUUID").mockReturnValue(ids[0]);
 
-    expect(
+    await expect(
       new ApiClient(
         new FakeRpcTransport([
           {

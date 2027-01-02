@@ -12,7 +12,7 @@ func TestPreservedInstructionsNoticeValidation(t *testing.T) {
 	valid := &transcriptpb.NoticeRow{
 		Reason:                transcriptpb.NoticeReason_NOTICE_REASON_PRESERVED_INSTRUCTIONS,
 		Severity:              transcriptpb.NoticeSeverity_NOTICE_SEVERITY_INFO,
-		PreservedInstructions: []string{"  Keep tests green.\n  Keep these line breaks.", "Keep going."},
+		PreservedInstructions: &transcriptpb.PreservedInstructions{Count: 2, Body: "  Keep tests green.\n  Keep these line breaks.\nKeep going."},
 	}
 	if err := Validate(valid); err != nil {
 		t.Fatalf("validate preserved-instructions notice: %v", err)
@@ -21,8 +21,9 @@ func TestPreservedInstructionsNoticeValidation(t *testing.T) {
 		name   string
 		mutate func(*transcriptpb.NoticeRow)
 	}{
-		{"missing list", func(row *transcriptpb.NoticeRow) { row.PreservedInstructions = nil }},
-		{"blank instruction", func(row *transcriptpb.NoticeRow) { row.PreservedInstructions = []string{" \n "} }},
+		{"missing reminder", func(row *transcriptpb.NoticeRow) { row.PreservedInstructions = nil }},
+		{"blank body", func(row *transcriptpb.NoticeRow) { row.PreservedInstructions.Body = " \n " }},
+		{"empty selection", func(row *transcriptpb.NoticeRow) { row.PreservedInstructions.Count = 0 }},
 		{"legacy text", func(row *transcriptpb.NoticeRow) { row.LegacyText = proto.String("duplicate text") }},
 		{"unrelated reason", func(row *transcriptpb.NoticeRow) {
 			row.Reason = transcriptpb.NoticeReason_NOTICE_REASON_LEGACY_UNTYPED_NOTICE

@@ -3,7 +3,6 @@ import { QueryClientProvider, useMutation } from "@tanstack/react-query";
 import { I18nextProvider, useTranslation } from "react-i18next";
 import { appI18n, initializeI18n } from "@/i18n";
 import { Button, ErrorState } from "@/ui";
-import { errorMessage } from "@/api";
 import { createAppQueryClient } from "../queryClient";
 import type { SettingsStartupFailure } from "./appEnvironment";
 
@@ -30,7 +29,7 @@ function RecoveryContent({ failure }: Readonly<{ failure: SettingsStartupFailure
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-4">
         <p>{t("settings.restartRequired")}</p>
-        {restart.error !== null && <p>{errorMessage(restart.error)}</p>}
+        {restart.error !== null && <p>{t("settings.restartFailed")}</p>}
         <Button
           loading={restart.isPending}
           disabled={restart.isPending}
@@ -44,7 +43,7 @@ function RecoveryContent({ failure }: Readonly<{ failure: SettingsStartupFailure
     );
   }
   return (
-    <ErrorState title={t("settings.readFailed")} body={errorMessage(retry.error ?? failure.error)}>
+    <ErrorState title={t("settings.readFailed")} body={t("settings.checkStorage")}>
       <Button
         loading={retry.isPending}
         disabled={retry.isPending}

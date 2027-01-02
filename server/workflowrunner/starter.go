@@ -38,7 +38,7 @@ const (
 type RuntimeStore interface {
 	ResolveCurrentNodeStartContext(context.Context, workflow.CurrentNodeReference) (workflowstore.CurrentNodeStartContext, error)
 	ValidateCurrentNodeSessionBinding(context.Context, runtimeids.SessionID, workflow.CurrentNodeReference) error
-	CountTaskComments(context.Context, workflow.TaskID) (int64, error)
+	CountTaskComments(context.Context, runtimeids.TaskID) (int64, error)
 }
 
 type Starter struct {
@@ -48,7 +48,6 @@ type Starter struct {
 	workspaceConfig      chatcontext.FixedRootWorkspaceResolver
 	metadata             *metadata.Store
 	store                RuntimeStore
-	attention            workflowattention.ApprovalQuestionAttentionRegistry
 	runtimeAuthority     *sessionruntime.Authority
 	storeOptions         []session.StoreOption
 	runtimeClientFactory runtimewire.RuntimeClientFactory
@@ -63,7 +62,7 @@ type StarterOptions struct {
 	TaskDependencies     TaskDependencyCounter
 }
 
-func NewStarter(settings config.Settings, metadataStore *metadata.Store, store RuntimeStore, resolver *authservice.ConnectionResolver, attention workflowattention.ApprovalQuestionAttentionRegistry, opts StarterOptions) (*Starter, error) {
+func NewStarter(settings config.Settings, metadataStore *metadata.Store, store RuntimeStore, resolver *authservice.ConnectionResolver, opts StarterOptions) (*Starter, error) {
 	if metadataStore == nil || store == nil || resolver == nil || opts.RuntimeAuthority == nil || opts.TaskDependencies == nil {
 		return nil, errors.New("workflow runtime dependencies are required")
 	}
@@ -78,7 +77,6 @@ func NewStarter(settings config.Settings, metadataStore *metadata.Store, store R
 		workspaceConfig:      opts.WorkspaceConfig,
 		metadata:             metadataStore,
 		store:                store,
-		attention:            attention,
 		runtimeAuthority:     opts.RuntimeAuthority,
 		storeOptions:         metadataStore.AuthoritativeSessionStoreOptions(),
 		runtimeClientFactory: opts.RuntimeClientFactory,
@@ -177,7 +175,7 @@ func (s *Starter) currentNodeResumeUsesPreparedSession(
 		ctx,
 		descriptor,
 		func(_ context.Context, store *session.Store) error {
-			identity, identityErr := runtime.PersistedWorkflowAssignmentIdentity(store)
+			identity, identityErr := store.ActiveWorkflowAssignmentIdentity()
 			if identityErr != nil {
 				return identityErr
 			}
@@ -266,7 +264,12 @@ func (s *Starter) startCurrentNodeAgent(
 			},
 			Resource: resource,
 			Ask: func(askCtx context.Context, scope sessionruntime.ExecutionScope, askReq askquestion.AskQuestionRequest) (askquestion.AskQuestionResolution, error) {
-				return s.handleCurrentNodeAsk(askCtx, executionPromptAwaiter{authority: s.runtimeAuthority, scope: scope}, input, prepared.plan.Descriptor.SessionID().String(), askReq)
+				target, err := workflowattention.TaskQuestionTarget(input.Task, reference, prepared.plan.Descriptor.SessionID(), askReq)
+				if err != nil {
+					return nil, err
+				}
+				askReq.AttentionTarget = target
+				return s.runtimeAuthority.AwaitPromptResolution(askCtx, scope.ID(), askReq)
 			},
 			Runner: s.currentNodeAgentRunner(input, controller),
 		},
@@ -369,7 +372,8 @@ func (s *Starter) currentNodeAgentRunner(
 					"error", completion.Diagnostic,
 				)
 			}
-			if postCompletionErr := errors.Join(turnErr, compactionErr, continuationErr); postCompletionErr != nil {
+			postCompletionErr := errors.Join(turnErr, compactionErr, continuationErr)
+			if postCompletionErr != nil {
 				slog.Error(
 					"finish accepted Workflow completion",
 					"task_id", input.Task.ID,
@@ -377,6 +381,9 @@ func (s *Starter) currentNodeAgentRunner(
 					"session_id", turnEngine.SessionID(),
 					"error", postCompletionErr,
 				)
+			}
+			if sessionruntime.IsRuntimeAbort(postCompletionErr) {
+				return postCompletionErr
 			}
 			return nil
 		}
@@ -443,6 +450,10 @@ func (s *Starter) compactCompletedWorkflowSession(
 		return nil
 	}
 	_, err := engine.CompactContextForWorkflowPostCompletion(ctx)
+	if err != nil && completed.SessionReuseClassification == workflow.SessionReuseThresholdPossibleReuse && !sessionruntime.IsRuntimeAbort(err) {
+		slog.Warn("Workflow Pre-Compaction failed; continuing without it", "session_id", engine.SessionID(), "error", err)
+		return nil
+	}
 	return err
 }
 
@@ -579,7 +590,7 @@ func (s *Starter) applyCurrentNodeSessionExecutionTarget(ctx context.Context, in
 func workflowSessionNameFromCurrentNode(input workflowstore.CurrentNodeStartContext) (string, error) {
 	taskID := input.Task.ShortID
 	if taskID == "" {
-		taskID = string(input.Task.ID)
+		taskID = input.Task.ID.String()
 	}
 	if taskID == "" || input.AcceptedTransitionPath.SourceNodeDisplayName == "" || input.AcceptedTransitionPath.TargetNodeDisplayName == "" {
 		return "", errors.New("current workflow session metadata is incomplete")
@@ -678,27 +689,6 @@ func workflowThinkingMutationFor(input workflowstore.CurrentNodeStartContext, se
 	return workflow.KeepThinking()
 }
 
-type executionPromptAwaiter struct {
-	authority *sessionruntime.Authority
-	scope     sessionruntime.ExecutionScope
-}
-
-func (a executionPromptAwaiter) AwaitPromptResolution(ctx context.Context, _ string, req askquestion.AskQuestionRequest) (askquestion.AskQuestionResolution, error) {
-	return a.authority.AwaitPromptResolution(ctx, a.scope.ID(), req)
-}
-
-func currentNodeQuestionContext(input workflowstore.CurrentNodeStartContext, sessionID string) workflowattention.TaskQuestionContext {
-	return workflowattention.TaskQuestionContext{Task: input.Task, CurrentNode: input.CurrentNode.Reference, SessionID: sessionID}
-}
-
-func (s *Starter) handleCurrentNodeAsk(ctx context.Context, awaiter workflowattention.QuestionAwaiter, input workflowstore.CurrentNodeStartContext, sessionID string, askReq askquestion.AskQuestionRequest) (askquestion.AskQuestionResolution, error) {
-	context := currentNodeQuestionContext(input, sessionID)
-	if askReq.Approval {
-		return workflowattention.HandleTaskApprovalQuestion(ctx, awaiter, s.attention, workflowattention.TaskQuestionRequest{Context: context, Question: askReq})
-	}
-	return workflowattention.HandleTaskQuestion(ctx, awaiter, workflowattention.TaskQuestionRequest{Context: context, Question: askReq})
-}
-
 func BuildCurrentSessionTaskInstructions(ctx context.Context, store *metadata.Store, input workflowstore.CurrentNodeStartContext) (workflowruntime.TaskInstructions, error) {
 	prepared, err := workflowPromptInputFromContext(ctx, store, input)
 	if err != nil {
@@ -756,7 +746,7 @@ func buildWorkflowTaskInstructions(input workflowPromptInput) (workflowruntime.T
 	}
 	shortID := input.Task.ShortID
 	if shortID == "" {
-		shortID = string(input.Task.ID)
+		shortID = input.Task.ID.String()
 	}
 	return workflowruntime.TaskInstructions{CurrentNode: input.CurrentNode, TaskShortID: shortID, TaskTitle: input.Task.Title, TaskBody: input.Task.Body, WorkflowID: input.Task.WorkflowID, WorkflowName: strings.TrimSpace(input.Workflow.Name), NodeKey: string(input.Node.Key), NodeDisplayName: input.Node.DisplayName, ContextMode: string(input.ContextMode), SourceSessionID: input.SourceSessionID, TransitionPrompt: prompt}, nil
 }
@@ -782,7 +772,7 @@ func renderWorkflowPrompt(text string, input workflowPromptInput) (string, error
 	}
 	var out strings.Builder
 	err = tmpl.Execute(&out, nodePromptTemplateData{
-		TaskId:          string(input.Task.ID),
+		TaskId:          input.Task.ID.String(),
 		TaskShortId:     input.Task.ShortID,
 		TaskTitle:       input.Task.Title,
 		TaskBody:        input.Task.Body,

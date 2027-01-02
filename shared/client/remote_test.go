@@ -4,6 +4,7 @@ import (
 	"buf.build/go/protovalidate"
 	"context"
 	"core/internal/testharness/httpclient"
+	"core/internal/testharness/idfixture"
 	"core/internal/testharness/requestfixture"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
@@ -406,7 +407,7 @@ func TestRemoteObserveWorkflowTaskRejectsMalformedResponse(t *testing.T) {
 		acceptRemoteHandshake(t, ws)
 		call := receiveRemoteGeneratedCall(t, ws, "TaskObservationService", "Observe", &taskpb.ObserveRequest{})
 		sendRemoteGeneratedResult(t, ws, call, &taskpb.ObserveResult{
-			Outcome: &taskpb.ObserveResult_Success{Success: &taskpb.ObserveSuccess{TaskId: "task-1"}},
+			Outcome: &taskpb.ObserveResult_Success{Success: &taskpb.ObserveSuccess{TaskId: idfixture.UUID("task-1")}},
 		})
 	})
 	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
@@ -416,7 +417,7 @@ func TestRemoteObserveWorkflowTaskRejectsMalformedResponse(t *testing.T) {
 	defer func() { _ = remote.Close() }()
 
 	_, err = remote.ObserveWorkflowTask(context.Background(), &taskpb.ObserveRequest{
-		TaskId: "task-1", ProjectId: "project-1", Mode: taskpb.ObservationMode_OBSERVATION_MODE_WAIT,
+		TaskId: idfixture.UUID("task-1"), ProjectId: "project-1", Mode: taskpb.ObservationMode_OBSERVATION_MODE_WAIT,
 	})
 	var invalidResponse *InvalidResponseError
 	if err == nil || !errors.As(err, &invalidResponse) {
@@ -522,6 +523,17 @@ func receiveRemoteGeneratedCall(
 	request proto.Message,
 ) *sharedpb.Call {
 	t.Helper()
+	method := bootstrapMethod(request.ProtoReflect().Descriptor().ParentFile(), protoreflect.Name(serviceName), protoreflect.Name(methodName))
+	return receiveRemoteGeneratedCallForMethod(t, ws, method, request)
+}
+
+func receiveRemoteGeneratedCallForMethod(
+	t *testing.T,
+	ws *websocket.Conn,
+	method protoreflect.MethodDescriptor,
+	request proto.Message,
+) *sharedpb.Call {
+	t.Helper()
 	var encoded []byte
 	if err := websocket.Message.Receive(ws, &encoded); err != nil {
 		t.Fatalf("receive generated call: %v", err)
@@ -534,10 +546,9 @@ func receiveRemoteGeneratedCall(
 	if call == nil {
 		t.Fatal("generated frame is not a call")
 	}
-	method := bootstrapMethod(request.ProtoReflect().Descriptor().ParentFile(), protoreflect.Name(serviceName), protoreflect.Name(methodName))
 	operation, err := protoapi.OperationFromDescriptor(method)
 	if err != nil {
-		t.Fatalf("%s.%s operation: %v", serviceName, methodName, err)
+		t.Fatalf("%s operation: %v", method.FullName(), err)
 	}
 	if call.Operation != operation.Name {
 		t.Fatalf("operation = %q, want %q", call.Operation, operation.Name)
@@ -571,11 +582,16 @@ func sendRemoteGeneratedResult(t *testing.T, ws *websocket.Conn, call *sharedpb.
 
 func sendRemoteGeneratedNotification(t *testing.T, ws *websocket.Conn, method protoreflect.MethodDescriptor, event proto.Message) {
 	t.Helper()
-	operation, err := protoapi.OperationFromDescriptor(method)
+	payload, err := protoapi.Encode(event)
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload, err := protoapi.Encode(event)
+	sendRemoteGeneratedNotificationPayload(t, ws, method, payload)
+}
+
+func sendRemoteGeneratedNotificationPayload(t *testing.T, ws *websocket.Conn, method protoreflect.MethodDescriptor, payload []byte) {
+	t.Helper()
+	operation, err := protoapi.OperationFromDescriptor(method)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -785,27 +801,15 @@ func newRemoteWorkflowProjectSubscriptionServer(t *testing.T, event *workflowpb.
 			}
 			return
 		}
-		call := receiveRemoteGeneratedCall(t, ws, "ProjectSubscriptionService", "Subscribe", &workflowpb.ProjectSubscribeRequest{})
+		call := receiveRemoteGeneratedCallForMethod(t, ws, workflowMethod("ProjectSubscriptionService", "Subscribe"), &emptypb.Empty{})
 		sendRemoteGeneratedResult(t, ws, call, &workflowpb.ProjectSubscriptionStartResult{
 			Outcome: &workflowpb.ProjectSubscriptionStartResult_Success{Success: &emptypb.Empty{}},
 		})
-		operation, err := protoapi.OperationFromDescriptor(workflowMethod("ProjectSubscriptionService", "Event"))
-		if err != nil {
-			t.Fatal(err)
-		}
 		payload, err := protoapi.Marshal(event)
 		if err != nil {
 			t.Fatal(err)
 		}
-		frame, err := protoapi.EncodeEnvelope(&sharedpb.Envelope{Frame: &sharedpb.Envelope_NotificationEvent{
-			NotificationEvent: &sharedpb.NotificationEvent{Operation: operation.Name, Payload: payload},
-		}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := websocket.Message.Send(ws, frame); err != nil {
-			t.Fatal(err)
-		}
+		sendRemoteGeneratedNotificationPayload(t, ws, workflowMethod("ProjectSubscriptionService", "Event"), payload)
 	})
 }
 
@@ -814,7 +818,7 @@ func TestRemoteWorkflowProjectSubscriptionDecodesTypedEvent(t *testing.T) {
 		ProjectId: proto.String("project-1"), WorkflowId: proto.String("11111111-1111-4111-8111-111111111111"),
 		Resource:        workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_TASK,
 		Action:          workflowpb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_QUESTION_WAITING,
-		PrimaryEntityId: "task-1", RelatedIds: []string{"run-1", "ask-1"}, OccurredAt: timestamppb.New(time.UnixMilli(1)),
+		PrimaryEntityId: idfixture.UUID("task-1"), RelatedIds: []string{"run-1", "ask-1"}, OccurredAt: timestamppb.New(time.UnixMilli(1)),
 	})
 
 	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
@@ -822,7 +826,7 @@ func TestRemoteWorkflowProjectSubscriptionDecodesTypedEvent(t *testing.T) {
 		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
-	sub, err := remote.SubscribeWorkflowProject(context.Background(), &workflowpb.ProjectSubscribeRequest{ProjectId: proto.String("project-1")})
+	sub, err := remote.SubscribeWorkflowProject(context.Background(), &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}
@@ -834,7 +838,7 @@ func TestRemoteWorkflowProjectSubscriptionDecodesTypedEvent(t *testing.T) {
 	}
 	if event.Resource != workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_TASK ||
 		event.Action != workflowpb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_QUESTION_WAITING ||
-		event.PrimaryEntityId != "task-1" ||
+		event.PrimaryEntityId != idfixture.UUID("task-1") ||
 		!reflect.DeepEqual(event.RelatedIds, []string{"run-1", "ask-1"}) {
 		t.Fatalf("event = %+v, want typed task question event", event)
 	}
@@ -845,7 +849,7 @@ func TestRemoteWorkflowProjectSubscriptionRejectsInvalidResourceActionCombinatio
 		ProjectId: proto.String("project-1"), WorkflowId: proto.String("11111111-1111-4111-8111-111111111111"),
 		Resource:        workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_TASK,
 		Action:          workflowpb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_LINKED,
-		PrimaryEntityId: "task-1", OccurredAt: timestamppb.New(time.UnixMilli(1)),
+		PrimaryEntityId: idfixture.UUID("task-1"), OccurredAt: timestamppb.New(time.UnixMilli(1)),
 	})
 
 	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
@@ -853,7 +857,7 @@ func TestRemoteWorkflowProjectSubscriptionRejectsInvalidResourceActionCombinatio
 		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
-	sub, err := remote.SubscribeWorkflowProject(context.Background(), &workflowpb.ProjectSubscribeRequest{ProjectId: proto.String("project-1")})
+	sub, err := remote.SubscribeWorkflowProject(context.Background(), &emptypb.Empty{})
 	if err != nil {
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}

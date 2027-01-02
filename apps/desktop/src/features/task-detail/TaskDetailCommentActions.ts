@@ -2,8 +2,7 @@ import { MutationObserver, type QueryClient } from "@tanstack/react-query";
 import * as Atom from "effect/reactivity/Atom";
 import * as Effect from "effect/Effect";
 import type { TFunction } from "i18next";
-import { errorMessage } from "@/api";
-import { queryAtom, type AppServices, type StatusController } from "@/app-facade";
+import { queryAtom, requestFailureMessage, type AppServices, type StatusController } from "@/app-facade";
 import type { createTaskDetailEditing } from "./TaskDetailEditing";
 import { refreshTaskDetail } from "./taskDetailQueries";
 
@@ -53,7 +52,7 @@ export function createTaskDetailCommentActions({
         id: input.kind === "delete" ? "task-comment-delete-error" : "task-comment-save-error",
         tone: "danger",
         title: t(input.kind === "delete" ? "task.commentDeleteFailed" : "task.commentSaveFailed"),
-        body: errorMessage(error),
+        body: requestFailureMessage(error, t, t("app.requestFailure.generic")),
       });
     },
   });

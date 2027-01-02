@@ -90,7 +90,7 @@ func (c uiInputController) handleWorktreeDeleteDialogKey(msg tea.KeyMsg) (tea.Mo
 	if strings.ToLower(msg.String()) == "ctrl+c" {
 		return c.handleRuntimeCtrlC(c.closeTranscriptSurfaceForRuntimeCtrlC(m.closeWorktreeOverlay))
 	}
-	if dialog.submitting {
+	if dialog.deletion != nil {
 		return m, nil
 	}
 	switch strings.ToLower(msg.String()) {

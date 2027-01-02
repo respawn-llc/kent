@@ -88,7 +88,9 @@ func (p *clientLifecycleProxy) acceptSessionIdentity(identity *transcriptpb.Sess
 }
 
 func (p *clientLifecycleProxy) acceptSessionStatus(status *transcriptpb.SessionStatus) {
-	p.eventContext.AcceptSessionStatus(status)
+	if err := p.eventContext.AcceptSessionStatus(status); err != nil {
+		p.dispatcher.Report(lifecyclehook.NewObservationIssue(lifecyclehook.ObservationFactSessionStatus, err))
+	}
 }
 
 func (p *clientLifecycleProxy) context() lifecyclecontract.Context {

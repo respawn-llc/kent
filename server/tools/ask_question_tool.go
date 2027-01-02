@@ -31,7 +31,7 @@ type AskQuestionRequest struct {
 	Origin                 AskQuestionOrigin                     `json:"-"`
 	StepID                 string                                `json:"-"`
 	ToolCallID             runtimeids.ToolCallID                 `json:"-"`
-	QuestionBatch          *AskQuestionBatchMetadata             `json:"-"`
+	QuestionBatch          QuestionBatch                         `json:"-"`
 	AttentionTarget        *clientui.AttentionNotificationTarget `json:"-"`
 }
 
@@ -53,9 +53,6 @@ func (r AskQuestionRequest) Clone() AskQuestionRequest {
 	r.Suggestions = append([]string(nil), r.Suggestions...)
 	r.ApprovalOptions = append([]AskQuestionApprovalOption(nil), r.ApprovalOptions...)
 	r.AccessTargets = append([]FileAccessTarget(nil), r.AccessTargets...)
-	if r.QuestionBatch != nil {
-		r.QuestionBatch = r.QuestionBatch.Clone()
-	}
 	if r.AttentionTarget != nil {
 		target := *r.AttentionTarget
 		target.WorkflowID = textutil.Pointer(target.WorkflowID)
@@ -73,9 +70,6 @@ func (r AskQuestionRequest) Clone() AskQuestionRequest {
 
 func (r AskQuestionRequest) IsTaskScopedApprovalQuestion() bool {
 	if !r.Approval || r.AttentionTarget == nil || r.AttentionTarget.Focus == nil {
-		return false
-	}
-	if r.AttentionTarget.Kind != clientui.AttentionNotificationTargetWorkflowTask {
 		return false
 	}
 	return r.AttentionTarget.Focus.Kind == clientui.AttentionNotificationFocusQuestion
@@ -147,21 +141,22 @@ func (b *AskQuestionBroker) Ask(ctx context.Context, req AskQuestionRequest) (As
 	if err := validateRequest(req); err != nil {
 		return nil, err
 	}
-	internalApproval := req.IsInternalApproval()
-	if internalApproval {
-		identity, err := ExecutionIdentityFromContext(ctx)
+	var approval *Execution
+	if req.IsInternalApproval() {
+		var err error
+		approval, err = executionFromContext(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if identity.ToolCallID != req.ToolCallID {
+		if approval.identity.StepID != req.StepID {
+			return nil, fmt.Errorf("Approval Step %q does not match executing Step %q", req.StepID, approval.identity.StepID)
+		}
+		if approval.identity.ToolCallID != req.ToolCallID {
 			return nil, fmt.Errorf(
 				"Approval Tool Call ID %q does not match executing Tool Call ID %q",
 				req.ToolCallID,
-				identity.ToolCallID,
+				approval.identity.ToolCallID,
 			)
-		}
-		if _, err := approvalLifecycleFromContext(ctx); err != nil {
-			return nil, err
 		}
 	}
 	if barrier, ok := EffectBarrierFromContext(ctx); ok {
@@ -176,8 +171,8 @@ func (b *AskQuestionBroker) Ask(ctx context.Context, req AskQuestionRequest) (As
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if internalApproval {
-		if err := ConsumeApprovalPresentation(ctx); err != nil {
+	if approval != nil {
+		if err := approval.consumeApprovalPresentation(); err != nil {
 			return nil, err
 		}
 	}
@@ -199,12 +194,8 @@ func (b *AskQuestionBroker) Ask(ctx context.Context, req AskQuestionRequest) (As
 	if err := ValidateAskQuestionResolution(req, resolution); err != nil {
 		return nil, err
 	}
-	if internalApproval {
-		lifecycle, err := approvalLifecycleFromContext(ctx)
-		if err != nil {
-			return nil, err
-		}
-		lifecycle.resolve(resolution.(AskQuestionApproval).Decision)
+	if approval != nil {
+		approval.resolve(resolution.(AskQuestionApproval).Decision)
 	}
 	return resolution, nil
 }
@@ -334,11 +325,7 @@ func (t *AskQuestionTool) Call(ctx context.Context, c Call) (Result, error) {
 	}
 	req.Origin = AskQuestionOriginModelTool
 	req.StepID = c.StepID
-	if c.AskQuestionBatch != nil {
-		req.QuestionBatch = c.AskQuestionBatch.Clone()
-		req.Origin = req.QuestionBatch.Origin
-		req.StepID = req.QuestionBatch.StepID
-	}
+	req.QuestionBatch = c.AskQuestionBatch
 	askStartedAt := time.Now()
 	resolution, err := t.broker.Ask(ctx, req)
 	if err != nil {

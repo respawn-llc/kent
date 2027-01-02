@@ -12,10 +12,9 @@ func TestAskVisibleActivationUsesCompletedProjectionNotificationPreview(t *testi
 	ringer := &countRinger{}
 	model := sizedTestUIModel(newProjectedStaticUIModel(), 64, 20)
 	model.promptAttention = newUnfocusedBellHooks(ringer)
-	model.questionProjector = func(request questionRenderRequest) questionRenderResultMsg {
+	model.questionProjector = func(identity questionRenderIdentity) questionRenderResultMsg {
 		return questionRenderResultMsg{
-			request: request,
-			rows:    []string{"projected notification copy"},
+			rows: []string{"projected notification copy"},
 		}
 	}
 
@@ -43,8 +42,8 @@ func TestHydratedPendingPromptIsShownWithoutNotification(t *testing.T) {
 	ringer := &countRinger{}
 	model := sizedTestUIModel(newProjectedStaticUIModel(), 64, 20)
 	model.promptAttention = newUnfocusedBellHooks(ringer)
-	model.questionProjector = func(request questionRenderRequest) questionRenderResultMsg {
-		return questionRenderResultMsg{request: request, rows: []string{"Question"}}
+	model.questionProjector = func(identity questionRenderIdentity) questionRenderResultMsg {
+		return questionRenderResultMsg{rows: []string{"Question"}}
 	}
 
 	prompt := testQuestionAskEvent("ask-hydrated", "Proceed?", "yes").prompt
@@ -90,12 +89,10 @@ func TestAskInitialProjectionReadinessBlocksPromptAndComposerKeys(t *testing.T) 
 				"no",
 			)})
 			pending := next.(*uiModel)
-			currentToken := pending.ask.currentToken
-
 			next, _ = pending.Update(key)
 			updated := next.(*uiModel)
-			if updated.ask.current == nil || updated.ask.currentToken != currentToken {
-				t.Fatal("pending readiness key changed current prompt ownership")
+			if updated.ask.current == nil || updated.ask.current.toolCallID() != "ask-1" {
+				t.Fatal("pending readiness key changed the current prompt")
 			}
 			if updated.ask.selectedOption != nil || updated.ask.freeform ||
 				updated.ask.editor.Text() != "" || updated.ask.activeDelivery != nil {

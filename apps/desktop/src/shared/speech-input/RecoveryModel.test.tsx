@@ -1,17 +1,100 @@
-import { RegistryProvider, useAtomValue } from "@effect/atom-react";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { RegistryProvider, useAtomSet, useAtomValue } from "@effect/atom-react";
+import { act, fireEvent, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { expect, it, vi } from "bun:test";
 import type { ReactNode } from "react";
 import { createInstance } from "i18next";
-import { createTestServices } from "@/test-support/app-services";
+import { createTestServices, TestAppProviders } from "@/test-support/app-services";
 import type { SpeechSource } from "@/app-facade";
+import { useTranslation } from "react-i18next";
 import { createSpeechTarget } from "./insertion";
 import { createSpeechRecovery, useRecoveryActions } from "./RecoveryModel";
+import { useSpeechRecovery } from "./RecoveryProvider";
 import { deferred } from "@/test-support/chat-runtime";
-import type { SpeechResult } from "@/api";
+import { SpeechFailure, SpeechTransportError, type SpeechResult } from "@/api";
 
 const appI18n = createInstance();
 await appI18n.init({ lng: "en", resources: {} });
+
+function openRecovery(
+  services: ReturnType<typeof createTestServices>,
+  target: ReturnType<typeof createSpeechTarget>,
+) {
+  const source: SpeechSource = {
+    kind: "native",
+    original: { path: "/temporary/voice.webm", mimeType: "audio/webm", bytes: 2000 },
+    durationMs: 2000,
+  };
+  vi.spyOn(services.api, "speechAvailability").mockResolvedValue({
+    uploadUrl: "/speech",
+    maxBytes: 10000,
+    maxDurationSeconds: 600,
+    encodings: [{ mimeType: "audio/webm", extension: "webm" }],
+  });
+  const view = renderHook(() => ({ offer: useAtomSet(useSpeechRecovery().offer), t: useTranslation().t }), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <TestAppProviders services={services} skipAnimations>
+        {children}
+      </TestAppProviders>
+    ),
+  });
+  act(() => {
+    view.result.current.offer({ source, target, error: new SpeechTransportError("upload interrupted") });
+  });
+  return { source, t: view.result.current.t };
+}
+
+it("explains when the speech-capable default becomes unavailable between Retry's availability check and upload", async () => {
+  const services = createTestServices([]);
+  vi.spyOn(services.speech, "retry").mockResolvedValue({
+    result: async () => {
+      throw new SpeechFailure("unavailable", "private upload diagnostic");
+    },
+    cancel: async () => undefined,
+  });
+  const target = createSpeechTarget({ read: () => "", write: vi.fn(), editor: () => null });
+  const { source, t } = openRecovery(services, target);
+  const dialog = within(await screen.findByRole("dialog"));
+  fireEvent.click(dialog.getByRole("button", { name: t("speech.retry") }));
+
+  await dialog.findByText(t("speech.errors.unavailable"));
+  expect(dialog.queryByText("private upload diagnostic")).toBeNull();
+  expect(dialog.getByText(source.original.path)).toBeVisible();
+});
+
+it("confirms clipboard delivery in recovery after Retry when the field is gone", async () => {
+  const base = createTestServices([]);
+  const writeText = vi.fn(async () => undefined);
+  const services = {
+    ...base,
+    nativeBridge: {
+      ...base.nativeBridge,
+      capabilities: {
+        ...base.nativeBridge.capabilities,
+        clipboard: { ...base.nativeBridge.capabilities.clipboard, writeText: true },
+      },
+      clipboard: { ...base.nativeBridge.clipboard, writeText },
+    },
+  };
+  const discard = vi.spyOn(services.speech, "discard").mockResolvedValue();
+  const text = "recovered dictation";
+  vi.spyOn(services.speech, "retry").mockResolvedValue({
+    result: async () => ({ kind: "transcript", text }),
+    cancel: async () => undefined,
+  });
+  const target = createSpeechTarget({ read: () => null, write: vi.fn(), editor: () => null });
+  const { source, t } = openRecovery(services, target);
+  const dialog = within(await screen.findByRole("dialog"));
+  fireEvent.click(dialog.getByRole("button", { name: t("speech.retry") }));
+
+  await dialog.findByText(t("speech.copied"));
+  expect(writeText).toHaveBeenCalledWith(text);
+  expect(dialog.getByText(source.original.path)).toBeVisible();
+  expect(discard).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByRole("button", { name: t("speech.discard") }));
+  await waitFor(() => {
+    expect(discard).toHaveBeenCalledWith(source);
+  });
+});
 
 it("Retry uploads the retained source as a new invocation and delivers to the surviving blurred draft", async () => {
   const services = createTestServices([]);
@@ -151,7 +234,7 @@ it("retains the same original after a failed Retry so the operator can try again
     view.result.current.actions.retry();
   });
   await waitFor(() => {
-    expect(view.result.current.state.entry?.error.cause).toBe(failed);
+    expect(view.result.current.state.entry?.error?.cause).toBe(failed);
   });
   expect(view.result.current.state.entry?.source).toBe(source);
   expect(discard).not.toHaveBeenCalled();

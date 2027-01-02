@@ -9,7 +9,7 @@ import (
 )
 
 func (e *Engine) phaseProtocolEnabledForModel(ctx context.Context) bool {
-	state := e.phaseProtocolState()
+	state := e.phaseState
 	if enabled, resolved := state.Snapshot(); resolved {
 		return enabled
 	}
@@ -20,15 +20,6 @@ func (e *Engine) phaseProtocolEnabledForModel(ctx context.Context) bool {
 	}
 
 	return state.Resolve(enabled)
-}
-
-func (e *Engine) phaseProtocolState() *phaseProtocolState {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.phaseState == nil {
-		e.phaseState = newPhaseProtocolState()
-	}
-	return e.phaseState
 }
 
 func (e *Engine) applyPhaseProtocol(ctx context.Context, resp llm.Response) (phaseProtocolTurn, error) {

@@ -4,14 +4,10 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 
-	"core/internal/testharness/requestfixture"
-	"core/internal/testharness/testsetup"
 	"core/server/operation"
 	"core/server/runtimecontrol"
-	"core/server/sessionstore"
-	"core/shared/config"
-	"core/shared/protoapi"
 	chatpb "core/shared/protoapi/gen/kent/api/chat"
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
@@ -23,256 +19,155 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-type lifecycleContextKey struct{}
+type chatStage int
 
-func (lifecycleAdmission) AdmitChatShellInput(context.Context, runtimeids.SessionID, runtimeids.QueueItemID, runtimeinput.ShellCommand, runtimeinput.PendingWorkLane) (serverapi.ChatInputAdmissionResult, error) {
-	return serverapi.ChatInputAdmissionResult{}, errors.New("unexpected Shell admission")
+const (
+	resolveChat chatStage = iota
+	createSession
+	openRuntime
+	admitInput
+)
+
+type chatLifecycle struct {
+	session  runtimeids.SessionID
+	target   *chatpb.NewChatTarget
+	wait     func(context.Context, chatStage) error
+	accepted bool
+	reject   error
 }
 
-type lifecycleRecorder struct {
-	t         *testing.T
-	caller    context.Context
-	marker    *struct{}
-	operation context.Context
-	stages    map[string]struct{}
+func (f *chatLifecycle) steer(ctx context.Context, owner *operation.OperationOwner) (*chatpb.InputMutationSuccess, error) {
+	targets := NewTargetResolver(nil, func(ctx context.Context, project, workspace string) (SessionCreationService, error) {
+		if project != f.target.ProjectId || workspace != f.target.WorkspaceId {
+			return nil, errors.New("wrong Chat destination")
+		}
+		return f, f.wait(ctx, resolveChat)
+	}, nil, nil, nil, nil)
+	return NewService(owner, targets, f, f, nil).Steer(ctx, &chatpb.SteerRequest{
+		QueueItemId: runtimeids.NewQueueItemID().String(),
+		Target:      &chatpb.ChatTarget{Target: &chatpb.ChatTarget_NewChat{NewChat: f.target}},
+		Activation:  &chatpb.Activation{Input: &chatpb.Activation_Text{Text: "continue"}},
+	})
 }
 
-func (r *lifecycleRecorder) operationStage(stage string, ctx context.Context) {
-	r.t.Helper()
-	if ctx == r.caller || ctx.Value(lifecycleContextKey{}) != r.marker {
-		r.t.Fatalf("%s did not receive the server-owned operation context", stage)
+func (f *chatLifecycle) PlanSession(ctx context.Context, req *sessionlaunchpb.SessionPlanRequest) (*sessionlaunchpb.SessionPlanSuccess, error) {
+	if !proto.Equal(req.InitialChatSettings, f.target.InitialSettings) || req.GetInitialInputDraft() != "continue" {
+		return nil, errors.New("missing initial Chat inputs")
 	}
-	if r.operation == nil {
-		r.operation = ctx
-	} else if ctx != r.operation {
-		r.t.Fatalf("%s received a different operation context", stage)
-	}
-	r.stages[stage] = struct{}{}
+	return &sessionlaunchpb.SessionPlanSuccess{Plan: &sessionlaunchpb.SessionPlan{
+		SessionId: f.session.String(),
+	}}, f.wait(ctx, createSession)
 }
 
-type lifecyclePersistedSessions struct {
-	recorder  *lifecycleRecorder
-	sessionID runtimeids.SessionID
+func (f *chatLifecycle) Open(ctx context.Context, _ runtimeids.SessionID, _ *serverapi.RunPromptOverrides) error {
+	return f.wait(ctx, openRuntime)
 }
 
-func (s lifecyclePersistedSessions) ResolvePersistedSession(
-	ctx context.Context,
-	requestedSessionID string,
-) (session.PersistedSessionRecord, error) {
-	s.recorder.operationStage("target resolution", ctx)
-	if requestedSessionID != s.sessionID.String() {
-		s.recorder.t.Fatalf(
-			"resolved Session ID = %q, want %q",
-			requestedSessionID,
-			s.sessionID,
-		)
+func (*chatLifecycle) PrepareUserTurn(ctx context.Context, id string, input runtimeinput.Input) (runtimecontrol.PreparedUserTurn, error) {
+	return (*runtimecontrol.Service)(nil).PrepareUserTurn(ctx, id, input)
+}
+
+func (f *chatLifecycle) AdmitChatUserTurn(
+	ctx context.Context, _ string, _ runtimeinput.PendingWorkLane, _ runtimecontrol.PreparedUserTurn,
+) (serverapi.ChatInputAdmissionResult, error) {
+	if err := f.wait(ctx, admitInput); err != nil {
+		return serverapi.ChatInputAdmissionResult{}, err
 	}
-	return session.PersistedSessionRecord{
-		SessionDir: "/tmp/" + s.sessionID.String(),
-		Meta:       &session.Meta{SessionID: s.sessionID.String()},
+	if f.reject != nil {
+		return serverapi.ChatInputAdmissionResult{}, f.reject
+	}
+	f.accepted = true
+	return serverapi.ChatInputAdmissionResult{
+		QueueItemID:          runtimeids.NewQueueItemID(),
+		Disposition:          runtimeinput.InputAdmissionStartedTurn,
+		Accepted:             true,
+		PromptHistoryFailure: errors.New("prompt history unavailable"),
 	}, nil
 }
 
-type lifecycleCreation struct {
-	recorder         *lifecycleRecorder
-	sessionID        runtimeids.SessionID
-	expectedSettings *chatsettingspb.InitialChatSettings
-	expectedDraft    string
+func (*chatLifecycle) AdmitManualCompaction(context.Context, *runtimepb.CompactContextRequest) (bool, error) {
+	panic("unexpected compaction")
 }
 
-func (s lifecycleCreation) PlanSession(
-	ctx context.Context,
-	request *sessionlaunchpb.SessionPlanRequest,
-) (*sessionlaunchpb.SessionPlanSuccess, error) {
-	s.recorder.operationStage("Session creation", ctx)
-	if !proto.Equal(request.InitialChatSettings, s.expectedSettings) ||
-		request.InitialInputDraft == nil ||
-		*request.InitialInputDraft != s.expectedDraft {
-		s.recorder.t.Fatalf(
-			"initial Chat creation = settings:%+v draft:%v",
-			request.InitialChatSettings,
-			request.InitialInputDraft,
-		)
-	}
-	configured := testsetup.ProviderSettings(config.DefaultOnboardingSettings())
-	config.InheritReviewerSettings(&configured, nil)
-	settings, err := protoapi.SessionSettingsToProto(configured)
-	if err != nil {
-		return nil, err
-	}
-	source, err := protoapi.SessionSourceReportToProto(config.SourceReport{})
-	if err != nil {
-		return nil, err
-	}
-	return &sessionlaunchpb.SessionPlanSuccess{Plan: &sessionlaunchpb.SessionPlan{
-		SessionId: s.sessionID.String(), ActiveSettings: settings, Source: source,
-	}}, nil
+func (*chatLifecycle) AdmitChatShellInput(context.Context, runtimeids.SessionID, runtimeids.QueueItemID, runtimeinput.ShellCommand, runtimeinput.PendingWorkLane) (serverapi.ChatInputAdmissionResult, error) {
+	panic("unexpected Shell admission")
 }
 
-type lifecyclePlanner struct {
-	recorder *lifecycleRecorder
-}
-
-func (p lifecyclePlanner) Open(
-	ctx context.Context,
-	_ runtimeids.SessionID,
-	_ *serverapi.RunPromptOverrides,
-) error {
-	p.recorder.operationStage("Runtime opening", ctx)
-	return nil
-}
-
-type lifecycleAdmission struct {
-	recorder *lifecycleRecorder
-	result   serverapi.ChatInputAdmissionResult
-	err      error
-}
-
-func (lifecycleAdmission) PrepareUserTurn(ctx context.Context, sessionID string, input runtimeinput.Input) (runtimecontrol.PreparedUserTurn, error) {
-	return (*runtimecontrol.Service)(nil).PrepareUserTurn(ctx, sessionID, input)
-}
-
-func (a lifecycleAdmission) AdmitChatUserTurn(
-	ctx context.Context,
-	_ string,
-	_ runtimeinput.PendingWorkLane,
-	_ runtimecontrol.PreparedUserTurn,
-) (serverapi.ChatInputAdmissionResult, error) {
-	a.recorder.operationStage("admission", ctx)
-	return a.result, a.err
-}
-
-func (lifecycleAdmission) AdmitManualCompaction(
-	context.Context,
-	*runtimepb.CompactContextRequest,
-) (bool, error) {
-	panic("unexpected compaction admission")
-}
-
-func TestServiceCarriesOneOperationContextAcrossChatLifecycle(t *testing.T) {
-	tests := []struct {
-		name         string
-		newChat      bool
-		admission    serverapi.ChatInputAdmissionResult
-		admissionErr error
-		wantStages   []string
-	}{
-		{
-			name:    "New Chat accepted with typed prompt-history diagnostic",
-			newChat: true,
-			admission: serverapi.ChatInputAdmissionResult{
-				QueueItemID:          runtimeids.NewQueueItemID(),
-				Disposition:          runtimeinput.InputAdmissionStartedTurn,
-				Accepted:             true,
-				PromptHistoryFailure: errors.New("prompt history unavailable"),
-			},
-			wantStages: []string{
-				"target resolution",
-				"Session creation",
-				"Runtime opening",
-				"admission",
-			},
-		},
-		{
-			name:         "existing Session rejected before acceptance",
-			admissionErr: &serverapi.PendingWorkCapacityError{},
-			wantStages: []string{
-				"target resolution",
-				"Runtime opening",
-				"admission",
-			},
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			owner := newTestOperationOwner()
-			t.Cleanup(func() { _ = owner.Close() })
-			sessionID := runtimeids.NewSessionID()
-			marker := &struct{}{}
-			caller := context.WithValue(t.Context(), lifecycleContextKey{}, marker)
-			recorder := &lifecycleRecorder{
-				t:      t,
-				caller: caller,
-				marker: marker,
-				stages: make(map[string]struct{}),
-			}
-			newChatTarget := validNewChatTarget()
-			targets := NewTargetResolver(
-				lifecyclePersistedSessions{recorder: recorder, sessionID: sessionID},
-				func(ctx context.Context, projectID, workspaceID string) (SessionCreationService, error) {
-					recorder.operationStage("target resolution", ctx)
-					if projectID != newChatTarget.ProjectId ||
-						workspaceID != newChatTarget.WorkspaceId {
-						t.Fatalf(
-							"Session creation target = %q/%q, want %q/%q",
-							projectID,
-							workspaceID,
-							newChatTarget.ProjectId,
-							newChatTarget.WorkspaceId,
-						)
+func TestChatOperationLifetime(t *testing.T) {
+	for stage, name := range map[chatStage]string{resolveChat: "resolution", createSession: "creation", openRuntime: "opening", admitInput: "admission"} {
+		for disconnect, action := range map[bool]string{true: "disconnect", false: "shutdown"} {
+			t.Run(name+"/"+action, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					owner := operation.NewOperationOwner()
+					caller, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					entered := make(chan context.Context, 1)
+					release := make(chan struct{})
+					f := chatLifecycle{session: runtimeids.NewSessionID(), target: validNewChatTarget()}
+					f.wait = func(ctx context.Context, at chatStage) error {
+						if at == stage {
+							entered <- ctx
+							<-release
+						}
+						return context.Cause(ctx)
 					}
-					return lifecycleCreation{
-						recorder:         recorder,
-						sessionID:        sessionID,
-						expectedSettings: newChatTarget.InitialSettings,
-						expectedDraft:    "continue",
-					}, nil
-				},
-				nil,
-				nil, nil, nil,
-			)
-			service := NewService(
-				owner,
-				targets,
-				lifecyclePlanner{recorder: recorder},
-				lifecycleAdmission{
-					recorder: recorder,
-					result:   test.admission,
-					err:      test.admissionErr,
-				},
-				nil,
-			)
-			target := &chatpb.ChatTarget{
-				Target: &chatpb.ChatTarget_Session{
-					Session: &chatpb.ExistingSessionRequestTarget{SessionId: requestfixture.Selector(t, sessionID.String())},
-				},
-			}
-			if test.newChat {
-				target.Target = &chatpb.ChatTarget_NewChat{NewChat: newChatTarget}
-			}
-
-			result, err := service.Steer(caller, &chatpb.SteerRequest{QueueItemId: runtimeids.NewQueueItemID().String(), Target: target,
-				Activation: &chatpb.Activation{
-					Input: &chatpb.Activation_Text{Text: "continue"},
-				},
+					result := make(chan error, 1)
+					go func() {
+						_, err := f.steer(caller, owner)
+						result <- err
+					}()
+					work := <-entered
+					if disconnect {
+						cancel()
+						if err := <-result; !errors.Is(err, context.Canceled) || work.Err() != nil {
+							t.Fatalf("caller: %v, operation: %v", err, work.Err())
+						}
+						close(release)
+						synctest.Wait()
+						if !f.accepted {
+							t.Fatal("disconnected Chat failed to reach admission")
+						}
+						_ = owner.Close()
+						return
+					}
+					closed := make(chan error, 1)
+					go func() { closed <- owner.Close() }()
+					synctest.Wait()
+					if !errors.Is(context.Cause(work), operation.ErrOperationOwnerClosed) || len(closed) != 0 {
+						t.Fatal("shutdown must cancel and wait for Chat")
+					}
+					if _, err := f.steer(caller, owner); !errors.Is(err, operation.ErrOperationOwnerClosed) {
+						t.Fatalf("late Chat: %v", err)
+					}
+					close(release)
+					if err := <-closed; err != nil || f.accepted {
+						t.Fatalf("shutdown: %v, accepted: %v", err, f.accepted)
+					}
+					<-result
+				})
 			})
-			if err != nil {
-				t.Fatalf("Steer: %v", err)
-			}
-			if result.GetSession().GetSessionId() != sessionID.String() {
-				t.Fatalf("Steer Session = %+v, want %s", result.GetSession(), sessionID)
-			}
-			if test.admission.Accepted {
-				if result.GetAccepted().GetDisposition() != chatpb.InputAdmissionDisposition_INPUT_ADMISSION_DISPOSITION_STARTED_TURN {
-					t.Fatalf("Steer disposition = %v, want started turn", result.GetAccepted().GetDisposition())
-				}
-				if result.GetAccepted().GetDiagnostic().GetPromptHistoryFailure() == nil {
-					t.Fatalf("Steer result = %+v, want typed prompt-history diagnostic", result)
-				}
-			} else if result.GetNotAccepted().GetPendingWorkCapacity() == nil {
-				t.Fatalf("Steer result = %+v, want capacity rejection", result)
-			}
-			for _, stage := range test.wantStages {
-				if _, observed := recorder.stages[stage]; !observed {
-					t.Errorf("%s did not receive the operation context", stage)
-				}
-			}
-		})
+		}
 	}
 }
 
-func newTestOperationOwner() *operation.OperationOwner {
-	return operation.NewOperationOwner()
+func TestChatAdmissionOutcomesCarrySession(t *testing.T) {
+	owner := operation.NewOperationOwner()
+	defer owner.Close()
+	for _, reject := range []error{nil, &serverapi.PendingWorkCapacityError{}} {
+		f := chatLifecycle{session: runtimeids.NewSessionID(), target: validNewChatTarget(), reject: reject, wait: func(context.Context, chatStage) error { return nil }}
+		result, err := f.steer(t.Context(), owner)
+		if err != nil || result.GetSession().GetSessionId() != f.session.String() {
+			t.Fatalf("Steer: %v, %v", result, err)
+		}
+		if reject != nil {
+			if result.GetNotAccepted().GetPendingWorkCapacity() == nil {
+				t.Fatalf("missing capacity rejection: %v", result)
+			}
+		} else if result.GetAccepted().GetDisposition() != chatpb.InputAdmissionDisposition_INPUT_ADMISSION_DISPOSITION_STARTED_TURN ||
+			result.GetAccepted().GetDiagnostic().GetPromptHistoryFailure() == nil {
+			t.Fatalf("missing turn or history diagnostic: %v", result)
+		}
+	}
 }
 
 func validNewChatTarget() *chatpb.NewChatTarget {

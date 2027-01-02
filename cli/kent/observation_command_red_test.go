@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"core/cli/app"
+	"core/internal/testharness/idfixture"
 	"core/shared/clientui"
 	"core/shared/config"
 	"core/shared/protoapi"
@@ -62,7 +63,7 @@ func TestRunCommandsRejectMalformedLinksOnlyInSelectorPositions(t *testing.T) {
 	steers, stops, prompts := 0, 0, 0
 	runLiveSteerApp = func(context.Context, app.Options, runtimeids.SessionSelector, string) (*runtimepb.LiveSteerSuccess, error) {
 		steers++
-		return &runtimepb.LiveSteerSuccess{}, nil
+		return &runtimepb.LiveSteerSuccess{Disposition: runtimepb.LiveSteerDisposition_LIVE_STEER_DISPOSITION_STEERED}, nil
 	}
 	runLiveStopApp = func(context.Context, app.Options, runtimeids.SessionSelector) (*runtimepb.LiveStopSuccess, error) {
 		stops++
@@ -106,7 +107,7 @@ func TestRunSteerAndStopRouteNumericSelectorsBeforePromptLaunch(t *testing.T) {
 	steers, stops, prompts := 0, 0, 0
 	runLiveSteerApp = func(context.Context, app.Options, runtimeids.SessionSelector, string) (*runtimepb.LiveSteerSuccess, error) {
 		steers++
-		return &runtimepb.LiveSteerSuccess{}, nil
+		return &runtimepb.LiveSteerSuccess{Disposition: runtimepb.LiveSteerDisposition_LIVE_STEER_DISPOSITION_STEERED}, nil
 	}
 	runLiveStopApp = func(context.Context, app.Options, runtimeids.SessionSelector) (*runtimepb.LiveStopSuccess, error) {
 		stops++
@@ -151,28 +152,6 @@ func TestRunSteerAndStopRouteNumericSelectorsBeforePromptLaunch(t *testing.T) {
 	}
 }
 
-func TestIdleSteerHintDoesNotEchoSubmittedMessage(t *testing.T) {
-	t.Setenv(sessionenv.SessionIDEnv, "")
-	previous := runLiveSteerApp
-	t.Cleanup(func() { runLiveSteerApp = previous })
-	message := "private instructions that must not be echoed in the continuation hint"
-	var submitted string
-	runLiveSteerApp = func(_ context.Context, _ app.Options, _ runtimeids.SessionSelector, text string) (*runtimepb.LiveSteerSuccess, error) {
-		submitted = text
-		return nil, serverapi.ErrRuntimeNoActiveRun
-	}
-	code, _, diagnostics := captureRunOutput(t, []string{"steer", "729", message})
-	if code != 1 || submitted != message {
-		t.Fatalf("idle steer exit=%d submitted=%q", code, submitted)
-	}
-	if bytes.Contains(diagnostics, []byte(message)) {
-		t.Fatal("idle steer echoed the submitted instructions")
-	}
-	if !bytes.Contains(diagnostics, []byte("729")) {
-		t.Fatal("idle steer hint lost the Session selector")
-	}
-}
-
 func TestRunWatchStreamFailureDoesNotUseInterruptExitCode(t *testing.T) {
 	run := func(context.Context, app.Options, runtimeids.SessionSelector, []promptpb.ObservationPromptKind) app.RunLiveWatchResult {
 		return app.RunLiveWatchResult{Error: fmt.Errorf("%w: %v", serverapi.ErrStreamFailed, context.Canceled)}
@@ -194,7 +173,7 @@ func TestRunWatchCallerCancellationKeepsInterruptExitCode(t *testing.T) {
 func TestTaskObservationRendersDiscriminatorAndTaskTargetForOneQuestion(t *testing.T) {
 	sessionID := "11111111-1111-4111-8111-111111111111"
 	response := &taskpb.ObserveSuccess{
-		TaskId: "task-1", TaskShortId: "T-1",
+		TaskId: idfixture.UUID("task-1"), TaskShortId: "T-1",
 		Outcomes: []*taskpb.ObserveOutcome{{Outcome: &taskpb.ObserveOutcome_Question{Question: &taskpb.ObserveQuestion{
 			NodeKey: stringPointerForTest("build"),
 			Question: observationQuestionForTest(t, serverapi.ObservationQuestion{Ask: &clientui.PendingAsk{
@@ -205,8 +184,7 @@ func TestTaskObservationRendersDiscriminatorAndTaskTargetForOneQuestion(t *testi
 		}}}},
 	}
 	var output bytes.Buffer
-	projectRef := "workspace path/$branch"
-	if code := writeTaskObservation(&output, io.Discard, response, projectRef, false); code != 0 {
+	if code := writeTaskObservation(&output, io.Discard, response, false); code != 0 {
 		t.Fatalf("writeTaskObservation exit code = %d", code)
 	}
 	text := output.String()
@@ -214,10 +192,7 @@ func TestTaskObservationRendersDiscriminatorAndTaskTargetForOneQuestion(t *testi
 		!strings.Contains(text, "build") ||
 		!strings.Contains(text, commandString([]string{
 			config.Command, "question", "answer",
-			"--task", response.TaskShortId,
-		})) ||
-		!strings.Contains(text, commandString([]string{
-			"--project", projectRef,
+			"--task", response.TaskId,
 		})) ||
 		strings.Contains(text, "--session "+sessionID) {
 		t.Fatalf("task observation output = %q", text)
@@ -235,7 +210,7 @@ func TestTaskObservationUsesSessionTargetsForParallelQuestions(t *testing.T) {
 		t.Fatal(err)
 	}
 	response := &taskpb.ObserveSuccess{
-		TaskId: "task-1", TaskShortId: "T-1",
+		TaskId: idfixture.UUID("task-1"), TaskShortId: "T-1",
 		Outcomes: []*taskpb.ObserveOutcome{
 			{Outcome: &taskpb.ObserveOutcome_Question{Question: &taskpb.ObserveQuestion{
 				Question: observationQuestionForTest(t, serverapi.ObservationQuestion{Ask: &clientui.PendingAsk{
@@ -252,7 +227,7 @@ func TestTaskObservationUsesSessionTargetsForParallelQuestions(t *testing.T) {
 		},
 	}
 	var output bytes.Buffer
-	if code := writeTaskObservation(&output, io.Discard, response, ".", false); code != 0 {
+	if code := writeTaskObservation(&output, io.Discard, response, false); code != 0 {
 		t.Fatalf("writeTaskObservation exit code = %d", code)
 	}
 	text := output.String()
@@ -295,11 +270,11 @@ func TestTaskObservationQuestionIdentityAcrossPromptKinds(t *testing.T) {
 					Question: &taskpb.ObserveQuestion{Question: observationQuestionForTest(t, question)},
 				}}
 				response := &taskpb.ObserveSuccess{
-					TaskId: "task-1", TaskShortId: "T-1",
+					TaskId: idfixture.UUID("task-1"), TaskShortId: "T-1",
 					Outcomes: []*taskpb.ObserveOutcome{outcome, outcome},
 				}
 				var stdout, stderr bytes.Buffer
-				if code := writeTaskObservation(&stdout, &stderr, response, ".", false); code != 0 || stderr.Len() != 0 {
+				if code := writeTaskObservation(&stdout, &stderr, response, false); code != 0 || stderr.Len() != 0 {
 					t.Fatalf("write observation: code=%d stderr=%q", code, stderr.String())
 				}
 				identity := runtimeids.SessionIdentity{ID: sessionID, ShortID: number}

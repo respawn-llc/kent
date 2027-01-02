@@ -43,7 +43,7 @@ func resolveAuthorityQuestionForTest(
 ) error {
 	_, err := authority.ResolvePromptBatch(context.Background(), sessionID, stepID, []PromptAnswerCommand{{
 		ToolCallID: runtimeids.ToolCallID(toolCallID),
-		Payload:    PromptQuestionAnswerCommand{Answer: answer},
+		Payload:    answer,
 	}})
 	return err
 }
@@ -195,20 +195,13 @@ func TestPendingPublicationFailureReleasesClaimedApproval(t *testing.T) {
 	})
 }
 
-func batchedPromptRequest(id string, ordinal int) tools.AskQuestionRequest {
-	return tools.AskQuestionRequest{
-		ToolCallID: runtimeids.ToolCallID(id),
-		Question:   id,
-		Origin:     tools.AskQuestionOriginModelTool,
-		StepID:     "step-1",
-		QuestionBatch: &tools.AskQuestionBatchMetadata{
-			Origin:           tools.AskQuestionOriginModelTool,
-			StepID:           "step-1",
-			ToolCallID:       runtimeids.ToolCallID(id),
-			BatchToolCallIDs: []string{"ask-1", "ask-2"},
-			CandidateOrdinal: ordinal,
-		},
+func testQuestionBatch(t *testing.T, ids ...string) tools.QuestionBatch {
+	t.Helper()
+	batch, err := tools.NewQuestionBatch(ids)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return batch
 }
 
 func requirePromptPending(t *testing.T, store *executionPromptStore, requestID string) {
@@ -228,7 +221,19 @@ func newExecutionPromptStoreForTest(t *testing.T, feed ExecutionPromptFeed) exec
 	resource := runtimeids.NewSessionResourceRef(sessionID, 1)
 
 	scope := newAgentExecutionScope(runtimeids.NewExecutionScopeID(), resource, nil)
-	return newExecutionPromptStore(&Authority{}, scope, feed)
+	return newExecutionPromptStore(scope, feed)
+}
+
+func (s *executionPromptStore) hasPending() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.pending) != 0
+}
+
+func (s *executionPromptStore) hasPendingID(requestID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.pending[requestID] != nil
 }
 
 type gatedPromptFeed struct {

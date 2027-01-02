@@ -5,8 +5,13 @@ import * as Atom from "effect/reactivity/Atom";
 import { useEffect } from "react";
 import type { TFunction } from "i18next";
 
-import { errorMessage } from "@/api";
-import { queryAtom, queryKeys, type AppServices, type StatusController } from "@/app-facade";
+import {
+  queryAtom,
+  queryKeys,
+  requestFailureMessage,
+  type AppServices,
+  type StatusController,
+} from "@/app-facade";
 import { createUpdateTaskAction } from "@/shared/task-mutations";
 import { taskDetailFeedOptions } from "./taskDetailQueries";
 import { createTaskDetailEditing, sameTaskDraft } from "./TaskDetailEditing";
@@ -115,7 +120,7 @@ export function createTaskDetailViewModel({
   });
   const reportLabelError = (error: unknown) => {
     push({
-      body: errorMessage(error),
+      body: requestFailureMessage(error, t, t("app.requestFailure.generic")),
       durationMs: Infinity,
       id: "task-label-load-error",
       title: t("labels.loadFailed"),
@@ -152,8 +157,8 @@ export function createTaskDetailViewModel({
             push({
               id: "task-update-error",
               tone: "danger",
-              title: t("states.error"),
-              body: errorMessage(error),
+              title: t("task.updateFailed"),
+              body: requestFailureMessage(error, t, t("app.requestFailure.generic")),
             });
           },
         });
@@ -200,9 +205,7 @@ export function useTaskDetailActions(model: TaskDetailViewModel) {
   useAtomMount(model.editing.state);
   useAtomMount(model.commentActions.request);
   useAtomMount(model.update.request);
-  useAtomMount(model.lifecycle.interruptRequest);
   useAtomMount(model.lifecycle.approvalRequest);
-  useAtomMount(model.lifecycle.deletion.request);
   useAtomMount(model.prompts.state);
   return {
     editDraft: useAtomSet(model.editing.editDraft),
@@ -219,9 +222,9 @@ export function useTaskDetailActions(model: TaskDetailViewModel) {
     interrupt: useAtomSet(model.lifecycle.interrupt),
     approve: useAtomSet(model.lifecycle.approve),
     remove: useAtomSet(model.lifecycle.remove),
-    interruptRequest: useAtomValue(model.lifecycle.interruptRequest),
+    interruptPending: useAtomValue(model.lifecycle.interruptPending),
     approvalRequest: useAtomValue(model.lifecycle.approvalRequest),
-    deletion: useAtomValue(model.lifecycle.deletion.request),
+    deletionPending: useAtomValue(model.lifecycle.deletionPending),
     answer: useAtomSet(model.prompts.answer),
     editSelection: useAtomSet(model.prompts.editSelection),
   };

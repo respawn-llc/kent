@@ -277,8 +277,7 @@ func TestFailedAutomaticLaunchWakesCapacityQueuedSiblingBeforeNotification(t *te
 	}
 	testsetup.RequireUntil(t, time.Now().Add(3*time.Second), 10*time.Millisecond, func() bool {
 		observation, err := controller.ObserveWorkflowTaskExecutions(nil)
-		queued := observation.ConcurrencyQueued[failed.TaskID]
-		return err == nil && len(queued) == 1 && queued[0].Equal(sibling)
+		return err == nil && observation.ConcurrencyQueued[failed.TaskID]
 	}, "sibling did not queue behind the occupied Agent capacity")
 	releaseLaunch()
 	select {

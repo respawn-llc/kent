@@ -9,6 +9,16 @@ import (
 	"core/shared/runtimeids"
 )
 
+func TestGoalClearBeforeSessionCreationCannotClearAdoptedGoal(t *testing.T) {
+	m := newProjectedClosedUIModel(&runtimeControlFakeClient{})
+	m.presentationTarget = &uiNewSessionTarget{creation: &chatpb.NewChatTarget{}}
+	check := m.goalRuntimeCommand(goalRuntimeCheckClear, "")
+	m.setKnownSessionTarget(detailTestSessionID)
+	if cmd := m.applyGoalRuntimeDone(check().(goalRuntimeDoneMsg)); cmd != nil {
+		t.Fatal("late new-chat check issued Clear against the adopted Session")
+	}
+}
+
 func TestGoalShowAppliesSameSessionCompletionsInArrivalOrder(t *testing.T) {
 	for _, outcome := range []struct {
 		name          string

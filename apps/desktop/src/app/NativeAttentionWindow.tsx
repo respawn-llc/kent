@@ -49,7 +49,21 @@ function NativeAttentionRenderer({ bridge }: Readonly<{ bridge: TauriAttentionBr
   const refresh = useMemo(() => createAttentionInboxInvalidation(client), [client]);
   const observation = useMemo(() => {
     const failureID = "native-attention-failed";
-    const reportFailure = () => {
+    const reportFailure = (kind?: string) => {
+      if (kind === "onboarding_required" || kind === "activation_failed") {
+        status.push({
+          id: failureID,
+          tone: "danger",
+          title: t("app.attention.listenerFailed"),
+          body: t(
+            kind === "onboarding_required"
+              ? "app.attention.listenerSetupRequired"
+              : "app.attention.listenerActivationFailed",
+          ),
+          durationMs: Infinity,
+        });
+        return;
+      }
       status.push({
         id: failureID,
         tone: "danger",
@@ -101,7 +115,7 @@ function NativeAttentionRenderer({ bridge }: Readonly<{ bridge: TauriAttentionBr
                         }
                       : {}),
                   });
-                  reportFailure();
+                  reportFailure(failure.kind);
                   return;
                 }
                 const { alert } = event;

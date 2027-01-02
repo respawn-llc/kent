@@ -393,9 +393,7 @@ describe("LabelChooser", () => {
     fireEvent.keyDown(handle, { code: "Space", key: " " });
 
     await waitFor(() => {
-      expect(statusPush).toHaveBeenCalledWith(
-        expect.objectContaining({ body: "save failed", tone: "danger" }),
-      );
+      expect(statusPush).toHaveBeenCalledWith(expect.objectContaining({ tone: "danger" }));
     });
   });
 

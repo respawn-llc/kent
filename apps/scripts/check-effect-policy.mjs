@@ -81,7 +81,6 @@ function repositorySources() {
       const parts = path.split("/");
       return (
         path.length > 0 &&
-        parts[0] !== "tui-rs" &&
         !parts.includes("eslint-fixtures") &&
         (sourceExtensions.has(extname(path)) ||
           embeddedExtensions.has(extname(path))) &&

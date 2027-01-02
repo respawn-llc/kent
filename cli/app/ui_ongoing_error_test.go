@@ -401,18 +401,19 @@ func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
 		m.pendingNewChatActions = 1
 		sessionID := ongoingTestSessionID().String()
 		_, _ = m.Update(worktreeCreateDoneMsg{
+			setup:          &uiWorktreeSetupProgressState{cancel: func() {}},
 			createdSession: true,
 			session:        &chatpb.ExistingSessionTarget{SessionId: sessionID},
 			err:            errors.New("fixture setup failure"),
 		})
+		m.engine = &runtimeControlFakeClient{}
 		dormant := runtimeTupleTestView(10, &runtimepb.Activity{State: runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE})
 		dormant.Session.SessionId = sessionID
-		reply := runtimeMainViewRefreshedMsg{token: m.runtimeMainViewToken, view: dormant}
-		_, _ = m.Update(reply)
+		_, _ = m.Update(mainViewReply(m, dormant))
 		if output.String() != idle+idle {
 			t.Fatalf("new Session did not report its own idle baseline: %q", output.String())
 		}
-		_, _ = m.Update(reply)
+		_, _ = m.Update(mainViewReply(m, dormant))
 		if output.String() != idle+idle {
 			t.Fatalf("repeated read emitted a duplicate baseline: %q", output.String())
 		}
@@ -425,8 +426,7 @@ func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
 	if m.runtimeMainViewInFlight == nil || cmd == nil {
 		t.Fatal("transport recovery must read Session state while transcript hydration waits")
 	}
-	token := m.runtimeMainViewToken
-	retry := m.handleRuntimeMainViewRefreshed(runtimeMainViewRefreshedMsg{token: token, err: connectionErr})
+	retry := m.handleRuntimeMainViewRefreshed(runtimeMainViewRefreshedMsg{request: m.runtimeMainViewInFlight, err: connectionErr})
 	if retry == nil {
 		t.Fatal("failed reconnect read did not schedule another read")
 	}
@@ -435,7 +435,7 @@ func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
 		t.Fatal("retry did not start a read")
 	}
 	view := m.runtimeClient().MainView()
-	m.handleRuntimeMainViewRefreshed(runtimeMainViewRefreshedMsg{token: m.runtimeMainViewToken, view: view})
+	m.handleRuntimeMainViewRefreshed(mainViewReply(m, view))
 	if m.runtimeDisconnectStatusVisible() {
 		t.Fatal("successful read must restore reachability without transcript hydration")
 	}
@@ -452,7 +452,7 @@ func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
 			m.refreshTurnPrompt()
 			view := runtimeTupleTestView(11, &runtimepb.Activity{State: runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE})
 			view.Session.SessionId = detailTestSessionID
-			m = updateUIModel(t, m, runtimeMainViewRefreshedMsg{token: m.runtimeMainViewToken, view: view})
+			m = updateUIModel(t, m, mainViewReply(m, view))
 			if m.ask.hasCurrent() || m.surface() != uiSurfaceOngoingTranscript || m.turnStatus.state != uiTurnIdle {
 				t.Fatal("dormant recovery did not retire the old prompt and restore the idle composer")
 			}
@@ -488,7 +488,7 @@ func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
 			}
 			setTestUITerminalSize(m, 80, 3)
 			reply := func(version uint64, activity *runtimepb.Activity) {
-				_, _ = m.Update(runtimeMainViewRefreshedMsg{token: m.runtimeMainViewToken, view: runtimeTupleTestView(version, activity)})
+				_, _ = m.Update(mainViewReply(m, runtimeTupleTestView(version, activity)))
 			}
 			dormant := &runtimepb.Activity{State: runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE}
 			reply(10, dormant)

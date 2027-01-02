@@ -1,7 +1,10 @@
 package workflowsvc
 
 import (
+	"core/internal/testharness/idfixture"
+
 	"core/server/worktreeservice"
+	"core/shared/runtimeids"
 	"core/shared/workflowcontract"
 	"database/sql"
 	"errors"
@@ -12,12 +15,10 @@ import (
 
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
-	"core/server/workflow"
+
 	"core/server/workflowstore"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
-
-	"core/shared/worktreecontract"
 )
 
 func TestServiceTaskStartMaterializesLatestTaskScopedPendingBranch(t *testing.T) {
@@ -33,7 +34,7 @@ func TestServiceTaskStartMaterializesLatestTaskScopedPendingBranch(t *testing.T)
 	branchA := "feature/request-a"
 	branchB := "feature/request-b"
 	materializedBranch := ""
-	worktreeID := "worktree-" + task.Task.Id
+	worktreeID := "worktree-" + task.Summary.Id
 	worktreeRoot := filepath.Join(t.TempDir(), "task-worktree")
 	targets := &recordingExecutionTargetInfrastructure{
 		resolution: workflowstore.ExecutionTargetSnapshot{
@@ -41,7 +42,7 @@ func TestServiceTaskStartMaterializesLatestTaskScopedPendingBranch(t *testing.T)
 			CommitOID: &commitOID, Provenance: workflowstore.ExecutionTargetProvenanceResolved,
 		},
 	}
-	targets.materialize = func(taskID workflow.TaskID) (worktree.TaskWorktreeMaterialization, error) {
+	targets.materialize = func(taskID runtimeids.TaskID) (worktree.TaskWorktreeMaterialization, error) {
 		targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, taskID)
 		if err != nil {
 			return worktree.TaskWorktreeMaterialization{}, err
@@ -55,7 +56,7 @@ func TestServiceTaskStartMaterializesLatestTaskScopedPendingBranch(t *testing.T)
 		}
 		updated, err := metadataStore.Queries().BindInitialTaskManagedWorktree(ctx, sqlitegen.BindInitialTaskManagedWorktreeParams{
 			ManagedWorktreeID: sql.NullString{String: worktreeID, Valid: true},
-			UpdatedAtUnixMs:   time.Now().UTC().UnixMilli(), TaskID: string(taskID),
+			UpdatedAtUnixMs:   time.Now().UTC().UnixMilli(), TaskID: taskID,
 		})
 		if err != nil || updated != 1 {
 			return worktree.TaskWorktreeMaterialization{}, errors.Join(err, errors.New("initial Worktree bind failed"))
@@ -65,11 +66,11 @@ func TestServiceTaskStartMaterializesLatestTaskScopedPendingBranch(t *testing.T)
 	}
 	service.executionTargets = targets
 
-	if _, err := service.preflightInitiatingActionTarget(ctx, workflow.TaskID(task.Task.Id), nil, &branchA); err != nil {
+	if _, err := service.preflightInitiatingActionTarget(ctx, idfixture.ParseTaskID(task.Summary.Id), nil, &branchA); err != nil {
 		t.Fatalf("initial branch preflight: %v", err)
 	}
 	response, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(), TaskId: task.Task.Id, BranchName: &branchB,
+		TaskId: task.Summary.Id, BranchName: &branchB,
 	})
 	if err != nil || response.GetApplied() == nil {
 		t.Fatalf("StartWorkflowTask = %+v, %v; want placed task", response, err)
@@ -81,7 +82,7 @@ func TestServiceTaskStartMaterializesLatestTaskScopedPendingBranch(t *testing.T)
 		*targets.materializeRequest.BranchName != branchB {
 		t.Fatalf("materialization assertion = %v, want originating request %q", targets.materializeRequest.BranchName, branchB)
 	}
-	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, workflow.TaskID(task.Task.Id))
+	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, idfixture.ParseTaskID(task.Summary.Id))
 	if err != nil {
 		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
 	}

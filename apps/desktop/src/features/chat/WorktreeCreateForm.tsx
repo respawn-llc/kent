@@ -4,7 +4,8 @@ import { ArrowLeft } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { CreateTargetResolutionKind, errorMessage } from "@/api";
+import { CreateTargetResolutionKind } from "@/api";
+import { worktreeErrorMessage, worktreeListFailureMessage } from "./worktreeErrorMessage";
 import {
   replaceWorktreeListRead,
   useAppServices,
@@ -87,8 +88,8 @@ export function WorktreeCreateForm(props: Props) {
     return (
       <ErrorState
         surface="plain"
-        title={t("states.error")}
-        body={errorMessage(query.error)}
+        title={t("chat.worktree.listFailed")}
+        body={worktreeListFailureMessage(query.error, t, "full")}
         retryLabel={t("app.retry")}
         onRetry={() => {
           if (scope !== null) void replaceWorktreeListRead(client, api, scope);
@@ -145,8 +146,12 @@ function CreateFields({
     return (
       <ErrorState
         surface="plain"
-        title={t("states.error")}
-        body={errorMessage(query.isError ? query.error : resolution?.error)}
+        title={t(query.isError ? "chat.worktree.listFailed" : "chat.worktree.resolveFailed")}
+        body={
+          query.isError
+            ? worktreeListFailureMessage(query.error, t, "full")
+            : worktreeErrorMessage(resolution?.error, t, "full")
+        }
         retryLabel={t("app.retry")}
         onRetry={() => {
           if (query.isError && scope !== null) void replaceWorktreeListRead(client, api, scope);

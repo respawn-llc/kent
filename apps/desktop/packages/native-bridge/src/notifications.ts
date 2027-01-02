@@ -38,16 +38,16 @@ export type NativeNotificationTarget =
   | NativeNotificationTaskDetailTarget
   | Readonly<{ kind: "session_prompt"; projectID: string; sessionID: string }>;
 
-export type NativeNotification = Readonly<{
-  id: string;
-  title: string;
-  body?: string;
-  target: NativeNotificationTarget;
-}>;
+export type NativeNotification = NativeNotificationActivation &
+  Readonly<{
+    title: string;
+    body?: string;
+  }>;
 
 export type NativeNotificationActivation = Readonly<{
   id: string;
   target: NativeNotificationTarget;
+  questionBatchNotificationID?: string | undefined;
 }>;
 
 export type DisplayedChat = Readonly<{ projectID: string; sessionID: string }>;
@@ -126,6 +126,9 @@ export function createBrowserNativeNotifications(
     const activation: NativeNotificationActivation = {
       id: message.id,
       target: message.target,
+      ...(message.questionBatchNotificationID === undefined
+        ? {}
+        : { questionBatchNotificationID: message.questionBatchNotificationID }),
     };
     activeNotifications.get(message.id)?.close();
     const notification = new NotificationConstructor(message.title, {
@@ -257,11 +260,11 @@ export function createTauriNativeNotifications({
     async retryObservation(): Promise<void> {
       await invoke("retry_attention_observation");
     },
-    async closeToast({ id, target, presentation }, clicked): Promise<void> {
+    async closeToast({ id, target, questionBatchNotificationID, presentation }, clicked): Promise<void> {
       if (receiver === undefined) return;
       await invoke("attention_toast_closed", {
         key: receiver,
-        activation: { id, target },
+        activation: { id, target, questionBatchNotificationID },
         presentation,
         clicked,
       });
@@ -273,6 +276,7 @@ const nonEmptyID = z.string().min(1);
 
 const nativeNotificationActivationSchema = z.object({
   id: nonEmptyID,
+  questionBatchNotificationID: z.uuidv4().optional(),
   target: z.discriminatedUnion("kind", [
     z.object({
       kind: z.literal("task_detail"),
@@ -317,6 +321,8 @@ const attentionFailureSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.enum([
       "start",
+      "onboarding_required",
+      "activation_failed",
       "handshake",
       "transport",
       "closed",

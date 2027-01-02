@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/idfixture"
 	"core/internal/testharness/testsetup"
 	"core/internal/testharness/workflowfixture"
 	"core/server/runtimeview"
@@ -32,11 +33,11 @@ const (
 )
 
 type countExpectedItem struct {
-	taskID workflow.TaskID
+	taskID runtimeids.TaskID
 	kind   countItemKind
 }
 
-func countQuestionItem(taskID workflow.TaskID, kind countItemKind) countExpectedItem {
+func countQuestionItem(taskID runtimeids.TaskID, kind countItemKind) countExpectedItem {
 	return countExpectedItem{taskID: taskID, kind: kind}
 }
 
@@ -46,13 +47,13 @@ func countQuestionItem(taskID workflow.TaskID, kind countItemKind) countExpected
 func checkAttentionCount(t *testing.T, attention *Attention, expected ...countExpectedItem) {
 	t.Helper()
 	wantItems := make(map[countExpectedItem]int)
-	wantTasks := make(map[workflow.TaskID]bool)
+	wantTasks := make(map[runtimeids.TaskID]bool)
 	for _, item := range expected {
 		wantItems[item]++
 		wantTasks[item.taskID] = true
 	}
 	gotItems := make(map[countExpectedItem]int)
-	gotTasks := make(map[workflow.TaskID]bool)
+	gotTasks := make(map[runtimeids.TaskID]bool)
 	itemIDs := make(map[string]bool)
 	var token *string
 	for {
@@ -65,7 +66,7 @@ func checkAttentionCount(t *testing.T, attention *Attention, expected ...countEx
 				t.Fatalf("duplicate item across Inbox pages: %s", item.Id)
 			}
 			itemIDs[item.Id] = true
-			taskID := workflow.TaskID(item.TaskId)
+			taskID := idfixture.ParseTaskID(item.TaskId)
 			var kind countItemKind
 			switch detail := item.Detail.(type) {
 			case *taskpb.AttentionItem_Question:
@@ -305,7 +306,7 @@ func TestAttentionCountTasksBeyondFirstPage(t *testing.T) {
 	}
 	offPage := expected[0].taskID
 	for _, item := range first.Items {
-		if item.TaskId == string(offPage) {
+		if item.TaskId == offPage.String() {
 			t.Fatalf("oldest Task %s unexpectedly present on first page", offPage)
 		}
 	}
