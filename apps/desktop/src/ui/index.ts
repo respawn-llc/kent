@@ -128,6 +128,7 @@ export { dismissStatusToast, showStatusToast } from "./statusToast";
 export {
   VirtualizedInfiniteList,
   type VirtualizedInfiniteListProps,
+  type VisibleReadingItem,
   type VirtualizedEndAnchoring,
   type VirtualizedItemVisibilityTrigger,
 } from "./VirtualizedInfiniteList";

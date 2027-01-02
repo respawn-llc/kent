@@ -1,6 +1,6 @@
 import { useMemo } from "react";
-import { ToolPresentationKind, type ChatSessionTarget } from "@/api";
-import { useOptionalChatRuntimeSnapshot, type TranscriptRenderItem } from "@/app-facade";
+import type { ChatSessionTarget } from "@/api";
+import { isQuestionTool, useOptionalChatRuntimeSnapshot, type TranscriptRenderItem } from "@/app-facade";
 import { useStableCallback } from "@/ui";
 import { useComposerSurface } from "./ChatComposerSurface";
 import { ChatTranscriptTail } from "./ChatTailSurface";
@@ -78,8 +78,7 @@ function Tool({
   target: ChatSessionTarget;
   effectiveWorkdir: string | null;
 }>) {
-  const tool = item.kind === "tool_call" ? item.value.Call : item.value;
-  if (tool.presentation?.presentation === ToolPresentationKind.ASK_QUESTION) {
+  if (isQuestionTool(item)) {
     return item.state === "committed" && item.kind === "tool" ? (
       <TranscriptAskQuestionSlot tool={item.value} />
     ) : null;

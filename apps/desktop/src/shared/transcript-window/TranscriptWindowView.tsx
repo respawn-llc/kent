@@ -2,25 +2,39 @@ import { useMemo, useState, type ReactElement, type ReactNode } from "react";
 
 import {
   AnimatedReveal,
+  InfiniteListBoundary,
   VirtualizedInfiniteList,
   type VirtualizedEndAnchoring,
-  type VirtualizedInfiniteListBoundaryState,
   useStableCallback,
 } from "@/ui";
-import type {
-  ChatTranscriptPresentationUpdate,
-  TranscriptReasoningDisplayGroup,
-  TranscriptDirection,
-  TranscriptRenderItem,
-  TranscriptRenderSlots,
-  TranscriptWindowInput,
-  TranscriptWindowSnapshot,
+import {
+  compareTranscriptLocators,
+  type ChatTranscriptPresentationUpdate,
+  type TranscriptReasoningDisplayGroup,
+  type TranscriptDirection,
+  type TranscriptRenderItem,
+  type TranscriptRenderSlots,
+  type TranscriptWindowInput,
+  type TranscriptWindowSnapshot,
 } from "@/app-facade";
+import {
+  transcriptBoundary,
+  transcriptPagination,
+  windowEdges,
+  type BoundaryCopy,
+} from "./transcriptWindowBoundaries";
+import {
+  captureReadingAnchor,
+  presentationKey,
+  visibleCommittedRows,
+  type AuxiliaryItem,
+  type ViewItem,
+} from "./transcriptReadingAnchor";
 import "./transcriptWindow.css";
 
 type TranscriptWindowViewInput = Extract<
   TranscriptWindowInput,
-  { kind: "edge-visit" | "retry" | "history-viewport" }
+  { kind: "edge-visit" | "retry" | "retry-gap" | "history-viewport" | "history-scroll" }
 >;
 
 export type TranscriptWindowViewProps = Readonly<{
@@ -39,17 +53,7 @@ export type TranscriptWindowViewProps = Readonly<{
   tailFailure?: ReactElement | undefined;
 }>;
 
-type ViewItem =
-  | Exclude<TranscriptRenderItem, { kind: "reasoning_trace" }>
-  | TranscriptReasoningDisplayGroup
-  | Readonly<{ kind: "local-message"; key: string; content: ReactElement }>
-  | Readonly<{ kind: "status"; key: "thinking-status-tail" }>
-  | Readonly<{ kind: "failure"; key: "transcript-failure-tail" }>;
-type TranscriptSourceItem =
-  | TranscriptRenderItem
-  | Readonly<{ kind: "local-message"; key: string; content: ReactElement }>
-  | Readonly<{ kind: "status"; key: "thinking-status-tail" }>
-  | Readonly<{ kind: "failure"; key: "transcript-failure-tail" }>;
+type TranscriptSourceItem = TranscriptRenderItem | AuxiliaryItem;
 type ReasoningGroupIdentity = Readonly<{ key: string; memberKeys: readonly string[] }>;
 type ReasoningTraceItem = TranscriptReasoningDisplayGroup["members"][number];
 type ReasoningMembers = Readonly<{
@@ -61,11 +65,6 @@ const statusItem = { kind: "status", key: "thinking-status-tail" } as const;
 const failureItem = { kind: "failure", key: "transcript-failure-tail" } as const;
 const transcriptContentClassName = "mx-auto w-full max-w-[var(--chat-content-max-width)]";
 const noLocalMessages: NonNullable<TranscriptWindowViewProps["localMessages"]> = [];
-
-function presentationKey(item: ViewItem): string {
-  const id = item.kind === "user" ? item.value.queueItemIds[0] : undefined;
-  return id === undefined ? item.key : `input:${id}`;
-}
 
 export function TranscriptWindowView({
   snapshot,
@@ -84,17 +83,16 @@ export function TranscriptWindowView({
 }: TranscriptWindowViewProps) {
   const [atEnd, setAtEnd] = useState(false);
   const [atTail, setAtTail] = useState(false);
-  const sourceItems = transcriptViewItems(snapshot, tailFailure !== undefined, localMessages);
-  const items = useReasoningDisplayGroups(sourceItems);
-  const entering = useArrivals(items, presentationUpdate, localMessages);
   const emitInput = useStableCallback(onInput);
-  const observeViewport = useStableCallback(
-    (visible: readonly ViewItem[], edges: Readonly<Record<TranscriptDirection, boolean>>) => {
-      emitInput({ kind: "history-viewport", rows: visible.flatMap(visibleCommittedRows), edges });
-    },
+  const boundaryCopy = { retryLabel, errorMessage: boundaryErrorMessage };
+  const sourceItems = transcriptViewItems(snapshot, tailFailure !== undefined, localMessages);
+  const items = useReasoningDisplayGroups(
+    insertGapBoundaries(sourceItems, snapshot, boundaryCopy, emitInput),
   );
-  const edges = windowEdges(snapshot);
-  const { olderAvailable, newerAvailable, older, newer, opening, thinkingStatus } = edges;
+  const entering = useArrivals(items, presentationUpdate, localMessages);
+  const observeViewport = useHistoryViewportObserver(snapshot, emitInput);
+  const { olderAvailable, newerAvailable, older, newer, opening, readingPage, thinkingStatus } =
+    windowEdges(snapshot);
   const olderPage = transcriptPagination(older);
   const newerPage = transcriptPagination(newer);
   const following = atEnd && !newerAvailable;
@@ -103,15 +101,12 @@ export function TranscriptWindowView({
       opening,
       update: presentationUpdate,
       explicit: scrollRequest,
+      selection: snapshot?.selection,
       bottomInset,
       newerAvailable,
       localMessages,
       transcriptRowArrived: items.some(
-        (item) =>
-          item.kind !== "status" &&
-          item.kind !== "failure" &&
-          item.kind !== "local-message" &&
-          entering.has(presentationKey(item)),
+        (item) => isTranscriptRow(item) && entering.has(presentationKey(item)),
       ),
     },
     following,
@@ -125,18 +120,12 @@ export function TranscriptWindowView({
       newer: direction === "newer" && newerAvailable,
     });
   });
-  const previousBoundary = transcriptBoundary(
-    older,
-    "older",
-    { retryLabel, errorMessage: boundaryErrorMessage },
-    emitInput,
-  );
-  const nextBoundary = transcriptBoundary(
-    newer,
-    "newer",
-    { retryLabel, errorMessage: boundaryErrorMessage },
-    emitInput,
-  );
+  const previousBoundary = transcriptBoundary(older, boundaryCopy, () => {
+    emitInput({ kind: "retry", direction: "older" });
+  });
+  const nextBoundary = transcriptBoundary(newer, boundaryCopy, () => {
+    emitInput({ kind: "retry", direction: "newer" });
+  });
   const pinnedItemKeys = useMemo(
     () => new Set(snapshot?.activeAssistants.map((item) => item.key)),
     [snapshot?.activeAssistants],
@@ -163,10 +152,11 @@ export function TranscriptWindowView({
         getItemWrapperProps={(item) => itemWrapperProps(item, snapshot)}
         hasNextPage={newerPage.available}
         hasPreviousPage={olderPage.available}
-        isFetchingNextPage={newerPage.fetching}
-        isFetchingPreviousPage={olderPage.fetching}
+        isFetchingNextPage={readingPage}
+        isFetchingPreviousPage={readingPage}
         items={items}
-        onViewportItems={snapshot?.canTrimHistory ? observeViewport : undefined}
+        onViewportItems={observeViewport}
+        readingAnchorSelection={readingSelection(snapshot, atTail && !newerAvailable, emitInput)}
         pinnedItemKeys={pinnedItemKeys}
         loadMoreKey={newerPage.key}
         nextBoundary={nextBoundary}
@@ -179,6 +169,9 @@ export function TranscriptWindowView({
         previousBoundary={previousBoundary}
         previousLoadKey={olderPage.key}
         renderItem={(item) => {
+          if (item.kind === "history-gap") {
+            return <InfiniteListBoundary direction="interior" state={item.boundary} />;
+          }
           const enter = entering.has(presentationKey(item));
           if (item.kind === "assistant") {
             return <div className={transcriptContentClassName}>{slots.assistant(item, enter)}</div>;
@@ -200,22 +193,59 @@ export function TranscriptWindowView({
   );
 }
 
-function visibleCommittedRows(
-  item: ViewItem | ReasoningMembers["members"][number],
-): Extract<TranscriptRenderItem, { state: "committed" }>["row"][] {
-  if (item.kind === "reasoning_group") return item.members.flatMap(visibleCommittedRows);
-  return "row" in item ? [item.row] : [];
+function useHistoryViewportObserver(
+  snapshot: TranscriptWindowSnapshot | null,
+  onInput: (input: TranscriptWindowViewInput) => void,
+) {
+  const observe = useStableCallback(
+    (visible: readonly ViewItem[], edges: Readonly<Record<TranscriptDirection, boolean>>) => {
+      onInput({
+        kind: "history-viewport",
+        rows: visible.flatMap((item) => visibleCommittedRows(item).map(({ locator }) => ({ locator }))),
+        ...(snapshot?.showsLive && visible.some(isLiveTailRow) ? { liveRowsVisible: true } : {}),
+        ...(snapshot?.thinkingStatus != null && visible.some((item) => item.kind === "status")
+          ? { thinkingStatusVisible: true }
+          : {}),
+        edges,
+      });
+    },
+  );
+  return snapshot?.selection !== undefined || snapshot?.canTrimHistory ? observe : undefined;
 }
 
-function windowEdges(snapshot: TranscriptWindowSnapshot | null) {
-  return {
-    olderAvailable: snapshot !== null && snapshot.older.cursor !== null,
-    newerAvailable: snapshot !== null && snapshot.newer.cursor !== null,
-    older: snapshot?.older ?? null,
-    newer: snapshot?.newer ?? null,
-    opening: snapshot?.opening.kind ?? "local",
-    thinkingStatus: snapshot?.thinkingStatus ?? null,
-  } as const;
+function isLiveTailRow(item: ViewItem): boolean {
+  if (item.kind === "local-message") return true;
+  if (item.kind === "reasoning_group") return item.members.some((member) => member.state === "live");
+  return "state" in item && item.state === "live";
+}
+
+function isTranscriptRow(item: ViewItem) {
+  return "state" in item || item.kind === "reasoning_group";
+}
+
+function readingSelection(
+  snapshot: TranscriptWindowSnapshot | null,
+  following: boolean,
+  onInput: (input: TranscriptWindowViewInput) => void,
+) {
+  const selection = snapshot?.selection;
+  return selection === undefined
+    ? undefined
+    : {
+        revision: selection,
+        following,
+        hasNewer: snapshot?.newer.cursor != null,
+        deferAnchor: snapshot?.awaitingReadingGap === true,
+        isReadable: (item: ViewItem) =>
+          item.kind !== "status" &&
+          item.kind !== "failure" &&
+          item.kind !== "history-gap" &&
+          !isParkedAssistant(item, snapshot),
+        capture: captureReadingAnchor,
+        onScrollIntent: () => {
+          onInput({ kind: "history-scroll" });
+        },
+      };
 }
 
 function useArrivals(
@@ -243,13 +273,16 @@ function useArrivals(
   return entering;
 }
 
+function isParkedAssistant(item: ViewItem, snapshot: TranscriptWindowSnapshot | null) {
+  return item.kind === "assistant" && item.state === "live" && snapshot?.showsLive === false;
+}
+
 function itemWrapperProps(item: ViewItem, snapshot: TranscriptWindowSnapshot | null) {
   return {
     // display:none would restart character animations when returning to live output.
-    style:
-      item.kind === "assistant" && item.state === "live" && snapshot?.showsLive === false
-        ? { height: 0, overflow: "hidden", padding: 0, visibility: "hidden" as const }
-        : undefined,
+    style: isParkedAssistant(item, snapshot)
+      ? { height: 0, overflow: "hidden", padding: 0, visibility: "hidden" as const }
+      : undefined,
     className:
       item.kind === "tool" || item.kind === "tool_call" || item.kind === "notice"
         ? "transcript-window-disclosure-row"
@@ -265,7 +298,7 @@ function ViewItemContent({
   slots,
   thinkingStatus,
 }: Readonly<{
-  item: Exclude<ViewItem, { kind: "assistant" }>;
+  item: Exclude<ViewItem, { kind: "assistant" | "history-gap" }>;
   tailFailure: ReactElement | undefined;
   slots: TranscriptWindowViewProps["slots"];
   thinkingStatus: TranscriptWindowSnapshot["thinkingStatus"];
@@ -291,15 +324,8 @@ function ViewItemContent({
   }
 }
 
-function transcriptPagination(boundary: TranscriptWindowSnapshot["older"] | null) {
-  return {
-    available: boundary !== null && boundary.cursor !== null && boundary.kind !== "error",
-    fetching: boundary?.kind === "loading",
-    key: boundary?.cursor?.toString(),
-  };
-}
-
 type TranscriptEndInput = Readonly<{
+  selection: TranscriptWindowSnapshot["selection"];
   opening: TranscriptWindowSnapshot["opening"]["kind"] | "local";
   update: ChatTranscriptPresentationUpdate | undefined;
   explicit: symbol | null | undefined;
@@ -506,16 +532,7 @@ function useTranscriptEndRequest(
   const [request, setRequest] = useState<VirtualizedEndAnchoring["scrollRequest"]>(() =>
     input.opening === "ready" ? { kind: "open" } : null,
   );
-  if (
-    previous.update === input.update &&
-    previous.explicit === input.explicit &&
-    previous.opening === input.opening &&
-    previous.bottomInset === input.bottomInset &&
-    previous.newerAvailable === input.newerAvailable &&
-    sameLocalMessageMembership(previous.localMessages, input.localMessages)
-  ) {
-    return request;
-  }
+  if (sameEndInput(previous, input)) return request;
   setPrevious(input);
   const kind = transcriptEndRequestKind(
     previous,
@@ -530,6 +547,18 @@ function useTranscriptEndRequest(
   return request;
 }
 
+function sameEndInput(left: TranscriptEndInput, right: TranscriptEndInput): boolean {
+  return (
+    left.update === right.update &&
+    left.selection === right.selection &&
+    left.explicit === right.explicit &&
+    left.opening === right.opening &&
+    left.bottomInset === right.bottomInset &&
+    left.newerAvailable === right.newerAvailable &&
+    sameLocalMessageMembership(left.localMessages, right.localMessages)
+  );
+}
+
 function transcriptEndRequestKind(
   previous: TranscriptEndInput,
   current: TranscriptEndInput,
@@ -538,8 +567,7 @@ function transcriptEndRequestKind(
 ): NonNullable<VirtualizedEndAnchoring["scrollRequest"]>["kind"] | null {
   if (current.explicit != null && previous.explicit !== current.explicit) return "jump";
   if (previous.opening !== "ready" && current.opening === "ready") return "open";
-  // New rows go before Thinking Status, so the virtualizer's last key is stable.
-  if (following.exact && insertsTranscriptRows(update, current.transcriptRowArrived)) return "follow";
+  if (following.exact && needsExactTailFollow(previous, current, update)) return "follow";
   if (!following.near) return null;
   if (previous.bottomInset !== current.bottomInset) return "follow";
   if (!sameLocalMessageMembership(previous.localMessages, current.localMessages)) return "follow";
@@ -547,36 +575,44 @@ function transcriptEndRequestKind(
   return null;
 }
 
-function insertsTranscriptRows(
+function needsExactTailFollow(
+  previous: TranscriptEndInput,
+  current: TranscriptEndInput,
   update: ChatTranscriptPresentationUpdate["kind"] | undefined,
-  transcriptRowArrived: boolean,
 ) {
-  return update === "append" || (update === "content" && transcriptRowArrived);
+  // New rows go before Thinking Status, so the virtualizer's last key is stable.
+  return (
+    previous.selection !== current.selection ||
+    update === "append" ||
+    (update === "content" && current.transcriptRowArrived)
+  );
 }
 
-function transcriptBoundary(
-  boundary: TranscriptWindowSnapshot[TranscriptDirection] | null,
-  direction: TranscriptDirection,
-  copy: Readonly<{
-    retryLabel: string;
-    errorMessage: (error: Error) => string;
-  }>,
+function insertGapBoundaries(
+  items: readonly TranscriptSourceItem[],
+  snapshot: TranscriptWindowSnapshot | null,
+  copy: BoundaryCopy,
   onInput: (input: TranscriptWindowViewInput) => void,
-): VirtualizedInfiniteListBoundaryState | undefined {
-  if (boundary === null) return undefined;
-  switch (boundary.kind) {
-    case "idle":
-      return undefined;
-    case "loading":
-      return { state: "loading" };
-    case "error":
-      return {
-        state: "error",
-        message: copy.errorMessage(boundary.error),
-        retryLabel: copy.retryLabel,
-        onRetry: () => {
-          onInput({ kind: "retry", direction });
-        },
-      };
-  }
+): readonly TranscriptSourceItem[] {
+  const gaps = snapshot?.historyGaps;
+  if (!gaps?.length) return items;
+  return items.flatMap<TranscriptSourceItem>((item) => {
+    if (!("row" in item)) return [item];
+    const adjacent = gaps.filter(({ anchor }) => compareTranscriptLocators(anchor, item.row.locator) === 0);
+    if (adjacent.length === 0) return [item];
+    const placement: Record<"before" | "after", AuxiliaryItem[]> = { before: [], after: [] };
+    for (const gap of adjacent) {
+      const boundary = transcriptBoundary(gap.boundary, copy, () => {
+        onInput({ kind: "retry-gap", leftCursor: gap.leftCursor });
+      });
+      if (boundary !== undefined) {
+        placement[gap.side].push({
+          kind: "history-gap",
+          key: `history-gap:${String(gap.leftCursor)}`,
+          boundary,
+        });
+      }
+    }
+    return [...placement.before, item, ...placement.after];
+  });
 }

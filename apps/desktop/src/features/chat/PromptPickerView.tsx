@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useRef, type KeyboardEvent, type RefObject } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { PendingPrompt } from "@/api";
@@ -23,6 +23,7 @@ import { pickerOptions, type PickerOption } from "./promptPickerPresentation";
 import { promptPickerKeyboard } from "./promptPickerKeyboard";
 import { useQuestionNumberShortcuts } from "@/shared/question-shortcuts";
 import "./PromptPickerView.css";
+import type { ChatHistoryControlsModel } from "./useChatHistoryControls";
 
 type PromptPickerViewProps = Readonly<{
   prompts: readonly PendingPrompt[];
@@ -31,6 +32,7 @@ type PromptPickerViewProps = Readonly<{
   collapsed: boolean;
   dispatch(action: PickerAction, focusField: () => void): void;
   editorRef?: RefObject<HTMLTextAreaElement | null>;
+  historyControls?: ChatHistoryControlsModel | undefined;
 }>;
 
 export function PromptPickerView(props: PromptPickerViewProps) {
@@ -50,6 +52,7 @@ function PromptPickerContent({
   collapsed,
   dispatch,
   editorRef,
+  historyControls,
 }: PromptPickerViewProps &
   Readonly<{ batch: readonly PendingPrompt[]; prompt: PendingPrompt; draft: PickerDraft }>) {
   const { t } = useTranslation();
@@ -60,6 +63,13 @@ function PromptPickerContent({
   const focusedAnswerElement = useRef<HTMLElement | null>(null);
   const previousCurrent = useRef(state.current);
   const field = editorRef ?? localField;
+  const registerAnswerArea = useCallback(
+    (element: HTMLDivElement | null) => {
+      answerArea.current = element;
+      historyControls?.setPicker(collapsed ? null : element);
+    },
+    [collapsed, historyControls],
+  );
   useLayoutEffect(() => {
     answerArea.current?.focus({ preventScroll: true });
   }, []);
@@ -94,6 +104,8 @@ function PromptPickerContent({
   usePickerNumberShortcuts({ questionRef, editorRef: field, options, disabled, act });
   const pointerConfirmationProtected = state.batchToolCallIDs.length === 1 || draft.commentary.length > 0;
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    historyControls?.moveFocus(event, "picker");
+    if (event.defaultPrevented) return;
     promptPickerKeyboard(event, { answerArea, field, options, selected, disabled, act });
   };
   return (
@@ -141,7 +153,7 @@ function PromptPickerContent({
                 </div>
               )}
               <div
-                ref={answerArea}
+                ref={registerAnswerArea}
                 tabIndex={0}
                 className="min-w-0 outline-none"
                 onFocusCapture={(event) => {
@@ -195,6 +207,9 @@ function PromptPickerContent({
             </div>
           </div>
         </ScrollRegion>
+        {historyControls !== undefined && (
+          <p className="text-xs text-[var(--color-muted)]">{t("chat.picker.transcriptShortcut")}</p>
+        )}
         <GrowingTextArea
           aria-label={t("task.commentary")}
           placeholder={t("task.answerPlaceholder")}

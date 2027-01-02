@@ -16,6 +16,7 @@ import { ContractError } from "@/api";
 import type { AppLogger } from "./logging";
 import { recoverOrThrowDebugFailure } from "./debugFailure";
 import { createChatTranscriptModel } from "./chatTranscriptHost";
+import type { TranscriptSelection } from "./transcript-window";
 import { observeChatTranscript, type ChatTranscriptObservationState } from "./chatTranscriptObservation";
 import {
   emptyChatProjectionState,
@@ -42,6 +43,7 @@ export type {
 export type ChatRuntimeApi = Pick<ChatApi, "getMainView" | "getTranscriptPage" | "subscribeTranscript">;
 export type ChatRuntimeHost = Readonly<{
   logger: AppLogger;
+  transcriptSelection?: Atom.Atom<TranscriptSelection>;
   onConnectionReplaced?(replacement: ChatTranscriptPayloadByKind["connection_replaced"]): void;
   onHumanInputInterrupted?(items: ChatTranscriptPayloadByKind["human_input_interrupted"]["Items"]): void;
   onPendingWorkHydrated?(sessionID: string): void;
@@ -76,7 +78,12 @@ export function createChatRuntimeModel(
   client: QueryClient,
   host: ChatRuntimeHost,
 ) {
-  const transcript = createChatTranscriptModel(api, target, (error) => host.onTranscriptError?.(error));
+  const transcript = createChatTranscriptModel(
+    api,
+    target,
+    (error) => host.onTranscriptError?.(error),
+    host.transcriptSelection,
+  );
   const projection = Atom.make(emptyChatProjectionState());
   const goal = Atom.make<ChatGoalProjection>({ kind: "unobserved" });
   const observationState = Atom.make<ChatTranscriptObservationState>({ kind: "loading" });

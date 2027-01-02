@@ -4,7 +4,35 @@ import {
   type Virtualizer,
   type VirtualItem,
 } from "@tanstack/react-virtual";
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
+
+export function usePinnedIndexes<T>({
+  anchorIndex,
+  getItemKey,
+  items,
+  itemStartIndex,
+  pinnedItemKeys,
+  stickyItemKeys,
+}: Readonly<{
+  anchorIndex: number | null;
+  getItemKey: (item: T) => string;
+  items: readonly T[];
+  itemStartIndex: number;
+  pinnedItemKeys: ReadonlySet<string> | undefined;
+  stickyItemKeys: ReadonlySet<string> | undefined;
+}>): ReadonlySet<number> {
+  return useMemo(() => {
+    const indexes = new Set<number>();
+    if (anchorIndex !== null) indexes.add(anchorIndex);
+    if (pinnedItemKeys?.size || stickyItemKeys?.size) {
+      items.forEach((item, index) => {
+        const key = getItemKey(item);
+        if (pinnedItemKeys?.has(key) || stickyItemKeys?.has(key)) indexes.add(itemStartIndex + index);
+      });
+    }
+    return indexes;
+  }, [anchorIndex, getItemKey, items, itemStartIndex, pinnedItemKeys, stickyItemKeys]);
+}
 
 export type ViewportEdges = Readonly<{ older: boolean; newer: boolean }>;
 
@@ -29,7 +57,7 @@ export function useViewportItems<TItem>(
   const end = range?.endIndex;
   const { older, newer } = measureViewportEdges(virtualizer);
   const visible = start !== undefined && end !== undefined && end >= first;
-  const observed = visible || items.length === 0;
+  const observed = virtualizer.scrollRect !== null;
   useEffect(() => {
     if (onViewportItems === undefined || !observed) return;
     onViewportItems(visible ? items.slice(Math.max(0, start - first), end - first + 1) : [], {

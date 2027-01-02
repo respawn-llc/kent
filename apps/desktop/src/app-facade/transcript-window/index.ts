@@ -1,4 +1,6 @@
 export { TranscriptWindow } from "./transcriptWindow";
+export { compareTranscriptLocators } from "./segments";
+export { detailedTranscript, isQuestionTool, transcriptDetails, type TranscriptSelection } from "./selection";
 export type {
   TranscriptCommittedItem,
   TranscriptReasoningDisplayGroup,

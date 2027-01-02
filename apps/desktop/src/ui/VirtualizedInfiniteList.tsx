@@ -2,13 +2,12 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   type AriaRole,
   type HTMLAttributes,
   type ReactNode,
 } from "react";
-import { type VirtualItem, useVirtualizer } from "@tanstack/react-virtual";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { useVirtualizedEndAnchoring, type VirtualizedEndAnchoring } from "./virtualizedEndAnchoring";
 
 import {
@@ -23,6 +22,7 @@ import {
 } from "./virtualizedInfiniteListLoadMore";
 import {
   pinnedVirtualRangeExtractor,
+  usePinnedIndexes,
   useViewportItems,
   type ViewportEdges,
   virtualizedVisibleIndexes,
@@ -37,12 +37,13 @@ import {
   useVirtualizedItemVisibilityTriggers,
   type VirtualizedItemVisibilityTrigger,
 } from "./virtualizedItemVisibilityTriggers";
+import { useVirtualizedLeadingAnchor } from "./virtualizedLeadingAnchor";
 import {
-  recoverableLeadingAnchor,
-  resolveAnchorEntryIndex,
-  type VirtualizedAnchorEntry,
-  type VirtualizedLeadingAnchor,
-} from "./virtualizedLeadingAnchor";
+  readingAnchorIndex,
+  useReadingAnchor,
+  useRestoreReadingAnchor,
+  type ReadingAnchorSelection,
+} from "./virtualizedReadingAnchor";
 import {
   renderVirtualizedInfiniteListRow,
   resolveVirtualizedInfiniteListLayout,
@@ -60,6 +61,7 @@ import {
 export type { VirtualizedInfiniteListBoundaryState } from "./InfiniteListBoundary";
 export type { VirtualizedItemVisibilityTrigger } from "./virtualizedItemVisibilityTriggers";
 export type { VirtualizedEndAnchoring } from "./virtualizedEndAnchoring";
+export type { VisibleReadingItem } from "./virtualizedReadingAnchor";
 
 type LayoutChangeScrollBehavior = "preserve-leading-item" | "natural" | "fixed-offset";
 
@@ -105,6 +107,7 @@ export type VirtualizedInfiniteListProps<TItem> = Readonly<{
   pixelOffsetRequest?: VirtualizedPixelOffsetRequest | undefined;
   orientation?: "vertical" | "horizontal" | undefined;
   endAnchoring?: VirtualizedEndAnchoring | undefined;
+  readingAnchorSelection?: ReadingAnchorSelection<TItem> | undefined;
 }>;
 
 type VirtualizedInfiniteListResolvedProps<TItem> = Omit<
@@ -195,6 +198,7 @@ function VirtualizedInfiniteListContent<TItem>({
   pixelOffsetRequest,
   orientation,
   endAnchoring,
+  readingAnchorSelection,
 }: VirtualizedInfiniteListResolvedProps<TItem>) {
   const horizontal = orientation === "horizontal";
   const boundaries = useVirtualizedListBoundaries({
@@ -232,27 +236,23 @@ function VirtualizedInfiniteListContent<TItem>({
     itemsLength: items.length,
   });
   const { count, itemStartIndex } = layout;
-  const retainedItemKeys = useMemo(
-    () => new Set([...(pinnedItemKeys ?? []), ...(stickyItemKeys ?? [])]),
-    [pinnedItemKeys, stickyItemKeys],
-  );
-  const pinnedIndexes = useMemo(() => {
-    const indexes = new Set<number>();
-    if (retainedItemKeys.size === 0) {
-      return indexes;
-    }
-    items.forEach((item, index) => {
-      if (retainedItemKeys.has(getItemKey(item))) {
-        indexes.add(itemStartIndex + index);
-      }
-    });
-    return indexes;
-  }, [getItemKey, itemStartIndex, items, retainedItemKeys]);
+  const scrollRequest = endAnchoring?.scrollRequest;
+  const reading = useReadingAnchor(readingAnchorSelection, items, scrollRequest, getItemKey);
+  const anchorIndex = readingAnchorIndex(reading.anchor, items, itemStartIndex, getItemKey);
+  const pinnedIndexes = usePinnedIndexes({
+    anchorIndex,
+    getItemKey,
+    items,
+    itemStartIndex,
+    pinnedItemKeys,
+    stickyItemKeys,
+  });
   const {
     applyScrollRequest,
     cancelScrollRequest,
+    publishFittingEnd,
     options: endOptions,
-  } = useVirtualizedEndAnchoring(endAnchoring);
+  } = useVirtualizedEndAnchoring(endAnchoring, reading.emptyProjection);
   const flowLayout = endAnchoring !== undefined && !horizontal;
   const fixedOffset = layoutChangeScrollBehavior === "fixed-offset";
   const virtualizer = useVirtualizer({
@@ -283,12 +283,27 @@ function VirtualizedInfiniteListContent<TItem>({
   });
   useLayoutEffect(() => {
     applyScrollRequest(virtualizer);
-  }, [endAnchoring?.scrollRequest, applyScrollRequest, virtualizer]);
+  }, [scrollRequest, applyScrollRequest, virtualizer]);
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = resolveVirtualizedResizePolicy(
     fixedOffset,
     endAnchoring !== undefined,
   );
   const virtualItems = virtualizer.getVirtualItems();
+  const captureReadingViewport = useRestoreReadingAnchor({
+    anchorIndex,
+    anchorTop: reading.top,
+    capture: reading.capture,
+    update: reading.update,
+    enabled: reading.enabled,
+    itemStartIndex,
+    items,
+    scrollElement: scrollRef,
+    virtualizer,
+  });
+  useLayoutEffect(() => {
+    // Filtering can shrink the committed content without a scroll or viewport resize event.
+    if (flowLayout) publishFittingEnd(virtualizer);
+  });
   const flowBlock = resolveVirtualizedFlowBlock(virtualItems, virtualizer.range, flowLayout);
   const visibleIndexes = virtualizedVisibleIndexes(virtualizer);
   const viewportEdges = useViewportItems(onViewportItems, items, itemStartIndex, virtualizer);
@@ -317,7 +332,7 @@ function VirtualizedInfiniteListContent<TItem>({
   }, [horizontal, items.length, validatedPixelOffsetRequest, virtualizer]);
 
   const onScroll = useVirtualizedLeadingAnchor({
-    behavior: endAnchoring === undefined ? layoutChangeScrollBehavior : "natural",
+    behavior: endAnchoring === undefined && !fixedOffset ? layoutChangeScrollBehavior : "natural",
     getItemAnchorKey: getItemAnchorKeyForItem,
     getItemOccurrenceKey: getItemOccurrenceKeyForItem,
     itemStartIndex,
@@ -332,11 +347,14 @@ function VirtualizedInfiniteListContent<TItem>({
 
   // A short history window can expose both edges. Loading the opposite edge
   // after every prepend would evict the history the reader is scrolling into.
-  const historyDirection = useHistoryPagingDirection(
-    endAnchoring !== undefined,
-    hasPreviousPage,
-    hasNextPage,
-  );
+  const historyDirection = useHistoryPagingDirection({
+    enabled: endAnchoring !== undefined,
+    hasOlder: hasPreviousPage,
+    hasNewer: hasNextPage,
+    scrollRequest,
+    onKeyboardScroll: reading.cancel,
+    selection: readingAnchorSelection,
+  });
   useVirtualizedLoadMore({
     atEdge: resolvePreviousLoadEdge({
       getItemKey,
@@ -407,6 +425,7 @@ function VirtualizedInfiniteListContent<TItem>({
   const containerClassName = resolveVirtualizedContainerClassName(className, horizontal);
   const onScrollIntent = () => {
     cancelScrollRequest(virtualizer);
+    reading.cancel();
   };
   return (
     <div
@@ -415,7 +434,10 @@ function VirtualizedInfiniteListContent<TItem>({
       data-testid={testId}
       id={id}
       onKeyDown={historyDirection.keyDown}
-      onScroll={onScroll}
+      onScroll={() => {
+        onScroll?.();
+        captureReadingViewport();
+      }}
       onWheel={(event) => {
         onScrollIntent();
         historyDirection.wheel(event.deltaY);
@@ -427,7 +449,10 @@ function VirtualizedInfiniteListContent<TItem>({
       onTouchMove={(event) => {
         historyDirection.touchMove(event.touches[0]?.clientY);
       }}
-      onPointerDown={onScrollIntent}
+      onPointerDown={(event) => {
+        cancelScrollRequest(virtualizer);
+        if (event.target === event.currentTarget) reading.cancel();
+      }}
       ref={setScrollElement}
       role={role}
       style={scrollContainerStyle(fixedOffset, paddingStart, endAnchoring)}
@@ -457,193 +482,4 @@ function scrollContainerStyle(
 ): React.CSSProperties | undefined {
   if (fixedOffset) return { overflowAnchor: "none", scrollPaddingBlockStart: paddingStart };
   return endAnchoring === undefined ? undefined : { overflowAnchor: "none" };
-}
-
-function useVirtualizedLeadingAnchor<TItem>({
-  behavior,
-  getItemAnchorKey,
-  getItemOccurrenceKey,
-  itemStartIndex,
-  items,
-  orientation,
-  pixelOffsetAppliedKeyRef,
-  pixelOffsetRequestKey,
-  scrollRef,
-  virtualItems,
-  virtualizer,
-}: Readonly<{
-  behavior: LayoutChangeScrollBehavior;
-  getItemAnchorKey: (item: TItem) => string;
-  getItemOccurrenceKey: (item: TItem) => string;
-  itemStartIndex: number;
-  items: readonly TItem[];
-  orientation: "vertical" | "horizontal";
-  pixelOffsetAppliedKeyRef: { current: string | null };
-  pixelOffsetRequestKey: string | undefined;
-  scrollRef: { current: HTMLDivElement | null };
-  virtualItems: readonly VirtualItem[];
-  virtualizer: ReturnType<typeof useVirtualizer<HTMLDivElement, Element>>;
-}>): (() => void) | undefined {
-  const leadingAnchorRef = useRef<VirtualizedLeadingAnchor | null>(null);
-  const previousAnchorEntriesRef = useRef<readonly VirtualizedAnchorEntry[]>([]);
-  const captureLeadingAnchor = useCallback(() => {
-    const element = scrollRef.current;
-    if (element === null || items.length === 0) {
-      leadingAnchorRef.current = null;
-      return;
-    }
-    const scrollOffset = orientation === "horizontal" ? element.scrollLeft : element.scrollTop;
-    const virtualItem = virtualizer.getVirtualItems().find((item) => {
-      if (item.index < itemStartIndex || item.index >= itemStartIndex + items.length) {
-        return false;
-      }
-      if (orientation === "horizontal") {
-        return item.start < scrollOffset + element.clientWidth && item.end > scrollOffset;
-      }
-      return item.start <= scrollOffset && item.end > scrollOffset;
-    });
-    if (virtualItem !== undefined) {
-      const item = items[virtualItem.index - itemStartIndex];
-      leadingAnchorRef.current =
-        item === undefined
-          ? null
-          : {
-              anchorKey: getItemAnchorKey(item),
-              occurrenceKey: getItemOccurrenceKey(item),
-              inRowOffset:
-                orientation === "horizontal"
-                  ? virtualItem.start - scrollOffset
-                  : scrollOffset - virtualItem.start,
-            };
-      return;
-    }
-    leadingAnchorRef.current = null;
-  }, [getItemAnchorKey, getItemOccurrenceKey, itemStartIndex, items, orientation, scrollRef, virtualizer]);
-
-  useLayoutEffect(() => {
-    if (behavior !== "preserve-leading-item") {
-      leadingAnchorRef.current = null;
-      previousAnchorEntriesRef.current = [];
-      return;
-    }
-    const currentEntries = items.map((item) => ({
-      anchorKey: getItemAnchorKey(item),
-      occurrenceKey: getItemOccurrenceKey(item),
-    }));
-    const previousEntries = previousAnchorEntriesRef.current;
-    const anchor = recoverableLeadingAnchor(
-      leadingAnchorRef.current,
-      pixelOffsetAppliedKeyRef.current,
-      pixelOffsetRequestKey,
-    );
-    const element = scrollRef.current;
-    const canRestoreAnchor =
-      previousEntries.length > 0 &&
-      anchor !== null &&
-      element !== null &&
-      resolveAnchorEntryIndex(previousEntries, anchor) >= 0 &&
-      resolveAnchorEntryIndex(currentEntries, anchor) >= 0;
-    if (canRestoreAnchor) {
-      const restore = () => {
-        restoreLeadingAnchor({
-          anchor,
-          currentEntries,
-          element,
-          itemStartIndex,
-          orientation,
-          previousEntries,
-          virtualizer,
-        });
-      };
-      restore();
-      if (orientation === "horizontal") {
-        const window = element.ownerDocument.defaultView;
-        if (window !== null) {
-          const frame = window.requestAnimationFrame(restore);
-          previousAnchorEntriesRef.current = currentEntries;
-          pixelOffsetAppliedKeyRef.current = null;
-          return () => {
-            window.cancelAnimationFrame(frame);
-          };
-        }
-      }
-    }
-    previousAnchorEntriesRef.current = currentEntries;
-    pixelOffsetAppliedKeyRef.current = null;
-    if (!canRestoreAnchor || orientation !== "horizontal") {
-      captureLeadingAnchor();
-    }
-  }, [
-    behavior,
-    captureLeadingAnchor,
-    getItemAnchorKey,
-    getItemOccurrenceKey,
-    itemStartIndex,
-    items,
-    orientation,
-    pixelOffsetAppliedKeyRef,
-    pixelOffsetRequestKey,
-    scrollRef,
-    virtualItems,
-    virtualizer,
-  ]);
-
-  return behavior === "preserve-leading-item" ? captureLeadingAnchor : undefined;
-}
-
-function restoreLeadingAnchor({
-  anchor,
-  currentEntries,
-  element,
-  itemStartIndex,
-  orientation,
-  previousEntries,
-  virtualizer,
-}: Readonly<{
-  anchor: VirtualizedLeadingAnchor;
-  currentEntries: readonly VirtualizedAnchorEntry[];
-  element: HTMLDivElement;
-  itemStartIndex: number;
-  orientation: "vertical" | "horizontal";
-  previousEntries: readonly VirtualizedAnchorEntry[];
-  virtualizer: ReturnType<typeof useVirtualizer<HTMLDivElement, Element>>;
-}>): void {
-  const previousIndex = resolveAnchorEntryIndex(previousEntries, anchor);
-  const currentIndex = resolveAnchorEntryIndex(currentEntries, anchor);
-  if (previousIndex < 0 || currentIndex < 0) {
-    return;
-  }
-  const virtualIndex = itemStartIndex + currentIndex;
-  if (orientation === "horizontal") {
-    const measuredOffset = resolveHorizontalAnchorOffset(virtualizer, virtualIndex);
-    if (measuredOffset === undefined) {
-      return;
-    }
-    const scrollOffset = measuredOffset - anchor.inRowOffset;
-    if (element.scrollLeft === scrollOffset) {
-      virtualizer.scrollToOffset(scrollOffset, { behavior: "auto" });
-      return;
-    }
-    element.scrollLeft = scrollOffset;
-    virtualizer.scrollToOffset(scrollOffset, { behavior: "auto" });
-    return;
-  }
-  const rowOffset = virtualizer.getOffsetForIndex(virtualIndex, "start")?.[0];
-  if (rowOffset === undefined) return;
-  const scrollOffset = rowOffset + anchor.inRowOffset;
-  if (element.scrollTop === scrollOffset) {
-    return;
-  }
-  element.scrollTop = scrollOffset;
-  virtualizer.scrollToOffset(scrollOffset, { behavior: "auto" });
-}
-
-function resolveHorizontalAnchorOffset(
-  virtualizer: ReturnType<typeof useVirtualizer<HTMLDivElement, Element>>,
-  virtualIndex: number,
-): number | undefined {
-  return (
-    virtualizer.getVirtualItems().find((item) => item.index === virtualIndex)?.start ??
-    virtualizer.getOffsetForIndex(virtualIndex, "start")?.[0]
-  );
 }

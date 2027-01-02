@@ -33,6 +33,7 @@ import type { useChatComposer } from "./useChatComposer";
 import type { ChatSettingsFeature } from "./useChatSettings";
 import "./chatComposer.css";
 import { useChatClipboard } from "./ChatClipboard";
+import type { ChatHistoryControlsModel } from "./useChatHistoryControls";
 
 export type ChatComposerProps = Readonly<{
   settings: ChatSettingsFeature;
@@ -41,6 +42,7 @@ export type ChatComposerProps = Readonly<{
   availableHeight: number | null;
   onHeightChange(height: number): void;
   editorRef?: RefObject<HTMLTextAreaElement | null>;
+  historyControls?: ChatHistoryControlsModel;
 }>;
 
 export function ChatComposer({
@@ -50,6 +52,7 @@ export function ChatComposer({
   availableHeight,
   onHeightChange,
   editorRef,
+  historyControls,
 }: ChatComposerProps) {
   const { t } = useTranslation();
   const { nativeBridge } = useAppServices();
@@ -195,7 +198,7 @@ export function ChatComposer({
         {promptVisible && (
           <>
             <AnimatedFold className="chat-composer-input" collapsed={pickerCollapsed} footer={footer}>
-              <ChatPromptPicker picker={promptPicker} />
+              <ChatPromptPicker picker={promptPicker} historyControls={historyControls} />
             </AnimatedFold>
             <PromptPickerFoldButton />
           </>

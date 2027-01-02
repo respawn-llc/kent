@@ -1,13 +1,23 @@
 import { committedTranscriptConflict, ContractError, sameCommittedTranscriptRow } from "@/api";
 
 import { locatorKey } from "./renderSlots";
-import type { CommittedRow, ResidentSegments, Segment, TranscriptPageRequest } from "./types";
+import type {
+  CommittedRow,
+  ResidentSegments,
+  Segment,
+  TranscriptLocator,
+  TranscriptPageRequest,
+} from "./types";
 
-export function compareRows(left: CommittedRow, right: CommittedRow): number {
-  return (
-    Number(left.locator.eventSequence - right.locator.eventSequence) ||
-    left.locator.rowOrdinal - right.locator.rowOrdinal
-  );
+export function compareRows(
+  left: { locator: TranscriptLocator },
+  right: { locator: TranscriptLocator },
+): number {
+  return compareTranscriptLocators(left.locator, right.locator);
+}
+
+export function compareTranscriptLocators(left: TranscriptLocator, right: TranscriptLocator): number {
+  return Number(left.eventSequence - right.eventSequence) || left.rowOrdinal - right.rowOrdinal;
 }
 
 export function validateSegment(segment: Segment): void {

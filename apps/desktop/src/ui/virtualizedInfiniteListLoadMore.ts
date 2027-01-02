@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import type { VirtualizedEndAnchoring } from "./virtualizedEndAnchoring";
 
 const verticalScrollKeys = new Map([
   ["ArrowUp", -1],
@@ -18,8 +19,49 @@ function keyboardScrollDelta(event: KeyboardEvent<HTMLDivElement>): number {
   return event.shiftKey ? -1 : 1;
 }
 
-export function useHistoryPagingDirection(enabled: boolean, hasOlder: boolean, hasNewer: boolean) {
-  const [direction, setDirection] = useState<"older" | "newer">("older");
+type PagingSelection = Readonly<{ revision: object; following: boolean }>;
+type ScrollRequest = VirtualizedEndAnchoring["scrollRequest"] | undefined;
+
+function usePagingIntent(selection: PagingSelection | undefined, request: ScrollRequest) {
+  const revision = selection?.revision;
+  const jump = request?.kind === "jump" ? request : undefined;
+  const [intent, setIntent] = useState<{
+    direction: "older" | "newer";
+    revision: object | undefined;
+    jump: object | undefined;
+  }>({ direction: "older", revision, jump });
+  // Jump replaces the reading window. A selection change at the tail can
+  // also expose the older edge as the content shrinks.
+  const windowChanged = jump !== undefined && intent.jump !== jump;
+  const direction =
+    windowChanged || (intent.revision !== revision && selection?.following === true)
+      ? "older"
+      : intent.direction;
+  if (intent.revision !== revision || intent.jump !== jump) setIntent({ direction, revision, jump });
+  return {
+    direction,
+    setDirection: (next: typeof direction) => {
+      if (next !== direction) setIntent({ direction: next, revision, jump });
+    },
+  };
+}
+
+export function useHistoryPagingDirection({
+  enabled,
+  hasOlder,
+  hasNewer,
+  scrollRequest,
+  onKeyboardScroll,
+  selection,
+}: Readonly<{
+  enabled: boolean;
+  hasOlder: boolean;
+  hasNewer: boolean;
+  scrollRequest: ScrollRequest;
+  onKeyboardScroll: () => void;
+  selection: PagingSelection | undefined;
+}>) {
+  const { direction, setDirection } = usePagingIntent(selection, scrollRequest);
   const touchY = useRef<number | null>(null);
   const move = (delta: number) => {
     if (enabled && delta !== 0) setDirection(delta < 0 ? "older" : "newer");
@@ -30,7 +72,9 @@ export function useHistoryPagingDirection(enabled: boolean, hasOlder: boolean, h
     wheel: move,
     keyDown: enabled
       ? (event: KeyboardEvent<HTMLDivElement>) => {
-          move(keyboardScrollDelta(event));
+          const delta = keyboardScrollDelta(event);
+          if (delta !== 0) onKeyboardScroll();
+          move(delta);
         }
       : undefined,
     touchStart: (y: number | undefined) => {
@@ -49,10 +93,8 @@ export type LoadMoreDecision = Readonly<{
   lastLoadMoreKey: string | null;
 }>;
 
-// resolveLoadMore decides whether to request the next page. loadMoreKey only
-// advances when a fetch succeeds, so a fetch that settles without advancing it
-// (failed or canceled) releases the suppression — otherwise the same key would
-// stay permanently blocked and scrolling could never retry the failed page.
+// The vertical latch belongs to the current boundary. A different boundary
+// releases it even when the reader hasn't reached that edge yet.
 export function resolveLoadMore({
   atBottom,
   hasNextPage,
@@ -70,9 +112,6 @@ export function resolveLoadMore({
   orientation: "vertical" | "horizontal";
   wasFetchingNextPage: boolean;
 }>): LoadMoreDecision {
-  if (orientation === "horizontal" && !atBottom && lastLoadMoreKey !== null) {
-    return { shouldLoad: false, lastLoadMoreKey: null };
-  }
   if (
     orientation === "vertical" &&
     wasFetchingNextPage &&
@@ -84,7 +123,8 @@ export function resolveLoadMore({
   if (atBottom && hasNextPage && !isFetchingNextPage && lastLoadMoreKey !== loadMoreKey) {
     return { shouldLoad: true, lastLoadMoreKey: loadMoreKey };
   }
-  return { shouldLoad: false, lastLoadMoreKey };
+  const keepKey = orientation === "vertical" ? lastLoadMoreKey === loadMoreKey : atBottom;
+  return { shouldLoad: false, lastLoadMoreKey: keepKey ? lastLoadMoreKey : null };
 }
 
 export function resolvePreviousLoadEdge<TItem>({

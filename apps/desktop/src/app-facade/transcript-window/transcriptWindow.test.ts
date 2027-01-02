@@ -3,12 +3,16 @@ import { describe, expect, it } from "bun:test";
 import {
   AssistantPhase,
   EntryVisibility,
+  NoticeMessageType,
+  NoticeReason,
+  NoticeSeverity,
   type ChatTranscriptPage,
   type ChatTranscriptPayloadByKind,
 } from "@/api";
 import {
   committed,
   hydration,
+  idle,
   page,
   row,
   sequences,
@@ -16,12 +20,81 @@ import {
   visit,
 } from "@/test-support/transcript-window";
 
-import { TranscriptWindow } from "./index";
+import { TranscriptWindow, type TranscriptPageRequest, type TranscriptWindowResult } from "./index";
 
 function open(window: TranscriptWindow, tail: ChatTranscriptPage): void {
   expect(window.dispatch({ kind: "opening-success", permit: window.openingPermit, page: tail }).kind).toBe(
     "accepted",
   );
+}
+
+function command(sequence: number): ChatTranscriptPage["entries"][number] {
+  return committed(sequence, {
+    case: "toolCall",
+    value: { stepId: "import", toolCallId: `inventory-${String(sequence)}`, toolName: "read_file" },
+  });
+}
+
+function errorRow(sequence: number): ChatTranscriptPage["entries"][number] {
+  return committed(sequence, {
+    case: "notice",
+    value: {
+      reason: NoticeReason.RUNTIME_DIAGNOSTIC,
+      severity: NoticeSeverity.ERROR,
+      diagnostic: { code: "fixture", detail: "Invalid inventory manifest" },
+    },
+  });
+}
+
+function pageRequest(result: TranscriptWindowResult): TranscriptPageRequest | undefined {
+  for (const effect of result.effects) {
+    if (effect.kind === "page-request") return effect.request;
+  }
+  return undefined;
+}
+
+function onlyHistoryRetry(window: TranscriptWindow, cursor: number, error: Error) {
+  const { older, newer, historyGaps } = window.snapshot;
+  const retries = [
+    { boundary: older, action: { kind: "retry", direction: "older" } as const },
+    { boundary: newer, action: { kind: "retry", direction: "newer" } as const },
+    ...(historyGaps ?? []).map(({ leftCursor, boundary }) => ({
+      boundary,
+      action: { kind: "retry-gap", leftCursor } as const,
+    })),
+  ].filter(({ boundary }) => boundary.kind === "error");
+  expect(retries).toHaveLength(1);
+  const retry = retries[0];
+  if (retry === undefined) throw new Error("Expected an actionable history failure.");
+  expect(retry.boundary).toMatchObject({ cursor, error });
+  return retry.action;
+}
+
+function historyReads(window: TranscriptWindow, pages: readonly ChatTranscriptPage[]) {
+  const deliver = (request: TranscriptPageRequest, page: ChatTranscriptPage) =>
+    window.dispatch({ kind: "page-success", request, page });
+  const viewport = (rows: ChatTranscriptPage["entries"], edges = { older: false, newer: false }) =>
+    pageRequest(window.dispatch({ kind: "history-viewport", rows, edges }));
+  const edge = (direction: TranscriptPageRequest["direction"]) =>
+    pageRequest(window.dispatch({ kind: "edge-visit", direction, older: true, newer: true }));
+  const adjacentPage = ({ direction, cursor }: TranscriptPageRequest) => {
+    const side = direction === "newer" ? "olderCursor" : "newerCursor";
+    const adjacent = pages.find((candidate) => candidate[side] === cursor);
+    if (adjacent === undefined)
+      throw new Error(`Unknown inventory history read: ${direction}(${String(cursor)})`);
+    return adjacent;
+  };
+  const settle = (nextRead: () => TranscriptPageRequest | undefined, admitted?: TranscriptPageRequest) => {
+    let request = admitted;
+    for (let remaining = pages.length; remaining > 0; remaining--) {
+      request ??= nextRead();
+      if (request === undefined) return;
+      const result = deliver(request, adjacentPage(request));
+      expect(result.kind).toBe("accepted");
+      request = pageRequest(result);
+    }
+  };
+  return { deliver, viewport, edge, adjacentPage, settle };
 }
 
 describe("bounded transcript window", () => {
@@ -186,6 +259,316 @@ describe("bounded transcript window", () => {
     expect(window.snapshot.older.cursor).toBe(200);
   });
 
+  it.each(["scrolls away", "waits in place"] as const)(
+    "keeps a selected error reachable when the reader %s during a search for the next message",
+    (reader) => {
+      const firstCommand = command(11);
+      const nextCommand = command(20);
+      const next = row(40);
+      const messages = Array.from({ length: 9 }, (_, index) => row(index + 1));
+      const previous = row(10);
+      const oldest = page([...messages, previous, firstCommand], null, 100);
+      const commands = page([nextCommand, command(21), command(22)], 100, 200);
+      const errorPage = page([errorRow(30)], 200, 300);
+      const tail = page([next, row(41), row(42)], 300);
+      const pages = [oldest, commands, errorPage, tail];
+
+      const window = new TranscriptWindow({
+        conversationOnly: true,
+        details: new Set(["errors", "tools"]),
+      });
+      const { deliver, viewport, adjacentPage, settle } = historyReads(window, pages);
+
+      open(window, tail);
+      expect(deliver(visit(window, "older"), errorPage).kind).toBe("accepted");
+      expect(sequences(window)).toContain(30);
+      expect(deliver(visit(window, "older"), commands).kind).toBe("accepted");
+      viewport([nextCommand]);
+      expect(deliver(visit(window, "older"), oldest).kind).toBe("accepted");
+      viewport([firstCommand, nextCommand]);
+      expect(sequences(window)).toContain(11);
+      expect(sequences(window)).toContain(20);
+
+      window.dispatch({
+        kind: "selection",
+        selection: { conversationOnly: true, details: new Set(["errors"]) },
+      });
+      // Serve intervening pages but hold the next message's page while the reader can still move.
+      let pending: TranscriptPageRequest | undefined;
+      for (let remaining = pages.length; remaining > 0; remaining--) {
+        const request = viewport([]);
+        if (request === undefined) break;
+        const adjacent = adjacentPage(request);
+        if (adjacent === tail) {
+          pending = request;
+          break;
+        }
+        expect(deliver(request, adjacent).kind).toBe("accepted");
+      }
+      if (pending === undefined) throw new Error("Expected the next messages to be loading.");
+      if (reader === "scrolls away") {
+        window.dispatch({ kind: "history-scroll" });
+        viewport([row(5), row(6)]);
+      }
+      expect(deliver(pending, tail).kind).toBe("accepted");
+
+      // Move from the earlier message to the newly loaded one and serve adjacent reads.
+      settle(() => viewport([previous, next]));
+      expect(sequences(window).filter((sequence) => sequence >= 10 && sequence <= 40)).toEqual([10, 30, 40]);
+    },
+  );
+
+  it.each(["taller than the viewport", "at the newer edge"] as const)(
+    "loads a selected tool between a visible message and a streaming final answer %s",
+    (answerPosition) => {
+      const first = row(1);
+      const last = row(2);
+      const tool = command(20);
+      const toolPage = page([tool], 100, 300);
+      const carryover = committed(30, {
+        case: "notice",
+        value: {
+          reason: NoticeReason.RUNTIME_DIAGNOSTIC,
+          severity: NoticeSeverity.INFO,
+          messageType: NoticeMessageType.COMPACTION_PRESERVED_USER_MESSAGE,
+          diagnostic: { code: "fixture", detail: "Carryover from inventory compaction" },
+        },
+      });
+      const window = new TranscriptWindow({ conversationOnly: true, details: new Set() });
+      const { deliver } = historyReads(window, [toolPage]);
+      open(window, page([carryover], 300));
+      window.dispatch({ kind: "tail-following", following: false });
+      expect(deliver(visit(window, "older"), toolPage).kind).toBe("accepted");
+      expect(deliver(visit(window, "older"), page([first, last], null, 100)).kind).toBe("accepted");
+      const answer = {
+        StepID: "inventory-turn",
+        StreamID: "inventory-answer",
+        Phase: "final_answer",
+      } as const;
+      expect(
+        window.dispatch({
+          kind: "live-fact",
+          fact: { kind: "assistant_delta", payload: { ...answer, Delta: "Inventory reconciled" } },
+        }).kind,
+      ).toBe("accepted");
+      const viewport = {
+        kind: "history-viewport",
+        rows: [last],
+        liveRowsVisible: true,
+        // The start of a long streaming answer can intersect the viewport while its end is below it.
+        edges: { older: false, newer: answerPosition === "at the newer edge" },
+      } as const;
+      expect(pageRequest(window.dispatch(viewport))).toBeUndefined();
+      expect(window.snapshot.items.map((item) => item.kind)).toEqual(["user", "user", "assistant"]);
+      expect(sequences(window)).toEqual([1, 2]);
+
+      window.dispatch({
+        kind: "selection",
+        selection: { conversationOnly: true, details: new Set(["tools"]) },
+      });
+      const request = pageRequest(window.dispatch(viewport));
+      expect({ direction: request?.direction, cursor: request?.cursor }).toEqual({
+        direction: "newer",
+        cursor: 100,
+      });
+      if (request === undefined)
+        throw new Error("Expected an adjacent read at the start of the final answer.");
+      expect(sequences(window)).toEqual([1, 2]);
+      expect(deliver(request, toolPage).kind).toBe("accepted");
+      expect(sequences(window)).toEqual([1, 2, 20]);
+      expect(window.snapshot.items.map((item) => item.kind)).toEqual([
+        "user",
+        "user",
+        "tool_call",
+        "assistant",
+      ]);
+      expect(window.snapshot.items.at(-1)).toMatchObject({
+        kind: "assistant",
+        state: "live",
+        value: { Phase: "final_answer", Text: "Inventory reconciled" },
+      });
+    },
+  );
+
+  it.each(["the subscription", "the opening page"] as const)(
+    "finds the previous message when hiding a commentary row supplied by %s",
+    (source) => {
+      const earlier = page([row(10)], null, 300);
+      const before = Array.from({ length: 15 }, (_, index) => command(31 + index));
+      const commentary = committed(50, {
+        case: "assistant",
+        value: {
+          stepId: "inventory-turn",
+          phase: AssistantPhase.COMMENTARY,
+          text: "Checking the remaining bins",
+        },
+      });
+      const after = Array.from({ length: 15 }, (_, index) => command(60 + index));
+      const observed = [commentary, ...after];
+      const tools = [...before, ...after].map(({ locator }) => Number(locator.eventSequence));
+      const window = new TranscriptWindow({
+        conversationOnly: true,
+        details: new Set(["comments", "tools"]),
+      });
+      const { deliver, viewport } = historyReads(window, [earlier]);
+      open(window, page(source === "the opening page" ? [...before, ...observed] : before, 300));
+      if (source === "the subscription") {
+        for (const row of observed) {
+          expect(window.dispatch({ kind: "committed-row", row }).kind).toBe("accepted");
+        }
+      }
+      window.dispatch({ kind: "tail-following", following: false });
+      // Only the commentary intersects the viewport. The neighboring tools are still selected.
+      expect(viewport([commentary])).toBeUndefined();
+      expect(sequences(window)).toContain(50);
+
+      window.dispatch({
+        kind: "selection",
+        selection: { conversationOnly: true, details: new Set(["tools"]) },
+      });
+      expect(sequences(window)).toEqual(tools);
+      const request = viewport([...before.slice(-2), ...after.slice(0, 2)]);
+      expect({ direction: request?.direction, cursor: request?.cursor }).toEqual({
+        direction: "older",
+        cursor: 300,
+      });
+      if (request === undefined) throw new Error("Expected the adjacent page with the previous message.");
+      expect(deliver(request, earlier).kind).toBe("accepted");
+      expect(sequences(window)).toEqual([10, ...tools]);
+    },
+  );
+
+  it.each(["pending", "failed", "settled"] as const)(
+    "keeps a selected error reachable across compaction when its history read is %s",
+    (read) => {
+      const first = row(1);
+      const latest = row(50);
+      const oldest = page([first], null, 100);
+      const errors = page([errorRow(10)], 100, 300);
+      const before = command(30);
+      const compacted = command(40);
+      const pages = [oldest, errors, page([before], 300, 400), page([compacted], 400)];
+      const window = new TranscriptWindow({ conversationOnly: true, details: new Set() });
+      const { deliver, viewport, edge, settle } = historyReads(window, pages);
+      const atNewerEdge = (...rows: ChatTranscriptPage["entries"]) =>
+        viewport(rows, { older: false, newer: true });
+
+      expect(window.dispatch({ kind: "initial-hydration", hydration: hydration([before], 2) }).kind).toBe(
+        "accepted",
+      );
+      expect(deliver(visit(window, "older"), errors).kind).toBe("accepted");
+      expect(deliver(visit(window, "older"), oldest).kind).toBe("accepted");
+      viewport([first]);
+      expect(sequences(window)).toEqual([1]);
+      window.dispatch({
+        kind: "selection",
+        selection: { conversationOnly: true, details: new Set(["errors"]) },
+      });
+      const request = atNewerEdge(first) ?? edge("newer");
+      if (request === undefined) throw new Error("Expected a read to restore the selected error.");
+      expect(request).toMatchObject({ direction: "newer", cursor: 100 });
+
+      const failure = new Error("Inventory history unavailable");
+      if (read === "failed") {
+        expect(window.dispatch({ kind: "page-failure", request, error: failure }).kind).toBe("accepted");
+        onlyHistoryRetry(window, request.cursor, failure);
+      } else if (read === "settled") {
+        expect(deliver(request, errors).kind).toBe("accepted");
+        expect(sequences(window)).toEqual([1, 10]);
+      }
+
+      const step = { ActiveKind: "compaction", StepID: "inventory-compaction" } as const;
+      const compaction = { StepID: step.StepID, Mode: "manual" } as const;
+      expect(
+        window.dispatch({
+          kind: "runtime-activity",
+          activity: { ...idle, State: "running", ActiveStep: step },
+        }).kind,
+      ).toBe("accepted");
+      expect(
+        window.dispatch({ kind: "compaction-status", status: { ...compaction, State: "started", Count: 0 } })
+          .kind,
+      ).toBe("accepted");
+      expect(
+        window.dispatch({
+          kind: "compaction-status",
+          status: { ...compaction, State: "completed", Count: 3 },
+        }).kind,
+      ).toBe("accepted");
+      expect(sequences(window)).toContain(1);
+      const refreshed = window.dispatch({
+        kind: "scratch-hydration",
+        hydration: {
+          ...hydration([compacted], 3),
+          TailSegment: { Entries: [compacted], HasMoreAbove: true, OlderCursor: 400 },
+        },
+      });
+      expect(refreshed.kind).toBe("accepted");
+      const appended = window.dispatch({ kind: "committed-row", row: latest });
+      expect(appended.kind).toBe("accepted");
+      expect(sequences(window)).toContain(1);
+      let next = pageRequest(refreshed) ?? pageRequest(appended);
+
+      if (read === "failed") {
+        expect(next).toBeUndefined();
+        expect(atNewerEdge(first)).toBeUndefined();
+        expect(edge("newer")).toBeUndefined();
+        const retry = onlyHistoryRetry(window, request.cursor, failure);
+        next = pageRequest(window.dispatch(retry));
+        expect(next).toMatchObject({ direction: "newer", cursor: request.cursor });
+        expect(pageRequest(window.dispatch(retry))).toBeUndefined();
+      } else if (read === "pending") {
+        const outcome = deliver(request, errors);
+        expect(["accepted", "obsolete"]).toContain(outcome.kind);
+        next ??= pageRequest(outcome);
+      }
+
+      settle(() => {
+        const visible = sequences(window);
+        if (visible.includes(10) && visible.includes(50)) return undefined;
+        return atNewerEdge(first, ...(visible.includes(50) ? [latest] : [])) ?? edge("newer");
+      }, next);
+      expect(sequences(window)).toEqual([1, 10, 50]);
+    },
+  );
+
+  it.each(["reading history", "following the tail"] as const)(
+    "keeps the selected errors when hiding the only other rows while %s, even after a new message",
+    (position) => {
+      const first = errorRow(2);
+      const second = errorRow(10);
+      const oldest = page([first], null, 100);
+      const errors = page([second], 100, 300);
+      const commands = Array.from({ length: 20 }, (_, index) => command(30 + index));
+      const tail = page(commands, 300);
+      const pages = [oldest, errors, tail];
+      const window = new TranscriptWindow({ conversationOnly: true, details: new Set(["errors", "tools"]) });
+      const { viewport, edge, settle } = historyReads(window, pages);
+      const visibleErrors = () => {
+        const visible = sequences(window);
+        return [first, second].filter(({ locator }) => visible.includes(Number(locator.eventSequence)));
+      };
+      open(window, tail);
+      const following = position === "following the tail";
+      window.dispatch({ kind: "tail-following", following });
+      viewport([command(following ? 49 : 35)]);
+      window.dispatch({
+        kind: "selection",
+        selection: { conversationOnly: true, details: new Set(["errors"]) },
+      });
+
+      settle(() => viewport(visibleErrors()) ?? edge("older"));
+      const before = sequences(window);
+      expect(window.dispatch({ kind: "committed-row", row: row(50) }).kind).toBe("accepted");
+      settle(() =>
+        sequences(window).includes(50)
+          ? undefined
+          : (viewport(visibleErrors(), { older: false, newer: true }) ?? edge("newer")),
+      );
+      expect({ before, after: sequences(window) }).toEqual({ before: [2, 10], after: [2, 10, 50] });
+    },
+  );
+
   it("keeps the visible page when the reader reverses while an adjacent page is loading", () => {
     const window = new TranscriptWindow();
     open(window, page([row(40)], 400));
@@ -214,30 +597,77 @@ describe("bounded transcript window", () => {
     expect(sequences(window)).toEqual([10, 20, 30]);
   });
 
-  it("loads past three visible pages at the requested edge and trims after scrolling", () => {
-    const window = new TranscriptWindow();
-    open(window, page([row(50)], 500));
-    for (const sequence of [40, 30, 20, 10]) {
+  it.each(["saved messages", "only a streaming final answer"] as const)(
+    "loads past three visible pages and trims when the viewport moves to %s",
+    (visible) => {
+      const tail = page([row(50)], 500);
+      const earlier = [
+        page([row(40)], 400, 500),
+        page([row(30)], 300, 400),
+        page([row(20)], 200, 300),
+        page([row(10)], null, 200),
+      ];
+      const window = new TranscriptWindow(
+        visible === "only a streaming final answer"
+          ? { conversationOnly: true, details: new Set() }
+          : undefined,
+      );
+      const { deliver, viewport } = historyReads(window, earlier);
+      open(window, tail);
+      const allRows = [...tail.entries];
+      for (const neighboringPage of earlier) {
+        viewport(allRows, { older: true, newer: allRows.length <= 2 });
+        expect(deliver(visit(window, "older"), neighboringPage).kind).toBe("accepted");
+        allRows.unshift(...neighboringPage.entries);
+      }
+      const allSequences = [10, 20, 30, 40, 50];
+      expect(sequences(window)).toEqual(allSequences);
+
+      if (visible === "saved messages") {
+        viewport(allRows.slice(0, 3), { older: true, newer: false });
+        expect(sequences(window)).toEqual([10, 20, 30]);
+        expect(window.snapshot.newer.cursor).toBe(400);
+        return;
+      }
+
+      const answer = "Audit totals reconcile with the stock register";
+      expect(
+        window.dispatch({
+          kind: "live-fact",
+          fact: {
+            kind: "assistant_delta",
+            payload: { StepID: "audit-turn", StreamID: "audit-answer", Phase: "final_answer", Delta: answer },
+          },
+        }).kind,
+      ).toBe("accepted");
+      const streaming = { kind: "assistant", state: "live", value: { Phase: "final_answer", Text: answer } };
+      expect(window.snapshot.items.at(-1)).toMatchObject(streaming);
+      window.dispatch({ kind: "tail-following", following: false });
       window.dispatch({
         kind: "history-viewport",
-        rows: Array.from({ length: (50 - sequence) / 10 }, (_, index) => row(50 - index * 10)),
-        edges: { older: true, newer: sequence >= 30 },
+        rows: [],
+        liveRowsVisible: true,
+        // The viewport is inside the answer and has not reached either edge.
+        edges: { older: false, newer: false },
       });
-      window.dispatch({
-        kind: "page-success",
-        request: visit(window, "older"),
-        page: page([row(sequence)], sequence === 10 ? null : sequence * 10, (sequence + 10) * 10),
-      });
-    }
-    expect(sequences(window)).toEqual([10, 20, 30, 40, 50]);
-    window.dispatch({
-      kind: "history-viewport",
-      edges: { older: true, newer: false },
-      rows: [row(10), row(20), row(30)],
-    });
-    expect(sequences(window)).toEqual([10, 20, 30]);
-    expect(window.snapshot.newer.cursor).toBe(400);
-  });
+
+      const kept = sequences(window);
+      expect(kept.length).toBeLessThanOrEqual(3);
+      expect(kept).toEqual(allSequences.slice(allSequences.length - kept.length));
+      expect(kept.at(-1)).toBe(50);
+      const released = earlier[kept.length - 1];
+      if (released === undefined) throw new Error("Missing the adjacent earlier page.");
+      expect(window.snapshot.items.at(-1)).toMatchObject(streaming);
+
+      window.dispatch({ kind: "history-scroll" });
+      viewport(allRows.slice(allRows.length - kept.length), { older: true, newer: false });
+      const reread = visit(window, "older");
+      expect(reread).toMatchObject({ direction: "older", cursor: released.newerCursor });
+      expect(deliver(reread, released).kind).toBe("accepted");
+      expect(sequences(window)).toEqual(allSequences.slice(allSequences.length - kept.length - 1));
+      expect(window.snapshot.items.at(-1)).toMatchObject(streaming);
+    },
+  );
 
   it("opens one admitted tail once, retaining source rows and opaque edges", () => {
     const window = new TranscriptWindow();

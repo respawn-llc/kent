@@ -3,11 +3,14 @@ import { useAppServices, usePublishChatPromptPresence } from "@/app-facade";
 import { PromptPickerView } from "./PromptPickerView";
 import type { useChatPromptPicker } from "./useChatPromptPicker";
 import { useComposerSurface } from "./ChatComposerSurface";
+import type { ChatHistoryControlsModel } from "./useChatHistoryControls";
 
 export function ChatPromptPicker({
   picker,
+  historyControls,
 }: Readonly<{
   picker: NonNullable<ReturnType<typeof useChatPromptPicker>>;
+  historyControls?: ChatHistoryControlsModel | undefined;
 }>) {
   const { target, state, request, prompts } = picker;
   const dispatch = useAtomSet(picker.dispatch);
@@ -36,6 +39,7 @@ export function ChatPromptPicker({
       }}
     >
       <PromptPickerView
+        historyControls={historyControls}
         prompts={prompts}
         state={state}
         isPending={request.isPending}
