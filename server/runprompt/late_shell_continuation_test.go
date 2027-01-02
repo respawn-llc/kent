@@ -11,6 +11,7 @@ import (
 
 	modelstub "core/internal/testharness/pty/blackbox"
 	"core/internal/testharness/requestfixture"
+	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
@@ -119,32 +120,39 @@ func runPromptLateShellNoticeContinuation(t *testing.T, agent bool) {
 		skip:    1,
 	}
 	defer history.Release()
-	accepted := make(chan struct{}, 1)
+	var acceptedCount atomic.Int32
+	acceptedSignal := make(chan struct{}, 1)
 	client := fixture.newClient(t, history, background, func(event runtime.Event) {
 		if event.Kind == runtime.EventQueuedUserMessageStatus &&
 			event.QueuedUserMessageStatus != nil &&
 			event.QueuedUserMessageStatus.Status == runtime.QueuedUserMessageAccepted {
+			acceptedCount.Add(1)
 			select {
-			case accepted <- struct{}{}:
+			case acceptedSignal <- struct{}{}:
 			default:
 			}
 		}
 	})
 
-	initial, err := client.RunPrompt(t.Context(), requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
-		Intent: serverapi.OpenExistingSessionLaunchIntent(sessionID),
-		Prompt: "start the deferred shell",
-	}), nil)
-	if err != nil {
-		t.Fatalf("initial RunPrompt: %v", err)
+	initial := testsetup.Start(func() (*runpromptpb.Success, error) {
+		return client.RunPrompt(t.Context(), requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
+			Intent: serverapi.OpenExistingSessionLaunchIntent(sessionID),
+			Prompt: "start the deferred shell",
+		}), nil)
+	})
+	initialResult := <-initial
+	if initialResult.Err != nil {
+		t.Fatalf("initial RunPrompt: %v", initialResult.Err)
 	}
-	if initial.GetFinalAnswer() != "initial run outcome" {
-		t.Fatalf("initial RunPrompt final = %q, want initial run outcome", initial.GetFinalAnswer())
+	if initialResult.Value.GetFinalAnswer() != "initial run outcome" {
+		t.Fatalf("initial RunPrompt final = %q, want initial run outcome", initialResult.Value.GetFinalAnswer())
+	}
+	if got := acceptedCount.Load(); got != 1 {
+		t.Fatalf("accepted queued prompts after initial Run = %d, want one", got)
 	}
 	select {
-	case <-accepted:
+	case <-acceptedSignal:
 	default:
-		t.Fatal("initial shell-start prompt was not accepted")
 	}
 	var shellID string
 	for _, snapshot := range background.List() {
@@ -157,19 +165,13 @@ func runPromptLateShellNoticeContinuation(t *testing.T, agent bool) {
 		t.Fatal("initial Run did not leave a running correlated background shell")
 	}
 
-	type outcome struct {
-		response *runpromptpb.Success
-		err      error
-	}
-	done := make(chan outcome, 1)
-	go func() {
-		response, err := client.RunPrompt(t.Context(), requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
+	done := testsetup.Start(func() (*runpromptpb.Success, error) {
+		return client.RunPrompt(t.Context(), requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
 			Intent:          serverapi.OpenExistingSessionLaunchIntent(sessionID),
 			CallerSessionID: callerID,
 			Prompt:          promptText,
 		}), nil)
-		done <- outcome{response: response, err: err}
-	}()
+	})
 
 	select {
 	case <-history.started:
@@ -187,33 +189,44 @@ func runPromptLateShellNoticeContinuation(t *testing.T, agent bool) {
 	select {
 	case noticePayload = <-noticeStarted:
 	case got := <-done:
-		t.Fatalf("RunPrompt finished before the notice request was released: response=%+v err=%v", got.response, got.err)
+		t.Fatalf("RunPrompt finished before the notice request was released: response=%+v err=%v", got.Value, got.Err)
 	case <-time.After(10 * time.Second):
 		t.Fatal("late shell notice did not reach the provider")
 	}
 
 	history.Release()
-	select {
-	case <-accepted:
-	case got := <-done:
+	acceptanceDeadline := time.NewTimer(10 * time.Second)
+	defer acceptanceDeadline.Stop()
+	for acceptedCount.Load() < 2 {
+		select {
+		case <-acceptedSignal:
+		case got := <-done:
+			unblockNotice()
+			t.Fatalf("RunPrompt ended before accepting its prompt: response=%+v err=%v", got.Value, got.Err)
+		case <-acceptanceDeadline.C:
+			unblockNotice()
+			t.Fatal("RunPrompt did not accept its prompt while the notice response was held")
+		}
+	}
+	if got := acceptedCount.Load(); got != 2 {
 		unblockNotice()
-		t.Fatalf("RunPrompt ended before accepting its prompt: response=%+v err=%v", got.response, got.err)
-	case <-time.After(10 * time.Second):
-		unblockNotice()
-		t.Fatal("RunPrompt did not accept its prompt while the notice response was held")
+		t.Fatalf("accepted queued prompts before releasing notice response = %d, want two total", got)
 	}
 	unblockNotice()
 
 	select {
 	case got := <-done:
-		if got.err != nil {
-			t.Fatalf("RunPrompt error: %v", got.err)
+		if got.Err != nil {
+			t.Fatalf("RunPrompt error: %v", got.Err)
 		}
-		if got.response == nil || got.response.GetFinalAnswer() != "submitted prompt outcome" {
-			t.Fatalf("RunPrompt response = %+v, want the accepting execution's prompt result", got.response)
+		if got.Value == nil || got.Value.GetFinalAnswer() != "submitted prompt outcome" {
+			t.Fatalf("RunPrompt response = %+v, want the accepting execution's prompt result", got.Value)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("RunPrompt did not observe the accepting execution")
+	}
+	if got := acceptedCount.Load(); got != 2 {
+		t.Fatalf("accepted queued prompts after continuation = %d, want initial prompt and one follow-up", got)
 	}
 	if got := providerCalls.Load(); got != 4 {
 		t.Fatalf("provider calls = %d, want shell setup, notice, and prompt requests", got)
