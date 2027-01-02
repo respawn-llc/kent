@@ -55,6 +55,7 @@ import (
 	"core/shared/serverapi"
 	"core/shared/textutil"
 	"core/shared/workflowcontract"
+	"golang.org/x/sync/semaphore"
 )
 
 func New(cfg config.App, authSupport serverbootstrap.AuthSupport, background *shelltool.Manager) (*Core, error) {
@@ -123,9 +124,11 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 	if err != nil {
 		return nil, err
 	}
+	decisionPermits := semaphore.NewWeighted(int64(cfg.Settings.Decision.Concurrency))
 	var namingConsumer *sessionnaming.Service
 	runtimeAuthority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		AdmitNano: nanoInference.Admit,
+		AdmitNano:       nanoInference.Admit,
+		DecisionPermits: decisionPermits,
 		SubmitSessionNaming: func(id runtimeids.SessionID, root string, input runtime.SessionNamingInput) {
 			namingConsumer.Submit(id, root, input)
 		},

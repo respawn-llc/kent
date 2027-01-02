@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	"core/prompts"
@@ -134,33 +135,53 @@ func (e *Engine) selectInstructions(ctx context.Context, step string, messages [
 		}
 		return selected, nil
 	}
-	var evaluate func([]decisionQuestion) error
-	evaluate = func(questions []decisionQuestion) error {
+	selectionCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	keepMessage := make([]bool, len(messages))
+	var workers sync.WaitGroup
+	var submit func([]decisionQuestion) bool
+	submit = func(questions []decisionQuestion) bool {
+		if selectionCtx.Err() != nil {
+			return false
+		}
+		if err := d.Permits.Acquire(selectionCtx, 1); err != nil {
+			return false
+		}
 		batch := llm.DecisionBatch{State: llm.DecisionState{Policy: prompts.CompactionDecisionPolicy}, Questions: make(map[string]string, len(questions))}
 		for _, q := range questions {
 			batch.State.Messages = append(batch.State.Messages, q.candidate)
 			batch.Questions[q.candidate.Name] = q.instructions
 		}
-		result, nativeOverflow, err := e.decideBatch(ctx, step, batch)
-		if nativeOverflow {
-			if len(questions) == 1 {
-				return nil
+		workers.Go(func() {
+			var result llm.DecisionResult
+			var nativeOverflow bool
+			var decisionErr error
+			func() {
+				defer d.Permits.Release(1)
+				result, nativeOverflow, decisionErr = e.decideBatch(selectionCtx, step, batch)
+				if decisionErr != nil && !nativeOverflow {
+					cancel(decisionErr)
+				}
+			}()
+			if nativeOverflow {
+				if len(questions) == 1 {
+					return
+				}
+				mid := len(questions) / 2
+				if !submit(questions[:mid]) {
+					return
+				}
+				submit(questions[mid:])
+				return
 			}
-			mid := len(questions) / 2
-			if err := evaluate(questions[:mid]); err != nil {
-				return err
+			if decisionErr != nil {
+				return
 			}
-			return evaluate(questions[mid:])
-		}
-		if err != nil {
-			return err
-		}
-		for _, q := range questions {
-			if result.Answers[q.candidate.Name] >= d.Target.Threshold {
-				selected = append(selected, messages[q.index])
+			for _, q := range questions {
+				keepMessage[q.index] = result.Answers[q.candidate.Name] >= d.Target.Threshold
 			}
-		}
-		return nil
+		})
+		return true
 	}
 	for len(eligible) > 0 {
 		n, state, sum, largest := 0, 0, 0, 0
@@ -173,10 +194,20 @@ func (e *Engine) selectInstructions(ctx context.Context, step string, messages [
 			}
 			n++
 		}
-		if err := evaluate(eligible[:n]); err != nil {
-			return nil, err
+		if !submit(eligible[:n]) {
+			break
 		}
 		eligible = eligible[n:]
 	}
-	return selected, nil
+	workers.Wait()
+	if cause := context.Cause(selectionCtx); cause != nil {
+		return nil, cause
+	}
+	selectedMessages := make([]session.PreservedInstruction, 0, len(messages))
+	for index, keep := range keepMessage {
+		if keep {
+			selectedMessages = append(selectedMessages, messages[index])
+		}
+	}
+	return selectedMessages, nil
 }

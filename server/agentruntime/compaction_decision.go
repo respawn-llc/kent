@@ -15,11 +15,13 @@ import (
 	"core/shared/textutil"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/semaphore"
 )
 
 type CompactionDecision struct {
 	Nano    llm.NanoDecision
 	Target  llm.DecisionTarget
+	Permits *semaphore.Weighted
 	Request func(context.Context, llm.DecisionBatch, func([]byte) error) (llm.DecisionResult, error)
 }
 

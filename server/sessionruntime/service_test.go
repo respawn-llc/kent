@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -36,6 +39,7 @@ import (
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/toolspec"
+	"golang.org/x/sync/semaphore"
 )
 
 func planActivation(ctx context.Context, planner launch.Planner, request launch.SessionRequest) (launch.SessionPlan, error) {
@@ -732,6 +736,168 @@ func TestServicePassesRuntimeClientFactoryIntoInteractiveRuntime(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("factory calls = %d, want 1", calls)
+	}
+}
+
+func TestDecisionProviderWiringAcrossSessionsOnOneAuthority(t *testing.T) {
+	fixture := newSessionRuntimeFixture(t)
+	var requests atomic.Int32
+	native := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/systemone" {
+			http.Error(w, "unexpected provider request path", http.StatusBadRequest)
+			return
+		}
+		var payload struct {
+			Questions map[string]json.RawMessage `json:"questions"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, "invalid provider request", http.StatusBadRequest)
+			return
+		}
+		requests.Add(1)
+		type answer struct {
+			Type string  `json:"type"`
+			Noul float64 `json:"noul"`
+		}
+		answers := make(map[string]answer, len(payload.Questions))
+		for name := range payload.Questions {
+			answers[name] = answer{Type: "noul", Noul: 1}
+		}
+		encoded, err := json.Marshal(struct {
+			Answers map[string]answer `json:"answers"`
+		}{Answers: answers})
+		if err != nil {
+			http.Error(w, "could not encode provider response", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(encoded)
+	}))
+	t.Cleanup(native.Close)
+
+	settings := config.DefaultOnboardingSettings()
+	chatID, decisionID := config.ConnectionID("chat"), config.ConnectionID("decision")
+	chatEndpoint, decisionEndpoint := "http://127.0.0.1:1/v1", native.URL+"/v1"
+	settings.Connection = config.SingleConnection(chatID)
+	settings.ConnectionOrder = []config.ConnectionID{chatID, decisionID}
+	settings.Connections = map[config.ConnectionID]config.ProviderConnection{
+		chatID:     {Protocol: config.ConnectionResponses, Endpoint: &chatEndpoint},
+		decisionID: {Protocol: config.ConnectionSystemOne, Endpoint: &decisionEndpoint},
+	}
+	settings.Model = "gpt-6-sol"
+	settings.ModelContextWindow = 60_000
+	settings.ContextCompactionThresholdTokens = 30_000
+	settings.CompactionMode = config.CompactionModeLocal
+	settings.Reviewer.Frequency = "off"
+	settings.Timeouts.ModelRequestSeconds = 10
+	settings.Decision.Connection = config.SingleConnection(decisionID)
+	settings.Decision.Model = new("local-decision")
+	settings.Decision.Window = new(60_000)
+	settings.Decision.Concurrency = 1
+	appConfig := testsetup.ProgrammaticConfigAt(
+		fixture.config.PersistenceRoot,
+		fixture.config.WorkspaceRoot,
+		settings,
+		testsetup.OmitReviewerContextWindow,
+	)
+	resolver := authservice.NewConnectionResolver(
+		appConfig.PersistenceRoot,
+		nil,
+		nil,
+		testsetup.StaticConfigLoaders(appConfig),
+	)
+	fixture.authority.options.ConnectionResolver = resolver
+	fixture.authority.options.DecisionPermits = semaphore.NewWeighted(int64(settings.Decision.Concurrency))
+
+	second, err := session.Create(
+		filepath.Dir(fixture.store.Dir()),
+		"decision-capacity-session-b",
+		fixture.config.WorkspaceRoot,
+		sessioncontract.SessionCategoryMain,
+		fixture.metadata.AuthoritativeSessionStoreOptions()...,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stores := []*session.Store{fixture.store, second}
+	clients := make(map[string]*sessionRuntimeTestLLMClient, len(stores))
+	for _, store := range stores {
+		responses := make([]llm.Response, 4)
+		for index := range responses {
+			responses[index] = llm.Response{
+				Assistant: llm.Message{
+					Role:    llm.RoleAssistant,
+					Content: textutil.Value("completed"),
+					Phase:   textutil.Value(llm.MessagePhaseFinal),
+				},
+				Usage: llm.Usage{WindowTokens: 200_000},
+			}
+		}
+		clients[store.Identity().ID.String()] = &sessionRuntimeTestLLMClient{responses: responses}
+	}
+	api := NewAPI(fixture.metadata, fixture.authority, APIOptions{
+		RuntimeClientFactory: func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
+			client := clients[request.SessionID]
+			if client == nil {
+				return nil, fmt.Errorf("missing Session client for %q", request.SessionID)
+			}
+			return client, nil
+		},
+	})
+	for _, store := range stores {
+		if err := api.ActivateSessionRuntime(t.Context(), launch.SessionPlan{
+			Descriptor: activationDescriptor(t, store.Identity().ID),
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        settings,
+				Source:                appConfig.Source,
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
+		}); err != nil {
+			t.Fatalf("activate Session %s: %v", store.Identity().ID, err)
+		}
+		if err := fixture.authority.WithCurrentRuntime(t.Context(), store.Identity().ID, func(ctx context.Context, engine *runtimepkg.Engine) error {
+			for _, message := range []string{"keep first", "keep second", "keep third"} {
+				if _, err := engine.SubmitUserMessage(ctx, message); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("seed Session %s: %v", store.Identity().ID, err)
+		}
+	}
+
+	completions := make(chan error, len(stores))
+	for _, store := range stores {
+		id := store.Identity().ID
+		go func() {
+			completions <- fixture.authority.WithCurrentRuntime(t.Context(), id, func(ctx context.Context, engine *runtimepkg.Engine) error {
+				if err := engine.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{}, nil); err != nil {
+					return err
+				}
+				if err := engine.RunWhenIdle(ctx, runtimepkg.ActiveKindRuntimeMaintenance, func() error { return nil }); err != nil {
+					return err
+				}
+				if engine.CompactionCount() != 1 {
+					return fmt.Errorf("Session %s completed %d compactions", id, engine.CompactionCount())
+				}
+				return nil
+			})
+		}()
+	}
+	for range stores {
+		select {
+		case err := <-completions:
+			if err != nil {
+				t.Fatalf("compact both Sessions: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for both compactions to complete")
+		}
+	}
+	if got := int(requests.Load()); got != len(stores) {
+		t.Fatalf("Decision provider requests = %d, want one from each Session", got)
 	}
 }
 

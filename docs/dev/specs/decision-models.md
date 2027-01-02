@@ -1,6 +1,10 @@
 ## Configuration and invocation
 
-The optional `[decision]` configuration section must select a model and a Provider Connection through the normal configuration layers. Protocol, endpoint, credentials, and operation eligibility follow [Provider Connections](provider-connections.md#ownership-and-selection).
+To configure a Decision Model, the operator must select a model and a Provider Connection in `[decision]` through the normal configuration layers. Protocol, endpoint, credentials, and operation eligibility follow [Provider Connections](provider-connections.md#ownership-and-selection).
+
+`decision.concurrency` must limit simultaneous Decision Model requests across all Sessions and workspaces on one server. The limit must default to eight. Kent must read this setting from global configuration only. Kent must reject `decision.concurrency` when it appears in shared workspace or private Main Workspace configuration. Kent must reject values other than positive integers. Task concurrency must not count against the limit. Setting the limit alone must not enable a Decision Model.
+
+For every Decision Model feature, Kent must dispatch independent batches in parallel as soon as their inputs and capacity are available. This rule must also apply to each further split after provider overflow. Kent must send one request per batch rather than one per question. Kent must match answers to their original questions and combine results in input order regardless of completion order.
 
 Each use of Decision Models must have its own `[decision.features.<feature>]` table for its `enabled` switch and feature-specific options. Each feature must define its own default. Disabling one feature must leave the shared model configuration and other features unchanged.
 
@@ -17,3 +21,5 @@ The built-in Decision Model catalog must describe Jev and OpenAI GPT-6 Luna with
 Kent must support direct OpenAI Decisions and Perplexity Decisions Connections and OpenRouter decision routing. Each must accept the same named yes-probability questions.
 
 Kent must apply the regular request retry policy to retryable Decision failures. After a terminal failure or exhausted retries, Kent may request equivalent structured output from Nano only when `[decision]` explicitly enables fallback and Nano is configured and available. Kent must never substitute the main model. A compaction that invokes Nano fallback must issue a transcript warning.
+
+If a batch fails after applicable retries and Nano fallback, Kent must cancel the operation’s other batches and wait for them to stop. Kent must apply the feature’s failure rules without using partial results.

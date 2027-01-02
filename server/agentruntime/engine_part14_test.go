@@ -17,6 +17,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/sync/semaphore"
 )
 
 func TestForkedSessionAfterTriggerHandoffDoesNotRequeuePendingHandoff(t *testing.T) {
@@ -128,7 +130,10 @@ func TestManualCompactionPreservesSelectedUserMessage(t *testing.T) {
 }
 
 func testCompactionDecision() *CompactionDecision {
-	return &CompactionDecision{Target: llm.DecisionTarget{Limits: llm.DecisionLimits{ModelWindow: 32000}, Threshold: 0.65}}
+	return &CompactionDecision{
+		Target:  llm.DecisionTarget{Limits: llm.DecisionLimits{ModelWindow: 32000}, Threshold: 0.65},
+		Permits: semaphore.NewWeighted(8),
+	}
 }
 
 func TestManualLocalCompactionRebuildsCanonicalContextOrder(t *testing.T) {

@@ -178,6 +178,7 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 		ConnectionResolver: a.options.ConnectionResolver,
 		ConnectionRotation: a.options.ConnectionRotation,
 		AdmitNano:          a.options.AdmitNano,
+		DecisionPermits:    a.options.DecisionPermits,
 		Logger:             logger,
 		Background:         a.options.Background,
 		SubmitSessionNaming: func(input runtime.SessionNamingInput) {
