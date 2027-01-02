@@ -5,24 +5,17 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
 
 	modelstub "core/internal/testharness/pty/blackbox"
 	"core/internal/testharness/requestfixture"
-	"core/internal/testharness/sessionfixture"
-	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
-	"core/server/authmanager"
-	"core/server/launch"
-	"core/server/sessionlaunch"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
 	"core/shared/config"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
-	"core/shared/toolspec"
 )
 
 func TestRunPromptSenderProvenance(t *testing.T) {
@@ -45,52 +38,7 @@ func TestRunPromptSenderProvenance(t *testing.T) {
 func runPromptSenderProvenanceCase(t *testing.T, agent bool, create bool) {
 	t.Helper()
 	ctx := context.Background()
-	root := t.TempDir()
-	workspace := t.TempDir()
-	meta := testsetup.OpenStore(t, root)
-	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
-
-	containerDir := filepath.Join(root, "projects", binding.ProjectID, "sessions")
-	storeOptions := meta.AuthoritativeSessionStoreOptions()
-	createSession := func(category sessioncontract.SessionCategory) *session.Store {
-		store, err := session.Create(containerDir, filepath.Base(containerDir), workspace, category, storeOptions...)
-		if err != nil {
-			t.Fatalf("session.Create: %v", err)
-		}
-		if err := store.EnsureDurable(); err != nil {
-			t.Fatalf("EnsureDurable: %v", err)
-		}
-		return store
-	}
-
-	var callerID *string
-	var callerIdentity *runtimeids.SessionIdentity
-	if agent {
-		caller := createSession(sessioncontract.SessionCategoryMain)
-		id := caller.Meta().SessionID
-		callerID = &id
-		identity := caller.Identity()
-		callerIdentity = &identity
-	}
-	var targetID string
-	if !create {
-		target := createSession(sessioncontract.SessionCategoryMain)
-		targetID = target.Meta().SessionID
-	}
-
 	prompt := "delegate this task"
-	wantContent := prompt
-	wantRole := session.MessageRoleUser
-	if agent {
-		steer := runtime.NewAgentSteer(*callerIdentity, prompt)
-		message := steer.Message()
-		if message.Content == nil {
-			t.Fatal("NewAgentSteer returned absent content")
-		}
-		wantContent = *message.Content
-		wantRole = session.MessageRoleDeveloper
-	}
-
 	var providerPayload map[string]any
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&providerPayload); err != nil {
@@ -101,43 +49,48 @@ func runPromptSenderProvenanceCase(t *testing.T, agent bool, create bool) {
 	}))
 	defer provider.Close()
 
-	authManager := auth.NewManager(auth.NewMemoryStore(auth.EmptyState()), nil)
+	fixture := newHeadlessRunPromptTestFixture(t, provider.URL)
 
-	cfg, err := config.Load(workspace, workspace, config.LoadOptions{ConfigRoot: root})
-	if err != nil {
-		t.Fatal(err)
+	var callerID *string
+	var callerIdentity *runtimeids.SessionIdentity
+	if agent {
+		caller := fixture.createSession(t, sessioncontract.SessionCategoryMain)
+		id := caller.Meta().SessionID
+		callerID = &id
+		identity := caller.Identity()
+		callerIdentity = &identity
 	}
-	cfg.Settings.Model = "gpt-6-sol"
-	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, testsetup.WithResponsesProvider(cfg.Settings, provider.URL))
-	cfg.Settings.EnabledTools = map[toolspec.ID]bool{}
-	cfg.Settings.MaxSubagentDepth = 2
+	var targetID string
+	if !create {
+		target := fixture.createSession(t, sessioncontract.SessionCategoryMain)
+		targetID = target.Meta().SessionID
+	}
+
+	wantContent := prompt
+	wantRole := session.MessageRoleUser
+	var wantMessageType *session.MessageType
+	if agent {
+		steer := runtime.NewAgentSteer(*callerIdentity, prompt)
+		message := steer.Message()
+		if message.Content == nil {
+			t.Fatal("NewAgentSteer returned absent content")
+		}
+		wantContent = *message.Content
+		wantRole = session.MessageRoleDeveloper
+		messageType := session.MessageTypeAgentSteer
+		wantMessageType = &messageType
+	}
+
 	if agent && !create {
-		cfg.Settings.Subagents[config.DefaultSubagentRole] = config.SubagentRole{
+		fixture.settings.Settings.Subagents[config.DefaultSubagentRole] = config.SubagentRole{
 			AgentCallable: false,
 			Sources: map[string]config.Origin{"agent_callable": {
 				Kind: config.SourceInput, Property: config.PropertyAddress{Key: "agent_callable"},
 			}},
 		}
 	}
-	cfg.Settings.Shell.PostprocessingMode = config.ShellPostprocessingModeBuiltin
 	history := &recordingPromptHistoryStore{}
-	authority, liveRunObserver := newObservedTestHeadlessRuntimeAuthority(t, root, nil, meta, authManager, nil, storeOptions...)
-	client := NewInProcessRunPromptClient(HeadlessBootstrap{
-		Operations: sessionfixture.Operations(t),
-		Metadata:   meta,
-		SessionLaunch: sessionlaunch.NewService(launch.Planner{
-			Config:            cfg,
-			ContainerDir:      containerDir,
-			StoreOptions:      storeOptions,
-			PersistedSessions: meta,
-			CallerSessions:    meta,
-			SessionProjects:   fixedSessionProjectResolver{}, ManagedWorktreeRoots: fixedSessionProjectResolver{},
-			ExecutionTargets: meta,
-		}, sessionlaunch.ChatSettingsOwner{}, meta),
-		RuntimeAuthority: authority,
-		LiveRunObserver:  liveRunObserver,
-		PromptHistory:    history,
-	})
+	client := fixture.newClient(t, history, nil, nil)
 
 	var intent serverapi.SessionLaunchIntent
 	if create {
@@ -166,7 +119,7 @@ func runPromptSenderProvenanceCase(t *testing.T, agent bool, create bool) {
 		t.Fatalf("prompt history = %+v, want one entry with submitted representation", history.entries)
 	}
 
-	target, err := session.OpenByID(root, response.SessionId, storeOptions...)
+	target, err := session.OpenByID(fixture.root, response.SessionId, fixture.storeOptions...)
 	if err != nil {
 		t.Fatalf("OpenByID target: %v", err)
 	}
@@ -174,35 +127,7 @@ func runPromptSenderProvenanceCase(t *testing.T, agent bool, create bool) {
 	if err != nil {
 		t.Fatalf("CollectRecords target: %v", err)
 	}
-	var submitted *session.MessageRecord
-	for _, record := range records {
-		payload, err := record.Payload()
-		if err != nil {
-			t.Fatalf("read target event payload: %v", err)
-		}
-		message, ok := payload.(session.MessageRecord)
-		if !ok || message.Content == nil || (*message.Content != prompt && *message.Content != wantContent) {
-			continue
-		}
-		submitted = &message
-		break
-	}
-	if submitted == nil {
-		t.Fatalf("target transcript does not contain the submitted assignment")
-	}
-	if submitted.Role != wantRole {
-		t.Fatalf("submitted assignment role = %q, want %q", submitted.Role, wantRole)
-	}
-	if submitted.Content == nil || *submitted.Content != wantContent {
-		t.Fatalf("submitted assignment content = %v, want %q", submitted.Content, wantContent)
-	}
-	if agent {
-		if submitted.MessageType == nil || *submitted.MessageType != session.MessageTypeAgentSteer {
-			t.Fatalf("submitted assignment message type = %v, want agent_steer", submitted.MessageType)
-		}
-	} else if submitted.MessageType != nil {
-		t.Fatalf("human assignment message type = %q, want ordinary user message", *submitted.MessageType)
-	}
+	assertSingleRunPromptSubmission(t, records, prompt, wantContent, wantRole, wantMessageType)
 
 	input, ok := providerPayload["input"].([]any)
 	if !ok {

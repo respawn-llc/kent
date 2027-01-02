@@ -166,11 +166,16 @@ func TestRunPromptActiveContinuationWaitsForAcceptingExecution(t *testing.T) {
 type gatedPromptHistoryStore struct {
 	started     chan struct{}
 	release     chan struct{}
+	skip        int32
+	calls       atomic.Int32
 	startedOnce sync.Once
 	releaseOnce sync.Once
 }
 
 func (s *gatedPromptHistoryStore) RecordPromptHistoryEntry(ctx context.Context, _ metadata.PromptHistoryEntry) error {
+	if s.calls.Add(1) <= s.skip {
+		return nil
+	}
 	s.startedOnce.Do(func() { close(s.started) })
 	select {
 	case <-s.release:
