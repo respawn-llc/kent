@@ -12,7 +12,7 @@ import (
 	"core/server/agentruntime"
 	"core/server/runtimecontrol"
 	"core/server/sessionstore"
-	"core/server/workflow"
+
 	"core/server/workflowexecution"
 	"core/server/workflowruntime"
 	chatpb "core/shared/protoapi/gen/kent/api/chat"
@@ -228,7 +228,7 @@ type workflowGoalFixture struct {
 	runner    *currentNodeRunnerFixture
 	service   *runtimecontrol.Service
 	sessionID runtimeids.SessionID
-	taskID    workflow.TaskID
+	taskID    runtimeids.TaskID
 }
 
 func newRetainedWorkflowGoalFixture(t *testing.T, status session.GoalStatus) (*currentNodeRunnerFixture, *runtimecontrol.Service, runtimeids.SessionID) {

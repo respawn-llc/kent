@@ -22,13 +22,6 @@ func (s *Store) GoalAvailability() (GoalAvailability, error) {
 	return GoalAvailabilityFromMeta(s.Meta())
 }
 
-func (s *Store) GoalMutationAvailability() *GoalAvailability {
-	availability, err := s.GoalAvailability()
-	if err != nil {
-		return nil
-	}
-	return &availability
-}
 func GoalAvailabilityFromMeta(meta Meta) (GoalAvailability, error) {
 	if meta.Locked == nil || !meta.Locked.HasEnabledTools {
 		return GoalAvailable, nil

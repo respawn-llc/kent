@@ -45,9 +45,9 @@ func (e *Engine) compactionBudget(preview ...llm.ResponseItem) *compactionBudget
 	if limit <= 0 || e.compactionDisabled() || !e.AutoCompactionEnabled() {
 		return nil
 	}
-	reserved := e.lockedContractState().MaxOutputToken()
-	if reserved <= 0 {
-		reserved = max(0, e.cfg.MaxTokens)
+	reserved := max(0, e.cfg.MaxTokens)
+	if locked := e.store.LockedContract(); locked != nil && locked.MaxOutputToken > 0 {
+		reserved = locked.MaxOutputToken
 	}
 	return &compactionBudget{limit: limit, used: e.estimatedCurrentTokenUsage(preview...) + reserved}
 }

@@ -35,8 +35,8 @@ func parseInitialBranchExecutionOptions(
 	return executionTarget, branchName, true
 }
 
-func writeWorkflowTaskTargetOrBranchError(stderr io.Writer, taskSelector string, err error) bool {
-	return writeWorkflowExecutionTargetError(stderr, taskSelector, err) ||
+func writeWorkflowTaskTargetOrBranchError(stderr io.Writer, task *taskpb.TaskSummary, err error) bool {
+	return writeWorkflowExecutionTargetError(stderr, task, err) ||
 		writeWorkflowTaskInitialBranchError(stderr, err)
 }
 
@@ -89,6 +89,9 @@ func writeWorkflowTaskInitialBranchError(stderr io.Writer, err error) bool {
 		)
 	default:
 		fmt.Fprintln(stderr, branchErr)
+	}
+	if branchErr.Cause != nil {
+		fmt.Fprintf(stderr, "Git diagnostic: %v\n", branchErr.Cause)
 	}
 	return true
 }

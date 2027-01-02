@@ -299,7 +299,18 @@ pub fn create<R: tauri::Runtime>(
 fn show<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Result<(), String> {
     window.unminimize().map_err(|error| error.to_string())?;
     window.show().map_err(|error| error.to_string())?;
+    #[cfg(not(target_os = "linux"))]
+    crate::attention::Owner::window_shown(window.app_handle());
     window.set_focus().map_err(|error| error.to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+pub fn show_native_dialog_window(app: tauri::AppHandle, label: String) -> Result<(), String> {
+    let window = app
+        .get_webview_window(&label)
+        .ok_or_else(|| "Native dialog window is unavailable.".to_string())?;
+    show(&window)
 }
 
 #[tauri::command]
@@ -539,6 +550,7 @@ mod tests {
             AttentionNotificationActivation {
                 id: session.into(),
                 target: Target::latest(chat),
+                question_batch_notification_id: None,
             }
         };
         let next = || received.recv_timeout(Duration::from_secs(2)).unwrap();

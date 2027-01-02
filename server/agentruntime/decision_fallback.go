@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 
+	"core/prompts"
 	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/shared/config"
@@ -32,6 +33,7 @@ func (e *Engine) decideBatch(ctx context.Context, step string, b llm.DecisionBat
 		return native, false, nativeErr
 	}
 	e.decisionWarning(step, transcript.DecisionFallback, d.Target.ID)
+	b.State.Policy = prompts.CompactionNanoPolicy
 	nano, nanoConnection, nanoErr := d.Nano(ctx, b, func(id config.ConnectionID, model string) *llm.ProviderAttemptObservation {
 		return e.nanoDecisionObservation(step, id, model)
 	})

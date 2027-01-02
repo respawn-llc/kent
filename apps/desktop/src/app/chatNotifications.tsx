@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import { useLocation, useRouter } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { useAtomMount } from "@effect/atom-react";
+import { useAtomMount, useAtomSet } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import * as Effect from "effect/Effect";
 import type {
@@ -9,8 +9,9 @@ import type {
   NativeNotificationSessionTarget,
   SessionNotificationAction,
 } from "@app/native-bridge";
-import { observeAttentionActivation } from "./AttentionViewModel";
+import { observeAttentionActivation, type AttentionSessionAction } from "./AttentionViewModel";
 import {
+  chatQuestionBatchSelection,
   newChatRoutePath,
   displayedChatSessionID,
   sessionChatRoutePath,
@@ -60,33 +61,34 @@ export function ChatNotificationScope({ children }: Readonly<{ children: ReactNo
   return <ChatNotificationContext.Provider value={context}>{children}</ChatNotificationContext.Provider>;
 }
 
+export function displayedChat({
+  matches,
+  location,
+}: ReturnType<typeof useRouter>["state"]): SessionChatTarget | null {
+  const chat = matches.find((match) => match.routeId === sessionChatRoutePath);
+  const projectID = (chat ?? matches.find((match) => match.routeId === newChatRoutePath))?.params.projectId;
+  const sessionID = displayedChatSessionID(location.state, projectID, chat?.params.sessionId);
+  return projectID !== undefined && sessionID !== null ? { projectID, sessionID } : null;
+}
+
 export function useOpenAttentionSession(openSessionChat: AppNavigation["openSessionChat"]) {
   const router = useRouter();
   const scope = useContext(ChatNotificationContext);
-  return useStableCallback(async (target: SessionChatTarget, action?: SessionNotificationAction) => {
+  const selectBatch = useAtomSet(chatQuestionBatchSelection);
+  return useStableCallback(async (target: SessionChatTarget, action?: AttentionSessionAction) => {
     if (action === undefined) {
       await openSessionChat(target);
       return;
     }
+    if (displayedChat(router.state)?.sessionID !== target.sessionID) await openSessionChat(target);
+    const chat = displayedChat(router.state);
+    if (chat?.sessionID !== target.sessionID) return;
+    if (action.kind === "question_batch") {
+      selectBatch({ target: chat, uuid: action.uuid, location: router.state.location });
+      return;
+    }
     if (scope === null)
       throw new Error("Opening a Session notification requires the window notification scope.");
-    const isCurrentSession = () => {
-      const { location, matches } = router.state;
-      return matches.some((route) => {
-        if (route.routeId !== sessionChatRoutePath && route.routeId !== newChatRoutePath) return false;
-        return (
-          displayedChatSessionID(
-            location.state,
-            route.params.projectId,
-            route.routeId === sessionChatRoutePath ? route.params.sessionId : null,
-          ) === target.sessionID
-        );
-      });
-    };
-    if (!isCurrentSession()) {
-      await openSessionChat(target);
-      if (!isCurrentSession()) return;
-    }
     scope.publish({ kind: "session_prompt", ...target, action });
   });
 }
@@ -107,15 +109,21 @@ export function useChatNotificationIntent(): ChatNotificationIntent | null {
   }, [pending, consume]);
 }
 
-export function NativeChatNotificationReceiver({ sessionID }: Readonly<{ sessionID: string | null }>) {
+export function NativeChatNotificationReceiver({ chat }: Readonly<{ chat: SessionChatTarget | null }>) {
   const services = useAppServices();
   const status = useStatusController();
   const { t } = useTranslation();
   const publish = useContext(ChatNotificationContext)?.publish;
-  const activate = useStableCallback(({ target }: NativeNotificationActivation) => {
-    if (target.kind === "session_prompt" && target.sessionID === sessionID && target.action !== undefined)
-      publish?.({ ...target, action: target.action });
-  });
+  const router = useRouter();
+  const selectBatch = useAtomSet(chatQuestionBatchSelection);
+  const activate = useStableCallback(
+    ({ target, questionBatchNotificationID }: NativeNotificationActivation) => {
+      if (target.kind !== "session_prompt" || target.sessionID !== chat?.sessionID) return;
+      if (questionBatchNotificationID !== undefined)
+        selectBatch({ target: chat, uuid: questionBatchNotificationID, location: router.state.location });
+      else if (target.action !== undefined) publish?.({ ...target, action: target.action });
+    },
+  );
   const observation = useMemo(
     () =>
       Atom.make(

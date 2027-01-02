@@ -450,7 +450,8 @@ export class FakeRpcTransport implements RpcTransport {
         }
       },
       complete: (payload: Uint8Array) => {
-        handler.onComplete(decode(completionDescriptor, payload));
+        const failure = handler.onComplete(decode(completionDescriptor, payload));
+        if (failure !== undefined) handler.onError(failure);
       },
       fail: handler.onError,
     };

@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"core/prompts"
@@ -42,31 +41,13 @@ type WorkflowAssignmentSteer struct {
 	deferred eiq.Deferred[session.CommitReceipt]
 }
 
-func PersistedWorkflowAssignmentIdentity(store *session.Store) (*string, error) {
-	assignment, err := store.ActiveWorkflowAssignmentProjection()
-	if err != nil {
-		return nil, err
-	}
-	if assignment == nil ||
-		assignment.MessageType == nil ||
-		*assignment.MessageType != session.MessageTypeWorkflowMode ||
-		assignment.SourcePath == nil {
-		return nil, nil
-	}
-	identity := strings.TrimSpace(*assignment.SourcePath)
-	if identity == "" {
-		return nil, nil
-	}
-	return &identity, nil
-}
-
 func (e *Engine) ActiveWorkflowAssignmentIdentity(ctx context.Context) (*string, error) {
 	return await(ctx, e, eiq.AssignmentIdentity[runtimeReducer](struct{}{}))
 }
 
 func (r runtimeReducer) AssignmentIdentity(_ context.Context, _ struct{}) (*string, error) {
 	e := r.engine
-	return workflowAssignmentIdentityFromItems(e.transcriptRuntimeState().SnapshotItems()), nil
+	return workflowAssignmentIdentityFromItems(e.transcriptState.SnapshotItems()), nil
 }
 
 func (s WorkflowAssignmentSteer) Wait(ctx context.Context) (session.CommitReceipt, error) {
@@ -119,7 +100,7 @@ func (e *Engine) SteerWorkflowAssignmentResume(
 
 func (r runtimeReducer) ResumeAssignment(operationCtx context.Context, assignment workflowruntime.PromptContract) (session.CommitReceipt, error) {
 	e := r.engine
-	currentIdentity := workflowAssignmentIdentityFromItems(e.transcriptRuntimeState().SnapshotItems())
+	currentIdentity := workflowAssignmentIdentityFromItems(e.transcriptState.SnapshotItems())
 	kind, inject, err := selectWorkflowTaskPrompt(
 		currentIdentity,
 		assignment.Identity(),
@@ -158,7 +139,7 @@ func (e *Engine) steerWorkflowAssignmentMessage(message llm.Message) (session.Co
 
 func (e *Engine) steerPreparedWorkflowMessage(message llm.Message) (session.CommitReceipt, error) {
 	if latestActiveMetaContextMatches(
-		e.transcriptRuntimeState().SnapshotItems(),
+		e.transcriptState.SnapshotItems(),
 		message,
 	) {
 		return session.CommitReceipt{Committed: true}, nil
@@ -194,7 +175,7 @@ func SteerPersistedWorkflowAssignment(
 	var err error
 	inject := true
 	if deliveryContext.Delivery == workflowruntime.TaskPromptDeliveryResume {
-		currentIdentity, identityErr := PersistedWorkflowAssignmentIdentity(store)
+		currentIdentity, identityErr := store.ActiveWorkflowAssignmentIdentity()
 		if identityErr != nil {
 			return session.CommitReceipt{}, identityErr
 		}

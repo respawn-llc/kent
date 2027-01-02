@@ -1,14 +1,16 @@
 import { QueryClient, QueryClientProvider, QueryObserver, useQueryClient } from "@tanstack/react-query";
 import { RegistryProvider } from "@effect/atom-react";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, mock, vi } from "bun:test";
 import { useMemo, type ReactNode } from "react";
+import { I18nextProvider } from "react-i18next";
 
 import type { ApiService, ProjectLabelCatalog, TaskLabelAssignment } from "@/api";
+import { createInstance } from "i18next";
 import { useStableCallback } from "@/ui";
 import { pruneDeletedLabelFromExistingCaches, removeDeletedTaskFromExistingCaches } from "./taskLabelCache";
 
-const taskID = "task-1";
+const taskID = "00000000-0000-4000-8000-000000000001";
 const projectID = "project-1";
 const alphaID = "38bf0da7-a3f7-4c15-bc5f-c8fca538e667";
 const betaID = "942495c2-5958-4959-8445-94046ad74fbd";
@@ -27,6 +29,7 @@ await mock.module("@/app-facade", () => ({
 }));
 const { createTaskLabelAssignmentModel, useTaskLabelAssignmentModel } =
   await import("./taskLabelAssignmentData");
+const { TaskLabelAssignmentFeedback } = await import("./TaskLabelAssignmentFeedback");
 
 describe("Task Label assignments", () => {
   beforeEach(() => {
@@ -520,32 +523,53 @@ describe("Task Label assignments", () => {
   });
 
   it("retries a mounted row owner without cached Task data", async () => {
+    const appI18n = createInstance();
+    await appI18n.init({ lng: "en", resources: {} });
     appServiceMocks.getTaskLabels
       .mockRejectedValueOnce(new Error("load failed"))
       .mockResolvedValueOnce(assignment([]));
     appServiceMocks.updateTaskLabels.mockResolvedValueOnce(assignment([alphaID]));
     const queryClient = createQueryClient([alphaID]);
     queryClient.removeQueries({ queryKey: queryKeys.task(taskID), exact: true });
-    const { result } = renderHook(
-      () =>
-        useAssignment({
-          projectID,
-          scheduleCatalogRefresh: vi.fn(),
-          scheduleTaskAssignmentRefresh: vi.fn(),
-          taskID,
-        }),
+    const scheduleCatalogRefresh = vi.fn();
+    const scheduleTaskAssignmentRefresh = vi.fn();
+    function Row() {
+      const assignment = useAssignment({
+        projectID,
+        scheduleCatalogRefresh,
+        scheduleTaskAssignmentRefresh,
+        taskID,
+      });
+      return (
+        <>
+          <TaskLabelAssignmentFeedback assignment={assignment} />
+          <button
+            disabled={assignment.isPending || assignment.error !== null}
+            onClick={() => {
+              assignment.setSelected(alphaID, true);
+            }}
+            type="button"
+          >
+            Select test label
+          </button>
+        </>
+      );
+    }
+    render(
+      <I18nextProvider i18n={appI18n}>
+        <Row />
+      </I18nextProvider>,
       { wrapper: createWrapper(queryClient) },
     );
+
+    const alert = await screen.findByRole("alert");
+    fireEvent.click(within(alert).getByRole("button"));
     await waitFor(() => {
-      expect(result.current.error).not.toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
     });
-    act(result.current.retryLoad);
-    await waitFor(() => {
-      expect(result.current.error).toBeNull();
-    });
-    act(() => {
-      result.current.setSelected(alphaID, true);
-    });
+    expect(appServiceMocks.getTaskLabels).toHaveBeenCalledTimes(2);
+    expect(appServiceMocks.updateTaskLabels).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button"));
     await waitFor(() => {
       expect(appServiceMocks.updateTaskLabels).toHaveBeenCalledWith(taskID, [alphaID], []);
     });

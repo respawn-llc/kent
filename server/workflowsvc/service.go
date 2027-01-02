@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"core/server/internal/broadcast"
 	"core/server/metadata"
 	"core/server/sessionruntime"
 	"core/server/workflow"
@@ -39,32 +40,33 @@ type Service struct {
 	roleResolver         workflow.RoleResolver
 	executionTargets     executionTargetInfrastructure
 	taskWorktreeCleanup  taskWorktreeDeleter
-	events               *workflowProjectEventBroker
+	events               *broadcast.Broker[*pb.ProjectEvent]
 	attentionFinalizer   workflowAttentionFinalizer
-	setupEvents          workflowTaskSetupEventPublisher
 	taskMutations        *workflowexecution.TaskMutationCoordinator
 	currentNodeExecution taskExecution
 }
 
 type taskExecution interface {
 	StartTaskOperation(context.Context, func(context.Context) error) (<-chan error, error)
-	StartTask(context.Context, workflow.TaskID, *workflowstore.ExecutionTargetCandidate) (workflowstore.StartTaskResult, error)
-	PromoteConcurrencyQueuedTask(context.Context, workflow.TaskID) ([]workflow.CurrentNode, bool, error)
-	PreflightTaskResume(context.Context, workflow.TaskID) (workflowexecution.TaskResumePreflight, error)
-	ResumeTask(context.Context, workflow.TaskID, *workflowstore.ExecutionTargetCandidate) (workflowexecution.TaskResumeResult, error)
+	RunTaskResume(context.Context, runtimeids.TaskID, func(context.Context) error) error
+	StartTask(context.Context, runtimeids.TaskID, *workflowstore.ExecutionTargetCandidate) (workflowstore.StartTaskResult, error)
+	PromoteConcurrencyQueuedTask(context.Context, runtimeids.TaskID) ([]workflow.CurrentNode, bool, error)
+	PreflightTaskResume(context.Context, runtimeids.TaskID) (workflowexecution.TaskResumePreflight, error)
+	ResumeTask(context.Context, runtimeids.TaskID, *workflowstore.ExecutionTargetCandidate) (workflowexecution.TaskResumeResult, error)
 	ApplyPendingApproval(context.Context, workflow.ApprovalID) (workflowstore.PendingApprovalApplyResult, error)
-	ApplyManualMove(context.Context, workflowstore.ManualMovePreparation, *workflowstore.ExecutionTargetCandidate) (workflowstore.ManualMoveResult, error)
-	InterruptForManualMove(context.Context, workflow.TaskID, func() error) error
+	ManualMove(
+		context.Context,
+		workflowstore.ManualMovePreparation,
+		func(context.Context) (*workflowstore.ExecutionTargetCandidate, error),
+	) (workflowstore.ManualMoveResult, error)
 	Interrupt(context.Context, workflowexecution.InterruptSelector) error
-	EnsureTaskQuiescent(workflow.TaskID) error
+	EnsureTaskQuiescent(runtimeids.TaskID) error
 	CompleteSessionCurrentNode(context.Context, runtimeids.SessionID, runtimeids.StepID, string, map[string]string, string) (workflowruntime.CompletionResult, error)
 }
 
 type preparedInitiatingActionTarget struct {
 	candidate                *workflowstore.ExecutionTargetCandidate
-	retainedWorktree         *worktreepb.RegisteredFacts
 	retainedPreviousWorktree *worktreepb.RetainedPreviousWorktree
-	setupResult              worktree.WorktreeSetupResult
 }
 
 type initiatingActionTargetPreflight struct {
@@ -81,38 +83,26 @@ func (t initiatingActionTargetPreflight) restoring() bool {
 	return t.context.Task.ExecutionTarget != nil && t.originalUnavailable == nil
 }
 
-type manualMoveNoOpBeforeInterruptError struct {
-	currentNodes []workflow.CurrentNode
-}
-
-func (e *manualMoveNoOpBeforeInterruptError) Error() string {
-	return "manual move became a no-op before interruption"
-}
-
 type executionTargetInfrastructure interface {
 	InspectProspectiveInitialTaskBranch(context.Context, string, string) error
-	AssertInitialTaskBranch(context.Context, workflow.TaskID, string) error
+	AssertInitialTaskBranch(context.Context, runtimeids.TaskID, string) error
 	ResolveExecutionTarget(context.Context, string, workflow.ExecutionTargetSelection) (workflowstore.ExecutionTargetSnapshot, error)
 	PrepareTaskExecutionRoot(context.Context, worktree.TaskExecutionRootPreparationRequest) (worktree.TaskWorktreeMaterialization, error)
 	RestoreExecutionTarget(context.Context, workflow.ExecutionTargetRestoreRequest) error
 	InspectExecutionTarget(context.Context, workflow.ExecutionTargetRestoreRequest) error
-	InspectTaskReplacementBranch(context.Context, workflow.TaskID, *string) error
+	InspectTaskReplacementBranch(context.Context, runtimeids.TaskID, *string) error
 }
 
 var errExecutionTargetInfrastructureRequired = errors.New("execution target infrastructure is required")
 
 type taskWorktreeDeleter interface {
-	EnsureTaskWorktreeDeletable(ctx context.Context, taskID string) error
-	DeleteTaskWorktree(ctx context.Context, taskID string) (*worktreepb.BranchCleanupOutcome, error)
+	EnsureTaskWorktreeDeletable(ctx context.Context, taskID runtimeids.TaskID) error
+	DeleteTaskWorktree(ctx context.Context, taskID runtimeids.TaskID) (*worktreepb.BranchCleanupOutcome, error)
 }
 
 type workflowAttentionFinalizer interface {
 	FinalizeTaskResolution(workflowstore.TaskAttentionResolution)
 	PublishPendingApproval(context.Context, workflow.ApprovalID)
-}
-
-type workflowTaskSetupEventPublisher interface {
-	PublishWorkflowTaskSetupEvent(*worktreepb.SetupEvent)
 }
 
 const (
@@ -145,12 +135,6 @@ func WithWorkflowAttentionFinalizer(finalizer workflowAttentionFinalizer) Option
 	}
 }
 
-func WithWorkflowTaskSetupEventPublisher(publisher workflowTaskSetupEventPublisher) Option {
-	return func(s *Service) {
-		s.setupEvents = publisher
-	}
-}
-
 func New(store *workflowstore.Store, metadataStore *metadata.Store, readModels ReadModels, roleResolver workflow.RoleResolver, taskMutations *workflowexecution.TaskMutationCoordinator, opts ...Option) (*Service, error) {
 	if store == nil {
 		return nil, errors.New("workflow store is required")
@@ -161,8 +145,8 @@ func New(store *workflowstore.Store, metadataStore *metadata.Store, readModels R
 	if err := readModels.validate(); err != nil {
 		return nil, err
 	}
-	events := newWorkflowProjectEventBroker()
-	store.SetWorkflowEventPublisher(events)
+	events := broadcast.New[*pb.ProjectEvent](workflowProjectEventBufferSize)
+	store.SetWorkflowEventPublisher(workflowProjectEventPublisher{events: events})
 	service := &Service{store: store, metadata: metadataStore, readModels: readModels, roleResolver: roleResolver, events: events, taskMutations: taskMutations}
 	for _, opt := range opts {
 		opt(service)
@@ -220,13 +204,13 @@ func (s *Service) publishProjectWorkflowEvent(ctx context.Context, projectID str
 	})
 }
 
-func (s *Service) publishTaskEvent(ctx context.Context, taskID workflow.TaskID, action workflowcontract.EventAction, relatedIDs ...string) {
+func (s *Service) publishTaskEvent(ctx context.Context, taskID runtimeids.TaskID, action workflowcontract.EventAction, relatedIDs ...string) {
 	scope, err := s.store.TaskExecutionScope(ctx, taskID)
 	if err != nil {
 		slog.Warn("resolve Task event scope", "task_id", taskID, "action", action, "error", err)
 		return
 	}
-	s.publishProjectWorkflowEvent(ctx, scope.ProjectID, scope.WorkflowID, workflowcontract.EventResourceTask, action, string(taskID), relatedIDs...)
+	s.publishProjectWorkflowEvent(ctx, scope.ProjectID, scope.WorkflowID, workflowcontract.EventResourceTask, action, taskID.String(), relatedIDs...)
 }
 
 func (s *Service) publishLinkedWorkflowEvent(ctx context.Context, workflowID runtimeids.WorkflowID, action workflowcontract.EventAction) {
@@ -585,7 +569,7 @@ func (s *Service) SaveWorkflowGraph(ctx context.Context, req *pb.GraphSaveReques
 	return resp, nil
 }
 
-func (s *Service) CreateWorkflowTask(ctx context.Context, req *taskpb.CreateRequest) (*taskpb.CreateSuccess, error) {
+func (s *Service) CreateWorkflowTask(ctx context.Context, req *taskpb.CreateRequest) (*taskpb.TaskDetail, error) {
 	var workflowID *runtimeids.WorkflowID
 	if req.WorkflowId != nil {
 		id, err := runtimeids.WorkflowIDFromProto(*req.WorkflowId)
@@ -604,8 +588,12 @@ func (s *Service) CreateWorkflowTask(ctx context.Context, req *taskpb.CreateRequ
 		LabelIDs:          req.LabelIds,
 	}
 	for _, requestedIntent := range req.DependencyIntents {
+		relatedID, err := runtimeids.TaskIDFromProto(requestedIntent.RelatedTaskId)
+		if err != nil {
+			return nil, err
+		}
 		intent := workflow.TaskDependencyCreateIntent{
-			RelatedTaskID: workflow.TaskID(requestedIntent.RelatedTaskId),
+			RelatedTaskID: relatedID,
 		}
 		switch requestedIntent.NewTaskRole {
 		case taskpb.DependencyRole_DEPENDENCY_ROLE_BLOCKER:
@@ -619,66 +607,86 @@ func (s *Service) CreateWorkflowTask(ctx context.Context, req *taskpb.CreateRequ
 	if err != nil {
 		return nil, err
 	}
-	s.publishProjectWorkflowEvent(ctx, task.ProjectID, task.WorkflowID, workflowcontract.EventResourceTask, workflowcontract.EventActionCreated, string(task.ID))
+	s.publishProjectWorkflowEvent(ctx, task.ProjectID, task.WorkflowID, workflowcontract.EventResourceTask, workflowcontract.EventActionCreated, task.ID.String())
 	if len(req.DependencyIntents) > 0 {
 		relatedIDs := make([]string, 0, len(req.DependencyIntents))
 		for _, intent := range req.DependencyIntents {
 			relatedIDs = append(relatedIDs, intent.RelatedTaskId)
 		}
-		s.publishProjectWorkflowEvent(ctx, task.ProjectID, task.WorkflowID, workflowcontract.EventResourceTask, workflowcontract.EventActionDependenciesChanged, string(task.ID), relatedIDs...)
+		s.publishProjectWorkflowEvent(ctx, task.ProjectID, task.WorkflowID, workflowcontract.EventResourceTask, workflowcontract.EventActionDependenciesChanged, task.ID.String(), relatedIDs...)
 	}
-	detail, err := s.readModels.TaskDetail.GetTask(ctx, string(task.ID))
+	detail, err := s.readModels.TaskDetail.GetTask(ctx, task.ID)
 	if err != nil {
-		return nil, &serverapi.CommittedTaskCreationError{TaskID: string(task.ID), ShortID: task.ShortID, ProjectID: task.ProjectID, Cause: err}
+		return nil, &serverapi.CommittedTaskCreationError{TaskID: task.ID.String(), ShortID: task.ShortID, ProjectID: task.ProjectID, Cause: err}
 	}
-	return &taskpb.CreateSuccess{Task: detail.Summary}, nil
+	return detail, nil
 }
 
 func (s *Service) AddWorkflowTaskDependency(ctx context.Context, req *taskpb.DependencyAddRequest) (*taskpb.DependencyMutationSuccess, error) {
+	blocker, err := runtimeids.TaskIDFromProto(req.BlockerTaskId)
+	if err != nil {
+		return nil, err
+	}
+	blocked, err := runtimeids.TaskIDFromProto(req.BlockedTaskId)
+	if err != nil {
+		return nil, err
+	}
 	result, err := s.store.AddTaskDependency(ctx, workflowstore.TaskDependencyAddRequest{
-		BlockerTaskID: workflow.TaskID(req.BlockerTaskId),
-		BlockedTaskID: workflow.TaskID(req.BlockedTaskId),
+		BlockerTaskID: blocker,
+		BlockedTaskID: blocked,
 	})
 	if err != nil {
 		return nil, err
 	}
 	if result.Outcome == workflowstore.TaskDependencyAdded {
-		s.publishProjectWorkflowEvent(ctx, result.ProjectID, result.WorkflowID, workflowcontract.EventResourceTask, workflowcontract.EventActionDependenciesChanged, string(result.BlockerTaskID), string(result.BlockedTaskID))
+		s.publishProjectWorkflowEvent(ctx, result.ProjectID, result.WorkflowID, workflowcontract.EventResourceTask, workflowcontract.EventActionDependenciesChanged, result.BlockerTaskID.String(), result.BlockedTaskID.String())
 	}
 	return workflowDependencyMutationSuccess(result.Outcome, result.BlockerTaskID, result.BlockerShortID, result.BlockedTaskID, result.BlockedShortID)
 }
 
 func (s *Service) RemoveWorkflowTaskDependency(ctx context.Context, req *taskpb.DependencyRemoveRequest) (*taskpb.DependencyMutationSuccess, error) {
+	blocker, err := runtimeids.TaskIDFromProto(req.BlockerTaskId)
+	if err != nil {
+		return nil, err
+	}
+	blocked, err := runtimeids.TaskIDFromProto(req.BlockedTaskId)
+	if err != nil {
+		return nil, err
+	}
 	result, err := s.store.RemoveTaskDependency(ctx, workflowstore.TaskDependencyRemoveRequest{
-		BlockerTaskID: workflow.TaskID(req.BlockerTaskId),
-		BlockedTaskID: workflow.TaskID(req.BlockedTaskId),
+		BlockerTaskID: blocker,
+		BlockedTaskID: blocked,
 	})
 	if err != nil {
 		return nil, err
 	}
 	if result.Outcome == workflowstore.TaskDependencyRemoved {
-		s.publishProjectWorkflowEvent(ctx, result.ProjectID, result.WorkflowID, workflowcontract.EventResourceTask, workflowcontract.EventActionDependenciesChanged, string(result.BlockerTaskID), string(result.BlockedTaskID))
+		s.publishProjectWorkflowEvent(ctx, result.ProjectID, result.WorkflowID, workflowcontract.EventResourceTask, workflowcontract.EventActionDependenciesChanged, result.BlockerTaskID.String(), result.BlockedTaskID.String())
 	}
 	return workflowDependencyMutationSuccess(result.Outcome, result.BlockerTaskID, result.BlockerShortID, result.BlockedTaskID, result.BlockedShortID)
 }
 
 func workflowDependencyMutationSuccess(
 	outcome workflowstore.TaskDependencyMutationOutcome,
-	blockerID workflow.TaskID, blockerShortID string,
-	blockedID workflow.TaskID, blockedShortID string,
+	blockerID runtimeids.TaskID, blockerShortID string,
+	blockedID runtimeids.TaskID, blockedShortID string,
 ) (*taskpb.DependencyMutationSuccess, error) {
 	code, err := protoapi.TaskDependencyMutationOutcome.Encode(string(outcome))
 	if err != nil {
 		return nil, err
 	}
 	return &taskpb.DependencyMutationSuccess{
-		Outcome: code, BlockerTaskId: string(blockerID), BlockerShortId: blockerShortID,
-		BlockedTaskId: string(blockedID), BlockedShortId: blockedShortID,
+		Outcome: code, BlockerTaskId: blockerID.String(), BlockerShortId: blockerShortID,
+		BlockedTaskId: blockedID.String(), BlockedShortId: blockedShortID,
 	}, nil
 }
 
 func (s *Service) ListWorkflowTaskDependencies(ctx context.Context, req *taskpb.DependencyListRequest) (*taskpb.DependencyListSuccess, error) {
-	return s.readModels.TaskDependencies.ListTaskDependencies(ctx, req.TaskId, req.Direction)
+	taskID, err := runtimeids.TaskIDFromProto(req.TaskId)
+	if err != nil {
+		return nil, err
+	}
+	return s.readModels.TaskDependencies.ListTaskDependencies(ctx, taskID, req.Direction)
 }
 
 func workflowTaskStartError(err error) error {
@@ -689,7 +697,7 @@ func workflowTaskStartError(err error) error {
 	switch conflict.Reason {
 	case workflowstore.TaskStartConflictAlreadyStarted:
 		return &serverapi.WorkflowTaskStartConflictError{
-			TaskID: string(conflict.TaskID),
+			TaskID: conflict.TaskID.String(),
 			Reason: serverapi.WorkflowTaskStartConflictAlreadyStarted,
 		}
 	default:
@@ -704,6 +712,10 @@ func (s *Service) UpdateWorkflowTask(ctx context.Context, req *taskpb.UpdateRequ
 }
 
 func (s *Service) updateWorkflowTask(ctx context.Context, req *taskpb.UpdateRequest) (*taskpb.UpdateSuccess, error) {
+	taskID, err := runtimeids.TaskIDFromProto(req.TaskId)
+	if err != nil {
+		return nil, err
+	}
 	var prURLChange *workflowstore.TaskPRURLChange
 	switch change := req.PrUrlChange.(type) {
 	case *taskpb.UpdateRequest_PrUrl:
@@ -711,12 +723,12 @@ func (s *Service) updateWorkflowTask(ctx context.Context, req *taskpb.UpdateRequ
 	case *taskpb.UpdateRequest_ClearPrUrl:
 		prURLChange = &workflowstore.TaskPRURLChange{}
 	}
-	task, err := s.store.UpdateTask(ctx, workflowstore.UpdateTaskRequest{TaskID: workflow.TaskID(req.TaskId), Title: req.Title, Body: req.Body, SourceWorkspaceID: req.GetSourceWorkspaceId(), PRURLChange: prURLChange})
+	task, err := s.store.UpdateTask(ctx, workflowstore.UpdateTaskRequest{TaskID: taskID, Title: req.Title, Body: req.Body, SourceWorkspaceID: req.GetSourceWorkspaceId(), PRURLChange: prURLChange})
 	if err != nil {
 		return nil, err
 	}
-	s.publishProjectWorkflowEvent(ctx, task.ProjectID, task.WorkflowID, workflowcontract.EventResourceTask, workflowcontract.EventActionUpdated, string(task.ID))
-	detail, err := s.readModels.TaskDetail.GetTask(ctx, string(task.ID))
+	s.publishProjectWorkflowEvent(ctx, task.ProjectID, task.WorkflowID, workflowcontract.EventResourceTask, workflowcontract.EventActionUpdated, task.ID.String())
+	detail, err := s.readModels.TaskDetail.GetTask(ctx, task.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -724,15 +736,16 @@ func (s *Service) updateWorkflowTask(ctx context.Context, req *taskpb.UpdateRequ
 }
 
 func (s *Service) StartWorkflowTask(ctx context.Context, req *taskpb.StartRequest) (*taskpb.StartSuccess, error) {
-	if err := s.authorizeWorkflowTaskMutation(ctx, workflow.TaskID(req.TaskId), req.InvokingSessionId); err != nil {
+	taskID, err := runtimeids.TaskIDFromProto(req.TaskId)
+	if err != nil {
 		return nil, err
 	}
-	if s.currentNodeExecution == nil {
-		return nil, errors.New("current node workflow execution is required")
+	if err := s.authorizeWorkflowTaskMutation(ctx, taskID, req.InvokingSessionId); err != nil {
+		return nil, err
 	}
 	return observeTaskOperation(ctx, s.currentNodeExecution, func(ctx context.Context) (*taskpb.StartSuccess, error) {
-		return workflowexecution.RunTaskMutation(ctx, s.taskMutations, workflow.TaskID(req.TaskId), func(ctx context.Context) (*taskpb.StartSuccess, error) {
-			return s.startWorkflowTask(ctx, req)
+		return workflowexecution.RunTaskMutation(ctx, s.taskMutations, taskID, func(ctx context.Context) (*taskpb.StartSuccess, error) {
+			return s.startWorkflowTask(ctx, taskID, req)
 		})
 	})
 }
@@ -759,11 +772,11 @@ func observeTaskOperation[T any](ctx context.Context, execution taskExecution, o
 	}
 }
 
-func (s *Service) dependencyConfirmation(ctx context.Context, taskID workflow.TaskID, proceed bool) (*taskpb.DependencyConfirmationRequired, error) {
+func (s *Service) dependencyConfirmation(ctx context.Context, taskID runtimeids.TaskID, proceed bool) (*taskpb.DependencyConfirmationRequired, error) {
 	if proceed {
 		return nil, nil
 	}
-	count, err := s.readModels.TaskDependencies.CountUnsatisfiedBlockers(ctx, string(taskID))
+	count, err := s.readModels.TaskDependencies.CountUnsatisfiedBlockers(ctx, taskID)
 	if err != nil || count == 0 {
 		return nil, err
 	}
@@ -774,8 +787,7 @@ func (s *Service) dependencyConfirmation(ctx context.Context, taskID workflow.Ta
 	return &taskpb.DependencyConfirmationRequired{UnsatisfiedDependencyCount: value}, nil
 }
 
-func (s *Service) startWorkflowTask(ctx context.Context, req *taskpb.StartRequest) (*taskpb.StartSuccess, error) {
-	taskID := workflow.TaskID(req.TaskId)
+func (s *Service) startWorkflowTask(ctx context.Context, taskID runtimeids.TaskID, req *taskpb.StartRequest) (*taskpb.StartSuccess, error) {
 	selection := workflowTaskExecutionSelection(req.ExecutionTarget)
 	if err := s.store.ValidateTaskStart(ctx, taskID); err != nil {
 		var conflict workflowstore.TaskStartConflictError
@@ -786,7 +798,7 @@ func (s *Service) startWorkflowTask(ctx context.Context, req *taskpb.StartReques
 		if err != nil {
 			return nil, err
 		}
-		return s.taskStartSuccess(ctx, currentNodes)
+		return s.taskStartSuccess(ctx, currentNodes, nil)
 	}
 	if err := s.currentNodeExecution.EnsureTaskQuiescent(taskID); err != nil {
 		return nil, workflowTaskStartError(err)
@@ -812,30 +824,21 @@ func (s *Service) startWorkflowTask(ctx context.Context, req *taskpb.StartReques
 			Outcome: &taskpb.StartSuccess_SelectionRequired{SelectionRequired: serverapi.NewWorkflowPolicyTargetSelectionRequirement()},
 		}, nil
 	}
-	setupOperationID, err := worktreecontract.SetupOperationIDFromProto(req.SetupOperationId)
-	if err != nil {
-		return nil, err
-	}
-	observation, err := newTaskSetupObservation(setupOperationID, target.selection, s.setupEvents)
-	if err != nil {
-		return nil, err
-	}
 	snapshot, required, err := s.resolveInitiatingActionTarget(ctx, target)
+	if err != nil {
+		return nil, err
+	}
 	if required != nil {
 		return &taskpb.StartSuccess{Outcome: &taskpb.StartSuccess_SelectionRequired{SelectionRequired: required}}, nil
 	}
-	var prepared preparedInitiatingActionTarget
-	if err == nil {
-		prepared, err = s.materializeInitiatingActionTarget(ctx, &setupOperationID, target, snapshot)
+	prepared, err := s.materializeInitiatingActionTarget(ctx, target, snapshot)
+	if err != nil {
 		var unavailable *serverapi.WorkflowLockedExecutionTargetError
 		if target.restoring() && errors.As(err, &unavailable) {
 			return &taskpb.StartSuccess{Outcome: &taskpb.StartSuccess_SelectionRequired{
 				SelectionRequired: serverapi.NewWorkflowOriginalTargetSelectionRequirement(unavailable.Cause),
 			}}, nil
 		}
-	}
-	if err != nil {
-		observation.finish(prepared, err)
 		return nil, err
 	}
 	started, err := s.currentNodeExecution.StartTask(
@@ -843,7 +846,6 @@ func (s *Service) startWorkflowTask(ctx context.Context, req *taskpb.StartReques
 		taskID,
 		prepared.candidate,
 	)
-	observation.finish(prepared, err)
 	if err != nil {
 		return nil, workflowTaskStartError(err)
 	}
@@ -851,17 +853,17 @@ func (s *Service) startWorkflowTask(ctx context.Context, req *taskpb.StartReques
 		return nil, errors.New("task start did not create any current nodes")
 	}
 	s.publishTaskEvent(ctx, taskID, workflowcontract.EventActionStarted)
-	return s.taskStartSuccess(ctx, started.Mutation.Created)
+	return s.taskStartSuccess(ctx, started.Mutation.Created, prepared.retainedPreviousWorktree)
 }
 
-func (s *Service) taskStartSuccess(ctx context.Context, currentNodes []workflow.CurrentNode) (*taskpb.StartSuccess, error) {
+func (s *Service) taskStartSuccess(ctx context.Context, currentNodes []workflow.CurrentNode, previous *worktreepb.RetainedPreviousWorktree) (*taskpb.StartSuccess, error) {
 	nodes, err := workflowview.ProjectCurrentNodes(ctx, s.metadata, currentNodes)
 	if err != nil {
 		return nil, err
 	}
 	return &taskpb.StartSuccess{
 		Outcome: &taskpb.StartSuccess_Applied{
-			Applied: &taskpb.StartApplied{CurrentNodes: nodes},
+			Applied: &taskpb.StartApplied{CurrentNodes: nodes, RetainedPreviousWorktree: previous},
 		},
 	}, nil
 }
@@ -876,7 +878,7 @@ func workflowTaskExecutionSelection(value *taskpb.ExecutionTargetSelection) *wor
 
 func (s *Service) preflightInitiatingActionTarget(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	explicit *workflow.ExecutionTargetSelection,
 	requestedBranchName *string,
 ) (initiatingActionTargetPreflight, error) {
@@ -889,7 +891,7 @@ func (s *Service) preflightInitiatingActionTarget(
 
 func (s *Service) preflightTaskStartTarget(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	explicit *workflow.ExecutionTargetSelection,
 	requestedBranchName *string,
 ) (initiatingActionTargetPreflight, error) {
@@ -900,8 +902,11 @@ func (s *Service) preflightTaskStartTarget(
 	if preflight.explicit &&
 		preflight.selection.Mode == workflowcontract.ExecutionTargetModeDefaultBranch &&
 		preflight.context.Task.ExecutionTarget == nil {
-		snapshot, selectionRequired, err := s.resolveTaskStartExecutionTarget(ctx, preflight)
+		snapshot, selectionRequired, err := s.resolveInitiatingActionTarget(ctx, preflight)
 		if err != nil {
+			if resolutionErr, ok := explicitExecutionTargetResolutionError(preflight.selection, err); ok {
+				return initiatingActionTargetPreflight{}, resolutionErr
+			}
 			return initiatingActionTargetPreflight{}, err
 		}
 		if selectionRequired != nil {
@@ -914,7 +919,7 @@ func (s *Service) preflightTaskStartTarget(
 
 func (s *Service) prepareInitiatingActionTargetSelection(
 	ctx context.Context,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 	explicit *workflow.ExecutionTargetSelection,
 	requestedBranchName *string,
 ) (initiatingActionTargetPreflight, error) {
@@ -1121,23 +1126,8 @@ func (s *Service) resolveInitiatingActionTarget(
 	return &snapshot, nil, nil
 }
 
-func (s *Service) resolveTaskStartExecutionTarget(
-	ctx context.Context,
-	preflight initiatingActionTargetPreflight,
-) (*workflowstore.ExecutionTargetSnapshot, *taskpb.SelectionRequired, error) {
-	snapshot, selectionRequired, err := s.resolveInitiatingActionTarget(ctx, preflight)
-	if err == nil || !preflight.explicit || preflight.selection.Mode != workflowcontract.ExecutionTargetModeDefaultBranch {
-		return snapshot, selectionRequired, err
-	}
-	if resolutionErr, ok := explicitExecutionTargetResolutionError(preflight.selection, err); ok {
-		return nil, nil, resolutionErr
-	}
-	return nil, nil, err
-}
-
 func (s *Service) materializeInitiatingActionTarget(
 	ctx context.Context,
-	setupOperationID *worktreecontract.SetupOperationID,
 	preflight initiatingActionTargetPreflight,
 	snapshot *workflowstore.ExecutionTargetSnapshot,
 ) (preparedInitiatingActionTarget, error) {
@@ -1148,7 +1138,7 @@ func (s *Service) materializeInitiatingActionTarget(
 			return preparedInitiatingActionTarget{}, nil
 		}
 		return preparedInitiatingActionTarget{}, s.executionTargets.RestoreExecutionTarget(ctx, workflow.ExecutionTargetRestoreRequest{
-			TaskID: taskID, SetupOperationID: setupOperationID, InitialBranchAssertion: preflight.initialBranchAssertion,
+			TaskID: taskID, InitialBranchAssertion: preflight.initialBranchAssertion,
 		})
 	}
 	if snapshot == nil {
@@ -1163,16 +1153,14 @@ func (s *Service) materializeInitiatingActionTarget(
 		purpose = worktree.TaskExecutionRootReplacement
 	}
 	request := worktree.TaskExecutionRootPreparationRequest{
-		Purpose: purpose, TaskID: taskID, SetupOperationID: setupOperationID, Snapshot: *snapshot,
+		Purpose: purpose, TaskID: taskID, Snapshot: *snapshot,
 	}
 	if snapshot.Mode != workflowcontract.ExecutionTargetModeNone {
 		request.BranchName = preflight.initialBranchAssertion
 	}
 	materialization, materializationErr := s.executionTargets.PrepareTaskExecutionRoot(ctx, request)
 	prepared := preparedInitiatingActionTarget{
-		retainedWorktree:         materialization.Worktree.GetRegistered(),
 		retainedPreviousWorktree: materialization.RetainedPreviousWorktree,
-		setupResult:              materialization.SetupResult,
 	}
 	if errors.Is(materializationErr, worktreecontract.ErrWorktreeSetupRetained) {
 		return prepared, materializationErr
@@ -1193,8 +1181,8 @@ func (s *Service) materializeInitiatingActionTarget(
 	return prepared, materializationErr
 }
 
-func (s *Service) prepareExistingTaskTarget(ctx context.Context, target initiatingActionTargetPreflight, setupID *worktreecontract.SetupOperationID, snapshot *workflowstore.ExecutionTargetSnapshot) (preparedInitiatingActionTarget, error) {
-	prepared, err := s.materializeInitiatingActionTarget(ctx, setupID, target, snapshot)
+func (s *Service) prepareExistingTaskTarget(ctx context.Context, target initiatingActionTargetPreflight, snapshot *workflowstore.ExecutionTargetSnapshot) (preparedInitiatingActionTarget, error) {
+	prepared, err := s.materializeInitiatingActionTarget(ctx, target, snapshot)
 	var unavailable *serverapi.WorkflowLockedExecutionTargetError
 	if target.restoring() && errors.As(err, &unavailable) {
 		return prepared, workflowexecution.NewTaskStartPreparationError(
@@ -1357,7 +1345,11 @@ func executionTargetResolutionDiagnostic(cause error) *string {
 }
 
 func (s *Service) InterruptWorkflowTask(ctx context.Context, req *taskpb.InterruptRequest) (*emptypb.Empty, error) {
-	selector := workflowexecution.InterruptSelector{TaskID: workflow.TaskID(req.TaskId)}
+	taskID, err := runtimeids.TaskIDFromProto(req.TaskId)
+	if err != nil {
+		return nil, err
+	}
+	selector := workflowexecution.InterruptSelector{TaskID: taskID}
 	if req.SessionId != nil {
 		sessionID, err := s.metadata.ResolveSessionTarget(ctx, req.SessionId)
 		if err != nil {
@@ -1365,7 +1357,7 @@ func (s *Service) InterruptWorkflowTask(ctx context.Context, req *taskpb.Interru
 		}
 		selector.SessionID = &sessionID
 	}
-	if err := s.authorizeWorkflowTaskMutation(ctx, workflow.TaskID(req.TaskId), req.InvokingSessionId); err != nil {
+	if err := s.authorizeWorkflowTaskMutation(ctx, taskID, req.InvokingSessionId); err != nil {
 		return nil, err
 	}
 	if s.currentNodeExecution == nil {
@@ -1380,16 +1372,21 @@ func (s *Service) InterruptWorkflowTask(ctx context.Context, req *taskpb.Interru
 }
 
 func (s *Service) ResumeWorkflowTask(ctx context.Context, req *taskpb.ResumeRequest) (*taskpb.ResumeSuccess, error) {
-	if err := s.authorizeWorkflowTaskMutation(ctx, workflow.TaskID(req.TaskId), req.InvokingSessionId); err != nil {
+	taskID, err := runtimeids.TaskIDFromProto(req.TaskId)
+	if err != nil {
 		return nil, err
 	}
-	if s.currentNodeExecution == nil {
-		return nil, errors.New("current node workflow execution is required")
+	if err := s.authorizeWorkflowTaskMutation(ctx, taskID, req.InvokingSessionId); err != nil {
+		return nil, err
 	}
 	response, err := observeTaskOperation(ctx, s.currentNodeExecution, func(ctx context.Context) (*taskpb.ResumeSuccess, error) {
-		return workflowexecution.RunTaskMutation(ctx, s.taskMutations, workflow.TaskID(req.TaskId), func(ctx context.Context) (*taskpb.ResumeSuccess, error) {
-			return s.resumeWorkflowTaskAuthorized(ctx, req, workflow.TaskID(req.TaskId))
+		var result *taskpb.ResumeSuccess
+		err := s.currentNodeExecution.RunTaskResume(ctx, taskID, func(ctx context.Context) error {
+			var err error
+			result, err = s.resumeWorkflowTaskAuthorized(ctx, req, taskID)
+			return err
 		})
+		return result, err
 	})
 	return response, workflowContextSelectionError(err)
 }
@@ -1397,14 +1394,14 @@ func (s *Service) ResumeWorkflowTask(ctx context.Context, req *taskpb.ResumeRequ
 func (s *Service) resumeWorkflowTaskAuthorized(
 	ctx context.Context,
 	req *taskpb.ResumeRequest,
-	taskID workflow.TaskID,
+	taskID runtimeids.TaskID,
 ) (*taskpb.ResumeSuccess, error) {
 	promoted, handled, err := s.currentNodeExecution.PromoteConcurrencyQueuedTask(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
 	if handled {
-		return s.resumeSuccess(ctx, taskID, promoted, workflowexecution.TaskResumeApplied)
+		return s.resumeSuccess(ctx, taskID, promoted, workflowexecution.TaskResumeApplied, nil)
 	}
 	preflight, err := s.currentNodeExecution.PreflightTaskResume(ctx, taskID)
 	if err != nil {
@@ -1412,7 +1409,7 @@ func (s *Service) resumeWorkflowTaskAuthorized(
 	}
 	switch preflight.Outcome {
 	case workflowexecution.TaskResumePreflightNoOp:
-		return s.resumeSuccess(ctx, taskID, preflight.CurrentNodes, workflowexecution.TaskResumeNoOp)
+		return s.resumeSuccess(ctx, taskID, preflight.CurrentNodes, workflowexecution.TaskResumeNoOp, nil)
 	case workflowexecution.TaskResumePreflightResumable:
 	default:
 		return nil, fmt.Errorf(
@@ -1446,14 +1443,6 @@ func (s *Service) resumeWorkflowTaskAuthorized(
 			return nil, err
 		}
 	}
-	setupOperationID, err := worktreecontract.SetupOperationIDFromProto(req.SetupOperationId)
-	if err != nil {
-		return nil, err
-	}
-	observation, err := newTaskSetupObservation(setupOperationID, target.selection, s.setupEvents)
-	if err != nil {
-		return nil, err
-	}
 	snapshot, required, err := s.resolveInitiatingActionTarget(ctx, target)
 	if err != nil {
 		return nil, err
@@ -1463,23 +1452,21 @@ func (s *Service) resumeWorkflowTaskAuthorized(
 			Outcome: &taskpb.ResumeSuccess_SelectionRequired{SelectionRequired: required},
 		}, nil
 	}
-	prepared, err := s.prepareExistingTaskTarget(ctx, target, &setupOperationID, snapshot)
+	prepared, err := s.prepareExistingTaskTarget(ctx, target, snapshot)
 	if err != nil {
-		observation.finish(prepared, err)
 		return nil, err
 	}
 	resumeResult, err := s.currentNodeExecution.ResumeTask(ctx, taskID, prepared.candidate)
-	observation.finish(prepared, err)
 	if err != nil {
 		return nil, err
 	}
 	if resumeResult.Outcome != workflowexecution.TaskResumeNoOp && len(resumeResult.CurrentNodes) == 0 {
 		return nil, &workflowexecution.TaskResumeConflictError{TaskID: taskID}
 	}
-	return s.resumeSuccess(ctx, taskID, resumeResult.CurrentNodes, resumeResult.Outcome)
+	return s.resumeSuccess(ctx, taskID, resumeResult.CurrentNodes, resumeResult.Outcome, prepared.retainedPreviousWorktree)
 }
 
-func (s *Service) resumeSuccess(ctx context.Context, taskID workflow.TaskID, resumed []workflow.CurrentNode, outcome workflowexecution.TaskResumeOutcome) (*taskpb.ResumeSuccess, error) {
+func (s *Service) resumeSuccess(ctx context.Context, taskID runtimeids.TaskID, resumed []workflow.CurrentNode, outcome workflowexecution.TaskResumeOutcome, previous *worktreepb.RetainedPreviousWorktree) (*taskpb.ResumeSuccess, error) {
 	if outcome != workflowexecution.TaskResumeNoOp {
 		s.publishTaskEvent(ctx, taskID, workflowcontract.EventActionResumed)
 	}
@@ -1487,14 +1474,11 @@ func (s *Service) resumeSuccess(ctx context.Context, taskID workflow.TaskID, res
 	if err != nil {
 		return nil, err
 	}
+	result := &taskpb.ResumeApplied{CurrentNodes: nodes, RetainedPreviousWorktree: previous}
 	if outcome == workflowexecution.TaskResumeNoOp {
-		return &taskpb.ResumeSuccess{Outcome: &taskpb.ResumeSuccess_NoOp{NoOp: &taskpb.ResumeApplied{CurrentNodes: nodes}}}, nil
+		return &taskpb.ResumeSuccess{Outcome: &taskpb.ResumeSuccess_NoOp{NoOp: result}}, nil
 	}
-	return &taskpb.ResumeSuccess{
-		Outcome: &taskpb.ResumeSuccess_Applied{
-			Applied: &taskpb.ResumeApplied{CurrentNodes: nodes},
-		},
-	}, nil
+	return &taskpb.ResumeSuccess{Outcome: &taskpb.ResumeSuccess_Applied{Applied: result}}, nil
 }
 
 func (s *Service) ApproveWorkflowTask(ctx context.Context, req *taskpb.ApproveRequest) (*taskpb.ApproveSuccess, error) {
@@ -1519,7 +1503,7 @@ func (s *Service) ApproveWorkflowTask(ctx context.Context, req *taskpb.ApproveRe
 func workflowContextSelectionError(err error) error {
 	var restriction *workflowstore.TaskContextSelectionRequiredError
 	if errors.As(err, &restriction) {
-		return &serverapi.WorkflowTaskContextSelectionRequiredError{TaskID: string(restriction.TaskID)}
+		return &serverapi.WorkflowTaskContextSelectionRequiredError{TaskID: restriction.TaskID.String()}
 	}
 	return err
 }
@@ -1534,7 +1518,7 @@ func (s *Service) approveWorkflowTask(ctx context.Context, req *taskpb.ApproveRe
 		return nil, err
 	}
 	s.finalizeTaskAttentionResolution(approved.TaskAttentionResolution)
-	taskID := string(approved.ResolvedApproval.Source.TaskID)
+	taskID := approved.ResolvedApproval.Source.TaskID.String()
 	s.publishTaskEvent(ctx, approved.ResolvedApproval.Source.TaskID, workflowcontract.EventActionApproved, req.ApprovalId)
 	nodes, err := workflowview.ProjectCurrentNodes(ctx, s.metadata, approved.Mutation.Created)
 	if err != nil {
@@ -1549,20 +1533,39 @@ func (s *Service) approveWorkflowTask(ctx context.Context, req *taskpb.ApproveRe
 }
 
 func (s *Service) MoveWorkflowTask(ctx context.Context, req *taskpb.MoveRequest) (*taskpb.MoveSuccess, error) {
-	if err := s.authorizeWorkflowTaskMutation(ctx, workflow.TaskID(req.TaskId), req.InvokingSessionId); err != nil {
+	taskID, err := runtimeids.TaskIDFromProto(req.TaskId)
+	if err != nil {
 		return nil, err
 	}
-	if s.currentNodeExecution == nil {
-		return nil, errors.New("current node workflow execution is required")
+	if err := s.authorizeWorkflowTaskMutation(ctx, taskID, req.InvokingSessionId); err != nil {
+		return nil, err
 	}
+	move := workflowstore.ManualMoveRequest{
+		TaskID:       taskID,
+		TargetNodeID: workflow.NodeID(req.TargetNodeId),
+		Values:       make(map[workflow.ModelKey]map[string]string, len(req.Values)),
+		Commentary:   req.GetCommentary(),
+	}
+	for _, node := range req.Values {
+		move.Values[workflow.ModelKey(node.NodeKey)] = manualMoveOutputValues(node.Outputs)
+	}
+	if req.TransitionKey != nil {
+		value := workflow.TransitionID(*req.TransitionKey)
+		move.TransitionKey = &value
+	}
+	selection := workflowTaskExecutionSelection(req.ExecutionTarget)
 	return observeTaskOperation(ctx, s.currentNodeExecution, func(ctx context.Context) (*taskpb.MoveSuccess, error) {
-		return s.moveWorkflowTask(ctx, req)
+		return s.moveWorkflowTask(ctx, move, selection, req.BranchName, req.ProceedDespiteDependencies)
 	})
 }
 
 func (s *Service) PreviewWorkflowTaskMove(ctx context.Context, req *taskpb.MovePreviewRequest) (*taskpb.MovePreviewSuccess, error) {
+	taskID, err := runtimeids.TaskIDFromProto(req.TaskId)
+	if err != nil {
+		return nil, err
+	}
 	preview, err := s.store.PreviewManualMove(ctx, workflowstore.ManualMoveRequest{
-		TaskID:       workflow.TaskID(req.TaskId),
+		TaskID:       taskID,
 		TargetNodeID: workflow.NodeID(req.TargetNodeId),
 	})
 	if err != nil {
@@ -1620,42 +1623,29 @@ func (s *Service) PreviewWorkflowTaskMove(ctx context.Context, req *taskpb.MoveP
 	}
 }
 
-func (s *Service) moveWorkflowTask(ctx context.Context, req *taskpb.MoveRequest) (*taskpb.MoveSuccess, error) {
-	values := make(map[workflow.ModelKey]map[string]string, len(req.Values))
-	for _, node := range req.Values {
-		converted := make(map[string]string, len(node.Outputs))
-		for _, output := range node.Outputs {
-			converted[output.Name] = output.Value
-		}
-		values[workflow.ModelKey(node.NodeKey)] = converted
+func manualMoveOutputValues(outputs []*taskpb.NamedValue) map[string]string {
+	values := make(map[string]string, len(outputs))
+	for _, output := range outputs {
+		values[output.Name] = output.Value
 	}
-	var transitionKey *workflow.TransitionID
-	if req.TransitionKey != nil {
-		value := workflow.TransitionID(*req.TransitionKey)
-		transitionKey = &value
-	}
-	moveRequest := workflowstore.ManualMoveRequest{
-		TaskID:        workflow.TaskID(req.TaskId),
-		TargetNodeID:  workflow.NodeID(req.TargetNodeId),
-		TransitionKey: transitionKey,
-		Values:        values,
-		Commentary:    req.GetCommentary(),
-	}
+	return values
+}
+
+func (s *Service) moveWorkflowTask(ctx context.Context, moveRequest workflowstore.ManualMoveRequest, selection *workflow.ExecutionTargetSelection, branchName *string, proceedDespiteDependencies bool) (*taskpb.MoveSuccess, error) {
+	taskID := moveRequest.TaskID
 	prepared, err := s.store.PrepareManualMove(ctx, moveRequest)
 	if err != nil {
 		return nil, err
 	}
-	if req.BranchName != nil && (prepared.IsNoOp() || !prepared.RequiresExecutionTarget()) {
-		return nil, operationCannotCreateInitialWorktreeError(*req.BranchName)
+	if branchName != nil && (prepared.IsNoOp() || !prepared.RequiresExecutionTarget()) {
+		return nil, operationCannotCreateInitialWorktreeError(*branchName)
 	}
 	if prepared.IsNoOp() {
 		return s.moveNoOp(ctx, prepared.CurrentNodes(), nil)
 	}
-	taskID := moveRequest.TaskID
-	selection := workflowTaskExecutionSelection(req.ExecutionTarget)
 	var target initiatingActionTargetPreflight
 	if prepared.RequiresExecutionTarget() {
-		confirmation, err := s.dependencyConfirmation(ctx, taskID, req.ProceedDespiteDependencies)
+		confirmation, err := s.dependencyConfirmation(ctx, taskID, proceedDespiteDependencies)
 		if err != nil {
 			return nil, err
 		}
@@ -1664,7 +1654,7 @@ func (s *Service) moveWorkflowTask(ctx context.Context, req *taskpb.MoveRequest)
 				DependencyConfirmationRequired: confirmation,
 			}}, nil
 		}
-		target, err = s.preflightManualMoveTarget(ctx, prepared, selection, req.BranchName)
+		target, err = s.preflightManualMoveTarget(ctx, prepared, selection, branchName)
 		if err != nil {
 			return nil, err
 		}
@@ -1675,66 +1665,48 @@ func (s *Service) moveWorkflowTask(ctx context.Context, req *taskpb.MoveRequest)
 			return moveSelection(required, err)
 		}
 	}
-	err = s.currentNodeExecution.InterruptForManualMove(ctx, taskID, func() error {
-		preview, err := s.store.PreviewManualMove(ctx, moveRequest)
-		if err != nil {
-			return err
-		}
-		if preview.Outcome == workflowstore.ManualMovePreviewOutcomeNoOp {
-			return &manualMoveNoOpBeforeInterruptError{currentNodes: preview.CurrentNodes}
-		}
-		return nil
-	})
-	var noOp *manualMoveNoOpBeforeInterruptError
-	if errors.As(err, &noOp) {
-		if target.pendingBranchReplaced {
-			return nil, workflowexecution.ErrManualMoveLifecycleConflict
-		}
-		return s.moveNoOp(ctx, noOp.currentNodes, nil)
-	}
-	if err != nil {
-		return nil, err
-	}
 	var root preparedInitiatingActionTarget
-	var required *taskpb.SelectionRequired
-	var moved workflowstore.ManualMoveResult
-	err = s.taskMutations.Run(ctx, taskID, func(ctx context.Context) error {
-		if err := s.currentNodeExecution.EnsureTaskQuiescent(taskID); err != nil {
-			return err
+	moved, err := s.currentNodeExecution.ManualMove(ctx, prepared, func(ctx context.Context) (*workflowstore.ExecutionTargetCandidate, error) {
+		root = preparedInitiatingActionTarget{}
+		fresh, err := s.preflightInitiatingActionTarget(ctx, taskID, selection, target.initialBranchAssertion)
+		if err != nil {
+			return nil, err
 		}
-		if prepared.RequiresExecutionTarget() {
-			fresh, err := s.preflightInitiatingActionTarget(ctx, taskID, selection, target.initialBranchAssertion)
-			if err != nil {
-				return err
-			}
-			var snapshot *workflowstore.ExecutionTargetSnapshot
-			snapshot, required, err = s.resolveInitiatingActionTarget(ctx, fresh)
-			if err != nil || required != nil {
-				return err
-			}
-			root, err = s.prepareExistingTaskTarget(ctx, fresh, nil, snapshot)
-			if err != nil {
-				return err
-			}
+		snapshot, required, err := s.resolveInitiatingActionTarget(ctx, fresh)
+		if err != nil {
+			return nil, err
 		}
-		var applyErr error
-		moved, applyErr = s.currentNodeExecution.ApplyManualMove(ctx, prepared, root.candidate)
-		return applyErr
+		if required != nil {
+			return nil, &manualMoveTargetSelectionRequiredError{selection: required}
+		}
+		root, err = s.prepareExistingTaskTarget(ctx, fresh, snapshot)
+		if err != nil {
+			return nil, err
+		}
+		return root.candidate, nil
 	})
-	if required != nil {
-		return moveSelection(required, err)
+	var selectionRequired *manualMoveTargetSelectionRequiredError
+	if errors.As(err, &selectionRequired) {
+		if selectionRequired.selection == nil {
+			return nil, errors.New("manual move target selection requirement has no selection details")
+		}
+		return moveSelection(selectionRequired.selection, nil)
 	}
 	if err != nil {
 		if moved.Outcome != workflowstore.ManualMoveResultOutcomeApplied && moved.Outcome != workflowstore.ManualMoveResultOutcomeNoOp {
 			return nil, err
 		}
-		slog.Error("manual move committed with post-commit lifecycle error", "task_id", taskID, "target_node_id", req.TargetNodeId, "error", err)
+		slog.Error("manual move committed with post-commit lifecycle error", "task_id", taskID, "target_node_id", moveRequest.TargetNodeID, "error", err)
 	}
-	if moved.Outcome == workflowstore.ManualMoveResultOutcomeNoOp {
+	switch moved.Outcome {
+	case workflowstore.ManualMoveResultOutcomeNoOp:
 		if target.pendingBranchReplaced {
 			return nil, workflowexecution.ErrManualMoveLifecycleConflict
 		}
 		return s.moveNoOp(ctx, moved.CurrentNodes, root.retainedPreviousWorktree)
+	case workflowstore.ManualMoveResultOutcomeApplied:
+	default:
+		return nil, errors.New("manual move completed without an applied or no-op result")
 	}
 	s.finalizeTaskAttentionResolution(moved.TaskAttentionResolution)
 	s.publishTaskEvent(ctx, taskID, workflowcontract.EventActionMoved)
@@ -1747,6 +1719,14 @@ func (s *Service) moveWorkflowTask(ctx context.Context, req *taskpb.MoveRequest)
 			CurrentNodes: nodes, RetainedPreviousWorktree: root.retainedPreviousWorktree,
 		}},
 	}, nil
+}
+
+type manualMoveTargetSelectionRequiredError struct {
+	selection *taskpb.SelectionRequired
+}
+
+func (e *manualMoveTargetSelectionRequiredError) Error() string {
+	return "manual move requires execution-target selection"
 }
 
 func moveSelection(required *taskpb.SelectionRequired, err error) (*taskpb.MoveSuccess, error) {
@@ -1789,7 +1769,7 @@ func manualMovePreviewBlocker(blocker workflowstore.ManualMoveBlocker) (taskpb.M
 
 func (s *Service) authorizeWorkflowTaskMutation(
 	ctx context.Context,
-	targetTaskID workflow.TaskID,
+	targetTaskID runtimeids.TaskID,
 	invokingSessionID *string,
 ) error {
 	if invokingSessionID == nil {
@@ -1801,7 +1781,7 @@ func (s *Service) authorizeWorkflowTaskMutation(
 		return err
 	}
 	if invokingTaskID != nil && *invokingTaskID == targetTaskID {
-		return &serverapi.WorkflowTaskMutationSelfTargetError{TaskID: string(targetTaskID)}
+		return &serverapi.WorkflowTaskMutationSelfTargetError{TaskID: targetTaskID.String()}
 	}
 	return nil
 }
@@ -1839,7 +1819,7 @@ func (s *Service) completeWorkflowTask(ctx context.Context, req *taskpb.Complete
 		return nil, err
 	}
 	completed := outcome.CommittedResult
-	var taskID workflow.TaskID
+	var taskID runtimeids.TaskID
 	if completed.PendingApproval != nil {
 		taskID = completed.PendingApproval.Source.TaskID
 	} else {
@@ -1853,7 +1833,7 @@ func (s *Service) completeWorkflowTask(ctx context.Context, req *taskpb.Complete
 		return nil, err
 	}
 	completion := &taskpb.AgentCompletion{
-		TaskId:       string(taskID),
+		TaskId:       taskID.String(),
 		CurrentNodes: nodes,
 		Handoff: &taskpb.CompletionHandoff{
 			SourceNodeDisplayName:  completed.Handoff.SourceNodeDisplayName,
@@ -1884,28 +1864,25 @@ func (s *Service) forceCompleteWorkflowTask(
 		!errors.Is(err, workflowexecution.ErrNoInterruptibleExecution) {
 		return nil, err
 	}
-	var transitionKey *string
+	move := workflowstore.ManualMoveRequest{
+		TaskID:       taskID,
+		TargetNodeID: workflow.NodeIDOf(target),
+		Commentary:   req.GetCommentary(),
+	}
 	if target.Kind() != workflow.NodeKindTerminal {
-		value := req.GetTransitionId()
-		transitionKey = &value
+		value := workflow.TransitionID(req.GetTransitionId())
+		move.TransitionKey = &value
 	}
-	var values []*taskpb.NodeOutputValues
 	if len(req.OutputValues) != 0 {
-		values = []*taskpb.NodeOutputValues{{NodeKey: string(workflow.NodeKey(source)), Outputs: req.OutputValues}}
+		move.Values = map[workflow.ModelKey]map[string]string{workflow.NodeKey(source): manualMoveOutputValues(req.OutputValues)}
 	}
-	moved, err := s.moveWorkflowTask(ctx, &taskpb.MoveRequest{
-		TaskId:        string(taskID),
-		TargetNodeId:  string(workflow.NodeIDOf(target)),
-		TransitionKey: transitionKey,
-		Values:        values,
-		Commentary:    req.Commentary,
-	})
+	moved, err := s.moveWorkflowTask(ctx, move, nil, nil, false)
 	if err != nil {
 		return nil, err
 	}
 	return &taskpb.CompleteSuccess{
 		Outcome: &taskpb.CompleteSuccess_ForcedMove{ForcedMove: &taskpb.ForcedCompletionMove{
-			TaskId:       string(taskID),
+			TaskId:       taskID.String(),
 			TargetNodeId: string(workflow.NodeIDOf(target)),
 			Outcome:      moved,
 		}},
@@ -1915,45 +1892,49 @@ func (s *Service) forceCompleteWorkflowTask(
 func (s *Service) resolveForcedCompletionMove(
 	ctx context.Context,
 	req *taskpb.CompleteRequest,
-) (workflow.TaskID, workflow.Node, workflow.Node, error) {
-	var taskID workflow.TaskID
+) (runtimeids.TaskID, workflow.Node, workflow.Node, error) {
+	var taskID runtimeids.TaskID
 	if req.TaskId != nil {
-		taskID = workflow.TaskID(*req.TaskId)
+		var err error
+		taskID, err = runtimeids.TaskIDFromProto(*req.TaskId)
+		if err != nil {
+			return runtimeids.TaskID{}, nil, nil, err
+		}
 	} else {
 		sessionID, err := s.metadata.ResolveSessionTarget(ctx, req.GetSessionId())
 		if err != nil {
-			return "", nil, nil, err
+			return runtimeids.TaskID{}, nil, nil, err
 		}
 		resolved, err := s.store.TaskIDForSession(ctx, sessionID)
 		if err != nil {
-			return "", nil, nil, err
+			return runtimeids.TaskID{}, nil, nil, err
 		}
 		if resolved == nil {
-			return "", nil, nil, serverapi.ErrWorkflowTaskCompleteTargetNotFound
+			return runtimeids.TaskID{}, nil, nil, serverapi.ErrWorkflowTaskCompleteTargetNotFound
 		}
 		taskID = *resolved
 	}
 	currentNodes, err := s.store.ListCurrentNodes(ctx, taskID)
 	if err != nil {
-		return "", nil, nil, err
+		return runtimeids.TaskID{}, nil, nil, err
 	}
 	if len(currentNodes) != 1 {
 		if len(currentNodes) == 0 {
-			return "", nil, nil, serverapi.ErrWorkflowTaskCompleteTargetNotFound
+			return runtimeids.TaskID{}, nil, nil, serverapi.ErrWorkflowTaskCompleteTargetNotFound
 		}
-		return "", nil, nil, serverapi.WorkflowTaskCompleteSelectorAmbiguousError{}
+		return runtimeids.TaskID{}, nil, nil, serverapi.WorkflowTaskCompleteSelectorAmbiguousError{}
 	}
 	scope, err := s.store.TaskExecutionScope(ctx, taskID)
 	if err != nil {
-		return "", nil, nil, err
+		return runtimeids.TaskID{}, nil, nil, err
 	}
 	definition, _, err := s.store.GetDefinition(ctx, scope.WorkflowID)
 	if err != nil {
-		return "", nil, nil, err
+		return runtimeids.TaskID{}, nil, nil, err
 	}
 	source, err := workflowNodeByID(definition, currentNodes[0].Reference.NodeID)
 	if err != nil {
-		return "", nil, nil, err
+		return runtimeids.TaskID{}, nil, nil, err
 	}
 	var target workflow.Node
 	for _, group := range definition.TransitionGroups {
@@ -1966,14 +1947,14 @@ func (s *Service) resolveForcedCompletionMove(
 			}
 			target, err = workflowNodeByID(definition, edge.TargetNodeID)
 			if err != nil {
-				return "", nil, nil, err
+				return runtimeids.TaskID{}, nil, nil, err
 			}
 			break
 		}
 		break
 	}
 	if target == nil {
-		return "", nil, nil, errors.New("forced completion transition is unavailable")
+		return runtimeids.TaskID{}, nil, nil, errors.New("forced completion transition is unavailable")
 	}
 	return taskID, source, target, nil
 }
@@ -1988,38 +1969,42 @@ func workflowNodeByID(definition workflow.Definition, nodeID workflow.NodeID) (w
 }
 
 func (s *Service) DeleteWorkflowTask(ctx context.Context, req *taskpb.DeleteRequest) (*taskpb.DeleteSuccess, error) {
+	taskID, err := runtimeids.TaskIDFromProto(req.TaskId)
+	if err != nil {
+		return nil, err
+	}
 	if s.taskWorktreeCleanup != nil {
-		if err := s.taskWorktreeCleanup.EnsureTaskWorktreeDeletable(ctx, req.TaskId); err != nil {
+		if err := s.taskWorktreeCleanup.EnsureTaskWorktreeDeletable(ctx, taskID); err != nil {
 			return nil, err
 		}
 	}
 	return observeTaskOperation(ctx, s.currentNodeExecution, func(ctx context.Context) (*taskpb.DeleteSuccess, error) {
-		return s.deleteWorkflowTask(ctx, req)
+		return s.deleteWorkflowTask(ctx, taskID)
 	})
 }
 
-func (s *Service) deleteWorkflowTask(ctx context.Context, req *taskpb.DeleteRequest) (*taskpb.DeleteSuccess, error) {
+func (s *Service) deleteWorkflowTask(ctx context.Context, taskID runtimeids.TaskID) (*taskpb.DeleteSuccess, error) {
 	response := &taskpb.DeleteSuccess{}
-	err := s.taskMutations.Run(ctx, workflow.TaskID(req.TaskId), func(ctx context.Context) error {
+	err := s.taskMutations.Run(ctx, taskID, func(ctx context.Context) error {
 		if s.currentNodeExecution == nil {
 			return errors.New("current node workflow execution is required")
 		}
-		if err := s.currentNodeExecution.EnsureTaskQuiescent(workflow.TaskID(req.TaskId)); err != nil {
+		if err := s.currentNodeExecution.EnsureTaskQuiescent(taskID); err != nil {
 			return err
 		}
 		if s.taskWorktreeCleanup != nil {
-			cleanup, err := s.taskWorktreeCleanup.DeleteTaskWorktree(ctx, req.TaskId)
+			cleanup, err := s.taskWorktreeCleanup.DeleteTaskWorktree(ctx, taskID)
 			if err != nil {
 				return err
 			}
 			response.BranchCleanup = cleanup
 		}
-		result, err := s.store.DeleteTask(ctx, workflow.TaskID(req.TaskId))
+		result, err := s.store.DeleteTask(ctx, taskID)
 		if err != nil {
 			return err
 		}
 		s.finalizeTaskAttentionResolution(result.TaskAttentionResolution)
-		s.publishProjectWorkflowEvent(ctx, result.ProjectID, result.WorkflowID, workflowcontract.EventResourceTask, workflowcontract.EventActionDeleted, req.TaskId)
+		s.publishProjectWorkflowEvent(ctx, result.ProjectID, result.WorkflowID, workflowcontract.EventResourceTask, workflowcontract.EventActionDeleted, taskID.String())
 		return nil
 	})
 	if err != nil {
@@ -2047,7 +2032,11 @@ func (s *Service) ListWorkflowAttention(ctx context.Context, req *taskpb.Attenti
 }
 
 func (s *Service) ListWorkflowTaskAttention(ctx context.Context, req *taskpb.TaskAttentionListRequest) (*taskpb.TaskAttentionListSuccess, error) {
-	return s.readModels.Attention.ListTask(ctx, req)
+	taskID, err := runtimeids.TaskIDFromProto(req.TaskId)
+	if err != nil {
+		return nil, err
+	}
+	return s.readModels.Attention.ListTask(ctx, taskID)
 }
 
 func (s *Service) ListWorkflowTaskSessions(ctx context.Context, req *taskpb.TaskOffsetPageRequest) (*taskpb.SessionListSuccess, error) {
@@ -2055,12 +2044,16 @@ func (s *Service) ListWorkflowTaskSessions(ctx context.Context, req *taskpb.Task
 }
 
 func (s *Service) AddWorkflowTaskComment(ctx context.Context, req *taskpb.CommentAddRequest) (*taskpb.CommentAddSuccess, error) {
-	author := protoapi.TaskCommentAuthor.FromProto(req.Author)
-	comment, err := s.store.AddComment(ctx, workflow.TaskID(req.TaskId), req.Body, author, req.GetAuthorId())
+	taskID, err := runtimeids.TaskIDFromProto(req.TaskId)
 	if err != nil {
 		return nil, err
 	}
-	s.publishTaskEvent(ctx, workflow.TaskID(req.TaskId), workflowcontract.EventActionCommentAdded, comment.ID)
+	author := protoapi.TaskCommentAuthor.FromProto(req.Author)
+	comment, err := s.store.AddComment(ctx, taskID, req.Body, author, req.GetAuthorId())
+	if err != nil {
+		return nil, err
+	}
+	s.publishTaskEvent(ctx, taskID, workflowcontract.EventActionCommentAdded, comment.ID)
 	projected, err := workflowview.Comment(comment)
 	if err != nil {
 		return nil, err
@@ -2069,12 +2062,16 @@ func (s *Service) AddWorkflowTaskComment(ctx context.Context, req *taskpb.Commen
 }
 
 func (s *Service) ListWorkflowTaskComments(ctx context.Context, req *taskpb.TaskOffsetPageRequest) (*taskpb.CommentListSuccess, error) {
-	window := workflowview.TaskPageWindow(req)
-	totalCount, err := s.store.CountTaskComments(ctx, workflow.TaskID(req.TaskId))
+	taskID, err := runtimeids.TaskIDFromProto(req.TaskId)
 	if err != nil {
 		return nil, err
 	}
-	comments, err := s.store.ListCommentsPage(ctx, workflow.TaskID(req.TaskId), window.Offset, window.Limit+1)
+	window := workflowview.TaskPageWindow(req)
+	totalCount, err := s.store.CountTaskComments(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	comments, err := s.store.ListCommentsPage(ctx, taskID, window.Offset, window.Limit+1)
 	if err != nil {
 		return nil, err
 	}
@@ -2104,7 +2101,7 @@ func (s *Service) ReplaceWorkflowTaskComment(ctx context.Context, req *taskpb.Co
 	if err := s.store.ReplaceComment(ctx, req.CommentId, req.Body); err != nil {
 		return nil, err
 	}
-	s.publishProjectWorkflowEvent(ctx, projectID, workflowID, workflowcontract.EventResourceTask, workflowcontract.EventActionCommentUpdated, taskID, req.CommentId)
+	s.publishProjectWorkflowEvent(ctx, projectID, workflowID, workflowcontract.EventResourceTask, workflowcontract.EventActionCommentUpdated, taskID.String(), req.CommentId)
 	return &emptypb.Empty{}, nil
 }
 
@@ -2116,7 +2113,7 @@ func (s *Service) DeleteWorkflowTaskComment(ctx context.Context, req *taskpb.Com
 	if err := s.store.DeleteComment(ctx, req.CommentId); err != nil {
 		return nil, err
 	}
-	s.publishProjectWorkflowEvent(ctx, projectID, workflowID, workflowcontract.EventResourceTask, workflowcontract.EventActionCommentDeleted, taskID, req.CommentId)
+	s.publishProjectWorkflowEvent(ctx, projectID, workflowID, workflowcontract.EventResourceTask, workflowcontract.EventActionCommentDeleted, taskID.String(), req.CommentId)
 	return &emptypb.Empty{}, nil
 }
 
@@ -2148,19 +2145,8 @@ func (s *Service) ListWorkflowBoardNodeCards(ctx context.Context, req *taskpb.Bo
 	return s.readModels.Board.ListNodeCards(ctx, req)
 }
 
-func (s *Service) SubscribeWorkflowProject(ctx context.Context, req *pb.ProjectSubscribeRequest) (apicontract.WorkflowEventSubscription, error) {
-	return s.events.subscribe(req.ProjectId, nil), nil
-}
-
-func (s *Service) SubscribeWorkflow(ctx context.Context, req *pb.WorkflowSubscribeRequest) (apicontract.WorkflowEventSubscription, error) {
-	if _, err := s.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: req.WorkflowId}); err != nil {
-		return nil, err
-	}
-	workflowID, err := runtimeids.WorkflowIDFromProto(req.WorkflowId)
-	if err != nil {
-		return nil, err
-	}
-	return s.events.subscribe(nil, &workflowID), nil
+func (s *Service) SubscribeWorkflowProject(context.Context, *emptypb.Empty) (apicontract.WorkflowEventSubscription, error) {
+	return s.events.Subscribe(), nil
 }
 
 func (s *Service) GetWorkflowTask(ctx context.Context, req *taskpb.GetRequest) (*taskpb.GetSuccess, error) {
@@ -2169,7 +2155,11 @@ func (s *Service) GetWorkflowTask(ctx context.Context, req *taskpb.GetRequest) (
 		err    error
 	)
 	if req.TaskId != nil {
-		detail, err = s.readModels.TaskDetail.GetTask(ctx, *req.TaskId)
+		taskID, parseErr := runtimeids.TaskIDFromProto(*req.TaskId)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		detail, err = s.readModels.TaskDetail.GetTask(ctx, taskID)
 	} else if req.ProjectId != nil {
 		detail, err = s.readModels.TaskDetail.GetTaskByProjectShortID(ctx, *req.ProjectId, req.GetShortId())
 	} else {
@@ -2204,7 +2194,7 @@ func workflowUnlinkProjectResponse(result workflowstore.ProjectWorkflowUnlinkRes
 	for _, blocker := range result.Blockers {
 		dto := &pb.UnlinkProjectBlocker{Code: blocker.Code, Message: blocker.Message, Count: int32(blocker.Count)}
 		for _, task := range blocker.Tasks {
-			dto.Tasks = append(dto.Tasks, &pb.UnlinkTaskReference{TaskId: string(task.TaskID), ShortId: task.ShortID, Title: task.Title})
+			dto.Tasks = append(dto.Tasks, &pb.UnlinkTaskReference{TaskId: task.TaskID.String(), ShortId: task.ShortID, Title: task.Title})
 		}
 		resp.Blockers = append(resp.Blockers, dto)
 	}

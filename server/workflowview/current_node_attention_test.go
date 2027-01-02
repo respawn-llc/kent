@@ -46,7 +46,7 @@ func TestAttentionProjectsPendingApprovalAndInterruptedCurrentNode(t *testing.T)
 	}
 
 	approvalAttention := approvalFixture.attention(t)
-	approvals, err := approvalAttention.ListTask(approvalFixture.ctx, &taskpb.TaskAttentionListRequest{TaskId: string(approvalStarted.task.ID)})
+	approvals, err := approvalAttention.ListTask(approvalFixture.ctx, approvalStarted.task.ID)
 	if err != nil {
 		t.Fatalf("Attention.ListTask approval: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestAttentionProjectsPendingApprovalAndInterruptedCurrentNode(t *testing.T)
 	if record.ShortID == nil || detail.CurrentNode.ShortId == nil || *detail.CurrentNode.ShortId != record.ShortID.Int64() {
 		t.Fatalf("interrupted Session number = %v, want %v", detail.CurrentNode.ShortId, record.ShortID)
 	}
-	if interrupted.TaskId != string(interruptedStarted.task.ID) ||
+	if interrupted.TaskId != interruptedStarted.task.ID.String() ||
 		detail == nil || detail.CurrentNode == nil ||
 		detail.CurrentNode.NodeId != string(interruptedFixture.agentNodeID) ||
 		detail.CurrentNode.GetSessionId() != interruptedSessionID.String() ||
@@ -87,7 +87,7 @@ func TestAttentionProjectsPendingApprovalAndInterruptedCurrentNode(t *testing.T)
 		t.Fatalf("interrupted attention item = %+v, want Current Node identity", interrupted)
 	}
 	requireAttentionMessageOmitted(t, interrupted)
-	taskInterruptions, err := interruptedAttention.ListTask(interruptedFixture.ctx, &taskpb.TaskAttentionListRequest{TaskId: string(interruptedStarted.task.ID)})
+	taskInterruptions, err := interruptedAttention.ListTask(interruptedFixture.ctx, interruptedStarted.task.ID)
 	if err != nil {
 		t.Fatalf("Attention.ListTask interrupted: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestAttentionPaginatesDurableCurrentStateAndScopesTaskQuery(t *testing.T) {
 	}
 	if len(first.Items) != 2 ||
 		first.Items[0].GetApproval() == nil ||
-		first.Items[1].TaskId != string(firstInterrupted.task.ID) ||
+		first.Items[1].TaskId != firstInterrupted.task.ID.String() ||
 		first.NextPageToken == nil {
 		t.Fatalf("first attention page = %+v token %v", first.Items, first.NextPageToken)
 	}
@@ -160,17 +160,15 @@ func TestAttentionPaginatesDurableCurrentStateAndScopesTaskQuery(t *testing.T) {
 		t.Fatalf("Attention.List second: %v", err)
 	}
 	if len(second.Items) != 1 ||
-		second.Items[0].TaskId != string(secondInterrupted.task.ID) ||
+		second.Items[0].TaskId != secondInterrupted.task.ID.String() ||
 		second.NextPageToken != nil {
 		t.Fatalf("second attention page = %+v token %v", second.Items, second.NextPageToken)
 	}
-	scoped, err := attention.ListTask(fixture.ctx, &taskpb.TaskAttentionListRequest{
-		TaskId: string(secondInterrupted.task.ID),
-	})
+	scoped, err := attention.ListTask(fixture.ctx, secondInterrupted.task.ID)
 	if err != nil {
 		t.Fatalf("Attention.ListTask: %v", err)
 	}
-	if len(scoped.Items) != 1 || scoped.Items[0].TaskId != string(secondInterrupted.task.ID) {
+	if len(scoped.Items) != 1 || scoped.Items[0].TaskId != secondInterrupted.task.ID.String() {
 		t.Fatalf("task-scoped attention = %+v", scoped.Items)
 	}
 	if _, err := attention.List(fixture.ctx, &taskpb.AttentionListRequest{
@@ -247,7 +245,7 @@ func TestAttentionProjectsUnavailableAndAvailableApprovalsOnTheSamePage(t *testi
 		t.Helper()
 		detail := item.GetApproval()
 		snapshot := detail.GetApprovalSnapshot()
-		if item.TaskId != string(approval.Source.TaskID) || detail.GetApprovalId() != approval.ID.String() ||
+		if item.TaskId != approval.Source.TaskID.String() || detail.GetApprovalId() != approval.ID.String() ||
 			snapshot.GetChoiceAvailability() != availability || snapshot.GetCommentary() != approval.Commentary ||
 			snapshot.GetSourceNodeDisplayName() != renamedSource || len(snapshot.GetTargets()) != len(targetNames) {
 			t.Fatalf("approval attention = %+v; want %s (%v), %d targets", item, approval.ID, availability, len(targetNames))
@@ -264,7 +262,7 @@ func TestAttentionProjectsUnavailableAndAvailableApprovalsOnTheSamePage(t *testi
 	}
 	check(first.Items[0], current, taskpb.ApprovalChoiceAvailability_APPROVAL_CHOICE_AVAILABILITY_AVAILABLE, renamedTarget)
 	check(first.Items[1], stale, taskpb.ApprovalChoiceAvailability_APPROVAL_CHOICE_AVAILABILITY_UNAVAILABLE)
-	scoped, err := attention.ListTask(fixture.ctx, &taskpb.TaskAttentionListRequest{TaskId: string(staleTask.task.ID)})
+	scoped, err := attention.ListTask(fixture.ctx, staleTask.task.ID)
 	if err != nil || len(scoped.GetItems()) != 1 {
 		t.Fatalf("task inbox = %+v, %v; want only the scoped approval", scoped, err)
 	}
@@ -306,7 +304,7 @@ func TestAttentionAndDetailProjectLiveQuestionFromExactScope(t *testing.T) {
 		t.Fatalf("TaskList.List waiting question: %v", err)
 	}
 	if len(listed.Tasks) != 1 ||
-		listed.Tasks[0].TaskId != string(started.task.ID) ||
+		listed.Tasks[0].TaskId != started.task.ID.String() ||
 		listed.Tasks[0].Status.Kind != taskpb.TaskStatusKind_TASK_STATUS_KIND_WAITING_QUESTION ||
 		len(listed.Tasks[0].Status.AttentionTypes) != 1 ||
 		listed.Tasks[0].Status.AttentionTypes[0] != taskpb.TaskAttentionKind_TASK_ATTENTION_KIND_QUESTION {
@@ -328,9 +326,7 @@ func TestAttentionAndDetailProjectLiveQuestionFromExactScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewAttention: %v", err)
 	}
-	taskAttention, err := attention.ListTask(fixture.ctx, &taskpb.TaskAttentionListRequest{
-		TaskId: string(started.task.ID),
-	})
+	taskAttention, err := attention.ListTask(fixture.ctx, started.task.ID)
 	if err != nil {
 		t.Fatalf("Attention.ListTask: %v", err)
 	}
@@ -356,9 +352,7 @@ func TestAttentionAndDetailProjectLiveQuestionFromExactScope(t *testing.T) {
 		prompt.CurrentNode.NodeId != string(fixture.agentNodeID) {
 		t.Fatalf("question attention = %+v", taskAttention.Items)
 	}
-	unrelatedAttention, err := attention.ListTask(fixture.ctx, &taskpb.TaskAttentionListRequest{
-		TaskId: string(unrelated.task.ID),
-	})
+	unrelatedAttention, err := attention.ListTask(fixture.ctx, unrelated.task.ID)
 	if err != nil {
 		t.Fatalf("Attention.ListTask unrelated: %v", err)
 	}
@@ -367,13 +361,13 @@ func TestAttentionAndDetailProjectLiveQuestionFromExactScope(t *testing.T) {
 	}
 	pending := &prompts[question.sessionID.String()][0]
 	pending.Request.StepID = workflowViewApprovalRequest().StepID
-	stale, err := attention.ListTask(fixture.ctx, &taskpb.TaskAttentionListRequest{TaskId: string(started.task.ID)})
+	stale, err := attention.ListTask(fixture.ctx, started.task.ID)
 	if err != nil || len(stale.Items) != 0 {
 		t.Fatalf("prompt from another Step matched live call: %v, %v", stale, err)
 	}
 	pending.Request = question.request
 	pending.ScopeID = runtimeids.NewExecutionScopeID()
-	stale, err = attention.ListTask(fixture.ctx, &taskpb.TaskAttentionListRequest{TaskId: string(started.task.ID)})
+	stale, err = attention.ListTask(fixture.ctx, started.task.ID)
 	if err != nil || len(stale.Items) != 0 {
 		t.Fatalf("prompt from another execution matched live call: %v, %v", stale, err)
 	}
@@ -385,7 +379,7 @@ func TestAttentionAndDetailProjectLiveQuestionFromExactScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewTaskDetail: %v", err)
 	}
-	projected, err := detail.GetTask(fixture.ctx, string(started.task.ID))
+	projected, err := detail.GetTask(fixture.ctx, started.task.ID)
 	if err != nil {
 		t.Fatalf("TaskDetail.GetTask: %v", err)
 	}
@@ -424,9 +418,7 @@ func TestAttentionProjectsLiveSessionApprovalFromExactScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewAttention: %v", err)
 	}
-	response, err := attention.ListTask(fixture.ctx, &taskpb.TaskAttentionListRequest{
-		TaskId: string(started.task.ID),
-	})
+	response, err := attention.ListTask(fixture.ctx, started.task.ID)
 	if err != nil {
 		t.Fatalf("Attention.ListTask: %v", err)
 	}
@@ -500,9 +492,7 @@ func TestAttentionOmitsLivePromptThatRetiredBeforePromptProjection(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewAttention: %v", err)
 	}
-	response, err := attention.ListTask(fixture.ctx, &taskpb.TaskAttentionListRequest{
-		TaskId: string(started.task.ID),
-	})
+	response, err := attention.ListTask(fixture.ctx, started.task.ID)
 	if err != nil {
 		t.Fatalf("Attention.ListTask: %v", err)
 	}

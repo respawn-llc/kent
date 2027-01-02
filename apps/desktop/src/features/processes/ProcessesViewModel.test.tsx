@@ -21,7 +21,8 @@ function setup() {
   const view = renderHook(
     (selected) => {
       const model = useMemo(
-        () => createProcessesViewModel({ api: services.api, client, target: selected }),
+        () =>
+          createProcessesViewModel({ api: services.api, client, logger: services.logger, target: selected }),
         [selected],
       );
       return {
@@ -121,10 +122,16 @@ it("hides cached content on failure and retries only on an explicit action with 
   await act(async () => {
     view.observation.publish("a");
   });
+  await waitFor(() => {
+    expect(view.result.current.state).toMatchObject({ kind: "ready", processes: [{ id: "a" }] });
+  });
   await act(async () => {
     view.observation.fail(new Error("lost"));
   });
-  expect(view.result.current.state.kind).toBe("error");
+  await waitFor(() => {
+    expect(view.result.current.state.kind).toBe("error");
+  });
+  expect(view.logger.entries()).toHaveLength(0);
   expect(view.result.current.state).not.toHaveProperty("processes");
   await waitFor(() => {
     expect(view.transport.descriptorSubscriptions).toHaveLength(0);
@@ -140,7 +147,9 @@ it("hides cached content on failure and retries only on an explicit action with 
   await act(async () => {
     view.observation.publish("b");
   });
-  expect(view.result.current.state).toMatchObject({ kind: "ready", processes: [{ id: "b" }] });
+  await waitFor(() => {
+    expect(view.result.current.state).toMatchObject({ kind: "ready", processes: [{ id: "b" }] });
+  });
   expect(view.transport.descriptorCalls).toHaveLength(0);
 });
 
@@ -173,4 +182,5 @@ it("switches observation with the selected Session and releases it on close with
     expect(view.transport.descriptorSubscriptions).toHaveLength(0);
   });
   expect(view.transport.descriptorCalls).toHaveLength(0);
+  expect(view.logger.entries()).toHaveLength(0);
 });

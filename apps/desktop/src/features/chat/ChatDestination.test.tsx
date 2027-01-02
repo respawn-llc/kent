@@ -6,9 +6,10 @@ import { QueryClient } from "@tanstack/react-query";
 
 import { pendingWorkItemIDFromProto, type ChatInputMutationResult, type ChatSettingsRead } from "@/api";
 import { createTestServices } from "@/test-support/app-services";
-import { deferred } from "@/test-support/chat-runtime";
+import { deferred, mainViewRead } from "@/test-support/chat-runtime";
 import { queryKeys, readBrowserStorage, writeBrowserStorage } from "@/app-facade";
 import { appI18n } from "@/i18n";
+import { WindowChromeTitleProbe } from "@/test-support/window-chrome-title-probe";
 import {
   worktreeBrowserFixtureRoute,
   worktreeBrowserFixtureEntry,
@@ -21,6 +22,7 @@ import {
   baseline,
   catalog,
   renderDestination,
+  sessionWithPrompts,
 } from "@/test-support/chat-destination";
 let restoreStorage: (() => void) | undefined;
 beforeEach(() => {
@@ -31,6 +33,24 @@ afterEach(() => {
   restoreStorage = undefined;
 });
 import { setup } from "./chatDestinationFixture.test";
+
+it("uses localized Chat chrome copy for a loaded unnamed main Session", async () => {
+  const read = mainViewRead();
+  const view = sessionWithPrompts(
+    (services) => {
+      vi.spyOn(services.api.chat, "getMainView").mockResolvedValue({
+        ...read,
+        mainView: { ...read.mainView, sessionName: null },
+      });
+    },
+    undefined,
+    <WindowChromeTitleProbe />,
+  );
+  await waitFor(() => {
+    expect(screen.getByTestId("window-title")).toHaveTextContent(appI18n.t("chat.newSessionTitle"));
+  });
+  view.unmount();
+});
 
 it("preserves editing before a workspace resolves and admits no early actions", async () => {
   const view = setup([], { kind: "new_chat", projectID: opening.projectID, workspace: null });

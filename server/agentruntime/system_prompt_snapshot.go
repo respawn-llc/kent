@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -163,49 +162,8 @@ func pathWithinRoot(path string, root string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
-func (e *Engine) reviewerSystemPrompt(ctx context.Context) (string, error) {
-	if prompt, ok, err := e.ensureReviewerPromptFresh(ctx); err != nil {
-		return "", err
-	} else if ok {
-		return prompt, nil
-	}
-	if prompt, ok := e.lockedReviewerPromptSnapshot(); ok {
-		return prompt, nil
-	}
-	prompt, err := e.buildReviewerPromptSnapshot()
-	if err != nil {
-		return "", err
-	}
-	if e.cfg.Reviewer.SystemPromptFile == nil {
-		return prompt, nil
-	}
-	if err := e.store.BackfillLockedReviewerPrompt(prompt); err != nil {
-		return "", err
-	}
-	if prompt, ok := e.lockedReviewerPromptSnapshot(); ok {
-		return prompt, nil
-	}
-	e.lockedContractState().FillReviewerPrompt(prompt)
-	return prompt, nil
-}
-
-func (e *Engine) lockedReviewerPromptSnapshot() (string, bool) {
-	if e == nil {
-		return "", false
-	}
-	return e.lockedContractState().ReviewerPromptSnapshot()
-}
-
 // errReadReviewerSystemPromptFile wraps failures to read the configured reviewer.system_prompt_file.
 var errReadReviewerSystemPromptFile = errors.New("read reviewer.system_prompt_file")
-
-func (e *Engine) buildReviewerPromptSnapshot() (string, error) {
-	path := e.cfg.Reviewer.SystemPromptFile
-	if path == nil {
-		return prompts.ReviewerSystemPrompt, nil
-	}
-	return buildReviewerPromptSnapshotFromFile(*path)
-}
 
 func buildReviewerPromptSnapshotFromFile(path string) (string, error) {
 	data, err := os.ReadFile(path)

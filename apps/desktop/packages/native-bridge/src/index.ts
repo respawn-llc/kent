@@ -347,7 +347,7 @@ export function createTauriNativeBridge(platform: NativePlatform = "unknown"): N
     },
     dialogs: {
       async openWindow(options: NativeDialogWindowOptions): Promise<NativeDialogOpenResult> {
-        return openNativeDialogWindow(options);
+        return openNativeDialogWindow(options, platform);
       },
     },
   };

@@ -57,6 +57,8 @@ func (grokResponsesPolicy) reasoningEntries(entries []ReasoningEntry) []Reasonin
 	return entries
 }
 
+func (grokResponsesPolicy) plaintextReasoning() bool { return false }
+
 func (grokResponsesPolicy) requestHeaders(string, Request, responsesDispatchPreparation) http.Header {
 	return http.Header{}
 }

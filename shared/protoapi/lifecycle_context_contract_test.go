@@ -28,20 +28,20 @@ func TestTranscriptSessionNameMustBeNonblankWhenPresent(t *testing.T) {
 	}
 }
 
-func TestTranscriptWorkflowTaskMustBeNonblankWhenPresent(t *testing.T) {
+func TestTranscriptWorkflowTaskMustBeUUIDWhenPresent(t *testing.T) {
 	if err := protoapi.Validate(&transcriptpb.SessionStatus{
 		ReviewerFrequency: "off", ThinkingLevel: "medium", CompactionMode: "none",
 	}); err != nil {
 		t.Fatalf("absent workflow: %v", err)
 	}
-	for _, task := range []string{" \t", "task-1"} {
+	for _, task := range []string{" \t", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"} {
 		message := &transcriptpb.SessionStatus{
 			ReviewerFrequency: "off",
 			ThinkingLevel:     "medium",
 			CompactionMode:    "none",
 			Workflow:          &runtimepb.WorkflowSessionStatus{TaskId: task, WorkflowId: "workflow-1"},
 		}
-		if err := protoapi.Validate(message); (err == nil) != (task == "task-1") {
+		if err := protoapi.Validate(message); (err == nil) != (task == "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa") {
 			t.Errorf("task %q acceptance = %v", task, err)
 		}
 	}

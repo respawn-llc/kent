@@ -59,7 +59,7 @@ export function createTaskDetailEditing(
     restored?.descriptionPresentation ?? initialDescriptionPresentationState,
   );
   const selectedTab = Atom.make<"comments" | "activity">(restored?.selectedTab ?? "comments");
-  const dependencyFocus = Atom.make<number | null>(null);
+  const dependencyFocus = Atom.make<Readonly<{ kind: "dependencies" }> | null>(null);
   const retained = Atom.make((get) => ({
     ...get(drafts),
     editingComment: commentEditContent(get(editingComment)),
@@ -103,9 +103,7 @@ export function createTaskDetailEditing(
       Atom.set(descriptionPresentation, value),
     ),
     selectTab: Atom.fn<"comments" | "activity">()((value) => Atom.set(selectedTab, value)),
-    focusDependencies: Atom.fn(() =>
-      Atom.update(dependencyFocus, (current) => (current === null ? 1 : current + 1)),
-    ),
+    focusDependencies: Atom.fn(() => Atom.set(dependencyFocus, { kind: "dependencies" })),
   } as const;
   return { drafts, editingComment, newCommentBody, view } as const;
 }

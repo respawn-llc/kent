@@ -8,7 +8,6 @@ import (
 
 	"core/cli/app/internal/worktreeui"
 	tuiinput "core/cli/tui/input"
-	"core/shared/apicontract"
 	"core/shared/protoapi"
 	chatpb "core/shared/protoapi/gen/kent/api/chat"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
@@ -78,7 +77,6 @@ type uiWorktreeCreateDialogState struct {
 	action           uiWorktreeCreateAction
 	errorText        string
 	baseRefErrorText string
-	submitting       bool
 	resolving        bool
 	submitPending    bool
 	resolveToken     uint64
@@ -88,7 +86,9 @@ type uiWorktreeCreateDialogState struct {
 }
 
 type uiWorktreeSetupProgressState struct {
-	cancel context.CancelFunc
+	cancel  context.CancelFunc
+	service worktreeui.Service
+	events  chan worktreeSetupEventMsg
 }
 
 type uiWorktreeDeleteAction = worktreeui.DeleteAction
@@ -112,72 +112,80 @@ type uiWorktreeDeleteDialogState struct {
 	selectedAction     uiWorktreeDeleteAction
 	preferDeleteBranch bool
 	errorText          string
-	submitting         bool
+	deletion           *worktreeDeletion
 	forceFolderRemoval bool
 }
 
 type uiWorktreeOverlayState struct {
-	open                          bool
-	listPending                   bool
-	deleteTargetResolutionPending bool
-	phase                         uiWorktreeOverlayPhase
-	selection                     int
-	target                        *worktreepb.SessionExecutionTarget
-	entries                       []worktreeui.Item
-	errorText                     string
-	mutationToken                 uint64
-	switchToken                   uint64
-	switchPending                 bool
-	queuedTransition              *runtimeinput.PendingWorkWorktreeTransition
-	selectedIdentity              worktreeui.SelectionIdentity
-	intent                        uiWorktreeOpenIntent
-	create                        uiWorktreeCreateDialogState
-	deleteConfirm                 uiWorktreeDeleteDialogState
-	inputCursor                   uiInputFieldCursor
+	open             bool
+	list             *worktreeListDestination
+	deletePreview    *worktreeDeletePreview
+	phase            uiWorktreeOverlayPhase
+	selection        int
+	target           *worktreepb.SessionExecutionTarget
+	entries          []worktreeui.Item
+	errorText        string
+	selectedIdentity worktreeui.SelectionIdentity
+	intent           uiWorktreeOpenIntent
+	create           uiWorktreeCreateDialogState
+	deleteConfirm    uiWorktreeDeleteDialogState
+	inputCursor      uiInputFieldCursor
+}
+
+type worktreeListDestination struct {
+	workspace uiWorkspaceContext
+	inFlight  int
 }
 
 type worktreeListDoneMsg struct {
-	token     uint64
-	workspace *worktreepb.WorkspaceListSuccess
-	err       error
+	destination *worktreeListDestination
+	workspace   *worktreepb.WorkspaceListSuccess
+	err         error
+}
+
+type worktreeDeletePreview struct {
+	workspace          uiWorkspaceContext
+	selector           string
+	preferDeleteBranch bool
 }
 
 type worktreeDeleteTargetResolvedMsg struct {
-	generation         uint64
-	preview            *worktreepb.DeletePreviewSuccess
-	preferDeleteBranch bool
-	err                error
+	request *worktreeDeletePreview
+	preview *worktreepb.DeletePreviewSuccess
+	err     error
 }
 
 type worktreeCreateDoneMsg struct {
-	workspace      *worktreepb.TransitionWorkspace
-	token          uint64
+	setup          *uiWorktreeSetupProgressState
 	resp           *worktreepb.CreateSuccess
 	err            error
 	session        *chatpb.ExistingSessionTarget
+	sessionID      runtimeids.SessionID
 	createdSession bool
 }
 
 type worktreeSetupEventMsg struct {
-	token  uint64
-	event  *worktreepb.SetupEvent
-	err    error
-	events <-chan worktreeSetupEventMsg
+	setup *uiWorktreeSetupProgressState
+	event *worktreepb.SetupEvent
+	err   error
 }
 
 type worktreeSwitchDoneMsg struct {
-	token      uint64
-	sessionID  runtimeids.SessionID
-	transition runtimeinput.PendingWorkWorktreeTransition
-	ack        *worktreepb.ScheduledAcknowledgement
-	err        error
+	ack *worktreepb.ScheduledAcknowledgement
+	err error
+}
+
+type worktreeDeletion struct {
+	workspace    uiWorkspaceContext
+	target       worktreeui.Item
+	force        bool
+	branchPolicy worktreepb.BranchCleanupMode
 }
 
 type worktreeDeleteDoneMsg struct {
-	token  uint64
-	target string
-	resp   *worktreepb.DeleteSuccess
-	err    error
+	deletion *worktreeDeletion
+	resp     *worktreepb.DeleteSuccess
+	err      error
 }
 
 func newWorktreeCreateDialog(suggestedBranch string) uiWorktreeCreateDialogState {
@@ -206,22 +214,28 @@ func (s uiWorktreeOverlayState) visibleErrorText() string {
 }
 
 func (s uiWorktreeOverlayState) isLoading() bool {
-	return s.listPending || s.deleteTargetResolutionPending
+	return (s.list != nil && s.list.inFlight > 0) || s.deletePreview != nil
 }
 
 func (s uiWorktreeOverlayState) hasPendingOperation() bool {
-	return s.isLoading() || s.create.submitting || s.deleteConfirm.submitting
+	return s.isLoading() || s.hasPendingMutation()
+}
+
+func (s uiWorktreeOverlayState) hasPendingMutation() bool {
+	return s.create.setupProgress != nil || s.deleteConfirm.deletion != nil
 }
 
 func (m *uiModel) openWorktreeOverlay(intent uiWorktreeOpenIntent) {
 	if m == nil {
 		return
 	}
-	m.invalidateWorktreeListRequest()
+	if m.worktrees.list != nil && m.worktrees.list.workspace != m.workspaceContext {
+		m.worktrees.entries = nil
+	}
+	m.worktrees.list = &worktreeListDestination{workspace: m.workspaceContext}
 	m.invalidateWorktreeDeleteTargetResolution()
 	m.worktrees.open = true
 	m.worktrees.phase = uiWorktreeOverlayPhaseList
-	m.worktrees.listPending = true
 	m.worktrees.errorText = ""
 	m.worktrees.intent = intent
 	m.worktrees.create = uiWorktreeCreateDialogState{}
@@ -236,14 +250,16 @@ func (m *uiModel) closeWorktreeOverlay() {
 	if m == nil {
 		return
 	}
-	if m.worktrees.switchPending {
+	if m.worktreeSwitch != nil {
 		return
 	}
+	m.dismissWorktreeOverlay()
+}
+
+func (m *uiModel) dismissWorktreeOverlay() {
 	if m.worktrees.create.setupProgress != nil && m.worktrees.create.setupProgress.cancel != nil {
 		m.worktrees.create.setupProgress.cancel()
 	}
-	m.invalidateWorktreeListRequest()
-	m.invalidateWorktreeDeleteTargetResolution()
 	m.worktrees = uiWorktreeOverlayState{}
 	m.restorePrimaryInputMode()
 }
@@ -252,14 +268,21 @@ func (m *uiModel) requestWorktreeListCmd() tea.Cmd {
 	if m == nil {
 		return nil
 	}
-	m.worktreeListGeneration = nextNonZeroToken(m.worktreeListGeneration)
-	token := m.worktreeListGeneration
-	m.worktrees.listPending = true
+	destination := m.worktrees.list
+	if destination == nil || destination.workspace != m.workspaceContext {
+		if destination != nil {
+			m.worktrees.entries = nil
+			m.worktrees.selection = 0
+		}
+		destination = &worktreeListDestination{workspace: m.workspaceContext}
+		m.worktrees.list = destination
+	}
+	destination.inFlight++
 	m.worktrees.errorText = ""
 	service := m.worktreeMutationService()
 	return func() tea.Msg {
 		resp, err := service.ListWorkspace()
-		return worktreeListDoneMsg{token: token, workspace: resp, err: err}
+		return worktreeListDoneMsg{destination: destination, workspace: resp, err: err}
 	}
 }
 
@@ -405,14 +428,15 @@ func (m *uiModel) worktreeDeleteTargetResolveCmd(selector string, preferDeleteBr
 	if m == nil {
 		return nil
 	}
-	m.deleteTargetResolutionGeneration = nextNonZeroToken(m.deleteTargetResolutionGeneration)
-	generation := m.deleteTargetResolutionGeneration
-	m.worktrees.deleteTargetResolutionPending = true
+	request := &worktreeDeletePreview{
+		workspace: m.workspaceContext, selector: selector, preferDeleteBranch: preferDeleteBranch,
+	}
+	m.worktrees.deletePreview = request
 	m.worktrees.errorText = ""
 	service := m.worktreeMutationService()
 	return func() tea.Msg {
-		preview, err := service.PreviewDelete(selector)
-		return worktreeDeleteTargetResolvedMsg{generation: generation, preview: preview, preferDeleteBranch: preferDeleteBranch, err: err}
+		preview, err := service.PreviewDelete(request.selector)
+		return worktreeDeleteTargetResolvedMsg{request: request, preview: preview, err: err}
 	}
 }
 
@@ -420,16 +444,7 @@ func (m *uiModel) invalidateWorktreeDeleteTargetResolution() {
 	if m == nil {
 		return
 	}
-	m.deleteTargetResolutionGeneration = nextNonZeroToken(m.deleteTargetResolutionGeneration)
-	m.worktrees.deleteTargetResolutionPending = false
-}
-
-func (m *uiModel) invalidateWorktreeListRequest() {
-	if m == nil {
-		return
-	}
-	m.worktreeListGeneration = nextNonZeroToken(m.worktreeListGeneration)
-	m.worktrees.listPending = false
+	m.worktrees.deletePreview = nil
 }
 
 func (m *uiModel) suggestedWorktreeBranchFromEntries() string {
@@ -458,34 +473,34 @@ func (m *uiModel) worktreeCreateCmd(req *worktreepb.CreateRequest) tea.Cmd {
 	}
 	draft := m.mainEditor.Text()
 	createSession := m.createSession
-	m.worktrees.mutationToken++
-	token := m.worktrees.mutationToken
 	if _, err := worktreecontract.ParseSetupOperationID(req.SetupOperationId); err != nil {
 		req.SetupOperationId = worktreecontract.NewSetupOperationID().String()
 	}
 	m.worktrees.create.errorText = ""
 	m.worktrees.create.baseRefErrorText = ""
-	m.worktrees.create.submitting = true
 	m.worktrees.create.setupEvent = nil
 	setupCtx, cancel := context.WithCancel(context.Background())
-	m.worktrees.create.setupProgress = &uiWorktreeSetupProgressState{cancel: cancel}
 	setupReady := make(chan error, 1)
-	setupEvents := make(chan worktreeSetupEventMsg, 8)
-	service := m.worktreeMutationService()
-	worktreeClient := service.Client
+	session, _ := m.presentationTarget.(uiKnownSessionTarget)
+	setup := &uiWorktreeSetupProgressState{
+		cancel: cancel, service: m.worktreeMutationService(),
+		events: make(chan worktreeSetupEventMsg, 8),
+	}
+	m.worktrees.create.setupProgress = setup
 	subscribeCmd := func() tea.Msg {
-		go subscribeWorktreeSetupEvents(setupCtx, worktreeClient, token, req.SetupOperationId, setupReady, setupEvents)
+		go setup.subscribe(setupCtx, req.SetupOperationId, setupReady)
 		return nil
 	}
 	createCmd := func() tea.Msg {
-		result := worktreeCreateDoneMsg{token: token, createdSession: target != nil}
+		service := setup.service
+		result := worktreeCreateDoneMsg{setup: setup, createdSession: target != nil, sessionID: session.id}
 		if err := <-setupReady; err != nil {
 			result.err = err
 			return result
 		}
 		if target != nil {
-			result.workspace = &worktreepb.TransitionWorkspace{WorkspaceId: service.WorkspaceID, WorkspaceRoot: service.WorkspaceRoot}
-			if result.err = protoapi.Validate(result.workspace); result.err != nil {
+			workspace := &worktreepb.TransitionWorkspace{WorkspaceId: service.WorkspaceID, WorkspaceRoot: service.WorkspaceRoot}
+			if result.err = protoapi.Validate(workspace); result.err != nil {
 				return result
 			}
 			result.session, result.err = createSession(context.Background(), target, draft)
@@ -497,16 +512,18 @@ func (m *uiModel) worktreeCreateCmd(req *worktreepb.CreateRequest) tea.Cmd {
 				result.err = err
 				return result
 			}
+			result.sessionID = id
 			service.SessionTarget = protoapi.SessionSelectorToProto(id)
 		}
 		result.resp, result.err = service.Create(req)
 		return result
 	}
-	return tea.Batch(subscribeCmd, createCmd, worktreeSetupEventCmd(setupEvents))
+	return tea.Batch(subscribeCmd, createCmd, setup.nextEventCmd())
 }
 
-func subscribeWorktreeSetupEvents(ctx context.Context, worktreeClient apicontract.WorktreeService, token uint64, setupOperationID string, ready chan<- error, events chan worktreeSetupEventMsg) {
-	defer close(events)
+func (s *uiWorktreeSetupProgressState) subscribe(ctx context.Context, setupOperationID string, ready chan<- error) {
+	defer close(s.events)
+	worktreeClient := s.service.Client
 	if worktreeClient == nil {
 		ready <- worktreeui.ErrClientUnavailable
 		return
@@ -520,26 +537,23 @@ func subscribeWorktreeSetupEvents(ctx context.Context, worktreeClient apicontrac
 	ready <- nil
 	for {
 		event, err := subscription.Next(ctx)
-		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, io.EOF) {
-				return
-			}
-			events <- worktreeSetupEventMsg{token: token, err: err, events: events}
+		if errors.Is(err, context.Canceled) || errors.Is(err, io.EOF) {
 			return
 		}
-		events <- worktreeSetupEventMsg{token: token, event: event, events: events}
-		if event.GetCompleted() != nil || event.GetFailed() != nil {
+		select {
+		case s.events <- worktreeSetupEventMsg{setup: s, event: event, err: err}:
+		case <-ctx.Done():
+			return
+		}
+		if err != nil || event.GetCompleted() != nil || event.GetFailed() != nil {
 			return
 		}
 	}
 }
 
-func worktreeSetupEventCmd(events <-chan worktreeSetupEventMsg) tea.Cmd {
-	if events == nil {
-		return nil
-	}
+func (s *uiWorktreeSetupProgressState) nextEventCmd() tea.Cmd {
 	return func() tea.Msg {
-		msg, ok := <-events
+		msg, ok := <-s.events
 		if !ok {
 			return nil
 		}
@@ -555,49 +569,29 @@ func (m *uiModel) worktreeSwitchCmd(target worktreeui.Item) tea.Cmd {
 		return m.worktreeTransitionCommand(runtimeinput.PendingWorkWorktreeTransition{Transition: runtimeinput.PendingWorkWorktreeTransitionLeave})
 	}
 	selector := worktreeui.StableMutationSelector(target)
-	if m.worktrees.switchPending {
-		queued := runtimeinput.PendingWorkWorktreeTransition{
-			Transition: runtimeinput.PendingWorkWorktreeTransitionEnter,
-			Selector:   &selector,
-		}
-		m.worktrees.queuedTransition = &queued
-		return nil
-	}
 	m.invalidateWorktreeDeleteTargetResolution()
 	m.worktrees.errorText = ""
 	return m.worktreeSwitchCommandForTarget(selector)
-}
-
-func (m *uiModel) takeQueuedWorktreeTransitionCmd() tea.Cmd {
-	if m == nil {
-		return nil
-	}
-	queued := m.worktrees.queuedTransition
-	m.worktrees.queuedTransition = nil
-	if queued == nil {
-		return nil
-	}
-	m.worktrees.switchPending = false
-	return m.worktreeTransitionCommand(*queued)
 }
 
 func (m *uiModel) worktreeDeleteCmd(target worktreeui.Item, deleteBranch bool) tea.Cmd {
 	if m == nil {
 		return nil
 	}
-	m.worktrees.mutationToken++
-	token := m.worktrees.mutationToken
 	m.worktrees.deleteConfirm.errorText = ""
-	m.worktrees.deleteConfirm.submitting = true
 	service := m.worktreeMutationService()
-	selector := worktreeui.StableMutationSelector(target)
 	cleanupPolicy := worktreepb.BranchCleanupMode_WORKTREE_BRANCH_CLEANUP_MODE_AUTO_IF_KENT_CREATED
 	if deleteBranch {
 		cleanupPolicy = worktreepb.BranchCleanupMode_WORKTREE_BRANCH_CLEANUP_MODE_DELETE_SAFE
 	}
+	deletion := &worktreeDeletion{
+		workspace: m.workspaceContext, target: target,
+		force: m.worktrees.deleteConfirm.forceFolderRemoval, branchPolicy: cleanupPolicy,
+	}
+	m.worktrees.deleteConfirm.deletion = deletion
 	return func() tea.Msg {
-		resp, err := service.Delete(selector, m.worktrees.deleteConfirm.forceFolderRemoval, cleanupPolicy)
-		return worktreeDeleteDoneMsg{token: token, target: worktreeui.DisplayName(target), resp: resp, err: err}
+		resp, err := service.Delete(worktreeui.StableMutationSelector(deletion.target), deletion.force, deletion.branchPolicy)
+		return worktreeDeleteDoneMsg{deletion: deletion, resp: resp, err: err}
 	}
 }
 

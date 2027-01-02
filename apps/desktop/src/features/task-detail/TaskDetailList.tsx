@@ -78,7 +78,6 @@ export function TaskDetailList({
   canSaveDraft,
   descriptionPresentation,
   editingComment,
-  focusRequestKey,
   initialFocus,
   mutations,
   newCommentBody,
@@ -112,7 +111,6 @@ export function TaskDetailList({
   canSaveDraft: boolean;
   descriptionPresentation: DescriptionPresentationState;
   editingComment: Readonly<{ id: string; body: string }> | null;
-  focusRequestKey?: string | undefined;
   initialFocus?: TaskDetailInitialFocus | undefined;
   mutations: TaskDetailLifecycle;
   newCommentBody: string;
@@ -178,6 +176,10 @@ export function TaskDetailList({
       selectedTab,
     ],
   );
+  const initialScroll = useMemo(
+    () => (initialFocus?.kind === "dependencies" ? { key: initialFocus.kind } : undefined),
+    [initialFocus],
+  );
   const pinnedItemKeys = useMemo(() => {
     const keys = new Set<string>();
     if (attention.isPending || (initialFocus !== undefined && initialFocus.kind !== "dependencies")) {
@@ -213,8 +215,7 @@ export function TaskDetailList({
       getItemKey={taskDetailListItemKey}
       hasNextPage={autoLoadAvailable(paging.hasNextPage, nextBoundary)}
       hasPreviousPage={autoLoadAvailable(paging.hasPreviousPage, previousBoundary)}
-      initialScrollKey={initialFocus?.kind === "dependencies" ? "dependencies" : undefined}
-      initialScrollRequestKey={focusRequestKey}
+      initialScroll={initialScroll}
       isFetchingNextPage={paging.isFetchingNextPage}
       isFetchingPreviousPage={paging.isFetchingPreviousPage}
       items={listItems}

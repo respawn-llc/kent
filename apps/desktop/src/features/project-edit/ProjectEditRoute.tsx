@@ -5,7 +5,8 @@ import { useTranslation } from "react-i18next";
 import { Plus, Save } from "lucide-react";
 
 import type { ProjectEdit, WorkspaceCatalogRow } from "@/api";
-import { errorMessage, isProjectMissingError } from "@/api";
+import { isProjectMissingError } from "@/api";
+import { requestFailureMessage } from "@/app-facade";
 import type { SidebarPageNavigator } from "@/app-facade";
 import { useAppServices } from "@/app-facade";
 import { useAppNavigation } from "@/app-facade";
@@ -300,11 +301,13 @@ function ProjectEditListHeader({
         {metadata.state === "pending" ? <LoadingState reveal={false} /> : null}
         {metadata.state === "error" ? (
           <ErrorState
-            body={errorMessage(metadata.error)}
+            body={requestFailureMessage(metadata.error, t, t("app.requestFailure.generic"), {
+              surface: "full",
+            })}
             onRetry={metadata.onRetry}
             reveal={false}
             retryLabel={t("app.retry")}
-            title={t("states.error")}
+            title={t("projectEdit.missingProject")}
           />
         ) : null}
         {metadata.state === "loaded" ? (

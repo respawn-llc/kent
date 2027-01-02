@@ -14,8 +14,8 @@ import { useTranslation } from "react-i18next";
 
 import {
   queryAtom,
-  mutationPendingAtom,
   queryKeys,
+  requestFailureMessage,
   desktopSettingsOptions,
   type AppServices,
   type QuerySnapshot,
@@ -23,25 +23,23 @@ import {
 } from "@/app-facade";
 import { useAppServices, useStatusController, type StatusController } from "@/app-facade";
 import type { ServerReadiness } from "@/api";
-import { ProtocolMismatchError, TransportError, errorMessage } from "@/api";
+import { ProtocolMismatchError, RequestTransportError } from "@/api";
 
 export type StartupState =
   | Readonly<{ kind: "loading" }>
   | Readonly<{ kind: "ready"; readiness: ServerReadiness }>
-  | Readonly<{ kind: "server-missing"; detail: string }>
+  | Readonly<{ kind: "server-missing" }>
   | Readonly<{ kind: "onboarding" }>
   | Readonly<{
       kind: "error";
       titleKey: string;
       body: string;
-      details: string | null;
       action: "update" | "retry" | "check";
     }>;
 
 export type StartupViewModel = Readonly<{
   state: Atom.Atom<StartupState>;
   checking: Atom.Atom<boolean>;
-  connecting: Atom.Atom<boolean>;
   retry: () => void;
   connect: (address: string) => Promise<void>;
   target: () => AppServices;
@@ -90,13 +88,16 @@ function createStartupModel(
     const outcome = projectStartup(result, protocolVersion, t);
     if (outcome.kind === "onboarding") {
       status.push({ id: setupNotice, tone: "info", title: t("startup.setupPending") });
-    } else if (outcome.kind === "error") {
-      status.push({ id: setupNotice, tone: "danger", title: t(outcome.titleKey) });
+    } else if (outcome.kind === "error" || outcome.kind === "server-missing") {
+      status.push({
+        id: setupNotice,
+        tone: "danger",
+        title: t(outcome.kind === "error" ? outcome.titleKey : "serverSetup.title"),
+      });
     } else {
       status.dismiss(setupNotice);
     }
   };
-  const connecting = mutationPendingAtom(client, { mutationKey: queryKeys.readiness });
   const retry = Atom.fn(() =>
     Effect.promise(async () => {
       if (!observer.getCurrentResult().isFetching && !client.isMutating({ mutationKey: queryKeys.readiness }))
@@ -117,7 +118,7 @@ function createStartupModel(
     if (result.isPending && Option.isSome(previous)) return previous.value;
     return projectStartup(result, protocolVersion, t);
   });
-  return { state, checking, connecting, retry, connect, target: () => target } as const;
+  return { state, checking, retry, connect, target: () => target } as const;
 }
 
 function projectStartup(
@@ -129,43 +130,21 @@ function projectStartup(
     return { kind: "loading" };
   }
   if (readiness.isError) {
-    if (readiness.error instanceof ProtocolMismatchError) {
-      return startupError(
-        "startup.updateTitle",
-        t("startup.updateSameBuild"),
-        "update",
-        errorMessage(readiness.error),
-      );
+    const error = readiness.error;
+    if (error instanceof ProtocolMismatchError) {
+      return protocolMismatch(t, error.clientProtocolVersion, error.requiredProtocolVersion);
     }
-    if (readiness.error instanceof TransportError) {
-      // The loopback Kent server is unreachable — the desktop is a thin client and the
-      // server is a separate install, so guide first-run setup instead of erroring.
-      return {
-        kind: "server-missing",
-        detail: errorMessage(readiness.error),
-      };
+    if (error instanceof RequestTransportError && error.kind === "connection_open") {
+      return { kind: "server-missing" };
     }
-    // The server is reachable but the readiness handshake failed (bad config, a
-    // persistence-root mismatch, or an RPC/contract error). Surface it as a startup
-    // error with retry rather than the first-run setup guide, which would be misleading
-    // when the fix is to start or connect to the correct server.
     return startupError(
-      "startup.errorTitle",
-      t("startup.readFailureHelp"),
+      "startup.readinessCheckFailed",
+      requestFailureMessage(error, t, t("startup.readFailureHelp"), { surface: "full" }),
       "retry",
-      errorMessage(readiness.error),
     );
   }
   if (readiness.data.protocolVersion !== protocolVersion) {
-    return startupError(
-      "startup.updateTitle",
-      protocolMismatchBody(
-        t("startup.clientProtocol", { protocol: protocolVersion }),
-        t("startup.serverProtocol", { protocol: readiness.data.protocolVersion }),
-        t("startup.updateSameBuild"),
-      ),
-      "update",
-    );
+    return protocolMismatch(t, protocolVersion, readiness.data.protocolVersion);
   }
   if (!readiness.data.ready) {
     if (readiness.data.causes[0]?.code === "onboarding_required") {
@@ -181,37 +160,18 @@ function blockedStartup(readiness: ServerReadiness, t: TFunction): StartupState 
   if (!cause) return startupError("startup.errorTitle", t("startup.readinessFailed"), "check");
   switch (cause.code) {
     case "activation_failed":
-      return startupError(
-        "startup.activationTitle",
-        t("startup.activationHelp"),
-        "check",
-        cause.diagnosticID,
-      );
+      return startupError("startup.activationTitle", t("startup.activationHelp"), "check");
     case "unauthenticated":
       return startupError("startup.authTitle", t("startup.authHelp"), "check");
     default:
-      return startupError(
-        "startup.errorTitle",
-        [cause.summary, cause.nextAction].filter(Boolean).join(" ") || t("startup.readinessFailed"),
-        "check",
-        cause.diagnosticID,
-      );
+      return startupError("startup.errorTitle", t("startup.readinessFailed"), "check");
   }
 }
 
-function startupError(
-  titleKey: string,
-  body: string,
-  action: "update" | "retry" | "check",
-  details: string | null = null,
-): StartupState {
-  return { kind: "error", titleKey, body, action, details };
+function startupError(titleKey: string, body: string, action: "update" | "retry" | "check"): StartupState {
+  return { kind: "error", titleKey, body, action };
 }
 
-function protocolMismatchBody(
-  clientProtocol: string,
-  serverProtocol: string,
-  updateInstruction: string,
-): string {
-  return [clientProtocol, serverProtocol, updateInstruction].join(" ");
+function protocolMismatch(t: TFunction, client: string, server: string): StartupState {
+  return startupError("startup.updateTitle", t("startup.protocolMismatch", { client, server }), "update");
 }

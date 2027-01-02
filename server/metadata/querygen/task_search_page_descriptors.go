@@ -41,7 +41,7 @@ type ListTaskSearchPageDescriptorsParams struct {
 }
 
 type ListTaskSearchPageDescriptorsRow struct {
-	TaskID             string
+	TaskID             runtimeids.TaskID
 	ProjectID          string
 	ProjectKey         string
 	ShortID            string

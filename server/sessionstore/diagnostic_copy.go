@@ -80,6 +80,7 @@ func OpenDiagnosticSessionCopy(
 		authority.record,
 		WithPersistenceObserver(authority),
 		WithPersistedSessionResolver(authority),
+		WithAppendStateResolver(authority.resolveAppendState),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("open diagnostic Session copy: %w", err)
@@ -237,13 +238,22 @@ type diagnosticCopyPersistence struct {
 	record PersistedSessionRecord
 }
 
+func (p *diagnosticCopyPersistence) resolveAppendState(_ context.Context, sessionID string) (AppendState, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.hasSessionLocked(sessionID) {
+		return AppendState{}, ErrSessionNotFound
+	}
+	return p.record.AppendState(), nil
+}
+
 func (p *diagnosticCopyPersistence) ResolvePersistedSession(
 	_ context.Context,
 	sessionID string,
 ) (PersistedSessionRecord, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.record.Meta == nil || p.record.Meta.SessionID != sessionID {
+	if !p.hasSessionLocked(sessionID) {
 		return PersistedSessionRecord{}, ErrSessionNotFound
 	}
 	return PersistedSessionRecord{
@@ -254,10 +264,11 @@ func (p *diagnosticCopyPersistence) ResolvePersistedSession(
 
 func (p *diagnosticCopyPersistence) ObservePersistedStore(
 	_ context.Context,
-	snapshot PersistedStoreSnapshot,
+	publication PersistedStorePublication,
 ) (CommitReceipt, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	snapshot := publication.Snapshot
 	p.record = PersistedSessionRecord{
 		SessionDir: snapshot.SessionDir,
 		Meta:       diagnosticCopyMeta(&snapshot.Meta),
@@ -271,7 +282,7 @@ func (p *diagnosticCopyPersistence) ObserveEventLogReconciliation(
 ) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.record.Meta == nil || p.record.Meta.SessionID != reconciliation.SessionID {
+	if !p.hasSessionLocked(reconciliation.SessionID) {
 		return ErrSessionNotFound
 	}
 	if p.record.Meta.LastSequence != reconciliation.ObservedLastSequence {
@@ -294,6 +305,10 @@ func (p *diagnosticCopyPersistence) ObserveEventLogReconciliation(
 	}
 	p.record.Meta = &meta
 	return nil
+}
+
+func (p *diagnosticCopyPersistence) hasSessionLocked(sessionID string) bool {
+	return p.record.Meta != nil && p.record.Meta.SessionID == sessionID
 }
 
 func diagnosticCopyMeta(meta *Meta) *Meta {

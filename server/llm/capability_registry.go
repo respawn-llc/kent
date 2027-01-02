@@ -58,12 +58,25 @@ func lookupProviderVariantContract(providerID string) (ProviderVariantRegistrati
 	return registration, ok
 }
 
-func LookupModelCapabilityContract(model string) (ModelCapabilityContract, bool) {
+var modelContractAliases = map[string]string{
+	"deepseek-v4-flash":            "deepseek-flash",
+	"deepseek-v4-flash-vision-exp": "deepseek-flash",
+}
+
+func lookupModelCapabilityRegistration(model string) (modelCapabilityRegistration, bool) {
 	key := strings.ToLower(strings.TrimSpace(model))
 	if key == "" {
-		return ModelCapabilityContract{}, false
+		return modelCapabilityRegistration{}, false
+	}
+	if canonical, aliased := modelContractAliases[key]; aliased {
+		key = canonical
 	}
 	registration, ok := globalProviderRegistry.modelContractsByName[key]
+	return registration, ok
+}
+
+func LookupModelCapabilityContract(model string) (ModelCapabilityContract, bool) {
+	registration, ok := lookupModelCapabilityRegistration(model)
 	if !ok {
 		return ModelCapabilityContract{}, false
 	}

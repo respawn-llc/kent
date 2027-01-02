@@ -1,8 +1,12 @@
 import type { TFunction } from "i18next";
 import type { KeyboardEvent } from "react";
 
-import { WorkflowLabelError, errorMessage, type ProjectLabel } from "@/api";
-import { isTextFieldSubmitShortcut, type TextFieldSubmitShortcutPolicy } from "@/app-facade";
+import { WorkflowLabelError, type ProjectLabel } from "@/api";
+import {
+  isTextFieldSubmitShortcut,
+  requestFailureMessage,
+  type TextFieldSubmitShortcutPolicy,
+} from "@/app-facade";
 import type { LabelChooserInvocation } from "./LabelChooser";
 import type { LabelFilterCondition, LabelResultRowSelection } from "./LabelChooserRows";
 import type { LabelFilterState } from "./labelFilterState";
@@ -10,7 +14,7 @@ import type { LabelFilterState } from "./labelFilterState";
 export function labelMutationErrorMessage(error: unknown, t: TFunction): string {
   const labelError = error instanceof WorkflowLabelError ? error : null;
   if (labelError === null) {
-    return errorMessage(error);
+    return requestFailureMessage(error, t, t("labels.mutationFailed"));
   }
   switch (labelError.reason) {
     case "invalid_name":

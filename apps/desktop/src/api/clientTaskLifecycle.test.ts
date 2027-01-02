@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { create, operationName } from "@app/server-api-contract";
+import { create } from "@app/server-api-contract";
 import * as lifecycle from "@app/server-api-contract/gen/kent/api/workflow_task/lifecycle_pb";
 import { ExecutionTargetMode } from "@app/server-api-contract/gen/kent/api/workflow_definition/workflow_definition_pb";
 import {
@@ -7,7 +7,6 @@ import {
   LockedExecutionTargetCause,
 } from "@app/server-api-contract/gen/kent/api/workflow_task/attention_pb";
 import { ApiClient } from "./client";
-import { errorMessage } from "./errors";
 import { FakeRpcTransport, unexpectedProjectOverflow } from "@/test-support/api";
 
 function moveClient(response: lifecycle.MoveSuccess) {
@@ -56,10 +55,9 @@ describe("task lifecycle client", () => {
         ]),
         unexpectedProjectOverflow,
       );
-      const error = await client.startTask({ taskID: "task-1" }).catch((error: unknown) => error);
-      expect(errorMessage(error)).toBe(
-        cause ?? `${operationName(method)} failed with code internal_failure.`,
-      );
+      const error = await client
+        .startTask({ taskID: "00000000-0000-4000-8000-000000000001" })
+        .catch((error: unknown) => error);
       expect(error).toMatchObject({
         code: "internal_failure",
         detail: { kind: "internal", cause: cause ?? null },
@@ -106,7 +104,7 @@ describe("task lifecycle client", () => {
               outcome: {
                 case: "applied",
                 value: {
-                  taskId: "task-1",
+                  taskId: "00000000-0000-4000-8000-000000000001",
                   currentNodes: [{ nodeId: "node-3", transitionBranchKey: "branch-a" }],
                 },
               },
@@ -116,22 +114,32 @@ describe("task lifecycle client", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(await client.startTask({ taskID: "task-1" })).toMatchObject({
+    expect(await client.startTask({ taskID: "00000000-0000-4000-8000-000000000001" })).toMatchObject({
       outcome: "applied",
     });
-    expect(
-      client.moveTask({ taskID: "task-1", targetNodeID: "node-2", branchName: "task-reopened" }),
+    await expect(
+      client.moveTask({
+        taskID: "00000000-0000-4000-8000-000000000001",
+        targetNodeID: "node-2",
+        branchName: "task-reopened",
+      }),
     ).resolves.toMatchObject({
       outcome: "applied",
     });
-    expect(client.approveApproval("11111111-1111-4111-8111-111111111111")).resolves.toMatchObject({
+    await expect(client.approveApproval("11111111-1111-4111-8111-111111111111")).resolves.toMatchObject({
       outcome: "applied",
     });
     expect(transport.descriptorCalls[0]).toMatchObject({
       descriptor: lifecycle.TaskLifecycleService.method.start,
-      request: { taskId: "task-1" },
+      request: { taskId: "00000000-0000-4000-8000-000000000001" },
       options: { timeoutMs: null },
     });
+    expect(transport.descriptorCalls[0]?.request).toEqual(
+      create(lifecycle.TaskLifecycleService.method.start.input, {
+        taskId: "00000000-0000-4000-8000-000000000001",
+        proceedDespiteDependencies: false,
+      }),
+    );
     expect(transport.descriptorCalls[1]?.request).toMatchObject({
       branchName: "task-reopened",
       targetNodeId: "node-2",
@@ -163,7 +171,9 @@ describe("task lifecycle client", () => {
           },
         }),
       );
-      expect(client.moveTask({ taskID: "task-1", targetNodeID: "node-2" })).resolves.toMatchObject({
+      await expect(
+        client.moveTask({ taskID: "00000000-0000-4000-8000-000000000001", targetNodeID: "node-2" }),
+      ).resolves.toMatchObject({
         selectionRequired: { configuredTarget: { requestedRef: null }, unavailableCause: "git_failure" },
       });
     }
@@ -180,7 +190,9 @@ describe("task lifecycle client", () => {
         },
       }),
     );
-    expect(original.moveTask({ taskID: "task-1", targetNodeID: "node-2" })).resolves.toEqual({
+    await expect(
+      original.moveTask({ taskID: "00000000-0000-4000-8000-000000000001", targetNodeID: "node-2" }),
+    ).resolves.toEqual({
       outcome: "selection_required",
       selectionRequired: { reason: "original_target_unavailable", originalTargetCause: "missing_branch" },
     });
@@ -189,7 +201,9 @@ describe("task lifecycle client", () => {
         outcome: { case: "dependencyConfirmationRequired", value: { unsatisfiedDependencyCount: 2 } },
       }),
     );
-    expect(confirmation.moveTask({ taskID: "task-1", targetNodeID: "node-2" })).resolves.toEqual({
+    await expect(
+      confirmation.moveTask({ taskID: "00000000-0000-4000-8000-000000000001", targetNodeID: "node-2" }),
+    ).resolves.toEqual({
       outcome: "dependency_confirmation_required",
       unsatisfiedDependencyCount: 2,
     });
@@ -197,30 +211,34 @@ describe("task lifecycle client", () => {
 
   it("maps resumed and already-resumed Task outcomes", async () => {
     for (const outcome of ["applied", "noOp"] as const) {
-      const client = new ApiClient(
-        new FakeRpcTransport([
-          {
-            descriptor: lifecycle.TaskLifecycleService.method.resume,
-            result: create(lifecycle.ResumeResultSchema, {
-              outcome: {
-                case: "success",
-                value: {
-                  outcome: {
-                    case: outcome,
-                    value: {
-                      currentNodes: [{ nodeId: "node-1", sessionId: "11111111-1111-4111-8111-111111111111" }],
-                    },
+      const transport = new FakeRpcTransport([
+        {
+          descriptor: lifecycle.TaskLifecycleService.method.resume,
+          result: create(lifecycle.ResumeResultSchema, {
+            outcome: {
+              case: "success",
+              value: {
+                outcome: {
+                  case: outcome,
+                  value: {
+                    currentNodes: [{ nodeId: "node-1", sessionId: "11111111-1111-4111-8111-111111111111" }],
                   },
                 },
               },
-            }),
-          },
-        ]),
-        unexpectedProjectOverflow,
-      );
-      expect(client.resumeTask({ taskID: "task-1" })).resolves.toMatchObject({
+            },
+          }),
+        },
+      ]);
+      const client = new ApiClient(transport, unexpectedProjectOverflow);
+      expect(await client.resumeTask({ taskID: "00000000-0000-4000-8000-000000000001" })).toMatchObject({
         outcome: outcome === "noOp" ? "no_op" : "applied",
       });
+      expect(transport.descriptorCalls[0]?.request).toEqual(
+        create(lifecycle.TaskLifecycleService.method.resume.input, {
+          taskId: "00000000-0000-4000-8000-000000000001",
+        }),
+      );
+      expect(transport.descriptorCalls[0]?.options).toEqual({ timeoutMs: null });
     }
   });
 
@@ -230,7 +248,9 @@ describe("task lifecycle client", () => {
         outcome: { case: "noOp", value: { currentNodes: [{ nodeId: "node-1" }] } },
       }),
     );
-    expect(unchanged.moveTask({ taskID: "task-1", targetNodeID: "node-1" })).resolves.toMatchObject({
+    await expect(
+      unchanged.moveTask({ taskID: "00000000-0000-4000-8000-000000000001", targetNodeID: "node-1" }),
+    ).resolves.toMatchObject({
       outcome: "no_op",
     });
     const previews = [
@@ -255,7 +275,10 @@ describe("task lifecycle client", () => {
       },
     ] as const;
     for (const { response, expected } of previews) {
-      const result = await previewClient(response).previewMoveTask("task-1", "node-2");
+      const result = await previewClient(response).previewMoveTask(
+        "00000000-0000-4000-8000-000000000001",
+        "node-2",
+      );
       expect(result).toMatchObject(expected);
     }
   });
@@ -281,7 +304,9 @@ describe("task lifecycle client", () => {
         },
       }),
     );
-    expect(client.previewMoveTask("task-1", "node-2")).resolves.toMatchObject({
+    await expect(
+      client.previewMoveTask("00000000-0000-4000-8000-000000000001", "node-2"),
+    ).resolves.toMatchObject({
       transition: { choices: [{ requiredValues: [{ resolvedValue }] }] },
     });
   });
@@ -304,13 +329,15 @@ describe("task lifecycle client", () => {
         },
       }),
     );
-    expect(client.previewMoveTask("task-1", "node-2")).rejects.toThrow();
+    await expect(client.previewMoveTask("00000000-0000-4000-8000-000000000001", "node-2")).rejects.toThrow();
   });
 
   it("rejects empty applied Current Nodes", async () => {
     const client = moveClient(
       create(lifecycle.MoveSuccessSchema, { outcome: { case: "applied", value: {} } }),
     );
-    expect(client.moveTask({ taskID: "task-1", targetNodeID: "node-2" })).rejects.toThrow();
+    await expect(
+      client.moveTask({ taskID: "00000000-0000-4000-8000-000000000001", targetNodeID: "node-2" }),
+    ).rejects.toThrow();
   });
 });

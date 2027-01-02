@@ -1,6 +1,11 @@
-import { create, operationName, type DescMethod, type MessageShape } from "@app/server-api-contract";
 import {
-  TaskLifecycleService,
+  classifyResultFailure,
+  create,
+  operationName,
+  type DescMethod,
+  type MessageShape,
+} from "@app/server-api-contract";
+import {
   type DeleteError as TaskDeleteError,
   type StartError as TaskStartError,
   type ResumeError as TaskResumeError,
@@ -392,12 +397,13 @@ export function requireWorktreeSuccess<Success, Failure extends WorktreeFailure>
 
 function projectWorktreeFailure(method: DescMethod, failure: WorktreeFailure): RpcError {
   const generic = protobufRpcError(method, failure);
+  if (classifyResultFailure(method.output, failure).kind === "generic") return generic;
   const detail = failure.detail;
   if (detail.case === "deletePartial") {
     return new WorktreeError(generic, { kind: "delete_partial", details: detail.value });
   }
   if (detail.case === "internalFailure") {
-    return projectInternalWorktreeFailure(method, generic, detail.value.cause ?? null);
+    return new WorktreeError(generic, { kind: "internal", cause: detail.value.cause ?? null });
   }
   if (detail.case === "selectorError") {
     return new WorktreeError(generic, { kind: "selector", details: detail.value });
@@ -423,17 +429,6 @@ function projectWorktreeFailure(method: DescMethod, failure: WorktreeFailure): R
     return new WorktreeError(generic, { kind: "capacity" });
   }
   return generic;
-}
-
-function projectInternalWorktreeFailure(
-  method: DescMethod,
-  error: RpcError,
-  cause: string | null,
-): WorktreeError {
-  if (method === TaskLifecycleService.method.start && cause !== null) {
-    error.message = cause;
-  }
-  return new WorktreeError(error, { kind: "internal", cause });
 }
 
 export function hasDeletableWorktreeBranch(preview: WorktreeDeletePreview): boolean {

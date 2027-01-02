@@ -3,7 +3,6 @@ package metadata
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -265,35 +264,29 @@ func (s *Store) CommitSessionWorkspaceRetarget(ctx context.Context, plan Session
 		}
 		targetWorktreeID = sql.NullString{String: worktreeID, Valid: true}
 	}
-	var reminderJSON sql.NullString
-	if plan.RebindReminder != nil {
-		normalized, err := session.NormalizeSessionRebindReminder(*plan.RebindReminder)
-		if err != nil {
-			return SessionWorkspaceRetargetResult{}, fmt.Errorf("validate session rebind reminder: %w", err)
-		}
-		encoded, err := json.Marshal(normalized)
-		if err != nil {
-			return SessionWorkspaceRetargetResult{}, fmt.Errorf("marshal session rebind reminder: %w", err)
-		}
-		reminderJSON = sql.NullString{String: string(encoded), Valid: true}
+	rebind, err := sessionRebindFacts(plan.SessionID, plan.RebindReminder)
+	if err != nil {
+		return SessionWorkspaceRetargetResult{}, err
 	}
-	worktreeReminderJSON, err := encodeWorktreeReminder(plan.WorktreeReminder)
+	worktreeSwitch, err := sessionWorktreeSwitch(plan.SessionID, plan.WorktreeReminder)
 	if err != nil {
 		return SessionWorkspaceRetargetResult{}, err
 	}
 	rows, err := q.RetargetSessionWorkspaceProject(ctx, sqlitegen.RetargetSessionWorkspaceProjectParams{
-		TargetProjectID:          plan.TargetProject.ID,
-		TargetWorkspaceID:        sql.NullString{String: binding.WorkspaceID, Valid: true},
-		TargetWorktreeID:         targetWorktreeID,
-		TargetArtifactRelpath:    plan.TargetArtifactRelpath,
-		UpdatedAtUnixMs:          updatedAt.UnixMilli(),
-		TargetWorkspaceRoot:      binding.CanonicalRoot,
-		TargetWorkspaceContainer: binding.WorkspaceName,
-		RebindReminderJson:       reminderJSON,
-		WorktreeReminderJson:     worktreeReminderJSON,
-		SessionID:                plan.SessionID,
-		SourceProjectID:          plan.SourceProject.ID,
-		SourceArtifactRelpath:    plan.SourceArtifactRelpath,
+		TargetProjectID:               plan.TargetProject.ID,
+		TargetWorkspaceID:             sql.NullString{String: binding.WorkspaceID, Valid: true},
+		TargetWorktreeID:              targetWorktreeID,
+		TargetArtifactRelpath:         plan.TargetArtifactRelpath,
+		UpdatedAtUnixMs:               updatedAt.UnixMilli(),
+		WorktreeReminderMode:          worktreeSwitch.WorktreeReminderMode,
+		WorktreeReminderContextID:     worktreeSwitch.WorktreeReminderContextID,
+		WorktreeReminderBranch:        worktreeSwitch.WorktreeReminderBranch,
+		WorktreeReminderWorktreePath:  worktreeSwitch.WorktreeReminderWorktreePath,
+		WorktreeReminderWorkspaceRoot: worktreeSwitch.WorktreeReminderWorkspaceRoot,
+		WorktreeReminderEffectiveCwd:  worktreeSwitch.WorktreeReminderEffectiveCwd,
+		SessionID:                     plan.SessionID,
+		SourceProjectID:               plan.SourceProject.ID,
+		SourceArtifactRelpath:         plan.SourceArtifactRelpath,
 	})
 	if err != nil {
 		return SessionWorkspaceRetargetResult{}, fmt.Errorf("retarget session workspace: %w", err)
@@ -301,25 +294,15 @@ func (s *Store) CommitSessionWorkspaceRetarget(ctx context.Context, plan Session
 	if rows == 0 {
 		return SessionWorkspaceRetargetResult{}, errors.New("session project or artifact changed while rebinding")
 	}
+	if rebind != nil {
+		if err := q.UpsertSessionRebindReminder(ctx, *rebind); err != nil {
+			return SessionWorkspaceRetargetResult{}, fmt.Errorf("persist session rebind reminder: %w", err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return SessionWorkspaceRetargetResult{}, fmt.Errorf("commit session retarget tx: %w", err)
 	}
 	return SessionWorkspaceRetargetResult{Binding: binding, WorkspaceBindingCreated: created, UpdatedAt: updatedAt}, nil
-}
-
-func encodeWorktreeReminder(reminder *session.WorktreeReminderState) (sql.NullString, error) {
-	if reminder == nil {
-		return sql.NullString{}, nil
-	}
-	normalized, err := session.NormalizeWorktreeReminderState(*reminder)
-	if err != nil {
-		return sql.NullString{}, fmt.Errorf("validate worktree reminder: %w", err)
-	}
-	encoded, err := json.Marshal(normalized)
-	if err != nil {
-		return sql.NullString{}, fmt.Errorf("marshal worktree reminder: %w", err)
-	}
-	return sql.NullString{String: string(encoded), Valid: true}, nil
 }
 
 func validateSessionWorkspaceRetargetWorkflowOwnership(
@@ -340,10 +323,10 @@ func validateSessionWorkspaceRetargetWorkflowOwnership(
 	}
 	taskIDs := make([]string, 0, len(taskIDRows))
 	for _, taskID := range taskIDRows {
-		if !taskID.Valid {
+		if taskID == nil {
 			return errors.New("workflow task session has no owning task")
 		}
-		taskIDs = append(taskIDs, taskID.String)
+		taskIDs = append(taskIDs, taskID.String())
 	}
 	if len(taskIDs) == 0 {
 		return nil

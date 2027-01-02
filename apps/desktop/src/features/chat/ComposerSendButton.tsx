@@ -53,7 +53,7 @@ function PromptSendButton({
 }>) {
   const { t } = useTranslation();
   const dispatch = useAtomSet(picker.dispatch);
-  const { speech } = useComposerSurface();
+  const { speech, pickerCollapsed, expandPromptPicker } = useComposerSurface();
   return (
     <SendButton
       enabled={
@@ -64,6 +64,10 @@ function PromptSendButton({
       pending={restricted || picker.request.isPending}
       tooltip={t("chatComposer.send")}
       onClick={async () => {
+        if (pickerCollapsed) {
+          expandPromptPicker();
+          return;
+        }
         if (speech.busy && !(await speech.finish())) return;
         dispatch({ action: { kind: "confirm" } });
       }}

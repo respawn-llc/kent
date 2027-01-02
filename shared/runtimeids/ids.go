@@ -1,6 +1,7 @@
 package runtimeids
 
 import (
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -54,19 +55,57 @@ func ParseCanonicalUUIDv4(raw string, field string) (uuid.UUID, error) {
 	return parsed, nil
 }
 
-// ParseTaskID accepts canonical UUIDv4 task IDs and existing task-<legacy-id>
-// identities. New Task IDs are canonical UUIDv4, but lookup preserves older
-// persistent identities until an explicit migration is approved.
-func ParseTaskID(raw string) (string, error) {
-	kind, identifier, ok := strings.Cut(raw, "-")
-	if !ok || kind != "task" || strings.TrimSpace(identifier) == "" {
-		return "", fmt.Errorf("task ID must be task-<identifier>")
-	}
-	return raw, nil
-}
-
 func newUUIDv4Value() uuidv4Value {
 	return uuidv4Value{value: uuid.New()}
+}
+
+func parseCanonicalUUIDv4Value(raw, field string) (uuidv4Value, error) {
+	value, err := ParseCanonicalUUIDv4(raw, field)
+	return uuidv4Value{value: value}, err
+}
+
+func (id uuidv4Value) marshalCanonicalText(field string) ([]byte, error) {
+	if id.IsZero() {
+		return nil, fmt.Errorf("%s is required", field)
+	}
+	return []byte(id.String()), nil
+}
+
+func (id *uuidv4Value) unmarshalCanonicalJSON(data []byte, field string) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	return id.unmarshalCanonicalText([]byte(raw), field)
+}
+
+func (id *uuidv4Value) unmarshalCanonicalText(text []byte, field string) error {
+	parsed, err := parseCanonicalUUIDv4Value(string(text), field)
+	if err != nil {
+		return err
+	}
+	*id = parsed
+	return nil
+}
+
+func (id uuidv4Value) blobValue(field string) (driver.Value, error) {
+	if id.IsZero() {
+		return nil, fmt.Errorf("%s is required", field)
+	}
+	return id.value[:], nil
+}
+
+func (id *uuidv4Value) scanBlob(src any, field string) error {
+	raw, ok := src.([]byte)
+	if !ok || len(raw) != len(uuid.Nil) {
+		return fmt.Errorf("%s must be a 16-byte UUIDv4 BLOB", field)
+	}
+	parsed, err := uuid.FromBytes(raw)
+	if err != nil || parsed.Version() != 4 || parsed.Variant() != uuid.RFC4122 {
+		return fmt.Errorf("%s must be a non-zero UUIDv4 BLOB", field)
+	}
+	*id = uuidv4Value{value: parsed}
+	return nil
 }
 
 func (id uuidv4Value) String() string {

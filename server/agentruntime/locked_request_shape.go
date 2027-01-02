@@ -13,8 +13,8 @@ type lockedRequestShape struct {
 }
 
 func (e *Engine) lockedRequestShape() (lockedRequestShape, error) {
-	locked, ok := e.lockedContractState().Snapshot()
-	if !ok {
+	locked := e.store.LockedContract()
+	if locked == nil {
 		return lockedRequestShape{
 			EnabledTools:  append([]toolspec.ID(nil), e.cfg.EnabledTools...),
 			WebSearchMode: strings.TrimSpace(e.cfg.WebSearchMode),
@@ -23,22 +23,7 @@ func (e *Engine) lockedRequestShape() (lockedRequestShape, error) {
 	ids := toolIDsFromNames(locked.EnabledTools)
 	hasEnabled := locked.HasEnabledTools || len(ids) > 0
 	webSearchMode := strings.TrimSpace(locked.WebSearchMode)
-	if hasEnabled && webSearchMode != "" && locked.HasEnabledTools {
-		return lockedRequestShape{EnabledTools: ids, WebSearchMode: webSearchMode}, nil
-	}
-	if hasEnabled && webSearchMode != "" && !locked.HasEnabledTools {
-		result, err := e.store.BackfillLockedRequestShape(session.LockedRequestShapeBackfill{
-			EnabledTools:    toolspec.IDStrings(ids),
-			HasEnabledTools: true,
-			WebSearchMode:   webSearchMode,
-		})
-		if commitErr := e.applyLockedContractMutationResult(result, err, e.lockedContractState().ApplyRequestShape); commitErr != nil {
-			return lockedRequestShape{}, commitErr
-		}
-		if result.Committed && result.Locked != nil {
-			ids = toolIDsFromNames(result.Locked.EnabledTools)
-			webSearchMode = strings.TrimSpace(result.Locked.WebSearchMode)
-		}
+	if locked.HasEnabledTools && webSearchMode != "" {
 		return lockedRequestShape{EnabledTools: ids, WebSearchMode: webSearchMode}, nil
 	}
 	fallbackIDs := append([]toolspec.ID(nil), e.cfg.EnabledTools...)
@@ -53,12 +38,11 @@ func (e *Engine) lockedRequestShape() (lockedRequestShape, error) {
 		HasEnabledTools: true,
 		WebSearchMode:   webSearchMode,
 	})
-	if commitErr := e.applyLockedContractMutationResult(result, err, e.lockedContractState().ApplyRequestShape); commitErr != nil {
-		return lockedRequestShape{}, commitErr
-	}
 	if result.Committed && result.Locked != nil {
 		fallbackIDs = toolIDsFromNames(result.Locked.EnabledTools)
 		webSearchMode = strings.TrimSpace(result.Locked.WebSearchMode)
+	} else if err != nil {
+		return lockedRequestShape{}, err
 	}
 	return lockedRequestShape{EnabledTools: fallbackIDs, WebSearchMode: webSearchMode}, nil
 }

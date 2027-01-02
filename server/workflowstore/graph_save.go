@@ -71,7 +71,7 @@ type WorkflowGraphSaveBlocker struct {
 type FileReferenceConflict struct {
 	Reason                  FileReferenceReason
 	Transition, Destination *workflow.ModelKey
-	TaskID                  workflow.TaskID
+	TaskID                  runtimeids.TaskID
 	SessionID               *string
 	NodeID                  *workflow.NodeID
 	Branch                  *workflow.BranchKey

@@ -53,6 +53,7 @@ pub(super) async fn notify_manual_compaction(
     let activation = AttentionNotificationActivation {
         id: format!("compaction:{}", chat.session_id),
         target: attention::Target::latest(chat),
+        question_batch_notification_id: None,
     };
     send(&app, activation, &title, Some(&body))
         .await

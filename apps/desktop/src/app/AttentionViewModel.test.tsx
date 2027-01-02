@@ -82,9 +82,13 @@ async function deliveryFixture(initial: DesktopSettings["notifications"], focuse
       emitAttentionPending(services.transport, notification, sequence);
     });
   };
-  const emitResolved = async (id: Parameters<typeof emitAttentionResolved>[1], sequence: bigint) => {
+  const emitResolved = async (
+    id: Parameters<typeof emitAttentionResolved>[1],
+    sequence: bigint,
+    sessionID: string,
+  ) => {
     await act(async () => {
-      emitAttentionResolved(services.transport, id, sequence);
+      emitAttentionResolved(services.transport, id, sequence, sessionID);
     });
   };
   const emitTurnEnd = async (value: Readonly<{ projectID: string; sessionID: string; sequence: bigint }>) => {
@@ -300,21 +304,33 @@ it("keeps the replacement sidebar when the original notification activation fini
   );
   await act(async () => {
     view.result.current.activate({
-      target: { kind: "task_detail", taskID: "task-a", focus: { kind: "interrupted_current_node" } },
+      target: {
+        kind: "task_detail",
+        taskID: "00000000-0000-4000-8000-000000002000",
+        focus: { kind: "interrupted_current_node" },
+      },
       notification: null,
     });
   });
   await waitFor(() => {
-    expect(view.result.current.shell.activeDestination).toMatchObject({ taskID: "task-a" });
+    expect(view.result.current.shell.activeDestination).toMatchObject({
+      taskID: "00000000-0000-4000-8000-000000002000",
+    });
   });
   await act(async () => {
     view.result.current.activate({
-      target: { kind: "task_detail", taskID: "task-b", focus: { kind: "interrupted_current_node" } },
+      target: {
+        kind: "task_detail",
+        taskID: "00000000-0000-4000-8000-000000002001",
+        focus: { kind: "interrupted_current_node" },
+      },
       notification: null,
     });
   });
   await waitFor(() => {
-    expect(view.result.current.shell.activeDestination).toMatchObject({ taskID: "task-b" });
+    expect(view.result.current.shell.activeDestination).toMatchObject({
+      taskID: "00000000-0000-4000-8000-000000002001",
+    });
   });
   expect(focus).toHaveBeenCalledTimes(2);
   view.unmount();
@@ -323,6 +339,8 @@ it("keeps the replacement sidebar when the original notification activation fini
 const sessionA = "11111111-1111-4111-8111-111111111111";
 const sessionB = "22222222-2222-4222-8222-222222222222";
 const workflowID = "33333333-3333-4333-8333-333333333333";
+const taskA = "00000000-0000-4000-8000-000000000001";
+const taskB = "00000000-0000-4000-8000-000000000002";
 
 function deliveredNotification(
   fixture: Awaited<ReturnType<typeof deliveryFixture>>,
@@ -409,7 +427,7 @@ it("carries each sent Task address into the addressed Task Detail focus", async 
     task({
       uuid: "batch-a",
       projectID: "project-a",
-      taskID: "task-a",
+      taskID: taskA,
       sessionID: sessionA,
       currentNodeID: "node-a",
       askIDs: ["ask-2", "ask-1"],
@@ -419,7 +437,7 @@ it("carries each sent Task address into the addressed Task Detail focus", async 
     task({
       uuid: "batch-b",
       projectID: "project-b",
-      taskID: "task-b",
+      taskID: taskB,
       sessionID: sessionB,
       currentNodeID: "node-b",
       askIDs: ["ask-3", "ask-4"],
@@ -435,12 +453,12 @@ it("carries each sent Task address into the addressed Task Detail focus", async 
   expect(deliveredA.title).toBe(deliveredB.title);
   expect(targetA).toMatchObject({
     kind: "task_detail",
-    taskID: "task-a",
+    taskID: taskA,
     focus: { kind: "question", askIDs: ["ask-2", "ask-1"] },
   });
   expect(targetB).toMatchObject({
     kind: "task_detail",
-    taskID: "task-b",
+    taskID: taskB,
     focus: { kind: "question", askIDs: ["ask-3", "ask-4"] },
   });
 
@@ -448,7 +466,7 @@ it("carries each sent Task address into the addressed Task Detail focus", async 
   await waitFor(() => {
     expect(fixture.view.result.current.shell.activeDestination).toMatchObject({
       kind: "taskDetail",
-      taskID: "task-a",
+      taskID: taskA,
       initialFocus: { kind: "question", askIDs: ["ask-2", "ask-1"] },
       inboxNav: true,
     });
@@ -457,7 +475,7 @@ it("carries each sent Task address into the addressed Task Detail focus", async 
   await waitFor(() => {
     expect(fixture.view.result.current.shell.activeDestination).toMatchObject({
       kind: "taskDetail",
-      taskID: "task-b",
+      taskID: taskB,
       initialFocus: { kind: "question", askIDs: ["ask-3", "ask-4"] },
     });
   });
@@ -468,7 +486,7 @@ it("carries each sent Task address into the addressed Task Detail focus", async 
       approvalID: "approval-a",
       projectID: "project-a",
       workflowID,
-      taskID: "task-a",
+      taskID: taskA,
       taskShortID: "KT-1",
       taskTitle: "Same Task",
       sessionID: sessionA,
@@ -482,14 +500,14 @@ it("carries each sent Task address into the addressed Task Detail focus", async 
   const approval = deliveredNotification(fixture, 2);
   const approvalTarget = deliveredTaskTarget(approval);
   expect(approvalTarget).toMatchObject({
-    taskID: "task-a",
+    taskID: taskA,
     focus: { kind: "approval", approvalID: "approval-a" },
   });
   await fixture.activateFromBridge(approval);
   await waitFor(() => {
     expect(fixture.view.result.current.shell.activeDestination).toMatchObject({
       kind: "taskDetail",
-      taskID: "task-a",
+      taskID: taskA,
       initialFocus: { kind: "approval", approvalID: "approval-a" },
     });
   });
@@ -500,7 +518,7 @@ it("carries each sent Task address into the addressed Task Detail focus", async 
       reason: "workflow_runtime_failed",
       projectID: "project-b",
       workflowID,
-      taskID: "task-b",
+      taskID: taskB,
       taskShortID: "KT-1",
       taskTitle: "Same Task",
       sessionID: sessionB,
@@ -513,12 +531,12 @@ it("carries each sent Task address into the addressed Task Detail focus", async 
   });
   const interrupted = deliveredNotification(fixture, 3);
   const interruptedTarget = deliveredTaskTarget(interrupted);
-  expect(interruptedTarget).toMatchObject({ taskID: "task-b", focus: { kind: "interrupted_current_node" } });
+  expect(interruptedTarget).toMatchObject({ taskID: taskB, focus: { kind: "interrupted_current_node" } });
   await fixture.activateFromBridge(interrupted);
   await waitFor(() => {
     expect(fixture.view.result.current.shell.activeDestination).toMatchObject({
       kind: "taskDetail",
-      taskID: "task-b",
+      taskID: taskB,
       initialFocus: { kind: "interrupted_current_node" },
     });
   });
@@ -586,7 +604,7 @@ it("dismisses a resolved attention without navigating", async () => {
   });
   const toastID = fixture.status.push.mock.calls[0]?.[0]?.id;
   if (toastID === undefined) throw new Error("Missing delivered toast.");
-  await fixture.emitResolved(questionAttentionID("batch-resolved"), 2n);
+  await fixture.emitResolved(questionAttentionID("batch-resolved"), 2n, sessionA);
   await waitFor(() => {
     expect([...fixture.view.result.current.surfaces.values()]).toEqual([]);
   });

@@ -12,6 +12,12 @@ import (
 	"core/shared/runtimeids"
 )
 
+func (s *executionPromptStore) ResolvePromptBatch(ctx context.Context, stepID runtimeids.StepID, commands []PromptAnswerCommand) ([]PromptAnswerResult, error) {
+	return s.resolvePromptBatch(ctx, stepID, commands, func(answer preparedPromptAnswer) (bool, error) {
+		return s.resolveApproval(ctx, answer, nil)
+	})
+}
+
 func TestExecutionPromptStoreResolvePromptBatchValidatesAllMatchingEntriesBeforeMutation(t *testing.T) {
 	store, feed := newPromptBatchStore(t)
 	stepID := promptBatchStepID(t)
@@ -210,13 +216,7 @@ func TestExecutionPromptStoreResolvePromptBatchDoesNotWaitForPreparedSuccessor(t
 	store, _ := newPromptBatchStore(t)
 	first := promptBatchQuestion("first", stepID, time.Unix(1, 0))
 	first.snapshot.Request.Origin = tools.AskQuestionOriginModelTool
-	first.snapshot.Request.QuestionBatch = &tools.AskQuestionBatchMetadata{
-		Origin:           tools.AskQuestionOriginModelTool,
-		StepID:           stepID.String(),
-		ToolCallID:       "first",
-		BatchToolCallIDs: []string{"first", "future"},
-		CandidateOrdinal: 0,
-	}
+	first.snapshot.Request.QuestionBatch = testQuestionBatch(t, "first", "future")
 	installPromptBatchEntries(&store, first)
 	selected := 1
 
@@ -235,15 +235,13 @@ func TestExecutionPromptStoreResolvesModelQuestionsInOriginalCallOrder(t *testin
 	stepID := promptBatchStepID(t)
 	store, feed := newPromptBatchStore(t)
 	ids := []string{"first", "second", "third"}
+	batch := testQuestionBatch(t, ids...)
 	entries := make([]*executionPromptEntry, len(ids))
 	commands := make([]PromptAnswerCommand, len(ids))
 	for index, id := range ids {
 		entry := promptBatchQuestion(id, stepID, time.Unix(int64(len(ids)-index), 0))
 		entry.snapshot.Request.Origin = tools.AskQuestionOriginModelTool
-		entry.snapshot.Request.QuestionBatch = &tools.AskQuestionBatchMetadata{
-			Origin: tools.AskQuestionOriginModelTool, StepID: stepID.String(),
-			ToolCallID: runtimeids.ToolCallID(id), BatchToolCallIDs: ids, CandidateOrdinal: index,
-		}
+		entry.snapshot.Request.QuestionBatch = batch
 		entries[index] = entry
 		commands[len(ids)-index-1] = promptDeclined(id)
 	}
@@ -391,11 +389,9 @@ func clonePromptBatchEntries(entries ...*executionPromptEntry) []*executionPromp
 func promptQuestionAnswer(toolCallID string, selected *int, freeform *string) PromptAnswerCommand {
 	return PromptAnswerCommand{
 		ToolCallID: runtimeids.ToolCallID(toolCallID),
-		Payload: PromptQuestionAnswerCommand{
-			Answer: tools.AskQuestionAnswer{
-				SelectedOptionNumber: selected,
-				Freeform:             freeform,
-			},
+		Payload: tools.AskQuestionAnswer{
+			SelectedOptionNumber: selected,
+			Freeform:             freeform,
 		},
 	}
 }
@@ -403,11 +399,9 @@ func promptQuestionAnswer(toolCallID string, selected *int, freeform *string) Pr
 func promptApprovalAnswer(toolCallID string, decision tools.AskQuestionApprovalDecision, commentary *string) PromptAnswerCommand {
 	return PromptAnswerCommand{
 		ToolCallID: runtimeids.ToolCallID(toolCallID),
-		Payload: PromptApprovalAnswerCommand{
-			Answer: tools.AskQuestionApproval{
-				Decision:   decision,
-				Commentary: commentary,
-			},
+		Payload: tools.AskQuestionApproval{
+			Decision:   decision,
+			Commentary: commentary,
 		},
 	}
 }
@@ -415,7 +409,7 @@ func promptApprovalAnswer(toolCallID string, decision tools.AskQuestionApprovalD
 func promptDeclined(toolCallID string) PromptAnswerCommand {
 	return PromptAnswerCommand{
 		ToolCallID: runtimeids.ToolCallID(toolCallID),
-		Payload:    PromptDeclinedCommand{},
+		Payload:    tools.PromptDeclined{},
 	}
 }
 

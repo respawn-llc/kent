@@ -108,7 +108,7 @@ function hostNotifications(queued?: NativeNotificationActivation): HostNotificat
       });
       if (receiver === null) throw new Error("Activation listener is not registered.");
       const before = received.length;
-      receiver({ id: notification.id, target: notification.target });
+      receiver(notification);
       await waitFor(() => {
         expect(received).toHaveLength(before + 1);
         expect(received[before]?.id).toBe(notification.id);
@@ -770,6 +770,29 @@ it.each([
   const clicked = promptCard("Q1", address);
   await act(async () => {
     await notifications.activate(clicked);
+  });
+  await expectQuestionDraftsAfterSelectingFirst();
+  expect(view.answer).not.toHaveBeenCalled();
+});
+
+it("selects the first unanswered Question from a batch notification in a separate Chat", async () => {
+  const notifications = hostNotifications();
+  const view = await mountChat(notifications);
+  const uuid = "123e4567-e89b-42d3-a456-426614174009";
+  await hydratePrompts(
+    view.handlers,
+    twoQuestions.map((prompt) => ({
+      ...prompt,
+      questionBatchNotificationID: uuid,
+    })),
+  );
+  await fillQuestionDrafts();
+  await act(async () => {
+    await notifications.activate({
+      id: uuid,
+      target: { kind: "session_prompt", ...movedSession },
+      questionBatchNotificationID: uuid,
+    });
   });
   await expectQuestionDraftsAfterSelectingFirst();
   expect(view.answer).not.toHaveBeenCalled();

@@ -1,4 +1,4 @@
-import { RegistryProvider, useAtomMount, useAtomValue, useAtomSet } from "@effect/atom-react";
+import { RegistryProvider, useAtomValue, useAtomSet } from "@effect/atom-react";
 import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "bun:test";
@@ -17,12 +17,10 @@ it("ends accepted request loading at settlement without a repair read and admits
   const second = createProcessTermination({ api, client, processID: "b", onError: vi.fn() });
   const view = renderHook(
     () => {
-      useAtomMount(first.request);
-      useAtomMount(second.request);
       return {
         pending: useAtomValue(first.pending),
-        terminate: useAtomSet(first.terminate),
-        other: useAtomSet(second.terminate),
+        terminate: useAtomSet(first.submit),
+        other: useAtomSet(second.submit),
       };
     },
     { wrapper: ({ children }: { children: ReactNode }) => <RegistryProvider>{children}</RegistryProvider> },
@@ -59,8 +57,7 @@ it("reports a rejected request after panel close and shares its pending state wi
     const current = model();
     return renderHook(
       () => {
-        useAtomMount(current.request);
-        return { pending: useAtomValue(current.pending), terminate: useAtomSet(current.terminate) };
+        return { pending: useAtomValue(current.pending), terminate: useAtomSet(current.submit) };
       },
       { wrapper: ({ children }: { children: ReactNode }) => <RegistryProvider>{children}</RegistryProvider> },
     );

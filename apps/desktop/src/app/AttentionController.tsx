@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { useAtomMount, useAtomSuspense, useAtomValue } from "@effect/atom-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useLocation, useMatch } from "@tanstack/react-router";
+import { useRouterState } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import {
   SidebarRootOwner,
@@ -10,9 +10,6 @@ import {
   useStatusController,
   useWindowFocus,
   useAppNavigation,
-  sessionChatRoutePath,
-  newChatRoutePath,
-  displayedChatSessionID,
   useDesktopSettings,
 } from "@/app-facade";
 import { useStableCallback } from "@/ui";
@@ -22,7 +19,7 @@ import {
   createNativeAttentionActivation,
 } from "./AttentionViewModel";
 import { NativeAttentionChat } from "./NativeAttentionWindow";
-import { NativeChatNotificationReceiver, useOpenAttentionSession } from "./chatNotifications";
+import { displayedChat, NativeChatNotificationReceiver, useOpenAttentionSession } from "./chatNotifications";
 
 export function AttentionController() {
   const { notifications } = useAppServices().nativeBridge;
@@ -41,9 +38,8 @@ function OwnedAttentionController() {
   const roots = useOwnedSidebarRoots();
   const focused = useWindowFocus();
   const settings = useDesktopSettings();
-  const navigation = useAppNavigation();
   const inputs = useStableCallback(() => ({ focused, delivery: settings.saved.notifications }));
-  const openSessionChat = useStableCallback(navigation.openSessionChat);
+  const openSessionChat = useOpenAttentionSession(useAppNavigation().openSessionChat);
   const description = useMemo(
     () =>
       createAttentionViewModel({
@@ -89,18 +85,11 @@ function MainNativeAttention() {
 
 export function RoutedNativeAttentionChat() {
   const { nativeBridge } = useAppServices();
-  const chatMatch = useMatch({ from: sessionChatRoutePath, shouldThrow: false });
-  const newChatMatch = useMatch({ from: newChatRoutePath, shouldThrow: false });
-  const historyState = useLocation({ select: (location) => location.state });
-  const projectID = (chatMatch ?? newChatMatch)?.params.projectId;
-  const routeSessionID = chatMatch?.params.sessionId;
-  const sessionID = displayedChatSessionID(historyState, projectID, routeSessionID);
+  const chat = useRouterState({ select: displayedChat });
   return (
     <>
-      <NativeAttentionChat
-        chat={projectID !== undefined && sessionID !== null ? { projectID, sessionID } : null}
-      />
-      {!nativeBridge.app.isMainWindow() && <NativeChatNotificationReceiver sessionID={sessionID} />}
+      <NativeAttentionChat chat={chat} />
+      {!nativeBridge.app.isMainWindow() && <NativeChatNotificationReceiver chat={chat} />}
     </>
   );
 }

@@ -20,6 +20,13 @@ mod alert;
 use alert::{id_key, Alert};
 pub(super) use alert::{Chat, Target};
 
+#[cfg(target_os = "linux")]
+mod window_visibility;
+#[cfg(target_os = "linux")]
+pub(super) fn window_visibility_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    window_visibility::plugin()
+}
+
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 
 #[derive(PartialEq, Debug)]
@@ -96,7 +103,8 @@ enum Observation {
     Running(tauri::async_runtime::JoinHandle<()>),
     Stopped,
     Failed {
-        pending_notice: Option<attention_stream::FailureReport>,
+        failure: attention_stream::FailureReport,
+        presented_in: Option<String>,
     },
 }
 
@@ -207,21 +215,30 @@ impl Receivers {
         Ok(true)
     }
 
-    fn windows<R: tauri::Runtime>(&self, app: &AppHandle<R>) -> Vec<Window> {
-        app.webview_windows()
+    fn windows<R: tauri::Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        suitable: impl Fn(&tauri::WebviewWindow<R>) -> bool,
+    ) -> Vec<Window> {
+        // Native getters may wait for the UI thread, so finish them before locking receivers.
+        let windows = app
+            .webview_windows()
             .into_iter()
             .filter_map(|(label, window)| {
-                visible(&window).then(|| {
-                    let focused = focused(&window);
-                    let receivers = self.lock();
-                    let receiver = receivers.active.get(&label);
-                    Window {
-                        receiver: receiver.map(|value| value.key.clone()),
-                        picker: receiver.and_then(Receiver::picker).cloned(),
-                        label,
-                        focused,
-                    }
-                })
+                (visible(&window) && suitable(&window)).then(|| (label, focused(&window)))
+            })
+            .collect::<Vec<_>>();
+        let receivers = self.lock();
+        windows
+            .into_iter()
+            .map(|(label, focused)| {
+                let receiver = receivers.active.get(&label);
+                Window {
+                    receiver: receiver.map(|value| value.key.clone()),
+                    picker: receiver.and_then(Receiver::picker).cloned(),
+                    label,
+                    focused,
+                }
             })
             .collect()
     }
@@ -341,7 +358,8 @@ impl Owner {
                 if !recovering || !end.transient() {
                     *owner.observation.lock().expect("Attention observation") =
                         Observation::Failed {
-                            pending_notice: Some(end.failure()),
+                            failure: end.failure(),
+                            presented_in: None,
                         };
                     owner.report_failure(&app);
                     break;
@@ -352,27 +370,45 @@ impl Owner {
         Ok(())
     }
 
-    fn report_failure(&self, app: &AppHandle) {
-        let windows = self.receivers.windows(app);
+    fn report_failure<R: tauri::Runtime>(&self, app: &AppHandle<R>) {
+        let pending = matches!(
+            *self.observation.lock().expect("Attention observation"),
+            Observation::Failed {
+                presented_in: None,
+                ..
+            }
+        );
+        if !pending {
+            return;
+        }
+        let windows = self.receivers.windows(app, |window| !minimized(window));
         let Some(window) = toast_window(&windows) else {
             return;
         };
+        let mut observation = self.observation.lock().expect("Attention observation");
+        let Observation::Failed {
+            failure,
+            presented_in,
+        } = &mut *observation
+        else {
+            return;
+        };
+        if presented_in.is_some() {
+            return;
+        }
         let key = window
             .receiver
             .as_deref()
             .expect("selected an attention receiver");
-        let mut observation = self.observation.lock().expect("Attention observation");
-        let Observation::Failed { pending_notice } = &mut *observation else {
-            return;
-        };
-        let Some(failure) = pending_notice.clone() else {
-            return;
-        };
-        match self
-            .receivers
-            .send(app, &window.label, key, WindowEvent::Failed { failure })
-        {
-            Ok(true) => *pending_notice = None,
+        match self.receivers.send(
+            app,
+            &window.label,
+            key,
+            WindowEvent::Failed {
+                failure: failure.clone(),
+            },
+        ) {
+            Ok(true) => *presented_in = Some(window.label.clone()),
             Ok(false) => {}
             Err(error) => log("Show attention failure", &error),
         }
@@ -427,7 +463,7 @@ impl Owner {
             _ => {}
         }
         let Some(mode) = mode(app) else { return };
-        let windows = self.receivers.windows(app);
+        let windows = self.receivers.windows(app, |_| true);
         let native_capable = cfg!(any(
             target_os = "macos",
             target_os = "linux",
@@ -439,11 +475,40 @@ impl Owner {
     }
 
     pub(super) fn window_closed(app: &AppHandle, label: &str) {
-        Self::remove_receiver(app, label, ReceiverRelease::Destroyed);
+        Self::window_unavailable(app, label, ReceiverRelease::Destroyed);
+    }
+
+    fn window_unavailable(app: &AppHandle, label: &str, reason: ReceiverRelease<'_>) {
+        let owner = app.state::<Self>();
+        Self::remove_receiver(app, label, reason);
+        {
+            let mut observation = owner.observation.lock().expect("Attention observation");
+            match &mut *observation {
+                Observation::Failed { presented_in, .. }
+                    if presented_in.as_deref() == Some(label) =>
+                {
+                    *presented_in = None;
+                }
+                _ => {}
+            }
+        }
+        Self::window_shown(app);
+    }
+
+    pub(super) fn window_shown<R: tauri::Runtime>(app: &AppHandle<R>) {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            app.state::<Self>().report_failure(&app);
+        });
+    }
+
+    pub(super) fn window_focus_gained(app: AppHandle, label: String) {
+        Self::window_shown(&app);
+        Self::window_focused(app, label);
     }
 
     pub(super) fn window_loading(app: &AppHandle, label: &str) {
-        Self::remove_receiver(app, label, ReceiverRelease::Reload);
+        Self::window_unavailable(app, label, ReceiverRelease::Reload);
     }
 
     fn remove_receiver(app: &AppHandle, label: &str, reason: ReceiverRelease<'_>) {
@@ -694,7 +759,7 @@ pub(super) fn register_attention_receiver(
     if let Some(previous) = previous {
         Owner::retire_presentations(window.app_handle(), previous.key);
     }
-    owner.report_failure(window.app_handle());
+    Owner::window_shown(window.app_handle());
     Owner::window_focused(window.app_handle().clone(), window.label().to_owned());
 }
 
@@ -783,6 +848,13 @@ fn focused<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> bool {
     })
 }
 
+fn minimized<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> bool {
+    window.is_minimized().unwrap_or_else(|error| {
+        log("Read attention window minimized state", &error.to_string());
+        true
+    })
+}
+
 fn report(context: &str, result: Result<(), impl std::fmt::Display>) {
     if let Err(error) = result {
         log(context, &error.to_string());
@@ -829,7 +901,7 @@ mod tests {
         let pending = at::AttentionNotification {
             id: at::AttentionNotificationID {
                 kind: kind.into(),
-                uuid: tool_call.into(),
+                value: Some(at::attention_notification_id::Value::Uuid(tool_call.into())),
                 ..Default::default()
             }
             .into(),
@@ -879,6 +951,31 @@ mod tests {
                 assert_eq!(native, toast);
             }
         }
+    }
+
+    #[test]
+    fn batch_click_carries_the_batch_id_without_a_tool_call_action() {
+        let uuid = "123e4567-e89b-42d3-a456-426614174009";
+        let mut event = prompt(
+            SESSION,
+            uuid,
+            Kind::SessionQuestionBatch,
+            State::Question(Box::new(
+                crate::attention_contract::kent::api::attention::QuestionState {
+                    display_count: 2,
+                    ..Default::default()
+                },
+            )),
+        );
+        let Some(Payload::Pending(pending)) = &mut event.payload else {
+            panic!("Expected a pending question");
+        };
+        pending.id.as_option_mut().unwrap().value =
+            Some(at::attention_notification_id::Value::BatchUuid(uuid.into()));
+        let alert = Alert::from_event(event).unwrap();
+        let native = serde_json::to_value(alert.activation(&Surface::Native)).unwrap();
+        assert_eq!(native["questionBatchNotificationID"], uuid);
+        assert!(native["target"].get("action").is_none());
     }
 
     #[cfg(target_os = "macos")]

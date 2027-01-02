@@ -37,7 +37,7 @@ export function createNativeDialogRoutes(rootRoute: RootRoute<Register>) {
     if (chat.kind === "invalid") return <InvalidNativeDialogRoute />;
     return (
       <ChatNotificationScope key={`${chat.projectID}:${chat.sessionID}`}>
-        <NativeChatNotificationReceiver sessionID={chat.sessionID} />
+        <NativeChatNotificationReceiver chat={chat} />
         <NativeChatRoute projectID={chat.projectID} sessionID={chat.sessionID} />
       </ChatNotificationScope>
     );

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+	"time"
 
 	"core/server/sessionstore"
 )
@@ -60,39 +61,32 @@ INSERT INTO sessions (
 			fixture.id, "sessions/"+fixture.id, fixture.locked)
 	}
 	store := migrateMetadataTestStore(t, root, db)
-	delete(locked, "context_window")
-	delete(locked, "context_percent")
 	for _, id := range []string{"context-budget-session", "unlocked-session"} {
-		var encoded, name, draft, continuation, usage, metadata string
-		var sequence, created, updated int64
-		err := store.DB().QueryRowContext(t.Context(), `
-SELECT locked_json, name, input_draft, continuation_json, usage_state_json,
-    metadata_json, last_sequence, created_at_unix_ms, updated_at_unix_ms
-FROM sessions WHERE id = ?`, id).Scan(
-			&encoded, &name, &draft, &continuation, &usage, &metadata, &sequence, &created, &updated,
-		)
+		record, err := store.ResolvePersistedSession(t.Context(), id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var got map[string]any
-		if err := json.Unmarshal([]byte(encoded), &got); err != nil {
-			t.Fatal(err)
+		var want *session.LockedContract
+		if id == "context-budget-session" {
+			want = &session.LockedContract{
+				Model:            "gpt-6-sol",
+				SystemPrompt:     "preserved system prompt",
+				HasSystemPrompt:  true,
+				ReviewerPrompt:   "preserved reviewer prompt",
+				EnabledTools:     []string{"exec_command"},
+				ProviderContract: session.LockedProviderCapabilities{ProviderID: "chatgpt-codex"},
+				LockedAt:         time.Date(2026, time.August, 20, 21, 5, 48, 594065000, time.UTC),
+			}
 		}
-		want := locked
-		if id == "unlocked-session" {
-			want = map[string]any{}
+		meta := record.Meta
+		if !reflect.DeepEqual(meta.Locked, want) {
+			t.Fatalf("migrated contract = %+v, want %+v", meta.Locked, want)
 		}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("migrated contract = %+v, want %+v", got, want)
-		}
-		var usageState session.UsageState
-		if err := json.Unmarshal([]byte(usage), &usageState); err != nil {
-			t.Fatal(err)
-		}
-		if name != "evals" || draft != "unsent message" ||
-			continuation != `{"agent_role":"pm"}` || usageState.InputTokens == nil || *usageState.InputTokens != 123456 ||
-			metadata != `{"conversation_established":true}` ||
-			sequence != 1234 || created != 1000 || updated != 2000 {
+		if meta.Name == nil || *meta.Name != "evals" || meta.InputDraft != "unsent message" ||
+			meta.Continuation == nil || meta.Continuation.AgentRole == nil || *meta.Continuation.AgentRole != "pm" ||
+			meta.UsageState == nil || meta.UsageState.InputTokens == nil || *meta.UsageState.InputTokens != 123456 ||
+			!meta.ConversationEstablished ||
+			meta.LastSequence != 1234 || meta.CreatedAt.UnixMilli() != 1000 || meta.UpdatedAt.UnixMilli() != 2000 {
 			t.Fatalf("migration changed unrelated Session facts for %s", id)
 		}
 	}

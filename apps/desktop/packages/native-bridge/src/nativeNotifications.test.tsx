@@ -543,11 +543,11 @@ describe("desktop notification adapters", () => {
       route: "/native-dialog/chat",
       params: { projectID: "project-a", sessionID },
     });
-    expect(await openNativeDialogWindow(options(dialogSessionA))).toBe("created");
+    expect(await openNativeDialogWindow(options(dialogSessionA), "macos")).toBe("created");
     expect(createdLabels).toEqual(["host-label-a"]);
-    expect(await openNativeDialogWindow(options(dialogSessionA))).toBe("reused");
+    expect(await openNativeDialogWindow(options(dialogSessionA), "macos")).toBe("reused");
     expect(createdLabels).toHaveLength(1);
-    expect(await openNativeDialogWindow(options(dialogSessionB))).toBe("created");
+    expect(await openNativeDialogWindow(options(dialogSessionB), "macos")).toBe("created");
     expect(createdLabels).toEqual([...labels.values()]);
   });
 });

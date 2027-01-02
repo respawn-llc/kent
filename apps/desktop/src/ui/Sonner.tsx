@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { CircleCheckIcon, InfoIcon, OctagonXIcon, TriangleAlertIcon } from "lucide-react";
 import { Toaster as SonnerToaster } from "sonner";
 
@@ -8,9 +9,8 @@ export function Toaster() {
     return null;
   }
 
-  return (
+  return createPortal(
     <SonnerToaster
-      className="z-50"
       icons={{
         success: <CircleCheckIcon className="size-4 text-[var(--color-success)]" />,
         info: <InfoIcon className="size-4 text-[var(--color-primary)]" />,
@@ -39,6 +39,7 @@ export function Toaster() {
         },
       }}
       closeButton
-    />
+    />,
+    document.body,
   );
 }

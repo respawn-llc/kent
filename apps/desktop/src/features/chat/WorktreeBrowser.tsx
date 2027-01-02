@@ -8,11 +8,11 @@ import { useTranslation } from "react-i18next";
 import {
   DirtyStateKind,
   hasDeletableWorktreeBranch,
-  errorMessage,
   type WorktreeDeletePreviewOperation,
   type WorktreeSwitch,
   type WorktreeScope,
 } from "@/api";
+import { worktreeListFailureMessage } from "./worktreeErrorMessage";
 import { CopyableValue } from "@/shared/copyable-value";
 import {
   useAppServices,
@@ -93,8 +93,8 @@ function WorktreeBrowserDestination({
       push({
         id: crypto.randomUUID(),
         tone: "danger",
-        title: t("chat.worktree.title"),
-        body: errorMessage(query.error),
+        title: t("chat.worktree.listFailed"),
+        body: worktreeListFailureMessage(query.error, t, "compact"),
       });
     }
   }, [query.isError, query.error, query.data, push, t]);
@@ -185,8 +185,8 @@ function WorktreeBrowserDestination({
     return (
       <ErrorState
         surface="plain"
-        body={t("chat.worktree.readFailed")}
-        title={t("states.error")}
+        body={worktreeListFailureMessage(query.error, t, "full")}
+        title={t("chat.worktree.listFailed")}
         retryLabel={t("app.retry")}
         onRetry={() => {
           query.refresh();

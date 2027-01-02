@@ -1,9 +1,9 @@
-import { useLayoutEffect, useState } from "react";
+import { useContext, useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowDown, Loader2 } from "lucide-react";
 
-import { errorMessage } from "@/api";
 import {
+  ChatQuestionBatchRoute,
   useOptionalChatRuntimeOwner,
   useOptionalChatRuntimeSnapshot,
   useStatusController,
@@ -57,7 +57,7 @@ export function ChatTranscriptTail({
         status.push({
           id: crypto.randomUUID(),
           title: t("chat.tail.failed"),
-          body: errorMessage(error),
+          body: chatOperationFailureMessage(t, error, "opening"),
           tone: "danger",
         });
       },
@@ -91,7 +91,7 @@ export function ChatTranscriptTail({
                 direction="replacement"
                 state={{
                   state: "error",
-                  message: errorMessage(failure),
+                  message: chatOperationFailureMessage(t, failure, "opening"),
                   retryLabel: t("app.retry"),
                   onRetry: () => {
                     actions.retry(undefined);
@@ -108,7 +108,7 @@ export function ChatTranscriptTail({
           slots={slots}
           estimateSize={estimateSize}
           retryLabel={t("app.retry")}
-          boundaryErrorMessage={errorMessage}
+          boundaryErrorMessage={(cause) => chatOperationFailureMessage(t, cause, "opening")}
           onInput={(input) => {
             if (owner === null) throw new Error("Transcript pagination requires a Session.");
             actions.dispatch(input);
@@ -140,7 +140,9 @@ function useNotificationAction(
   snapshot: ReturnType<typeof useOptionalChatRuntimeSnapshot>,
 ) {
   const { promptPicker } = useComposerSurface();
+  const route = useContext(ChatQuestionBatchRoute);
   const apply = useStableCallback((intent: ChatNotificationIntent) => {
+    route?.reveal?.();
     if (intent.action.kind === "latest") jump("open");
     else promptPicker?.focusPrompt(intent.action.toolCallID);
     intent.consume();
@@ -177,8 +179,7 @@ function useTranscriptFeedback(
       <ErrorState
         fullPage={transcript?.opening.kind !== "ready"}
         title={t("chat.tail.failed")}
-        body={chatOperationFailureMessage(t, failure, "opening")}
-        details={errorMessage(failure)}
+        body={chatOperationFailureMessage(t, failure, "opening", "full")}
         retryLabel={t("app.retry")}
         onRetry={retry}
       />

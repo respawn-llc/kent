@@ -15,7 +15,7 @@ export const searchResponse = create(pb.SearchSuccessSchema, {
     {
       projectId: "project-1",
       projectKey: "KNT",
-      taskId: "task-1",
+      taskId: "00000000-0000-4000-8000-000000000001",
       shortId: "KNT-1",
       workflowId: "11111111-1111-4111-8111-111111111111",
       title: "Search the board",
@@ -73,7 +73,7 @@ export const searchResponse = create(pb.SearchSuccessSchema, {
     {
       projectId: "project-1",
       projectKey: "KNT",
-      taskId: "task-2",
+      taskId: "00000000-0000-4000-8000-000000000002",
       shortId: "KNT-2",
       workflowId: "22222222-2222-4222-8222-222222222222",
       title: "Second result",
@@ -109,7 +109,7 @@ export const shortIDSearchResponse = create(pb.SearchSuccessSchema, {
     {
       projectId: "project-1",
       projectKey: "KNT",
-      taskId: "task-exact",
+      taskId: "00000000-0000-4000-8000-000000002011",
       shortId: "KNT-345",
       workflowId: "11111111-1111-4111-8111-111111111111",
       title: "Exact identifier",
@@ -189,7 +189,7 @@ export const shortIDSearchResponse = create(pb.SearchSuccessSchema, {
     {
       projectId: "project-1",
       projectKey: "KNT",
-      taskId: "task-text",
+      taskId: "00000000-0000-4000-8000-000000002012",
       shortId: "KNT-999",
       workflowId: "11111111-1111-4111-8111-111111111111",
       title: "345 title match",

@@ -22,7 +22,7 @@ import (
 )
 
 type taskStatusInput struct {
-	TaskID             string
+	TaskID             runtimeids.TaskID
 	Kind               string
 	NodeIDsJSON        string
 	AttentionTypesJSON string
@@ -112,7 +112,7 @@ func workflowCurrentNodeReference(reference workflow.CurrentNodeReference) *task
 	return projected
 }
 
-func workflowTaskStatusIDs(taskID string, field string, encoded string) ([]string, error) {
+func workflowTaskStatusIDs(taskID runtimeids.TaskID, field string, encoded string) ([]string, error) {
 	var values []string
 	if err := json.Unmarshal([]byte(encoded), &values); err != nil {
 		return nil, fmt.Errorf("workflow task status record for task %q has malformed %s: %w", taskID, field, err)
@@ -128,7 +128,7 @@ func workflowTaskStatusIDs(taskID string, field string, encoded string) ([]strin
 	return values, nil
 }
 
-func workflowTaskStatusAttentionTypes(taskID string, encoded string) ([]taskpb.TaskAttentionKind, error) {
+func workflowTaskStatusAttentionTypes(taskID runtimeids.TaskID, encoded string) ([]taskpb.TaskAttentionKind, error) {
 	var values []string
 	if err := json.Unmarshal([]byte(encoded), &values); err != nil {
 		return nil, fmt.Errorf("workflow task status record for task %q has malformed attention_types_json: %w", taskID, err)
@@ -149,7 +149,7 @@ func workflowTaskStatusAttentionTypes(taskID string, encoded string) ([]taskpb.T
 
 func taskSummary(task sqlitegen.TaskRecord, status *taskpb.TaskStatus) *taskpb.TaskSummary {
 	return &taskpb.TaskSummary{
-		Id:                task.ID,
+		Id:                task.ID.String(),
 		ProjectId:         task.ProjectID,
 		WorkflowId:        task.WorkflowID.String(),
 		ShortId:           task.ShortID,
@@ -172,7 +172,7 @@ func taskActions(
 	status *taskpb.TaskStatus,
 	currentNodes []workflow.CurrentNode,
 	live []sessionruntime.TaskExecution,
-	concurrencyQueued []workflow.CurrentNodeReference,
+	concurrencyQueued bool,
 	canDelete bool,
 ) *taskpb.TaskActions {
 	done := taskDone(status)
@@ -192,7 +192,7 @@ func taskActions(
 		CanStart:     executionReady && !done && !hasLiveExecution && status.Kind == taskpb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG,
 		CanInterrupt: !done && hasInterruptibleExecution,
 		CanResume: !done &&
-			(hasResumableInterruptedNode || len(concurrencyQueued) != 0 ||
+			(hasResumableInterruptedNode || concurrencyQueued ||
 				(!hasLiveExecution &&
 					(status.Kind == taskpb.TaskStatusKind_TASK_STATUS_KIND_INTERRUPTED ||
 						status.Kind == taskpb.TaskStatusKind_TASK_STATUS_KIND_ACTIVE))),

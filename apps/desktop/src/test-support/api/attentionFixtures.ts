@@ -31,6 +31,7 @@ export function emitAttentionResolved(
   transport: FakeRpcTransport,
   id: pb.AttentionNotificationID,
   sequence = 1n,
+  sessionId?: string,
 ): void {
   transport.emitDescriptor(
     service.subscribe,
@@ -39,7 +40,7 @@ export function emitAttentionResolved(
       sequence,
       payload: {
         case: "resolved",
-        value: { id, occurredAt: { seconds: 1_789_578_000n, nanos: 0 } },
+        value: { id, sessionId, occurredAt: { seconds: 1_789_578_000n, nanos: 0 } },
       },
     }),
   );
@@ -79,7 +80,7 @@ export function emitSessionTurnEnd(
 export function questionAttentionID(uuid: string): pb.AttentionNotificationID {
   return create(pb.AttentionNotificationIDSchema, {
     kind: pb.AttentionNotificationKind.QUESTION,
-    uuid,
+    value: { case: "uuid", value: uuid },
   });
 }
 
@@ -138,7 +139,7 @@ export function sessionApprovalNotification(
   }>,
 ): pb.AttentionNotification {
   return create(pb.AttentionNotificationSchema, {
-    id: { kind: pb.AttentionNotificationKind.APPROVAL, uuid: value.uuid },
+    id: { kind: pb.AttentionNotificationKind.APPROVAL, value: { case: "uuid", value: value.uuid } },
     revision: value.revision,
     occurredAt: { seconds: 1_789_578_000n, nanos: 0 },
     target: sessionAttentionTarget(value.projectID, value.sessionID),
@@ -164,7 +165,7 @@ export function workflowTaskApprovalNotification(
   }>,
 ): pb.AttentionNotification {
   return create(pb.AttentionNotificationSchema, {
-    id: { kind: pb.AttentionNotificationKind.WORKFLOW_APPROVAL, uuid: value.uuid },
+    id: { kind: pb.AttentionNotificationKind.WORKFLOW_APPROVAL, value: { case: "uuid", value: value.uuid } },
     revision: value.revision,
     occurredAt: { seconds: 1_789_578_000n, nanos: 0 },
     target: taskAttentionTarget(
@@ -196,7 +197,10 @@ export function workflowTaskInterruptedNotification(
   }>,
 ): pb.AttentionNotification {
   return create(pb.AttentionNotificationSchema, {
-    id: { kind: pb.AttentionNotificationKind.INTERRUPTED_CURRENT_NODE, uuid: value.uuid },
+    id: {
+      kind: pb.AttentionNotificationKind.INTERRUPTED_CURRENT_NODE,
+      value: { case: "uuid", value: value.uuid },
+    },
     revision: value.revision,
     occurredAt: { seconds: 1_789_578_000n, nanos: 0 },
     target: taskAttentionTarget(
