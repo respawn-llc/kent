@@ -70,33 +70,89 @@ func (tx commitFaultTransaction) Commit() error {
 	return err
 }
 
+func newCommitFaultStore(t *testing.T, root string) (*metadata.Store, *commitFault) {
+	t.Helper()
+	seed := databaseseed.OpenCurrentMetadataDatabase(t)
+	t.Cleanup(func() { _ = seed.Close() })
+	fault := &commitFault{}
+	driverName := uuid.NewString()
+	sql.Register(driverName, commitFaultDriver{driver: seed.Driver(), fault: fault})
+	db, err := sql.Open(driverName, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(databaseseed.CurrentMetadataSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO session_short_id_sequence (singleton, next_value) VALUES (1, 1)"); err != nil {
+		t.Fatal(err)
+	}
+	store, err := metadata.NewStore(root, db, session.FileRecordStorage())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	return store, fault
+}
+
+func TestSessionCatalogRebindPublishesOnlyCommittedRouting(t *testing.T) {
+	root := t.TempDir()
+	store, fault := newCommitFaultStore(t, root)
+	source := testsetup.ProjectForWorkspace(t, store, t.TempDir())
+	target := testsetup.ProjectForWorkspace(t, store, t.TempDir())
+	chat, err := session.Create(filepath.Join(root, "projects", source.ProjectID, "sessions"),
+		source.WorkspaceName, source.CanonicalRoot, sessioncontract.SessionCategoryMain, store.AuthoritativeSessionStoreOptions()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chat.EnsureDurable(); err != nil {
+		t.Fatal(err)
+	}
+	id := chat.Identity().ID
+	plan, err := store.PlanSessionWorkspaceRetarget(t.Context(), metadata.SessionWorkspaceRetargetRequest{
+		SessionID: id.String(), WorkspaceRoot: target.CanonicalRoot, ProjectID: &target.ProjectID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var changes []metadata.SessionCatalogVisibility
+	store.WithSessionCatalogVisibilityObserver(func(_ context.Context, change metadata.SessionCatalogVisibility) error {
+		changes = append(changes, change)
+		return errors.New("catalog delivery failed after commit")
+	})
+	rollback := errors.New("rebind rolled back")
+	fault.err = rollback
+	if _, err := store.CommitSessionWorkspaceRetarget(t.Context(), plan, time.Now()); !errors.Is(err, rollback) {
+		t.Fatalf("rebind error = %v, want rollback", err)
+	}
+	route, err := store.SessionCatalogRouting(t.Context(), id)
+	if err != nil || route.ProjectID != source.ProjectID || len(changes) != 0 {
+		t.Fatalf("rolled-back route = %+v, %v, changes = %+v", route, err, changes)
+	}
+
+	// The caller would restore artifacts on error. A notification failure
+	// after commit must still report a successful move, including hidden rows.
+	if _, err := store.CommitSessionWorkspaceRetarget(t.Context(), plan, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	route, err = store.SessionCatalogRouting(t.Context(), id)
+	if err != nil || route.ProjectID != target.ProjectID || route.LaunchVisible || len(changes) != 1 {
+		t.Fatalf("committed route = %+v, %v, changes = %+v", route, err, changes)
+	}
+	change := changes[0]
+	if change.SessionID != id || change.PreviousProjectID == nil || *change.PreviousProjectID != source.ProjectID || change.SessionCatalogRouting != route {
+		t.Errorf("rebind published %+v, want %s -> %+v", change, source.ProjectID, route)
+	}
+}
+
 func TestSessionCommitFailureRecoversFromDatabaseOutcome(t *testing.T) {
 	t.Setenv("KENT_DEBUG", "0")
 	t.Setenv("KENT_INVARIANT_MODE", "diagnostic")
 	for _, committed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "rolled back", true: "committed"}[committed], func(t *testing.T) {
-			seed := databaseseed.OpenCurrentMetadataDatabase(t)
-			t.Cleanup(func() { _ = seed.Close() })
-			fault := &commitFault{}
-			driverName := uuid.NewString()
-			sql.Register(driverName, commitFaultDriver{driver: seed.Driver(), fault: fault})
-			db, err := sql.Open(driverName, ":memory:")
-			if err != nil {
-				t.Fatal(err)
-			}
-			db.SetMaxOpenConns(1)
-			if _, err := db.Exec(databaseseed.CurrentMetadataSchema); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := db.Exec("INSERT INTO session_short_id_sequence (singleton, next_value) VALUES (1, 1)"); err != nil {
-				t.Fatal(err)
-			}
 			root, workspace := t.TempDir(), t.TempDir()
-			store, err := metadata.NewStore(root, db, session.FileRecordStorage())
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = store.Close() })
+			store, fault := newCommitFaultStore(t, root)
 			testsetup.ProjectForWorkspace(t, store, workspace)
 
 			now := time.Now().UTC()

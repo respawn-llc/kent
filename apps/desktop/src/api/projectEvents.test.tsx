@@ -14,6 +14,10 @@ import {
   ProjectEventResource,
   ProjectSubscriptionService,
 } from "@app/server-api-contract/gen/kent/api/workflow_definition/workflow_definition_pb";
+import {
+  SessionCategory,
+  SessionGroup,
+} from "@app/server-api-contract/gen/kent/api/project/session_catalog_pb";
 import type { ProjectObservation } from "./projectEvents";
 
 it("opens a Project observation only while mounted and closes it on disposal", async () => {
@@ -45,6 +49,79 @@ it("opens a Project observation only while mounted and closes it on disposal", a
   await waitFor(() => {
     expect(close).toHaveBeenCalledTimes(1);
   });
+});
+
+it("delivers a catalog entry version exactly and keeps ordinary catalog updates unqualified", async () => {
+  const { api, transport } = createTestServices(startupRoutes);
+  const received: ProjectObservation[] = [];
+  const observation = Atom.make(
+    Stream.runForEach(api.subscribeProject("project-1"), (value) =>
+      Effect.sync(() => {
+        received.push(value);
+      }),
+    ).pipe(Effect.as(null)),
+    { initialValue: null },
+  );
+  function Reader() {
+    useAtomSuspense(observation);
+    return null;
+  }
+  const method = ProjectSubscriptionService.method;
+  const view = render(
+    <RegistryProvider>
+      <Reader />
+    </RegistryProvider>,
+  );
+  await waitFor(() => {
+    expect(transport.descriptorSubscriptionStarts).toHaveLength(1);
+  });
+  const publisherID = "11111111-1111-4111-8111-111111111111";
+  const entries = 9007199254740993n;
+  const base = {
+    resource: ProjectEventResource.WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG,
+    action: ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_UPDATED,
+    occurredAt: { seconds: 1n, nanos: 0 },
+    primaryEntityId: "session-1",
+    projectId: "project-1",
+  };
+  try {
+    await act(async () => {
+      transport.openDescriptor(method.subscribe);
+      transport.emitDescriptor(
+        method.subscribe,
+        method.event,
+        create(ProjectEventSchema, {
+          ...base,
+          sessionGroupEntry: {
+            category: SessionCategory.SUBAGENT,
+            group: SessionGroup.NEEDS_ATTENTION,
+            entryVersion: { publisherId: publisherID, entries },
+          },
+        }),
+      );
+      transport.emitDescriptor(method.subscribe, method.event, create(ProjectEventSchema, base));
+    });
+    await waitFor(() => {
+      expect(received).toHaveLength(3);
+    });
+    expect(received[0]).toEqual({ kind: "open" });
+    expect(received[1]).toMatchObject({
+      kind: "event",
+      event: {
+        resource: "session_catalog",
+        projectID: "project-1",
+        sessionGroupEntry: {
+          group: "needs_attention",
+          category: "subagent",
+          entryVersion: { publisherID, entries },
+        },
+      },
+    });
+    expect(received[2]).toMatchObject({ kind: "event", event: { resource: "session_catalog" } });
+    expect(received[2]).not.toHaveProperty("event.sessionGroupEntry");
+  } finally {
+    view.unmount();
+  }
 });
 
 it("retains 1,000 queued observations and reports each incoming overflow without ending production observation", async () => {

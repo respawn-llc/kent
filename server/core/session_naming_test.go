@@ -108,11 +108,6 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails, man
 		t.Fatal(err)
 	}
 	defer attention.Close()
-	catalogChanges, err := app.WorkflowClient().SubscribeWorkflowProject(t.Context(), &emptypb.Empty{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer catalogChanges.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	chatfixture.OpenRuntime(t, app.ChatMutationClient(), app.SessionTranscriptClient(), id)
@@ -164,6 +159,29 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails, man
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+	// Subscribe while naming is still gated, after the initial setup.
+	catalogChanges, err := app.WorkflowClient().SubscribeWorkflowProject(ctx, &emptypb.Empty{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer catalogChanges.Close()
+	requireCatalogChange := func() {
+		t.Helper()
+		// Group transitions are independent of naming. Require a plain
+		// catalog invalidation before reading the committed title.
+		for {
+			change, err := catalogChanges.Next(ctx)
+			if err != nil {
+				t.Fatalf("saved name did not invalidate Session catalog: %v", err)
+			}
+			if change.GetProjectId() != binding.ProjectID || change.Resource != workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG {
+				t.Fatalf("unexpected resource while waiting for the saved name: %v", change.Resource)
+			}
+			if change.SessionGroupEntry == nil {
+				break
+			}
+		}
+	}
 	manualTitle := "Operator title"
 	if manualName {
 		err := app.RuntimeControlClient().SetSessionName(ctx, &runtimepb.SetSessionNameRequest{
@@ -202,13 +220,7 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails, man
 			failure.GetError().GetCause() == "" {
 			t.Fatalf("Session naming failure attention = %+v", event)
 		}
-		change, err := catalogChanges.Next(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if change.Resource != workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG {
-			t.Fatalf("failed Nano fallback did not invalidate Session catalog: %v", change.Resource)
-		}
+		requireCatalogChange()
 		record, err := meta.ResolvePersistedSession(ctx, id)
 		if err != nil {
 			t.Fatal(err)
@@ -226,13 +238,7 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails, man
 		}
 		return
 	}
-	change, err := catalogChanges.Next(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if change.GetProjectId() != binding.ProjectID || change.Resource != workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG {
-		t.Fatalf("saved name did not invalidate the Project's Session catalog: %v", change)
-	}
+	requireCatalogChange()
 	record, err = meta.ResolvePersistedSession(ctx, id)
 	if err != nil {
 		t.Fatal(err)

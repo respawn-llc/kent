@@ -3,6 +3,9 @@ import { create, operationName } from "@app/server-api-contract";
 import {
   SessionCatalogService,
   SessionCategory as GeneratedSessionCategory,
+  SessionGroup as GeneratedSessionGroup,
+  type SessionGroupEntry as GeneratedSessionGroupEntry,
+  type SessionGroupInfo as GeneratedSessionGroupInfo,
   type SessionSummaryValid,
 } from "@app/server-api-contract/gen/kent/api/project/session_catalog_pb";
 import {
@@ -10,21 +13,32 @@ import {
   type SessionCatalogPage,
   type SessionCatalogSummary,
   type SessionCategory,
+  type SessionGroup,
+  type SessionGroupEntry,
+  type SessionGroupEntryVersion,
+  type SessionGroupInfo,
 } from "./models";
 import { requireUnarySuccess } from "./protobufRpc";
 import type { RpcTransport } from "./transport";
 import { timestampMillis } from "./clientTime";
+import type { SessionGroupMembership } from "./sessionCatalogTypes";
 
 export function requireCatalogProject(method: string, expected: string, actual: string): void {
   if (actual !== expected) throw CatalogContractError.projectMismatch(method, expected, actual);
 }
 
+export type SessionPageQuery = Readonly<{
+  projectID: string;
+  category: SessionCategory;
+  offset: number;
+  group?: SessionGroup;
+}>;
+
 export async function listSessionPage(
   transport: RpcTransport,
-  projectID: string,
-  category: SessionCategory,
-  offset: number,
+  query: SessionPageQuery,
 ): Promise<SessionCatalogPage> {
+  const { projectID, category, offset, group } = query;
   const method = SessionCatalogService.method.page;
   const operation = operationName(method);
   const success = requireUnarySuccess(
@@ -36,6 +50,7 @@ export async function listSessionPage(
         category: sessionCategoryToGenerated(category),
         offset,
         limit: sessionCatalogPageSize,
+        ...(group === undefined ? {} : { group: sessionGroupToGenerated(group) }),
       }),
     ),
   );
@@ -45,17 +60,86 @@ export async function listSessionPage(
       new ContractError(`Session page exceeds the requested ${String(sessionCatalogPageSize)} rows.`),
     );
   }
+  const groupInfo = success.groupInfo === undefined ? undefined : sessionGroupInfo(success.groupInfo);
+  if ((group === undefined) !== (groupInfo === undefined)) {
+    throw CatalogContractError.malformedResponse(
+      operation,
+      new ContractError("Session page group metadata does not match the requested window."),
+    );
+  }
+  if (groupInfo !== undefined && groupInfo.group !== group) {
+    throw CatalogContractError.malformedResponse(
+      operation,
+      new ContractError("Session page group does not match the requested window."),
+    );
+  }
   const response: SessionCatalogPage = {
     projectID: success.projectId,
     category: sessionCategoryFromGenerated(success.category),
     sessions: success.sessions.map(sessionSummary),
     nextOffset: success.nextOffset ?? null,
+    ...(groupInfo === undefined ? {} : { groupInfo }),
   };
   requireCatalogProject(operation, projectID, response.projectID);
   if (response.category !== category) {
     throw CatalogContractError.sessionCategoryMismatch(operation, category, response.category);
   }
   return response;
+}
+
+function sessionGroupInfo(info: GeneratedSessionGroupInfo): SessionGroupInfo {
+  return { ...sessionGroupMembership(info), hasSessions: info.hasSessions };
+}
+
+export function sessionGroupEntryFromGenerated(entry: GeneratedSessionGroupEntry): SessionGroupEntry {
+  return { ...sessionGroupMembership(entry), category: sessionCategoryFromGenerated(entry.category) };
+}
+
+function sessionGroupMembership(
+  membership: Pick<GeneratedSessionGroupInfo, "group" | "entryVersion">,
+): SessionGroupMembership {
+  const group = sessionGroupFromGenerated(membership.group);
+  if (group === "needs_attention") {
+    if (membership.entryVersion === undefined) {
+      throw new ContractError("Needs Attention group omitted its entry version.");
+    }
+    return { group, entryVersion: sessionGroupEntryVersion(membership.entryVersion) };
+  }
+  if (membership.entryVersion !== undefined) {
+    throw new ContractError("Session group carries an unexpected entry version.");
+  }
+  return { group };
+}
+
+function sessionGroupEntryVersion(version: {
+  readonly publisherId: string;
+  readonly entries: bigint;
+}): SessionGroupEntryVersion {
+  return { publisherID: version.publisherId, entries: version.entries };
+}
+
+function sessionGroupToGenerated(group: SessionGroup): GeneratedSessionGroup {
+  switch (group) {
+    case "needs_attention":
+      return GeneratedSessionGroup.NEEDS_ATTENTION;
+    case "active":
+      return GeneratedSessionGroup.ACTIVE;
+    case "inactive":
+      return GeneratedSessionGroup.INACTIVE;
+  }
+}
+
+function sessionGroupFromGenerated(group: GeneratedSessionGroup): SessionGroup {
+  switch (group) {
+    case GeneratedSessionGroup.NEEDS_ATTENTION:
+      return "needs_attention";
+    case GeneratedSessionGroup.ACTIVE:
+      return "active";
+    case GeneratedSessionGroup.INACTIVE:
+      return "inactive";
+    case GeneratedSessionGroup.UNSPECIFIED:
+      throw new ContractError("Session group is unspecified.");
+  }
 }
 
 function sessionSummary(summary: SessionSummaryValid): SessionCatalogSummary {

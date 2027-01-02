@@ -26,7 +26,6 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
-	"core/shared/textutil"
 
 	"github.com/google/uuid"
 	sqlitedriver "modernc.org/sqlite"
@@ -80,6 +79,10 @@ type Store struct {
 	db               *sql.DB
 	queries          *sqlitegen.Queries
 	goalObservations *goalObservationBroker
+
+	// sessionCatalogVisibilityObserver is configured once during composition,
+	// before the store serves writes.
+	sessionCatalogVisibilityObserver SessionCatalogVisibilityObserver
 }
 
 var (
@@ -259,6 +262,17 @@ func (s *Store) Close() error {
 		return nil
 	}
 	return s.db.Close()
+}
+
+// WithSessionCatalogVisibilityObserver registers the owner of ordinary catalog
+// invalidation. It must be configured once during composition, before the
+// store serves Session writes, and applies to every Session commit path.
+func (s *Store) WithSessionCatalogVisibilityObserver(observer SessionCatalogVisibilityObserver) *Store {
+	if s == nil {
+		return nil
+	}
+	s.sessionCatalogVisibilityObserver = observer
+	return s
 }
 
 func (s *Store) AuthoritativeSessionStoreOptions() []session.StoreOption {
@@ -1793,38 +1807,7 @@ func (s *Store) ListSessionPage(
 	if err != nil {
 		return SessionPage{}, fmt.Errorf("list session page: %w", err)
 	}
-	var nextOffset *int
-	if len(rows) > limit {
-		value := offset + limit
-		nextOffset = &value
-		rows = rows[:limit]
-	}
-	out := SessionPage{
-		ProjectID:  trimmedProjectID,
-		Category:   category,
-		Sessions:   make([]clientui.SessionSummary, 0, len(rows)),
-		NextOffset: nextOffset,
-	}
-	for _, row := range rows {
-		sessionID, err := runtimeids.ParseSessionID(row.ID)
-		if err != nil {
-			return SessionPage{}, fmt.Errorf("validate listed session id %q: %w", row.ID, err)
-		}
-		summary := clientui.SessionSummary{
-			SessionID: sessionID,
-			UpdatedAt: timeFromStoredTimestamp(row.UpdatedAtUnixMs),
-		}
-		summary.ShortID, err = sessionShortID(row.ShortID)
-		if err != nil {
-			return SessionPage{}, err
-		}
-		summary.Name = OptionalString(row.Name)
-		if row.FirstPromptPreview != "" {
-			summary.FirstPromptPreview = textutil.Value(row.FirstPromptPreview)
-		}
-		out.Sessions = append(out.Sessions, summary)
-	}
-	return out, nil
+	return sessionPageFromRows(trimmedProjectID, category, offset, limit, rows)
 }
 
 func (s *Store) ResolveSessionExecutionTarget(ctx context.Context, sessionID string) (*worktreepb.SessionExecutionTarget, error) {
@@ -2222,13 +2205,26 @@ func (s *Store) upsertSessionPublication(
 			return session.DefinitelyUncommittedMutation(err)
 		}
 	}
+	s.notifySessionCatalogVisibility(ctx, expected.visibility)
 	return nil
 }
 
+// A delivery failure must never turn a committed write into an apparent
+// rollback, especially after moving a Session's artifacts between Projects.
+func (s *Store) notifySessionCatalogVisibility(ctx context.Context, visibility *SessionCatalogVisibility) {
+	if visibility == nil || s.sessionCatalogVisibilityObserver == nil {
+		return
+	}
+	if err := s.sessionCatalogVisibilityObserver(context.WithoutCancel(ctx), *visibility); err != nil {
+		log.Printf("publish Session catalog visibility for %q: %v", visibility.SessionID, err)
+	}
+}
+
 type sessionWriteIntent struct {
-	facts   sessionFacts
-	changes sessionFactChanges
-	insert  bool
+	facts      sessionFacts
+	changes    sessionFactChanges
+	insert     bool
+	visibility *SessionCatalogVisibility
 }
 
 func (s *Store) upsertSessionSnapshotWithQueries(
@@ -2272,11 +2268,25 @@ func (s *Store) upsertSessionSnapshotWithQueries(
 		if err != nil {
 			return sessionWriteIntent{}, err
 		}
+		// Restored settings can make the reconstructed metadata appear visible
+		// even when the persisted catalog row is still hidden.
+		priorFacts.LaunchVisible = target.LaunchVisible != 0
 		changes := sessionEditChanges(priorFacts, next)
 		if err := changes.write(ctx, q, next); err != nil {
 			return sessionWriteIntent{}, err
 		}
-		return sessionWriteIntent{facts: next, changes: changes}, nil
+		intent := sessionWriteIntent{facts: next, changes: changes}
+		if s.sessionCatalogVisibilityObserver != nil && changes&(sessionLaunchVisibility|sessionIdentity) != 0 {
+			id := runtimeids.SessionIDFromProto(next.Identity.SessionID)
+			route, err := sessionCatalogRouting(ctx, q, id)
+			if err != nil {
+				return sessionWriteIntent{}, err
+			}
+			if route.LaunchVisible && (target.LaunchVisible == 0 || target.Category != string(route.Category)) {
+				intent.visibility = &SessionCatalogVisibility{SessionID: id, SessionCatalogRouting: route}
+			}
+		}
+		return intent, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return sessionWriteIntent{}, fmt.Errorf("get existing session execution target: %w", err)
@@ -2314,7 +2324,16 @@ func (s *Store) upsertSessionSnapshotWithQueries(
 	if err := insert.write(ctx, q, publication.CreationName); err != nil {
 		return sessionWriteIntent{}, err
 	}
-	return sessionWriteIntent{facts: insert.facts, changes: allSessionFacts, insert: true}, nil
+	intent := sessionWriteIntent{facts: insert.facts, changes: allSessionFacts, insert: true}
+	if s.sessionCatalogVisibilityObserver != nil && insert.facts.LaunchVisible {
+		id := runtimeids.SessionIDFromProto(insert.facts.Identity.SessionID)
+		route, err := sessionCatalogRouting(ctx, q, id)
+		if err != nil {
+			return sessionWriteIntent{}, err
+		}
+		intent.visibility = &SessionCatalogVisibility{SessionID: id, SessionCatalogRouting: route}
+	}
+	return intent, nil
 }
 
 func sessionEditFacts(meta session.Meta, workspaceRoot sql.NullString) (sessionFacts, error) {

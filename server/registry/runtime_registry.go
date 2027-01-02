@@ -42,16 +42,18 @@ type RuntimeRegistry struct {
 	attentionBroker            *attentionnotify.Broker
 	attentionNavigation        func(context.Context, string) (*sessionlaunchpb.SessionNavigationBinding, error)
 	workflowEventPublisher     func(context.Context, workflowcontract.Event) error
+	sessionGroupPublisher      func(context.Context, string, workflowcontract.SessionGroupEntry) error
 	executionTargetResolver    func(context.Context, string) (*worktreepb.SessionExecutionTarget, error)
 	backgroundProcessSnapshots func() []shelltool.Snapshot
 }
 
 type authorityRuntimeEntry struct {
-	ref         runtimeids.SessionResourceRef
-	engine      *runtime.Engine
-	sessionFeed *sessionFeedSequencer
-	mainView    atomic.Pointer[runtimepb.MainView]
-	observe     sessionruntime.AgentResourceObserver
+	ref          runtimeids.SessionResourceRef
+	engine       *runtime.Engine
+	sessionFeed  *sessionFeedSequencer
+	mainView     atomic.Pointer[runtimepb.MainView]
+	catalogRoute atomic.Pointer[metadata.SessionCatalogRouting]
+	observe      sessionruntime.AgentResourceObserver
 
 	// Publication serializes feed transitions and prompt mutations. Snapshot
 	// readers can observe the current phase during a slow publication.
@@ -77,7 +79,7 @@ func NewRuntimeRegistry(store *metadata.Store) *RuntimeRegistry {
 }
 
 func (r *RuntimeRegistry) ResourceReady(
-	_ context.Context,
+	ctx context.Context,
 	resource sessionruntime.AgentResourceDescriptor,
 	engine *runtime.Engine,
 	observe sessionruntime.AgentResourceObserver,
@@ -114,8 +116,11 @@ func (r *RuntimeRegistry) ResourceReady(
 	}
 	r.authorityBySession.Store(sessionID, entry)
 	r.authorityMu.Unlock()
+	if err := r.loadSessionCatalogRoute(ctx, entry); err != nil {
+		return errors.Join(fmt.Errorf("initialize catalog routing for session %s: %w", sessionID, err), r.retireEntry(ctx, entry))
+	}
 	if err := r.publishCurrentRuntimeActivity(entry); err != nil {
-		return errors.Join(fmt.Errorf("initialize authority runtime feed for session %s: %w", sessionID, err), r.retireEntry(entry))
+		return errors.Join(fmt.Errorf("initialize authority runtime feed for session %s: %w", sessionID, err), r.retireEntry(ctx, entry))
 	}
 	if entry.phase.CompareAndSwap(authorityRuntimeEntryInitializing, authorityRuntimeEntryReady) {
 		r.authorityMu.Lock()
@@ -125,7 +130,7 @@ func (r *RuntimeRegistry) ResourceReady(
 	return nil
 }
 
-func (r *RuntimeRegistry) ResourceDraining(_ context.Context, resource sessionruntime.AgentResourceDescriptor) error {
+func (r *RuntimeRegistry) ResourceDraining(ctx context.Context, resource sessionruntime.AgentResourceDescriptor) error {
 	if r == nil {
 		return nil
 	}
@@ -142,25 +147,28 @@ func (r *RuntimeRegistry) ResourceDraining(_ context.Context, resource sessionru
 		entry.publicationMu.Unlock()
 		return nil
 	}
+	previous := sessionCatalogGroup(entry)
 	entry.phase.Store(authorityRuntimeEntryDraining)
 	entry.mainView.Store(nil)
 	pending := entry.prompts()
 	entry.pending.Store(nil)
 	r.resolveQuestionBatchAttention(entry)
 	entry.batch = nil
+	current := sessionCatalogGroup(entry)
 	entry.publicationMu.Unlock()
+	r.publishSessionCatalogChange(ctx, entry, previous, current)
 
 	sessionID := ref.SessionID().String()
 	for _, snapshot := range pending {
 		r.publishPromptResolution(entry, sessionID, snapshot)
 	}
 	activityErr := r.publishCurrentRuntimeActivity(entry)
-	return errors.Join(activityErr, r.retireEntry(entry))
+	return errors.Join(activityErr, r.retireEntry(ctx, entry))
 }
 
-func (r *RuntimeRegistry) retireEntry(entry *authorityRuntimeEntry) error {
+func (r *RuntimeRegistry) retireEntry(ctx context.Context, entry *authorityRuntimeEntry) error {
 	entry.publicationMu.Lock()
-	defer entry.publicationMu.Unlock()
+	previous := sessionCatalogGroup(entry)
 	entry.phase.Store(authorityRuntimeEntryRetired)
 	entry.mainView.Store(nil)
 	sessionID := entry.ref.SessionID().String()
@@ -171,6 +179,9 @@ func (r *RuntimeRegistry) retireEntry(entry *authorityRuntimeEntry) error {
 		r.signalAuthorityChangeLocked()
 	}
 	r.authorityMu.Unlock()
+	current := sessionCatalogGroup(entry)
+	entry.publicationMu.Unlock()
+	r.publishSessionCatalogChange(ctx, entry, previous, current)
 	return err
 }
 
@@ -572,7 +583,12 @@ func (r *RuntimeRegistry) PublishRuntimeReadModelUpdate(sessionID string, update
 
 func (r *RuntimeRegistry) publishActivity(entry *authorityRuntimeEntry, update *runtimepb.ReadModelUpdate) {
 	entry.publicationMu.Lock()
-	defer entry.publicationMu.Unlock()
+	previous := sessionCatalogGroup(entry)
+	defer func() {
+		current := sessionCatalogGroup(entry)
+		entry.publicationMu.Unlock()
+		r.publishSessionCatalogChange(context.Background(), entry, previous, current)
+	}()
 	if entry.phase.Load() == authorityRuntimeEntryRetired {
 		return
 	}

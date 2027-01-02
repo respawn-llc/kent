@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"core/internal/testharness/idfixture"
-	"core/server/internal/broadcast"
+
 	"core/server/workflow"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
@@ -119,7 +119,7 @@ type taskObservationWatchFixture struct {
 	detailMu  *sync.RWMutex
 	detail    *taskpb.TaskDetail
 	attention *sequencedObservationAttention
-	events    *broadcast.Broker[*pb.ProjectEvent]
+	events    *workflowProjectEventBroker
 	result    chan taskObservationWatchResult
 }
 
@@ -147,7 +147,7 @@ func newTaskObservationWatchFixture(
 		defer detailMu.RUnlock()
 		return proto.Clone(detail).(*taskpb.TaskDetail), nil
 	}}
-	events := broadcast.New[*pb.ProjectEvent](workflowProjectEventBufferSize)
+	events := newWorkflowProjectEventBroker()
 	service := &Service{readModels: ReadModels{
 		Definitions: observationDefinitionStub{},
 		TaskDetail:  taskDetail,
@@ -268,7 +268,7 @@ func TestObserveWorkflowTaskWaitReturnsCurrentWorkFailuresWhenAttentionUnavailab
 		},
 		Attention: observationAttentionStub{err: errors.New("prompt source unavailable")},
 	}}
-	service.events = broadcast.New[*pb.ProjectEvent](workflowProjectEventBufferSize)
+	service.events = newWorkflowProjectEventBroker()
 	response, err := service.ObserveWorkflowTask(t.Context(), &taskpb.ObserveRequest{
 		TaskId: taskID, ProjectId: projectID, Mode: taskpb.ObservationMode_OBSERVATION_MODE_WAIT,
 	})
@@ -302,7 +302,7 @@ func TestObserveWorkflowTaskWatchReturnsAttentionFailure(t *testing.T) {
 		}},
 		Attention: observationAttentionStub{err: promptErr},
 	}}
-	service.events = broadcast.New[*pb.ProjectEvent](workflowProjectEventBufferSize)
+	service.events = newWorkflowProjectEventBroker()
 
 	response, err := service.ObserveWorkflowTask(t.Context(), &taskpb.ObserveRequest{
 		TaskId: taskID, ProjectId: projectID, Mode: taskpb.ObservationMode_OBSERVATION_MODE_WATCH,
@@ -426,7 +426,7 @@ func TestObserveWorkflowTaskRetainsCompletedQuestionProjection(t *testing.T) {
 		Attention: observationAttentionStub{items: items},
 	}}
 	// Only the completed attention result is available; no live prompt source is needed.
-	service.events = broadcast.New[*pb.ProjectEvent](workflowProjectEventBufferSize)
+	service.events = newWorkflowProjectEventBroker()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	response, err := service.ObserveWorkflowTask(ctx, &taskpb.ObserveRequest{
@@ -487,7 +487,7 @@ func TestObserveWorkflowTaskWatchFiltersMixedPendingPrompts(t *testing.T) {
 				}},
 				Attention: observationAttentionStub{items: items},
 			}}
-			service.events = broadcast.New[*pb.ProjectEvent](workflowProjectEventBufferSize)
+			service.events = newWorkflowProjectEventBroker()
 			response, err := service.ObserveWorkflowTask(t.Context(), &taskpb.ObserveRequest{
 				TaskId: idfixture.UUID("task-1"), ProjectId: "project-1",
 				Mode:                taskpb.ObservationMode_OBSERVATION_MODE_WATCH,

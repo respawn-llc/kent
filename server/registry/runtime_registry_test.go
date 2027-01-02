@@ -27,7 +27,9 @@ import (
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
+	"core/shared/sessioncontract"
 	"core/shared/textutil"
+	"core/shared/workflowcontract"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -177,6 +179,43 @@ func registerReady(t *testing.T, registry *RuntimeRegistry, sessionID string, en
 
 func closeRuntime(registry *RuntimeRegistry, sessionID string, _ *runtime.Engine) {
 	_ = registry.ResourceDraining(context.Background(), registryTestResource(registryTestResourceRef(sessionID)))
+}
+
+func TestSessionCatalogRouteReadFailureAllowsRegistrationRetry(t *testing.T) {
+	root := t.TempDir()
+	store := testharness.OpenStore(t, root)
+	s := newRegistryTestSession(t, root, "workspace", t.TempDir())
+	log, err := s.MaterializeEventLog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := runtime.New(s, log, registryRuntimeFakeClient{}, askquestion.NewRegistry(), runtime.Config{
+		Model: "gpt-6-sol", ThinkingLevel: "medium", ProjectWorkspaceContextReader: store,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = engine.Close() })
+	registry := NewRuntimeRegistry(store).WithSessionGroupPublisher(func(context.Context, string, workflowcontract.SessionGroupEntry) error {
+		return nil
+	})
+	ref := registryTestResourceRef(engine.SessionID())
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	ready := func(ctx context.Context) error {
+		return registry.ResourceReady(ctx, registryTestResource(ref), engine, func() (io.Closer, error) {
+			return make(registryRetention), nil
+		})
+	}
+	if err := ready(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("registration after a canceled route read returned %v", err)
+	}
+	if err := ready(t.Context()); !errors.Is(err, sessioncontract.ErrSessionNotFound) {
+		t.Fatalf("registration with a missing route returned %v", err)
+	}
+	testharness.ImportSessionProjectWorkspaceContext(t, store, s)
+	registerResource(t, registry, ref, engine)
+	closeRuntime(registry, engine.SessionID(), engine)
 }
 
 func TestSubscribeSessionTranscriptFailsExecutionTargetResolution(t *testing.T) {

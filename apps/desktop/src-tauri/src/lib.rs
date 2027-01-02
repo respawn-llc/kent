@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -41,6 +42,69 @@ struct AttentionNotificationActivation {
     target: attention::Target,
     #[serde(rename = "questionBatchNotificationID", skip_serializing_if = "Option::is_none")]
     question_batch_notification_id: Option<String>,
+}
+
+#[derive(serde::Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+struct SessionGroupDisclosureKey {
+    storage_namespace: String,
+    project_id: String,
+    category: String,
+}
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionGroupDisclosure {
+    needs_attention: Option<bool>,
+    active: Option<bool>,
+    inactive: Option<bool>,
+}
+
+#[derive(Default)]
+struct SessionGroupDisclosureState {
+    entries: Mutex<HashMap<SessionGroupDisclosureKey, SessionGroupDisclosure>>,
+}
+
+#[tauri::command]
+fn read_session_group_disclosure(
+    state: tauri::State<'_, SessionGroupDisclosureState>,
+    key: SessionGroupDisclosureKey,
+) -> Result<Option<SessionGroupDisclosure>, String> {
+    validate_session_group_disclosure_key(&key)?;
+    Ok(state
+        .entries
+        .lock()
+        .map_err(|_| "Session group disclosure state poisoned".to_string())?
+        .get(&key)
+        .copied())
+}
+
+#[tauri::command]
+fn write_session_group_disclosure(
+    state: tauri::State<'_, SessionGroupDisclosureState>,
+    key: SessionGroupDisclosureKey,
+    disclosure: SessionGroupDisclosure,
+) -> Result<(), String> {
+    validate_session_group_disclosure_key(&key)?;
+    state
+        .entries
+        .lock()
+        .map_err(|_| "Session group disclosure state poisoned".to_string())?
+        .insert(key, disclosure);
+    Ok(())
+}
+
+fn validate_session_group_disclosure_key(key: &SessionGroupDisclosureKey) -> Result<(), String> {
+    if key.storage_namespace.is_empty() {
+        return Err("Session group disclosure requires a server storage namespace.".into());
+    }
+    if key.project_id.is_empty() {
+        return Err("Session group disclosure requires a Project ID.".into());
+    }
+    if !matches!(key.category.as_str(), "main" | "subagent") {
+        return Err("Session group disclosure category is invalid.".into());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -277,6 +341,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(os_notifications::State::default())
         .manage(attention::Owner::default())
+        .manage(SessionGroupDisclosureState::default())
         .manage(speech::SpeechState::default())
         .manage(main_window::State::initial())
         .on_window_event(|window, event| {
@@ -335,6 +400,8 @@ pub fn run() {
             speech::speech_limit_sound,
             resolve_native_context,
             resolve_native_platform,
+            read_session_group_disclosure,
+            write_session_group_disclosure,
             self_update_supported,
             select_directory,
             select_file,

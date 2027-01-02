@@ -1,6 +1,9 @@
 package workflowcontract
 
-import "core/shared/runtimeids"
+import (
+	"core/shared/runtimeids"
+	"core/shared/sessioncontract"
+)
 
 type EventResource string
 
@@ -39,6 +42,13 @@ const (
 	EventActionDependenciesChanged EventAction = "dependencies_changed"
 )
 
+// SessionGroupEntry records the destination of a membership change.
+// The Project broker assigns its version when publishing to subscribers.
+type SessionGroupEntry struct {
+	Category sessioncontract.SessionCategory
+	Group    sessioncontract.SessionGroup
+}
+
 type Event struct {
 	ProjectID        *string
 	WorkflowID       *runtimeids.WorkflowID
@@ -47,4 +57,13 @@ type Event struct {
 	PrimaryEntityID  string
 	RelatedIDs       []string
 	OccurredAtUnixMs int64
+}
+
+func SessionCatalogUpdate(projectID string) Event {
+	return Event{
+		ProjectID:       &projectID,
+		Resource:        EventResourceSessionCatalog,
+		Action:          EventActionUpdated,
+		PrimaryEntityID: projectID,
+	}
 }
