@@ -154,15 +154,19 @@ func runPromptLateShellNoticeContinuation(t *testing.T, agent bool) {
 	case <-acceptedSignal:
 	default:
 	}
-	var shellID string
+	var shellID *string
 	for _, snapshot := range background.List() {
 		if snapshot.OwnerSessionID == sessionID.String() && snapshot.Running && snapshot.Backgrounded {
-			shellID = snapshot.ID
+			id := snapshot.ID
+			shellID = &id
 			break
 		}
 	}
-	if shellID == "" {
+	if shellID == nil {
 		t.Fatal("initial Run did not leave a running correlated background shell")
+	}
+	if *shellID == "" {
+		t.Fatal("initial Run left a background shell with an empty ID")
 	}
 
 	done := testsetup.Start(func() (*runpromptpb.Success, error) {
@@ -179,7 +183,7 @@ func runPromptLateShellNoticeContinuation(t *testing.T, agent bool) {
 		t.Fatal("prompt history was not gated during idle continuation")
 	}
 	if _, err := background.WriteStdin(t.Context(), shelltool.WriteRequest{
-		SessionID: shellID,
+		SessionID: *shellID,
 		Input:     "\n",
 		YieldTime: time.Millisecond,
 	}); err != nil {
