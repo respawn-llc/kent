@@ -9,9 +9,10 @@ import (
 )
 
 func TestSessionReuseAssociationReferencesIncludesLaterFanoutBranches(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_later_fanout")
 	sessionID := runtimeids.NewSessionID()
-	completedReference, err := workflow.NewCurrentNodeReference("task-later-fanout", "node_source", nil)
+	completedReference, err := workflow.NewCurrentNodeReference(taskID, "node_source", nil)
 	if err != nil {
 		t.Fatalf("completed reference: %v", err)
 	}
@@ -63,7 +64,7 @@ func TestSessionReuseAssociationReferencesIncludesLaterFanoutBranches(t *testing
 		{nodeID: "node_branch_a", branch: "branch_a"},
 		{nodeID: "node_branch_b", branch: "branch_b"},
 	} {
-		reference, err := workflow.NewCurrentNodeReference("task-later-fanout", want.nodeID, &want.branch)
+		reference, err := workflow.NewCurrentNodeReference(taskID, want.nodeID, &want.branch)
 		if err != nil {
 			t.Fatalf("branch %q reference: %v", want.branch, err)
 		}
@@ -94,7 +95,7 @@ func TestSessionReuseAssociationReferencesIncludesLaterFanoutBranches(t *testing
 		{nodeID: "node_branch_a", branch: "branch_b"},
 		{nodeID: "node_branch_b", branch: "branch_a"},
 	} {
-		reference, err := workflow.NewCurrentNodeReference("task-later-fanout", unwanted.nodeID, &unwanted.branch)
+		reference, err := workflow.NewCurrentNodeReference(taskID, unwanted.nodeID, &unwanted.branch)
 		if err != nil {
 			t.Fatalf("unwanted branch %q reference: %v", unwanted.branch, err)
 		}
@@ -107,9 +108,10 @@ func TestSessionReuseAssociationReferencesIncludesLaterFanoutBranches(t *testing
 }
 
 func TestSessionReuseAssociationReferencesFollowsCycleBackToCompletedNode(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_reference_cycle")
 	sessionID := runtimeids.NewSessionID()
-	completedReference, err := workflow.NewCurrentNodeReference("task-reference-cycle", "node_a", nil)
+	completedReference, err := workflow.NewCurrentNodeReference(taskID, "node_a", nil)
 	if err != nil {
 		t.Fatalf("completed reference: %v", err)
 	}
@@ -155,7 +157,7 @@ func TestSessionReuseAssociationReferencesFollowsCycleBackToCompletedNode(t *tes
 		CompletedCurrentNode: completedNode,
 	})
 
-	workerReference, err := workflow.NewCurrentNodeReference("task-reference-cycle", "node_worker", nil)
+	workerReference, err := workflow.NewCurrentNodeReference(taskID, "node_worker", nil)
 	if err != nil {
 		t.Fatalf("worker reference: %v", err)
 	}
@@ -168,9 +170,10 @@ func TestSessionReuseAssociationReferencesFollowsCycleBackToCompletedNode(t *tes
 }
 
 func TestClassifyWorkflowSessionReuseFindsAReachableSerialLoop(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_serial_loop")
 	completedSessionID := runtimeids.NewSessionID()
-	completedReference, err := workflow.NewCurrentNodeReference("task-serial-loop", "node_worker", nil)
+	completedReference, err := workflow.NewCurrentNodeReference(taskID, "node_worker", nil)
 	if err != nil {
 		t.Fatalf("completed current node reference: %v", err)
 	}
@@ -233,9 +236,10 @@ func TestClassifyWorkflowSessionReuseFindsAReachableSerialLoop(t *testing.T) {
 }
 
 func TestClassifyWorkflowSessionReuseExcludesImmediateNonDormantContinuation(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_direct")
 	completedSessionID := runtimeids.NewSessionID()
-	completedReference, err := workflow.NewCurrentNodeReference("task-direct", "node_worker", nil)
+	completedReference, err := workflow.NewCurrentNodeReference(taskID, "node_worker", nil)
 	if err != nil {
 		t.Fatalf("completed current node reference: %v", err)
 	}
@@ -286,9 +290,10 @@ func TestClassifyWorkflowSessionReuseExcludesImmediateNonDormantContinuation(t *
 }
 
 func TestClassifyWorkflowSessionReuseDoesNotEagerlyCompactAfterImmediateContinuation(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_immediate_then_cac")
 	completedSessionID := runtimeids.NewSessionID()
-	completedReference, err := workflow.NewCurrentNodeReference("task-immediate-then-cac", "node_a", nil)
+	completedReference, err := workflow.NewCurrentNodeReference(taskID, "node_a", nil)
 	if err != nil {
 		t.Fatalf("completed current node reference: %v", err)
 	}
@@ -340,9 +345,10 @@ func TestClassifyWorkflowSessionReuseDoesNotEagerlyCompactAfterImmediateContinua
 }
 
 func TestClassifyWorkflowSessionReuseDoesNotRetroactivelyDormantAfterDirectContinuation(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_direct_then_new")
 	completedSessionID := runtimeids.NewSessionID()
-	completedReference, err := workflow.NewCurrentNodeReference("task-direct-then-new", "node_a", nil)
+	completedReference, err := workflow.NewCurrentNodeReference(taskID, "node_a", nil)
 	if err != nil {
 		t.Fatalf("completed current node reference: %v", err)
 	}
@@ -401,9 +407,10 @@ func TestClassifyWorkflowSessionReuseDoesNotRetroactivelyDormantAfterDirectConti
 }
 
 func TestClassifyWorkflowSessionReuseDowngradesOverwrittenRetainedAssociation(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_overwritten_association")
 	completedSessionID := runtimeids.NewSessionID()
-	completedReference, err := workflow.NewCurrentNodeReference("task-overwritten-association", "node_a", nil)
+	completedReference, err := workflow.NewCurrentNodeReference(taskID, "node_a", nil)
 	if err != nil {
 		t.Fatalf("completed current node reference: %v", err)
 	}
@@ -461,9 +468,10 @@ func TestClassifyWorkflowSessionReuseDowngradesOverwrittenRetainedAssociation(t 
 }
 
 func TestClassifyWorkflowSessionReuseFollowsTransitiveImmediateSourceAfterApproval(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_immediate_transitive")
 	completedSessionID := runtimeids.NewSessionID()
-	completedReference, err := workflow.NewCurrentNodeReference("task-immediate-transitive", "node_worker", nil)
+	completedReference, err := workflow.NewCurrentNodeReference(taskID, "node_worker", nil)
 	if err != nil {
 		t.Fatalf("completed current node reference: %v", err)
 	}
@@ -526,6 +534,7 @@ func TestClassifyWorkflowSessionReuseFollowsTransitiveImmediateSourceAfterApprov
 }
 
 func TestClassifyWorkflowSessionReuseResolvesRetainedContextSources(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	tests := []struct {
 		name        string
 		source      workflow.ContextSource
@@ -556,7 +565,7 @@ func TestClassifyWorkflowSessionReuseResolvesRetainedContextSources(t *testing.T
 		t.Run(test.name, func(t *testing.T) {
 			workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_context_source_"+test.name)
 			completedSessionID := runtimeids.NewSessionID()
-			completedReference, err := workflow.NewCurrentNodeReference("task-retained-context", "node_worker", nil)
+			completedReference, err := workflow.NewCurrentNodeReference(taskID, "node_worker", nil)
 			if err != nil {
 				t.Fatalf("completed current node reference: %v", err)
 			}
@@ -626,9 +635,10 @@ func TestClassifyWorkflowSessionReuseResolvesRetainedContextSources(t *testing.T
 }
 
 func TestClassifyWorkflowSessionReuseIgnoresTerminalOnlyAndUnreachableReuse(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_terminal_unreachable")
 	completedSessionID := runtimeids.NewSessionID()
-	completedReference, err := workflow.NewCurrentNodeReference("task-terminal-unreachable", "node_worker", nil)
+	completedReference, err := workflow.NewCurrentNodeReference(taskID, "node_worker", nil)
 	if err != nil {
 		t.Fatalf("completed current node reference: %v", err)
 	}
@@ -700,7 +710,7 @@ func TestClassifyWorkflowSessionReuseDistinguishesGuaranteedAndOptionalCAC(t *te
 		t.Run(test.name, func(t *testing.T) {
 			workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_cac_"+test.name)
 			completedSessionID := runtimeids.NewSessionID()
-			completedReference, err := workflow.NewCurrentNodeReference(workflow.TaskID("task-cac-"+test.name), "node_worker", nil)
+			completedReference, err := workflow.NewCurrentNodeReference(runtimeids.NewTaskID(), "node_worker", nil)
 			if err != nil {
 				t.Fatalf("completed current node reference: %v", err)
 			}
@@ -768,9 +778,10 @@ func TestClassifyWorkflowSessionReuseDistinguishesGuaranteedAndOptionalCAC(t *te
 }
 
 func TestClassifyWorkflowSessionReuseTreatsApprovalGatedAcceptedCACAsGuaranteed(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_approval_gated_cac")
 	completedSessionID := runtimeids.NewSessionID()
-	completedReference, err := workflow.NewCurrentNodeReference("task-approval-gated-cac", "node_worker", nil)
+	completedReference, err := workflow.NewCurrentNodeReference(taskID, "node_worker", nil)
 	if err != nil {
 		t.Fatalf("completed current node reference: %v", err)
 	}
@@ -832,9 +843,10 @@ func TestClassifyWorkflowSessionReuseTreatsApprovalGatedAcceptedCACAsGuaranteed(
 }
 
 func TestClassifyWorkflowSessionReuseProvesCACThroughDecisionCycleExit(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_cycle_cac")
 	completedSessionID := runtimeids.NewSessionID()
-	completedReference, err := workflow.NewCurrentNodeReference("task-cycle-cac", "node_worker", nil)
+	completedReference, err := workflow.NewCurrentNodeReference(taskID, "node_worker", nil)
 	if err != nil {
 		t.Fatalf("completed current node reference: %v", err)
 	}
@@ -905,9 +917,10 @@ func TestClassifyWorkflowSessionReuseProvesCACThroughDecisionCycleExit(t *testin
 }
 
 func TestClassifyWorkflowSessionReuseAcceptsOneGuaranteedFanoutBranch(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_fanout_branch")
 	completedSessionID := runtimeids.NewSessionID()
-	completedReference, err := workflow.NewCurrentNodeReference("task-fanout-branch", "node_source", nil)
+	completedReference, err := workflow.NewCurrentNodeReference(taskID, "node_source", nil)
 	if err != nil {
 		t.Fatalf("completed current node reference: %v", err)
 	}
@@ -916,7 +929,7 @@ func TestClassifyWorkflowSessionReuseAcceptsOneGuaranteedFanoutBranch(t *testing
 		t.Fatalf("completed current node: %v", err)
 	}
 	branchKey := workflow.TransitionBranchKey("review")
-	branchReference, err := workflow.NewCurrentNodeReference("task-fanout-branch", "node_source", &branchKey)
+	branchReference, err := workflow.NewCurrentNodeReference(taskID, "node_source", &branchKey)
 	if err != nil {
 		t.Fatalf("retained branch reference: %v", err)
 	}
@@ -972,9 +985,10 @@ func TestClassifyWorkflowSessionReuseAcceptsOneGuaranteedFanoutBranch(t *testing
 }
 
 func TestClassifyWorkflowSessionReuseResolvesFanoutPreviousTargetInTargetBranch(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_fanout_previous_target")
 	completedSessionID := runtimeids.NewSessionID()
-	completedSource, err := workflow.NewCurrentNodeReference("task-fanout-previous", "node_source", nil)
+	completedSource, err := workflow.NewCurrentNodeReference(taskID, "node_source", nil)
 	if err != nil {
 		t.Fatalf("completed source reference: %v", err)
 	}
@@ -983,7 +997,7 @@ func TestClassifyWorkflowSessionReuseResolvesFanoutPreviousTargetInTargetBranch(
 		t.Fatalf("completed source node: %v", err)
 	}
 	branchKey := workflow.TransitionBranchKey("branch_a")
-	branchReference, err := workflow.NewCurrentNodeReference("task-fanout-previous", "node_branch_a", &branchKey)
+	branchReference, err := workflow.NewCurrentNodeReference(taskID, "node_branch_a", &branchKey)
 	if err != nil {
 		t.Fatalf("retained branch reference: %v", err)
 	}
@@ -1026,10 +1040,11 @@ func TestClassifyWorkflowSessionReuseResolvesFanoutPreviousTargetInTargetBranch(
 }
 
 func TestClassifyWorkflowSessionReusePreservesCompletedBranchScope(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_completed_branch")
 	completedSessionID := runtimeids.NewSessionID()
 	branchKey := workflow.TransitionBranchKey("branch_a")
-	completedReference, err := workflow.NewCurrentNodeReference("task-completed-branch", "node_source", &branchKey)
+	completedReference, err := workflow.NewCurrentNodeReference(taskID, "node_source", &branchKey)
 	if err != nil {
 		t.Fatalf("completed branch reference: %v", err)
 	}
@@ -1083,9 +1098,10 @@ func TestClassifyWorkflowSessionReusePreservesCompletedBranchScope(t *testing.T)
 }
 
 func TestClassifyWorkflowSessionReuseTreatsUnknownCorrelationAsOptional(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_unknown_correlation")
 	completedSessionID := runtimeids.NewSessionID()
-	completedReference, err := workflow.NewCurrentNodeReference("task-unknown-correlation", "node_source", nil)
+	completedReference, err := workflow.NewCurrentNodeReference(taskID, "node_source", nil)
 	if err != nil {
 		t.Fatalf("completed current node reference: %v", err)
 	}
@@ -1136,6 +1152,7 @@ func TestClassifyWorkflowSessionReuseTreatsUnknownCorrelationAsOptional(t *testi
 }
 
 func TestClassifyWorkflowSessionReuseBranchRootedJoinArrival(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	for _, test := range []struct {
 		name string
 		done bool
@@ -1148,7 +1165,7 @@ func TestClassifyWorkflowSessionReuseBranchRootedJoinArrival(t *testing.T) {
 			workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_branch_root_join")
 			completedSessionID := runtimeids.NewSessionID()
 			branchKey := workflow.TransitionBranchKey("branch_a")
-			completedReference, err := workflow.NewCurrentNodeReference("task-branch-root-join", "node_branch", &branchKey)
+			completedReference, err := workflow.NewCurrentNodeReference(taskID, "node_branch", &branchKey)
 			if err != nil {
 				t.Fatalf("completed branch reference: %v", err)
 			}
@@ -1156,7 +1173,7 @@ func TestClassifyWorkflowSessionReuseBranchRootedJoinArrival(t *testing.T) {
 			if err != nil {
 				t.Fatalf("completed branch node: %v", err)
 			}
-			serialReference, err := workflow.NewCurrentNodeReference("task-branch-root-join", "node_branch", nil)
+			serialReference, err := workflow.NewCurrentNodeReference(taskID, "node_branch", nil)
 			if err != nil {
 				t.Fatalf("retained serial reference: %v", err)
 			}
@@ -1216,9 +1233,10 @@ func TestClassifyWorkflowSessionReuseBranchRootedJoinArrival(t *testing.T) {
 }
 
 func TestClassifyWorkflowSessionReuseWaitsForObservedFanoutJoin(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_complete_join")
 	sessionID := runtimeids.NewSessionID()
-	sourceReference, err := workflow.NewCurrentNodeReference("task-complete-join", "node_source", nil)
+	sourceReference, err := workflow.NewCurrentNodeReference(taskID, "node_source", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1250,7 +1268,7 @@ func TestClassifyWorkflowSessionReuseWaitsForObservedFanoutJoin(t *testing.T) {
 		},
 		Edges: []workflow.Edge{splitA, splitB, overwrite, joinA, joinB, cac},
 	}
-	workerReference, err := workflow.NewCurrentNodeReference("task-complete-join", "node_worker", nil)
+	workerReference, err := workflow.NewCurrentNodeReference(taskID, "node_worker", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1263,7 +1281,7 @@ func TestClassifyWorkflowSessionReuseWaitsForObservedFanoutJoin(t *testing.T) {
 		t.Fatalf("complete invocation classification = %q, want threshold_possible_reuse", complete)
 	}
 	branchKey := workflow.TransitionBranchKey("b")
-	partialReference, err := workflow.NewCurrentNodeReference("task-complete-join", "node_b", &branchKey)
+	partialReference, err := workflow.NewCurrentNodeReference(taskID, "node_b", &branchKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1281,9 +1299,10 @@ func TestClassifyWorkflowSessionReuseWaitsForObservedFanoutJoin(t *testing.T) {
 }
 
 func TestClassifyWorkflowSessionReuseScopesOverwrittenProvenanceByBranch(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_branch_scoped_overwrite")
 	completedSessionID := runtimeids.NewSessionID()
-	completedReference, err := workflow.NewCurrentNodeReference("task-branch-scoped-overwrite", "node_source", nil)
+	completedReference, err := workflow.NewCurrentNodeReference(taskID, "node_source", nil)
 	if err != nil {
 		t.Fatalf("completed current node reference: %v", err)
 	}
@@ -1293,7 +1312,7 @@ func TestClassifyWorkflowSessionReuseScopesOverwrittenProvenanceByBranch(t *test
 	}
 	branchBKey := workflow.TransitionBranchKey("branch_b")
 	workerBranchBReference, err := workflow.NewCurrentNodeReference(
-		"task-branch-scoped-overwrite",
+		taskID,
 		"node_worker",
 		&branchBKey,
 	)
@@ -1372,9 +1391,10 @@ func TestClassifyWorkflowSessionReuseScopesOverwrittenProvenanceByBranch(t *test
 }
 
 func TestClassifyWorkflowSessionReuseUsesOneGuaranteedFanoutBranch(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_fanout_guarantee")
 	completedSessionID := runtimeids.NewSessionID()
-	completedReference, err := workflow.NewCurrentNodeReference("task-fanout-guarantee", "node_source", nil)
+	completedReference, err := workflow.NewCurrentNodeReference(taskID, "node_source", nil)
 	if err != nil {
 		t.Fatalf("completed current node reference: %v", err)
 	}
@@ -1383,7 +1403,7 @@ func TestClassifyWorkflowSessionReuseUsesOneGuaranteedFanoutBranch(t *testing.T)
 		t.Fatalf("completed current node: %v", err)
 	}
 	branchKey := workflow.TransitionBranchKey("reuse")
-	branchReference, err := workflow.NewCurrentNodeReference("task-fanout-guarantee", "node_source", &branchKey)
+	branchReference, err := workflow.NewCurrentNodeReference(taskID, "node_source", &branchKey)
 	if err != nil {
 		t.Fatalf("retained branch reference: %v", err)
 	}
@@ -1435,9 +1455,10 @@ func TestClassifyWorkflowSessionReuseUsesOneGuaranteedFanoutBranch(t *testing.T)
 }
 
 func TestClassifyWorkflowSessionReuseSelectedNodeUsesSourceBranchAfterFanout(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_selected_source_branch")
 	completedSessionID := runtimeids.NewSessionID()
-	completedReference, err := workflow.NewCurrentNodeReference("task-selected-source-branch", "node_source", nil)
+	completedReference, err := workflow.NewCurrentNodeReference(taskID, "node_source", nil)
 	if err != nil {
 		t.Fatalf("completed current node reference: %v", err)
 	}
@@ -1489,9 +1510,10 @@ func TestClassifyWorkflowSessionReuseSelectedNodeUsesSourceBranchAfterFanout(t *
 }
 
 func TestClassifyWorkflowSessionReusePreservesReuseAcrossConvergedOverwritePaths(t *testing.T) {
+	taskID := runtimeids.NewTaskID()
 	workflowID := testsetup.WorkflowID(t, "workflow_session_reuse_converged_overwrite")
 	completedSessionID := runtimeids.NewSessionID()
-	completedReference, err := workflow.NewCurrentNodeReference("task-converged-overwrite", "node_source", nil)
+	completedReference, err := workflow.NewCurrentNodeReference(taskID, "node_source", nil)
 	if err != nil {
 		t.Fatalf("completed current node reference: %v", err)
 	}
@@ -1499,7 +1521,7 @@ func TestClassifyWorkflowSessionReusePreservesReuseAcrossConvergedOverwritePaths
 	if err != nil {
 		t.Fatalf("completed current node: %v", err)
 	}
-	workerReference, err := workflow.NewCurrentNodeReference("task-converged-overwrite", "node_worker", nil)
+	workerReference, err := workflow.NewCurrentNodeReference(taskID, "node_worker", nil)
 	if err != nil {
 		t.Fatalf("retained worker reference: %v", err)
 	}

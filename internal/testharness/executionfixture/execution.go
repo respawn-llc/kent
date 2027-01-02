@@ -15,9 +15,10 @@ import (
 func ExecutionContext(t testing.TB, ctx context.Context, callID string) context.Context {
 	t.Helper()
 	shortID := testsetup.ShellLogSessionShortID(t)
-	return tools.WithExecutionIdentity(ctx, tools.ExecutionIdentity{
+	ctx, _ = tools.BeginExecution(ctx, tools.ExecutionIdentity{
 		StepID:         uuid.NewString(),
 		ToolCallID:     runtimeids.ToolCallID(callID),
 		SessionShortID: shortID,
 	})
+	return ctx
 }

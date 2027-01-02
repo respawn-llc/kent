@@ -9,11 +9,11 @@ it("preserves host fields only while replacing the same Task Detail", () => {
     inboxNav: true,
     mode: "overlay",
     onMutated,
-    taskID: "task-1",
+    taskID: "00000000-0000-4000-8000-000000000001",
   };
 
   expect(
-    taskDetailSidebarDestination(current, "task-1", {
+    taskDetailSidebarDestination(current, "00000000-0000-4000-8000-000000000001", {
       kind: "dependencies",
     }),
   ).toEqual({
@@ -22,11 +22,11 @@ it("preserves host fields only while replacing the same Task Detail", () => {
     initialFocus: { kind: "dependencies" },
     mode: "overlay",
     onMutated,
-    taskID: "task-1",
+    taskID: "00000000-0000-4000-8000-000000000001",
   });
-  expect(taskDetailSidebarDestination(current, "task-2")).toEqual({
+  expect(taskDetailSidebarDestination(current, "00000000-0000-4000-8000-000000000002")).toEqual({
     kind: "taskDetail",
     mode: "overlay",
-    taskID: "task-2",
+    taskID: "00000000-0000-4000-8000-000000000002",
   });
 });

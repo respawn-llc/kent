@@ -1,0 +1,30 @@
+@property --fold-progress {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+.animated-fold {
+  --fold-progress: 0;
+  --fold-offset: calc(max(0px, var(--fold-height, 0px) - 2.5lh) * var(--fold-progress));
+  overflow: clip;
+}
+
+.animated-fold[data-collapsed="true"] {
+  --fold-progress: 1;
+}
+
+.animated-fold-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin-bottom: calc(-1 * var(--fold-offset));
+  --shift: calc(var(--space-1) * var(--fold-progress));
+  --edge: calc(100% - var(--fold-offset) - var(--shift));
+  transform: translateY(var(--shift));
+  clip-path: inset(0 0 calc(100% - var(--edge)));
+  mask-image: linear-gradient(
+    black calc(var(--edge) - 1.6lh * var(--fold-progress)),
+    transparent var(--edge)
+  );
+}

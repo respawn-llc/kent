@@ -20,7 +20,11 @@ type testSessionMetadata struct {
 
 var sessionTestPersistence = &testSessionMetadata{records: map[string]PersistedSessionRecord{}}
 
-func (p *testSessionMetadata) ObservePersistedStore(_ context.Context, snapshot PersistedStoreSnapshot) (CommitReceipt, error) {
+func (p *testSessionMetadata) ObservePersistedStore(
+	_ context.Context,
+	publication PersistedStorePublication,
+) (CommitReceipt, error) {
+	snapshot := publication.Snapshot
 	contextFacts := snapshot.ContextFacts.Clone()
 	if existing, ok := p.sharedStore().Get(snapshot.Meta.SessionID); ok {
 		contextFacts = existing.ContextFacts.Clone()
@@ -111,6 +115,10 @@ func (p *testSessionMetadata) ResolvePersistedSession(_ context.Context, session
 	return record, nil
 }
 
+func withTestAppendState(resolver PersistedSessionResolver) StoreOption {
+	return WithAppendStateResolver(recordstore.Project(resolver.ResolvePersistedSession, PersistedSessionRecord.AppendState))
+}
+
 func (p *testSessionMetadata) sharedStore() *recordstore.Store[PersistedSessionRecord] {
 	p.once.Do(func() {
 		p.store = recordstore.NewWithRecords(p.records, cloneTestPersistedSessionRecord)
@@ -140,6 +148,7 @@ func (p *testSessionMetadata) options() []StoreOption {
 	return []StoreOption{
 		WithPersistenceObserver(p),
 		WithPersistedSessionResolver(p),
+		withTestAppendState(p),
 		WithSessionContextFactWriter(p),
 	}
 }

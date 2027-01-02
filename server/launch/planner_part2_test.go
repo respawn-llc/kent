@@ -155,16 +155,18 @@ func TestPlannerSelectedSessionUsesAuthoritativeMetadata(t *testing.T) {
 	authoritative.WorkspaceRoot = "/tmp/workspace-new"
 	authoritative.WorkspaceContainer = "workspace-new"
 	authoritative.UpdatedAt = authoritative.UpdatedAt.Add(time.Second)
-	if _, err := persistence.ObservePersistedStore(context.Background(), session.PersistedStoreSnapshot{
-		SessionDir: selected.Dir(),
-		Meta: session.Meta{
-			SessionID:          authoritative.SessionID,
-			Category:           authoritative.Category,
-			Name:               authoritative.Name,
-			WorkspaceRoot:      authoritative.WorkspaceRoot,
-			WorkspaceContainer: authoritative.WorkspaceContainer,
-			CreatedAt:          authoritative.CreatedAt,
-			UpdatedAt:          authoritative.UpdatedAt,
+	if _, err := persistence.ObservePersistedStore(context.Background(), session.PersistedStorePublication{
+		Snapshot: session.PersistedStoreSnapshot{
+			SessionDir: selected.Dir(),
+			Meta: session.Meta{
+				SessionID:          authoritative.SessionID,
+				Category:           authoritative.Category,
+				Name:               authoritative.Name,
+				WorkspaceRoot:      authoritative.WorkspaceRoot,
+				WorkspaceContainer: authoritative.WorkspaceContainer,
+				CreatedAt:          authoritative.CreatedAt,
+				UpdatedAt:          authoritative.UpdatedAt,
+			},
 		},
 	}); err != nil {
 		t.Fatalf("record authoritative session metadata: %v", err)

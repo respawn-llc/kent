@@ -4,7 +4,7 @@ import * as taskAttention from "@app/server-api-contract/gen/kent/api/workflow_t
 export const attentionBase = {
   projectId: "project-1",
   workflowId: "11111111-1111-4111-8111-111111111111",
-  taskId: "task-1",
+  taskId: "00000000-0000-4000-8000-000000000001",
   taskShortId: "T-1",
   taskTitle: "Resolve blocker",
   occurredAt: { seconds: 0n, nanos: 1_000_000 },

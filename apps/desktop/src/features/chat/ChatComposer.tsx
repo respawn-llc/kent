@@ -1,4 +1,5 @@
 import { AnimatePresence } from "motion/react";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import {
   useImperativeHandle,
   useLayoutEffect,
@@ -11,9 +12,11 @@ import { useTranslation } from "react-i18next";
 import { useAppServices } from "@/app-facade";
 
 import {
+  AnimatedFold,
   AnimatedReveal,
   AnimatedSize,
   ErrorState,
+  IconTooltipButton,
   Island,
   PeekingSurface,
   Spinner,
@@ -54,7 +57,8 @@ export function ChatComposer({
   const { t } = useTranslation();
   const { nativeBridge } = useAppServices();
   const clipboard = useChatClipboard();
-  const { composer, activity, stoppable, promptPicker, speech, onEditorKeyDown } = useComposerSurface();
+  const { composer, activity, stoppable, promptPicker, pickerCollapsed, speech, onEditorKeyDown } =
+    useComposerSurface();
   const root = useRef<HTMLDivElement>(null);
   const localEditor = useRef<HTMLTextAreaElement>(null);
   const editor = editorRef ?? localEditor;
@@ -69,7 +73,7 @@ export function ChatComposer({
   const pickerOpen = composer.pickerOpen;
   const outgoingPending = composer.outgoing.filter((input) => input.placement === "pending");
   const hasPending = composer.pending.items.length + outgoingPending.length > 0;
-  const promptVisible = promptPicker != null && promptPicker.state.current !== null;
+  const promptVisible = promptPicker?.state.current != null;
   const heightStyle: CSSProperties & { "--chat-composer-available-height"?: string } =
     availableHeight === null ? {} : { "--chat-composer-available-height": `${availableHeight.toString()}px` };
   useLayoutEffect(() => {
@@ -125,10 +129,19 @@ export function ChatComposer({
       }
     />
   );
+  const footer = (
+    <ComposerControls
+      composer={composer}
+      settings={settings}
+      settingsChip={settingsChip}
+      controls={controls}
+    />
+  );
   return (
     <div
       className="chat-composer"
       ref={root}
+      style={heightStyle}
       onKeyDownCapture={(event) => {
         if (
           !clipboard.supported ||
@@ -168,35 +181,51 @@ export function ChatComposer({
           </AnimatedReveal>
         )}
       </AnimatePresence>
-      <Island className="overflow-hidden" unpadded>
-        <AnimatedSize>
-          <div className="chat-composer-input" style={heightStyle}>
-            <div
-              hidden={promptVisible}
-              className={promptVisible ? "hidden" : "flex min-h-0 min-w-0 flex-col"}
-            >
-              {editorRegion}
-              <div hidden={!clipboard.pending}>
-                <Spinner size="sm" />
+      <Island className="chat-composer-island" unpadded>
+        <div hidden={promptVisible}>
+          <AnimatedSize>
+            <div className="chat-composer-input">
+              <div className="flex min-h-0 flex-col">
+                {editorRegion}
+                <div hidden={!clipboard.pending}>
+                  <Spinner size="sm" />
+                </div>
               </div>
+              {!promptVisible && footer}
             </div>
-            {promptPicker !== null && (
+          </AnimatedSize>
+        </div>
+        {promptVisible && (
+          <>
+            <AnimatedFold className="chat-composer-input" collapsed={pickerCollapsed} footer={footer}>
               <ChatPromptPicker picker={promptPicker} historyControls={historyControls} />
-            )}
-            <ComposerControls
-              composer={composer}
-              settings={settings}
-              settingsChip={settingsChip}
-              controls={controls}
-            />
-          </div>
-        </AnimatedSize>
+            </AnimatedFold>
+            <PromptPickerFoldButton />
+          </>
+        )}
       </Island>
     </div>
   );
 }
 
 type Composer = ReturnType<typeof useChatComposer>;
+
+function PromptPickerFoldButton() {
+  const { t } = useTranslation();
+  const { pickerCollapsed, togglePromptPicker } = useComposerSurface();
+  return (
+    <div className="chat-prompt-picker-toggle">
+      <IconTooltipButton
+        label={t(pickerCollapsed ? "app.expand" : "app.collapse")}
+        onClick={togglePromptPicker}
+        size="icon-sm"
+        variant="secondary"
+      >
+        {pickerCollapsed ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+      </IconTooltipButton>
+    </div>
+  );
+}
 
 function ComposerSuggestions({ composer }: Readonly<{ composer: Composer }>) {
   const { t } = useTranslation();

@@ -23,10 +23,22 @@ func closeModelClient(client llm.Client) error {
 	return nil
 }
 
+// A prepared request can be retried after a required Session write has failed,
+// before cancellation reaches the Step. Check admission on each attempt.
+func (request cacheObservedRequest) admitAttempt(ctx context.Context) error {
+	if request.engine.closed.Load() {
+		return errors.Join(ErrEngineClosed, context.Canceled)
+	}
+	return ctx.Err()
+}
+
 func (request cacheObservedRequest) generate(ctx context.Context, callbacks llm.StreamCallbacks, onProviderReturn func()) (llm.Response, error) {
 	c := request.client
 	if c == nil {
 		return llm.Response{}, errors.New("model generation client is unavailable")
+	}
+	if err := request.admitAttempt(ctx); err != nil {
+		return llm.Response{}, err
 	}
 	response, err := c.Generate(ctx, request.request, callbacks)
 	if err := request.finishAttempt(onProviderReturn, err, response.ProviderEvidence, response.Usage); err != nil {
@@ -42,6 +54,9 @@ func (request cacheObservedRequest) compact(ctx context.Context) (llm.Compaction
 	c, ok := request.client.(llm.CompactionClient)
 	if !ok {
 		return llm.CompactionResponse{}, errors.New("model compaction client is unavailable")
+	}
+	if err := request.admitAttempt(ctx); err != nil {
+		return llm.CompactionResponse{}, err
 	}
 	response, err := c.Compact(ctx, request.request)
 	if err := request.finishAttempt(nil, err, response.ProviderEvidence, response.Usage); err != nil {

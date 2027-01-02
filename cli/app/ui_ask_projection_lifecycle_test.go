@@ -15,9 +15,9 @@ func TestAskProjectionSubsequentPromptStartsWithCleanViewportAndEditorState(t *t
 		height = 9
 	)
 	model := sizedTestUIModel(newProjectedStaticUIModel(), width, height)
-	model.questionProjector = func(request questionRenderRequest) questionRenderResultMsg {
-		rows := []string{request.questionSource + " rendered"}
-		if request.questionSource == "First question" {
+	model.questionProjector = func(identity questionRenderIdentity) questionRenderResultMsg {
+		rows := []string{identity.questionSource + " rendered"}
+		if identity.questionSource == "First question" {
 			rows = append(rows,
 				"first overflow row two",
 				"first overflow row three",
@@ -25,7 +25,7 @@ func TestAskProjectionSubsequentPromptStartsWithCleanViewportAndEditorState(t *t
 				"first overflow row five",
 			)
 		}
-		return questionRenderResultMsg{request: request, rows: rows}
+		return questionRenderResultMsg{rows: rows}
 	}
 
 	next, firstCommand := model.Update(askEventMsg{event: testQuestionAskEvent(
@@ -95,10 +95,9 @@ func TestAskProjectionSubsequentPromptStartsWithCleanViewportAndEditorState(t *t
 func projectionFailureFinalModel(t *testing.T) *uiModel {
 	t.Helper()
 	model := sizedTestUIModel(newProjectedStaticUIModel(), 64, 20)
-	model.questionProjector = func(request questionRenderRequest) questionRenderResultMsg {
+	model.questionProjector = func(identity questionRenderIdentity) questionRenderResultMsg {
 		return questionRenderResultMsg{
-			request: request,
-			err:     errors.New("render failed"),
+			err: errors.New("render failed"),
 		}
 	}
 	next, command := model.Update(askEventMsg{event: testQuestionAskEvent("ask-1", "Question?")})

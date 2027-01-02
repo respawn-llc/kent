@@ -1,6 +1,7 @@
 package protoapi_test
 
 import (
+	"core/internal/testharness/idfixture"
 	"testing"
 	"time"
 
@@ -31,12 +32,15 @@ func TestWorkflowQuestionNotificationRequiresQuestionFocus(t *testing.T) {
 			}
 		}
 		message := &taskpb.AttentionNotification{
-			Id:         &taskpb.AttentionNotificationID{Kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION, Uuid: "batch-1"},
+			Id: &taskpb.AttentionNotificationID{
+				Kind:  taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION,
+				Value: &taskpb.AttentionNotificationID_Uuid{Uuid: "batch-1"},
+			},
 			OccurredAt: timestamppb.Now(), Revision: 1,
 			State: &taskpb.AttentionNotification_Question{Question: &attentionpb.QuestionState{DisplayCount: 2}},
 			Target: &taskpb.AttentionNotificationTarget{
 				Target: &taskpb.AttentionNotificationTarget_WorkflowTask{WorkflowTask: &taskpb.WorkflowTaskAttentionTarget{
-					TaskId: "task-1", WorkflowId: "22222222-2222-4222-8222-222222222222", Focus: focus,
+					TaskId: idfixture.UUID("task-1"), WorkflowId: "22222222-2222-4222-8222-222222222222", Focus: focus,
 				}},
 			},
 		}
@@ -49,10 +53,33 @@ func TestWorkflowQuestionNotificationRequiresQuestionFocus(t *testing.T) {
 func TestAttentionNotificationKeyMustBeNonblank(t *testing.T) {
 	for _, value := range []string{" \t ", "approval-key"} {
 		message := &taskpb.AttentionNotificationID{
-			Kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_WORKFLOW_APPROVAL, Uuid: value,
+			Kind:  taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_WORKFLOW_APPROVAL,
+			Value: &taskpb.AttentionNotificationID_Uuid{Uuid: value},
 		}
 		if err := protoapi.Validate(message); (err == nil) != (value == "approval-key") {
 			t.Errorf("notification key %q acceptance = %v", value, err)
+		}
+	}
+}
+
+func TestQuestionBatchMembershipRequiresIndividualQuestionAndCanonicalBatchID(t *testing.T) {
+	batchID := idfixture.UUID("batch")
+	for _, test := range []struct {
+		kind    taskpb.AttentionNotificationKind
+		batchID string
+		valid   bool
+	}{
+		{taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION, batchID, true},
+		{taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION, "batch", false},
+		{taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_APPROVAL, batchID, false},
+	} {
+		id := &taskpb.AttentionNotificationID{
+			Kind:                        test.kind,
+			Value:                       &taskpb.AttentionNotificationID_Uuid{Uuid: "ask-1"},
+			QuestionBatchNotificationId: &test.batchID,
+		}
+		if err := protoapi.Validate(id); (err == nil) != test.valid {
+			t.Errorf("membership for %v: %v, want valid=%t", id, err, test.valid)
 		}
 	}
 }
@@ -66,7 +93,7 @@ func TestAttentionNotificationStateRequiresMatchingIdentityAndTarget(t *testing.
 	workflowTarget := func(focus *taskpb.AttentionNotificationTaskFocus) *taskpb.AttentionNotificationTarget {
 		return &taskpb.AttentionNotificationTarget{
 			Target: &taskpb.AttentionNotificationTarget_WorkflowTask{WorkflowTask: &taskpb.WorkflowTaskAttentionTarget{
-				TaskId: "task-1", WorkflowId: "22222222-2222-4222-8222-222222222222",
+				TaskId: idfixture.UUID("task-1"), WorkflowId: "22222222-2222-4222-8222-222222222222",
 				CurrentNodeId: proto.String("node-1"), Focus: focus,
 			}},
 		}
@@ -118,7 +145,7 @@ func TestAttentionNotificationStateRequiresMatchingIdentityAndTarget(t *testing.
 	}
 	for _, variant := range variants {
 		message := proto.Clone(variant.message).(*taskpb.AttentionNotification)
-		message.Id = &taskpb.AttentionNotificationID{Uuid: "notification-1"}
+		message.Id = &taskpb.AttentionNotificationID{Value: &taskpb.AttentionNotificationID_Uuid{Uuid: "notification-1"}}
 		message.OccurredAt = timestamppb.Now()
 		message.Revision = 1
 		for _, identity := range variants {
@@ -140,8 +167,8 @@ func TestAttentionNotificationStateRequiresMatchingIdentityAndTarget(t *testing.
 func TestAttentionNotificationRejectsGoZeroOccurrenceTime(t *testing.T) {
 	for _, occurredAt := range []time.Time{{}, time.Unix(0, 0), time.Unix(-1, 0)} {
 		id := &taskpb.AttentionNotificationID{
-			Kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_WORKFLOW_APPROVAL,
-			Uuid: "approval-key",
+			Kind:  taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_WORKFLOW_APPROVAL,
+			Value: &taskpb.AttentionNotificationID_Uuid{Uuid: "approval-key"},
 		}
 		messages := []proto.Message{
 			&taskpb.ResolvedAttentionNotification{Id: id, OccurredAt: timestamppb.New(occurredAt)},
@@ -152,7 +179,7 @@ func TestAttentionNotificationRejectsGoZeroOccurrenceTime(t *testing.T) {
 				}},
 				Target: &taskpb.AttentionNotificationTarget{
 					Target: &taskpb.AttentionNotificationTarget_WorkflowTask{WorkflowTask: &taskpb.WorkflowTaskAttentionTarget{
-						TaskId: "task-1", WorkflowId: "22222222-2222-4222-8222-222222222222",
+						TaskId: idfixture.UUID("task-1"), WorkflowId: "22222222-2222-4222-8222-222222222222",
 						Focus: &taskpb.AttentionNotificationTaskFocus{
 							Focus: &taskpb.AttentionNotificationTaskFocus_Approval{Approval: &taskpb.ApprovalFocus{ApprovalId: "approval-key"}},
 						},
@@ -193,7 +220,7 @@ func TestQuestionAttentionOccurrenceMustBeAfterEpoch(t *testing.T) {
 		message := &taskpb.AttentionItem{
 			Id:        "attention-key",
 			ProjectId: "project-1", WorkflowId: "22222222-2222-4222-8222-222222222222",
-			TaskId: "task-1", TaskShortId: "T-1", TaskTitle: "Task", OccurredAt: timestamppb.New(occurredAt),
+			TaskId: idfixture.UUID("task-1"), TaskShortId: "T-1", TaskTitle: "Task", OccurredAt: timestamppb.New(occurredAt),
 			Detail: &taskpb.AttentionItem_Question{Question: &taskpb.QuestionAttention{
 				CurrentNode: &taskpb.AttentionCurrentNode{NodeId: "node-1"},
 				Question: &promptpb.ObservationQuestion{Question: &promptpb.ObservationQuestion_Ask{Ask: &promptpb.Question{

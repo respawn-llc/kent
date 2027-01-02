@@ -58,7 +58,7 @@ type questionCommand struct {
 type questionCommandSelector struct {
 	SessionID  runtimeids.SessionSelector
 	TaskRef    *string
-	ProjectRef string
+	ProjectRef *string
 	Command    string
 }
 
@@ -112,7 +112,8 @@ func (c questionCommand) showSubcommand(args []string, stdout io.Writer, stderr 
 	registerOptionalStringFlag(fs, "session", "session to inspect", &sessionFlag)
 	var taskFlag *string
 	registerOptionalStringFlag(fs, "task", "workflow task whose pending question to inspect", &taskFlag)
-	projectFlag := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
+	var projectFlag *string
+	registerOptionalStringFlag(fs, "project", taskProjectFlagHelp, &projectFlag)
 	if ok, exitCode := parseCommandFlags(fs, args); !ok {
 		return exitCode
 	}
@@ -120,7 +121,7 @@ func (c questionCommand) showSubcommand(args []string, stdout io.Writer, stderr 
 		fmt.Fprintln(stderr, "question does not accept positional arguments")
 		return 2
 	}
-	selector, err := resolveQuestionCommandSelector(sessionFlag, taskFlag, *projectFlag, config.Command+" question")
+	selector, err := resolveQuestionCommandSelector(sessionFlag, taskFlag, projectFlag, config.Command+" question")
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
@@ -155,7 +156,8 @@ func (c questionCommand) answerSubcommand(args []string, stdout io.Writer, stder
 	registerOptionalStringFlag(fs, "question-id", "exact pending question or access request to answer", &questionID)
 	var taskFlag *string
 	registerOptionalStringFlag(fs, "task", "workflow task whose pending question to answer", &taskFlag)
-	projectFlag := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
+	var projectFlag *string
+	registerOptionalStringFlag(fs, "project", taskProjectFlagHelp, &projectFlag)
 	var option *int
 	registerOptionalPositiveIntFlag(fs, "option", "one-based suggestion number", &option)
 	var commentary *string
@@ -189,7 +191,7 @@ func (c questionCommand) answerSubcommand(args []string, stdout io.Writer, stder
 			return 2
 		}
 	}
-	selector, err := resolveQuestionCommandSelector(sessionFlag, taskFlag, *projectFlag, config.Command+" question answer")
+	selector, err := resolveQuestionCommandSelector(sessionFlag, taskFlag, projectFlag, config.Command+" question answer")
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
@@ -249,24 +251,24 @@ func (c questionCommand) answerSessionQuestion(
 }
 
 func (c questionCommand) showTaskQuestion(selector questionCommandSelector, stdout io.Writer, stderr io.Writer) int {
-	return withQuestionTaskRemote(selector, stderr, func(remote *client.Remote, taskID string) int {
-		return c.showResolvedTaskQuestion(selector, remote, taskID, stdout, stderr)
+	return withQuestionTaskRemote(selector, stderr, func(remote *client.Remote, task *taskpb.TaskSummary) int {
+		return c.showResolvedTaskQuestion(selector.Command, remote, task, stdout, stderr)
 	})
 }
 
 func (c questionCommand) showResolvedTaskQuestion(
-	selector questionCommandSelector,
+	command string,
 	workflows apicontract.WorkflowService,
-	taskID string,
+	task *taskpb.TaskSummary,
 	stdout io.Writer,
 	stderr io.Writer,
 ) int {
-	candidates, err := listTaskQuestionCandidates(context.Background(), workflows, taskID)
+	candidates, err := listTaskQuestionCandidates(context.Background(), workflows, task.Id)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	candidate, exitCode := selectTaskQuestionCandidate(selector, candidates, stderr)
+	candidate, exitCode := selectTaskQuestionCandidate(command, task.ShortId, candidates, stderr)
 	if exitCode != 0 {
 		return exitCode
 	}
@@ -285,11 +287,11 @@ func (c questionCommand) answerTaskQuestion(
 	stdout io.Writer,
 	stderr io.Writer,
 ) int {
-	return withQuestionTaskRemote(selector, stderr, func(remote *client.Remote, taskID string) int {
+	return withQuestionTaskRemote(selector, stderr, func(remote *client.Remote, task *taskpb.TaskSummary) int {
 		return c.answerResolvedTaskQuestion(
-			selector,
+			selector.Command,
 			remote,
-			taskID,
+			task,
 			option,
 			commentary,
 			stdout,
@@ -299,20 +301,20 @@ func (c questionCommand) answerTaskQuestion(
 }
 
 func (c questionCommand) answerResolvedTaskQuestion(
-	selector questionCommandSelector,
+	command string,
 	workflows apicontract.WorkflowService,
-	taskID string,
+	task *taskpb.TaskSummary,
 	option *int,
 	commentary *string,
 	stdout io.Writer,
 	stderr io.Writer,
 ) int {
-	candidates, err := listTaskQuestionCandidates(context.Background(), workflows, taskID)
+	candidates, err := listTaskQuestionCandidates(context.Background(), workflows, task.Id)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	candidate, exitCode := selectTaskQuestionCandidate(selector, candidates, stderr)
+	candidate, exitCode := selectTaskQuestionCandidate(command, task.ShortId, candidates, stderr)
 	if exitCode != 0 {
 		return exitCode
 	}
@@ -327,7 +329,7 @@ func (c questionCommand) answerResolvedTaskQuestion(
 			option,
 			commentary,
 			func(ctx context.Context) (questionCommandPendingQuestion, bool, error) {
-				return readTaskQuestionFollowUp(ctx, workflows, taskID, candidate.SessionID)
+				return readTaskQuestionFollowUp(ctx, workflows, task.Id, candidate.SessionID)
 			},
 			stdout,
 			stderr,
@@ -625,14 +627,14 @@ func optionalQuestionCommentary(commentary *string) *string {
 func withQuestionTaskRemote(
 	selector questionCommandSelector,
 	stderr io.Writer,
-	run func(*client.Remote, string) int,
+	run func(*client.Remote, *taskpb.TaskSummary) int,
 ) int {
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
 		if selector.TaskRef == nil {
 			fmt.Fprintln(stderr, "question task selector is required")
 			return 2
 		}
-		taskID, err := resolveWorkflowTaskID(
+		task, err := resolveWorkflowTask(
 			context.Background(),
 			cfg,
 			remote,
@@ -644,7 +646,7 @@ func withQuestionTaskRemote(
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		return run(remote, taskID)
+		return run(remote, task.Summary)
 	})
 }
 
@@ -718,7 +720,7 @@ func normalizedOptionalQuestionSessionName(raw *string) *string {
 }
 
 func selectTaskQuestionCandidate(
-	selector questionCommandSelector,
+	command, taskShortID string,
 	candidates []taskQuestionSessionCandidate,
 	stderr io.Writer,
 ) (*taskQuestionSessionCandidate, int) {
@@ -726,7 +728,7 @@ func selectTaskQuestionCandidate(
 		return nil, 0
 	}
 	if len(candidates) > 1 {
-		writeTaskQuestionAmbiguity(stderr, selector, candidates)
+		writeTaskQuestionAmbiguity(stderr, taskShortID, candidates)
 		return nil, 1
 	}
 	caller, err := app.LiveSteerCallerSessionID()
@@ -735,7 +737,7 @@ func selectTaskQuestionCandidate(
 		return nil, 1
 	}
 	if caller != nil && *caller == candidates[0].SessionID.String() {
-		return nil, questionOperationFailure(stderr, selector.Command, &serverapi.SessionSelfTargetError{
+		return nil, questionOperationFailure(stderr, command, &serverapi.SessionSelfTargetError{
 			SessionID: candidates[0].SessionID,
 		})
 	}
@@ -744,14 +746,10 @@ func selectTaskQuestionCandidate(
 
 func writeTaskQuestionAmbiguity(
 	stderr io.Writer,
-	selector questionCommandSelector,
+	taskShortID string,
 	candidates []taskQuestionSessionCandidate,
 ) {
-	taskRef := ""
-	if selector.TaskRef != nil {
-		taskRef = *selector.TaskRef
-	}
-	fmt.Fprintf(stderr, "Multiple sessions have pending questions for task %s:\n", taskRef)
+	fmt.Fprintf(stderr, "Multiple sessions have pending questions for task %s:\n", taskShortID)
 	for _, candidate := range candidates {
 		name := "Unnamed session"
 		if candidate.SessionName != nil {
@@ -782,7 +780,7 @@ func registerOptionalStringFlag(fs *flag.FlagSet, name string, usage string, tar
 func resolveQuestionCommandSelector(
 	rawSessionID *string,
 	rawTaskRef *string,
-	projectRef string,
+	projectRef *string,
 	command string,
 ) (questionCommandSelector, error) {
 	sessionPresent := rawSessionID != nil
@@ -791,11 +789,8 @@ func resolveQuestionCommandSelector(
 		return questionCommandSelector{}, errors.New("question command requires exactly one of --session or --task")
 	}
 	selector := questionCommandSelector{
-		ProjectRef: strings.TrimSpace(projectRef),
+		ProjectRef: projectRef,
 		Command:    strings.TrimSpace(command),
-	}
-	if selector.ProjectRef == "" {
-		return questionCommandSelector{}, errors.New("--project requires a non-blank project selector")
 	}
 	if sessionPresent {
 		sessionID, err := runtimeids.ParseSessionSelector(*rawSessionID)
@@ -805,11 +800,10 @@ func resolveQuestionCommandSelector(
 		selector.SessionID = sessionID
 		return selector, nil
 	}
-	taskRef := strings.TrimSpace(*rawTaskRef)
-	if taskRef == "" {
+	if strings.TrimSpace(*rawTaskRef) == "" {
 		return questionCommandSelector{}, errors.New("--task requires a non-blank task selector")
 	}
-	selector.TaskRef = &taskRef
+	selector.TaskRef = rawTaskRef
 	return selector, nil
 }
 

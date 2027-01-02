@@ -10,7 +10,12 @@ export type NativeDirectorySelection = Readonly<{
 
 export type NativeFilePickerOptions = Readonly<{
   title: string;
+  filter?: Readonly<{ name: string; extensions: readonly string[] }>;
 }>;
+
+type SaveDestination = Readonly<{ directory?: string; fileName?: string }>;
+
+export type NativeSaveFilePickerOptions = NativeFilePickerOptions & SaveDestination;
 
 export type NativeFileSelection = Readonly<{
   path: string;
@@ -37,6 +42,7 @@ export type NativeDirectoryBridge = Readonly<{
 export type NativeFileBridge = Readonly<{
   loadOutputFile(value: string): Promise<NativeOutputFile>;
   selectFile(options: NativeFilePickerOptions): Promise<NativeFileSelection>;
+  saveFile(options: NativeSaveFilePickerOptions): Promise<NativeFileSelection>;
   fileAvailable(target: NativeFileTarget): Promise<boolean>;
   openFile(target: NativeFileTarget): Promise<void>;
   openDefault(target: NativeFileTarget | NativeOutputFileTarget): Promise<void>;
@@ -51,13 +57,16 @@ export function createBrowserDirectoryBridge(): NativeDirectoryBridge {
 }
 
 export function createBrowserFileBridge(): NativeFileBridge {
+  async function filePickerUnavailable(): Promise<NativeFileSelection> {
+    throw new Error("File selection is unavailable in this shell.");
+  }
+
   return {
     async loadOutputFile() {
       return { kind: "unavailable" };
     },
-    async selectFile(): Promise<NativeFileSelection> {
-      throw new Error("File selection is unavailable in this shell.");
-    },
+    selectFile: filePickerUnavailable,
+    saveFile: filePickerUnavailable,
     async fileAvailable(): Promise<boolean> {
       return false;
     },
@@ -80,6 +89,18 @@ export function createTauriDirectoryBridge(): NativeDirectoryBridge {
 }
 
 export function createTauriFileBridge(): NativeFileBridge {
+  async function pickFile(
+    { title, filter }: NativeFilePickerOptions,
+    saveDestination: Readonly<{ directory: string | null; fileName: string | null }> | null,
+  ): Promise<NativeFileSelection> {
+    const path = await invoke<string | null>("select_file", {
+      title,
+      filter: filter ?? null,
+      saveDestination,
+    });
+    return path === null ? null : { path };
+  }
+
   return {
     async loadOutputFile(value) {
       const result = await invoke<NativeOutputFileOutcome | ArrayBuffer>("load_output_file", { value });
@@ -97,10 +118,9 @@ export function createTauriFileBridge(): NativeFileBridge {
         return { kind: "preview_failed", diagnostic: String(cause) };
       }
     },
-    async selectFile(options: NativeFilePickerOptions): Promise<NativeFileSelection> {
-      const path = await invoke<string | null>("select_file", { title: options.title });
-      return path === null ? null : { path };
-    },
+    selectFile: async (options) => pickFile(options, null),
+    saveFile: async ({ directory, fileName, ...options }) =>
+      pickFile(options, { directory: directory ?? null, fileName: fileName ?? null }),
     async fileAvailable(target: NativeFileTarget): Promise<boolean> {
       return invoke<boolean>("file_available", {
         basePath: target.basePath ?? "",

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"core/server/operation"
 	"core/server/promptcommands"
 	"core/shared/protoapi"
 	chatpb "core/shared/protoapi/gen/kent/api/chat"
@@ -17,7 +18,7 @@ import (
 )
 
 func TestServiceSetGoalNewChatDeliversResolvedSessionAndPreservesCapturedInputs(t *testing.T) {
-	owner := newTestOperationOwner()
+	owner := operation.NewOperationOwner()
 	t.Cleanup(func() { _ = owner.Close() })
 	sessionID := runtimeids.NewSessionID()
 	draft := "composer draft"
@@ -57,7 +58,7 @@ func TestServiceSetGoalNewChatDeliversResolvedSessionAndPreservesCapturedInputs(
 }
 
 func TestServiceSetGoalAcceptsAgentExecutionIdentityByStepID(t *testing.T) {
-	owner := newTestOperationOwner()
+	owner := operation.NewOperationOwner()
 	t.Cleanup(func() { _ = owner.Close() })
 	sessionID := runtimeids.NewSessionID()
 	stepID := "11111111-1111-4111-8111-111111111111"
@@ -132,7 +133,7 @@ func TestGoalSetProtocolPreservesStepIdentityRestrictions(t *testing.T) {
 }
 
 func TestServiceSetGoalReturnsSessionBearingRejectionAfterCreatedSessionRuntimeFailure(t *testing.T) {
-	owner := newTestOperationOwner()
+	owner := operation.NewOperationOwner()
 	t.Cleanup(func() { _ = owner.Close() })
 	sessionID := runtimeids.NewSessionID()
 	runtimeErr := errors.New("runtime preparation failed")
@@ -163,7 +164,7 @@ func TestServiceSetGoalReturnsSessionBearingRejectionAfterCreatedSessionRuntimeF
 }
 
 func TestServiceSetGoalPreservesCommittedDiagnostic(t *testing.T) {
-	owner := newTestOperationOwner()
+	owner := operation.NewOperationOwner()
 	t.Cleanup(func() { _ = owner.Close() })
 	sessionID := runtimeids.NewSessionID()
 	invoker := &goalSetTestInvoker{
@@ -199,7 +200,7 @@ func TestServiceSetGoalPreservesCommittedDiagnostic(t *testing.T) {
 }
 
 func TestServiceSetGoalPreserveRuntimeStateDoesNotOpenRuntime(t *testing.T) {
-	owner := newTestOperationOwner()
+	owner := operation.NewOperationOwner()
 	t.Cleanup(func() { _ = owner.Close() })
 	sessionID := runtimeids.NewSessionID()
 	runtimes := &goalSetTestRuntime{}

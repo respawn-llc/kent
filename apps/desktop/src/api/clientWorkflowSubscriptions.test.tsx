@@ -1,6 +1,6 @@
 import { StreamFailureCode } from "@app/server-api-contract/gen/kent/api/shared/foundation_pb";
 import { describe, expect, it, vi } from "bun:test";
-import { create } from "@app/server-api-contract";
+import { create, ValidationError } from "@app/server-api-contract";
 import * as pb from "@app/server-api-contract/gen/kent/api/workflow_definition/workflow_definition_pb";
 import { StreamCompletionSchema } from "@app/server-api-contract/gen/kent/api/shared/foundation_pb";
 import { RegistryProvider, useAtomSuspense } from "@effect/atom-react";
@@ -15,13 +15,14 @@ import { ApiClient } from "./client";
 import type { WorkflowProjectEvent } from "./workflowProjectEvents";
 
 const workflowID = "11111111-1111-4111-8111-111111111111";
+const otherWorkflowID = "22222222-2222-4222-8222-222222222222";
+const workflowScope = { workflowID, projectID: null };
 const projectService = pb.ProjectSubscriptionService.method;
-const workflowService = pb.WorkflowSubscriptionService.method;
 const event = create(pb.ProjectEventSchema, {
   action: pb.ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_QUESTION_WAITING,
   resource: pb.ProjectEventResource.WORKFLOW_PROJECT_EVENT_RESOURCE_TASK,
   occurredAt: { seconds: 0n, nanos: 1_000_000 },
-  primaryEntityId: "task-1",
+  primaryEntityId: "00000000-0000-4000-8000-000000000001",
   projectId: "project-1",
   workflowId: workflowID,
   relatedIds: ["session-1", "ask-1"],
@@ -30,7 +31,7 @@ const projectedEvent: WorkflowProjectEvent = {
   action: "question_waiting",
   resource: "task",
   occurredAtUnixMs: 1,
-  primaryEntityID: "task-1",
+  primaryEntityID: "00000000-0000-4000-8000-000000000001",
   projectID: "project-1",
   workflowID,
   relatedIDs: ["session-1", "ask-1"],
@@ -41,12 +42,6 @@ function transport() {
     {
       subscriptionDescriptor: projectService.subscribe,
       startResult: create(pb.ProjectSubscriptionStartResultSchema, {
-        outcome: { case: "success", value: {} },
-      }),
-    },
-    {
-      subscriptionDescriptor: workflowService.subscribe,
-      startResult: create(pb.WorkflowSubscriptionStartResultSchema, {
         outcome: { case: "success", value: {} },
       }),
     },
@@ -70,7 +65,7 @@ describe("ApiClient workflow subscriptions", () => {
         create(pb.ProjectEventSchema, {
           ...event,
           action: pb.ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_DEPENDENCIES_CHANGED,
-          relatedIds: ["task-2"],
+          relatedIds: ["00000000-0000-4000-8000-000000000002"],
         }),
       );
     });
@@ -80,13 +75,13 @@ describe("ApiClient workflow subscriptions", () => {
         {
           ...projectedEvent,
           action: "dependencies_changed",
-          relatedIDs: ["task-2"],
+          relatedIDs: ["00000000-0000-4000-8000-000000000002"],
         },
       ]);
     });
   });
 
-  it("adapts workflow-only events without delivering them to a Project subscription", async () => {
+  it("filters the broadcast by Project and by Workflow for each observation", async () => {
     const rpc = transport();
     const client = new ApiClient(rpc, unexpectedProjectOverflow);
     const workflowEvents: WorkflowProjectEvent[] = [];
@@ -95,23 +90,57 @@ describe("ApiClient workflow subscriptions", () => {
     await waitFor(() => {
       expect(rpc.descriptorSubscriptions).toContain(projectService.subscribe);
     });
-    client.subscribeWorkflow(workflowID, eventCollector(workflowEvents));
+    client.subscribeWorkflow(workflowScope, eventCollector(workflowEvents));
+    const workflowOnlyEvent = create(pb.ProjectEventSchema, {
+      resource: pb.ProjectEventResource.WORKFLOW_PROJECT_EVENT_RESOURCE_WORKFLOW,
+      action: pb.ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_GRAPH_SAVED,
+      workflowId: workflowID,
+      primaryEntityId: workflowID,
+      occurredAt: event.occurredAt,
+    });
     await act(async () => {
+      rpc.emitDescriptor(projectService.subscribe, projectService.event, event);
       rpc.emitDescriptor(
-        workflowService.subscribe,
-        workflowService.event,
-        create(pb.ProjectEventSchema, {
-          resource: pb.ProjectEventResource.WORKFLOW_PROJECT_EVENT_RESOURCE_WORKFLOW,
-          action: pb.ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_GRAPH_SAVED,
-          workflowId: workflowID,
-          primaryEntityId: workflowID,
-          occurredAt: event.occurredAt,
-        }),
+        projectService.subscribe,
+        projectService.event,
+        create(pb.ProjectEventSchema, { ...event, projectId: "project-2" }),
+      );
+      rpc.emitDescriptor(projectService.subscribe, projectService.event, workflowOnlyEvent);
+      rpc.emitDescriptor(
+        projectService.subscribe,
+        projectService.event,
+        create(pb.ProjectEventSchema, { ...workflowOnlyEvent, workflowId: otherWorkflowID }),
       );
     });
     expect(workflowEvents).toMatchObject([{ resource: "workflow", action: "graph_saved", projectID: null }]);
-    expect(projectEvents).toEqual([]);
+    expect(projectEvents).toEqual([projectedEvent]);
   });
+
+  it.each(["", " project-1", "project-1 "])(
+    "rejects invalid Project scope %j before subscribing",
+    async (id) => {
+      const rpc = transport();
+      const client = new ApiClient(rpc, unexpectedProjectOverflow);
+      const errors: Error[] = [];
+      observeProject(client, [], errors, id);
+      await waitFor(() => {
+        expect(errors).toHaveLength(1);
+      });
+      expect(rpc.descriptorSubscriptions).toEqual([]);
+    },
+  );
+
+  it.each(["", "workflow-1", "11111111-1111-1111-8111-111111111111"])(
+    "rejects invalid Workflow scope %j before subscribing",
+    (id) => {
+      const rpc = transport();
+      const client = new ApiClient(rpc, unexpectedProjectOverflow);
+      expect(() =>
+        client.subscribeWorkflow({ ...workflowScope, workflowID: id }, eventCollector([])),
+      ).toThrow(ValidationError);
+      expect(rpc.descriptorSubscriptions).toEqual([]);
+    },
+  );
 
   it("adapts Label catalog and Task assignment events through typed scopes", async () => {
     const rpc = transport();
@@ -155,8 +184,8 @@ describe("ApiClient workflow subscriptions", () => {
     const client = new ApiClient(rpc, unexpectedProjectOverflow);
     const events: WorkflowProjectEvent[] = [];
     const errors: Error[] = [];
-    client.subscribeWorkflow(workflowID, eventCollector(events, errors));
-    rpc.emitDescriptorBytes(workflowService.subscribe, new Uint8Array([0xff]));
+    client.subscribeWorkflow(workflowScope, eventCollector(events, errors));
+    rpc.emitDescriptorBytes(projectService.subscribe, new Uint8Array([0xff]));
     expect(events).toEqual([]);
     expect(errors).toHaveLength(1);
   });
@@ -165,12 +194,12 @@ describe("ApiClient workflow subscriptions", () => {
     const rpc = transport();
     const client = new ApiClient(rpc, unexpectedProjectOverflow);
     const events: WorkflowProjectEvent[] = [];
-    client.subscribeWorkflow(workflowID, eventCollector(events));
+    client.subscribeWorkflow(workflowScope, eventCollector(events));
     for (const action of [pb.ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_LINKED]) {
       expect(() => {
         rpc.emitDescriptor(
-          workflowService.subscribe,
-          workflowService.event,
+          projectService.subscribe,
+          projectService.event,
           create(pb.ProjectEventSchema, { ...event, action }),
         );
       }).toThrow();
@@ -181,36 +210,39 @@ describe("ApiClient workflow subscriptions", () => {
   it("surfaces a failed start and delivers successful start and completion outcomes", () => {
     const rpc = new FakeRpcTransport([
       {
-        subscriptionDescriptor: workflowService.subscribe,
-        startResult: create(pb.WorkflowSubscriptionStartResultSchema, {
+        subscriptionDescriptor: projectService.subscribe,
+        startResult: create(pb.ProjectSubscriptionStartResultSchema, {
           outcome: {
             case: "error",
             value: {
-              code: "workflow_not_found",
-              detail: { case: "workflowNotFound", value: { workflowId: workflowID } },
+              code: "internal_failure",
+              detail: { case: "internalFailure", value: { cause: "Subscription rejected" } },
             },
           },
         }),
       },
     ]);
     const errors: Error[] = [];
-    new ApiClient(rpc, unexpectedProjectOverflow).subscribeWorkflow(workflowID, eventCollector([], errors));
-    rpc.openDescriptor(workflowService.subscribe);
+    new ApiClient(rpc, unexpectedProjectOverflow).subscribeWorkflow(
+      workflowScope,
+      eventCollector([], errors),
+    );
+    rpc.openDescriptor(projectService.subscribe);
     expect(errors).toHaveLength(1);
 
     const success = transport();
     const opened = vi.fn();
     const completed = vi.fn();
-    const subscription = new ApiClient(success, unexpectedProjectOverflow).subscribeWorkflow(workflowID, {
+    const subscription = new ApiClient(success, unexpectedProjectOverflow).subscribeWorkflow(workflowScope, {
       ...eventCollector([]),
       onOpen: opened,
       onComplete: completed,
     });
-    success.openDescriptor(workflowService.subscribe);
+    success.openDescriptor(projectService.subscribe);
     expect(opened).toHaveBeenCalledTimes(1);
     success.completeDescriptor(
-      workflowService.subscribe,
-      workflowService.complete,
+      projectService.subscribe,
+      projectService.complete,
       create(StreamCompletionSchema, { code: StreamFailureCode.INTERNAL_FAILURE, message: "stream stopped" }),
     );
     expect(completed.mock.calls[0]?.[0]).toBe(StreamFailureCode.INTERNAL_FAILURE);
@@ -219,9 +251,14 @@ describe("ApiClient workflow subscriptions", () => {
   });
 });
 
-function observeProject(client: ApiService, events: WorkflowProjectEvent[], errors: Error[] = []) {
+function observeProject(
+  client: ApiService,
+  events: WorkflowProjectEvent[],
+  errors: Error[] = [],
+  projectID = "project-1",
+) {
   const observation = Atom.make(
-    Stream.runForEach(client.subscribeProject("project-1"), (value) =>
+    Stream.runForEach(client.subscribeProject(projectID), (value) =>
       Effect.sync(() => {
         if (value.kind === "event") events.push(value.event);
         if (value.kind === "error") errors.push(value.error);

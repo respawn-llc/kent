@@ -242,7 +242,9 @@ it("retains actions and separates failed tools from standalone errors when combi
   expect(history().queryByText(text.error)).not.toBeInTheDocument();
   expect(history().getByText("Export the report as a table")).toBeVisible();
   await setHistoryDetail(user, "errors");
-  expect(history().getByText(text.reviewerError)).toBeVisible();
+  expect(
+    history().getByText(appI18n.t("chatTranscript.reviewerError", { detail: text.reviewerError })),
+  ).toBeVisible();
   expect(history().getByText(text.error)).toBeVisible();
   expect(history().queryByText(toolMarker)).not.toBeInTheDocument();
   await setHistoryDetail(user, "errors", false);

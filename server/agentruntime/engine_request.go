@@ -102,11 +102,11 @@ func (e *Engine) assembleRequest(ctx context.Context, extra []llm.ResponseItem, 
 		return requestAssembly{}, err
 	}
 
-	req, err := e.requestShape(ctx, locked, liveGeneration, allowTools, nil)
+	req, err := e.requestShape(ctx, locked, generationRequest, allowTools, nil)
 	if err != nil {
 		return requestAssembly{}, err
 	}
-	items, replacementEnd := e.transcriptRuntimeState().SnapshotRequestItems()
+	items, replacementEnd := e.transcriptState.SnapshotRequestItems()
 	caps, err := e.providerCapabilities(ctx)
 	if err != nil {
 		return requestAssembly{}, err
@@ -133,7 +133,7 @@ func (e *Engine) assembleRequest(ctx context.Context, extra []llm.ResponseItem, 
 func (e *Engine) applyGenerationSettings(ctx context.Context, req *llm.Request, effort string) {
 	req.ReasoningEffort = effort
 	req.FastMode = e.FastModeEnabled()
-	if e.supportsPromptCacheKey(ctx) {
+	if e.supportsPromptCacheObservation(ctx) {
 		if cacheKey := e.conversationPromptCacheKey(e.SessionID()); cacheKey != "" {
 			req.PromptCacheKey = cacheKey
 			req.PromptCacheScope = transcript.CacheWarningScopeConversation
@@ -144,8 +144,7 @@ func (e *Engine) applyGenerationSettings(ctx context.Context, req *llm.Request, 
 type requestPurpose uint8
 
 const (
-	liveGeneration requestPurpose = iota
-	generationEstimate
+	generationRequest requestPurpose = iota
 	compactionSummary
 )
 
@@ -164,12 +163,7 @@ func (e *Engine) requestShape(ctx context.Context, locked session.LockedContract
 		requestTools = []llm.Tool{}
 	}
 
-	systemPrompt := ""
-	if purpose == liveGeneration {
-		systemPrompt, err = e.systemPrompt(locked)
-	} else {
-		systemPrompt, err = e.systemPromptWithoutBackfill(locked)
-	}
+	systemPrompt, err := e.systemPrompt(locked)
 	if err != nil {
 		return llm.Request{}, err
 	}
@@ -272,12 +266,12 @@ func (e *Engine) validateToolChoiceSupport(ctx context.Context, mode llm.ToolCho
 	return llm.ValidateToolChoiceSupport(capabilities, mode)
 }
 
-func (e *Engine) supportsPromptCacheKey(ctx context.Context) bool {
+func (e *Engine) supportsPromptCacheObservation(ctx context.Context) bool {
 	caps, err := e.providerCapabilities(ctx)
 	if err != nil {
 		return false
 	}
-	return llm.SupportsPromptCacheKeyProvider(caps)
+	return llm.SupportsPromptCacheObservationProvider(caps)
 }
 
 func (e *Engine) enableNativeWebSearch(ctx context.Context) (bool, error) {
@@ -361,28 +355,6 @@ func (e *Engine) workflowCompletionMode(prompt *workflowruntime.PromptContract) 
 }
 
 func (e *Engine) systemPrompt(locked session.LockedContract) (string, error) {
-	if locked.HasSystemPrompt {
-		return strings.TrimSpace(locked.SystemPrompt), nil
-	}
-	if prompt := strings.TrimSpace(locked.SystemPrompt); prompt != "" {
-		return prompt, nil
-	}
-	prompt, err := e.buildSystemPromptSnapshotForRoot(locked, e.systemPromptWorkspaceRoot())
-	if err != nil {
-		return "", err
-	}
-	if err := e.store.BackfillLockedSystemPrompt(prompt); err != nil {
-		return "", err
-	}
-	if meta := e.store.Meta(); meta.Locked != nil && meta.Locked.HasSystemPrompt {
-		persisted := strings.TrimSpace(meta.Locked.SystemPrompt)
-		prompt = persisted
-	}
-	e.lockedContractState().FillSystemPrompt(prompt)
-	return prompt, nil
-}
-
-func (e *Engine) systemPromptWithoutBackfill(locked session.LockedContract) (string, error) {
 	if locked.HasSystemPrompt {
 		return strings.TrimSpace(locked.SystemPrompt), nil
 	}

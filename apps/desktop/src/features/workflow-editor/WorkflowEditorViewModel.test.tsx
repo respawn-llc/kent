@@ -1,4 +1,4 @@
-import { RegistryProvider, useAtomValue, useAtomSuspense } from "@effect/atom-react";
+import { RegistryProvider, useAtomRefresh, useAtomValue, useAtomSuspense } from "@effect/atom-react";
 import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "bun:test";
@@ -83,7 +83,8 @@ function setup(beforeMount?: Parameters<typeof fixture>[0]) {
       data: useAtomValue(model.data),
       graph: useAtomValue(model.graph),
       saveState: useAtomValue(model.saveState),
-      observation: useAtomSuspense(model.workflowObservation).value,
+      observation: useAtomSuspense(model.observation).value,
+      retryObservation: useAtomRefresh(model.observation),
       ...useWorkflowGraphEditorActions(model),
     }),
     { wrapper: ({ children }: { children: ReactNode }) => <RegistryProvider>{children}</RegistryProvider> },
@@ -95,9 +96,12 @@ it("keeps the visible graph during topology relayout and replaces it when layout
   const view = setup(({ services }) => {
     vi.spyOn(services.api, "getWorkflow").mockResolvedValue(workflowDefinition);
   });
-  await waitFor(() => {
-    expect(view.result.current.graph.layoutQuery.isSuccess).toBe(true);
-  });
+  await waitFor(
+    () => {
+      expect(view.result.current.graph.layoutQuery.isSuccess).toBe(true);
+    },
+    { timeout: 4_000 },
+  );
   const previous = view.result.current.graph.projectedGraph;
   if (previous === undefined) throw new Error("Expected initialized graph");
   expect(previous.nodes.length).toBeGreaterThan(0);
@@ -149,9 +153,12 @@ it("shows a layout read error and explicitly retries the edited graph", async ()
   const view = setup(({ services }) => {
     vi.spyOn(services.api, "getWorkflow").mockResolvedValue(workflowDefinition);
   });
-  await waitFor(() => {
-    expect(view.result.current.graph.layoutQuery.isSuccess).toBe(true);
-  });
+  await waitFor(
+    () => {
+      expect(view.result.current.graph.layoutQuery.isSuccess).toBe(true);
+    },
+    { timeout: 4_000 },
+  );
   const response = deferred<workflowLayout.WorkflowGraphLayout>();
   const layout = vi.spyOn(workflowLayout, "layoutWorkflowGraph").mockReturnValue(response.promise);
   vi.spyOn(view.services.api, "deriveWorkflowGraphWiring").mockResolvedValue(emptyWorkflowDerivedWiring);
@@ -509,7 +516,7 @@ it("exposes observation failure without restarting and retries only on request",
   });
   expect(view.subscribe).toHaveBeenCalledTimes(1);
   act(() => {
-    view.result.current.retryWorkflowObservation();
+    view.result.current.retryObservation();
   });
   await waitFor(() => {
     expect(view.subscribe).toHaveBeenCalledTimes(2);

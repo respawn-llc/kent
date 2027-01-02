@@ -54,7 +54,7 @@ func (m *uiModel) applyNewSessionActionDone(msg newSessionActionDoneMsg) tea.Cmd
 		m.sessionExecutionTarget = nil
 		m.eventDispatcher = newUIEventDispatcher(nil)
 		m.ongoingTranscript = nil
-		m.runtimeMainViewToken++
+		m.runtimeMainViewRetry = nil
 		m.runtimeMainViewInFlight = nil
 		m.runtimeMainViewPending = nil
 		cmds = append(cmds, m.resetSessionTranscriptPresentation())

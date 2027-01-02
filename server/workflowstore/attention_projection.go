@@ -123,7 +123,7 @@ func (s *Store) pendingInterruptedCurrentNodeAttentionProjection(ctx context.Con
 	if !isAttentionInterruption(currentNode) {
 		return InterruptedCurrentNodeAttentionProjection{}, false, nil
 	}
-	task, err := q.GetTask(ctx, string(reference.TaskID))
+	task, err := q.GetTask(ctx, reference.TaskID)
 	if err != nil {
 		return InterruptedCurrentNodeAttentionProjection{}, false, err
 	}
@@ -161,8 +161,8 @@ func interruptionAttentionProjection(task sqlitegen.TaskRecord, currentNode work
 	}, nil
 }
 
-func (s *Store) taskAttentionResolution(ctx context.Context, q *sqlitegen.Queries, taskID workflow.TaskID) (TaskAttentionResolution, error) {
-	approvals, err := taskApprovalAttentionResolutions(ctx, q, []string{string(taskID)})
+func (s *Store) taskAttentionResolution(ctx context.Context, q *sqlitegen.Queries, taskID runtimeids.TaskID) (TaskAttentionResolution, error) {
+	approvals, err := taskApprovalAttentionResolutions(ctx, q, []runtimeids.TaskID{taskID})
 	if err != nil {
 		return TaskAttentionResolution{}, err
 	}
@@ -170,7 +170,7 @@ func (s *Store) taskAttentionResolution(ctx context.Context, q *sqlitegen.Querie
 	return TaskAttentionResolution{Approvals: approvals, InterruptedCurrentNodes: interruptions}, err
 }
 
-func (s *Store) taskInterruptionAttentionResolutions(ctx context.Context, q *sqlitegen.Queries, taskID workflow.TaskID) ([]InterruptedCurrentNodeAttentionProjection, error) {
+func (s *Store) taskInterruptionAttentionResolutions(ctx context.Context, q *sqlitegen.Queries, taskID runtimeids.TaskID) ([]InterruptedCurrentNodeAttentionProjection, error) {
 	currentNodes, err := s.listTaskCurrentNodes(ctx, q, taskID)
 	if err != nil {
 		return nil, err
@@ -182,7 +182,7 @@ func (s *Store) taskInterruptionAttentionResolutions(ctx context.Context, q *sql
 			continue
 		}
 		if task == nil {
-			row, err := q.GetTask(ctx, string(taskID))
+			row, err := q.GetTask(ctx, taskID)
 			if err != nil {
 				return nil, err
 			}
@@ -197,7 +197,7 @@ func (s *Store) taskInterruptionAttentionResolutions(ctx context.Context, q *sql
 	return projections, nil
 }
 
-func taskApprovalAttentionResolutions(ctx context.Context, q *sqlitegen.Queries, taskIDs []string) ([]ApprovalAttentionProjection, error) {
+func taskApprovalAttentionResolutions(ctx context.Context, q *sqlitegen.Queries, taskIDs []runtimeids.TaskID) ([]ApprovalAttentionProjection, error) {
 	if len(taskIDs) == 0 {
 		return nil, nil
 	}
@@ -225,13 +225,17 @@ func (s *Store) workflowAttentionResolution(ctx context.Context, q *sqlitegen.Qu
 	if err != nil {
 		return TaskAttentionResolution{}, err
 	}
+	return s.workflowTasksAttentionResolution(ctx, q, taskIDs)
+}
+
+func (s *Store) workflowTasksAttentionResolution(ctx context.Context, q *sqlitegen.Queries, taskIDs []runtimeids.TaskID) (TaskAttentionResolution, error) {
 	approvals, err := taskApprovalAttentionResolutions(ctx, q, taskIDs)
 	if err != nil {
 		return TaskAttentionResolution{}, err
 	}
 	resolution := TaskAttentionResolution{Approvals: approvals}
 	for _, taskID := range taskIDs {
-		interruptions, err := s.taskInterruptionAttentionResolutions(ctx, q, workflow.TaskID(taskID))
+		interruptions, err := s.taskInterruptionAttentionResolutions(ctx, q, taskID)
 		if err != nil {
 			return TaskAttentionResolution{}, err
 		}

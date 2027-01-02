@@ -107,7 +107,7 @@ func TestPendingWorkProjectsShellAction(t *testing.T) {
 	defer release()
 	command := runtimeinput.ShellCommand{Command: "echo pending"}
 	id := runtimeids.NewQueueItemID()
-	_, err := engine.QueueShellInput(t.Context(), id, command, runtimeinput.PendingWorkLaneQueue, nil)
+	_, err := engine.QueueShellInput(t.Context(), id, command, runtimeinput.PendingWorkLaneQueue, runtimeids.NewExecutionScopeID(), nil)
 	pendingWorkTestNoError(t, err)
 	work := pendingWorkTestSnapshot(t, engine)
 	if len(work.Items) != 1 || work.Items[0].ID != id ||

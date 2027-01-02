@@ -213,7 +213,7 @@ func createDefaultTask(t *testing.T, ctx context.Context, store *Store, projectI
 	return createTask(t, ctx, store, CreateTaskRequest{ProjectID: projectID, Title: "Task", Body: "Body"})
 }
 
-func startTask(t *testing.T, ctx context.Context, store *Store, taskID workflow.TaskID) StartTaskResult {
+func startTask(t *testing.T, ctx context.Context, store *Store, taskID runtimeids.TaskID) StartTaskResult {
 	t.Helper()
 	started, err := seedStartedTask(t, ctx, store, taskID)
 	if err != nil {
@@ -222,7 +222,7 @@ func startTask(t *testing.T, ctx context.Context, store *Store, taskID workflow.
 	return started
 }
 
-func seedStartedTask(t *testing.T, ctx context.Context, store *Store, taskID workflow.TaskID) (StartTaskResult, error) {
+func seedStartedTask(t *testing.T, ctx context.Context, store *Store, taskID runtimeids.TaskID) (StartTaskResult, error) {
 	t.Helper()
 	target, err := store.GetTaskExecutionTargetContext(ctx, taskID)
 	if err != nil {
@@ -569,12 +569,12 @@ func replaceTestParameters(t *testing.T, store *Store, edgeID string, parameters
 	}
 }
 
-func attachManagedWorktree(t *testing.T, ctx context.Context, store *Store, workspaceID string, taskID workflow.TaskID, worktreeRoot string) {
+func attachManagedWorktree(t *testing.T, ctx context.Context, store *Store, workspaceID string, taskID runtimeids.TaskID, worktreeRoot string) {
 	t.Helper()
 	if err := os.MkdirAll(worktreeRoot, 0o755); err != nil {
 		t.Fatalf("create worktree root: %v", err)
 	}
-	worktreeID := "worktree-" + string(taskID)
+	worktreeID := "worktree-" + taskID.String()
 	if err := store.metadata.UpsertWorktreeRecord(ctx, metadata.WorktreeRecord{ID: worktreeID, WorkspaceID: workspaceID, CanonicalRoot: worktreeRoot, Managed: true, CreatedBranch: true}); err != nil {
 		t.Fatalf("UpsertWorktreeRecord: %v", err)
 	}
@@ -594,7 +594,7 @@ WHERE id = ?`,
 		"HEAD",
 		"fixture-commit",
 		string(ExecutionTargetProvenanceResolved),
-		string(taskID),
+		taskID,
 	); err != nil {
 		t.Fatalf("attach managed worktree to task: %v", err)
 	}

@@ -158,10 +158,10 @@ func TestCurrentMetadataOperationsLeaveEventLogUnchanged(t *testing.T) {
 	if _, _, err := store.SetGoal("metadata-only goal", GoalActorUser); err != nil {
 		t.Fatalf("set metadata-only goal: %v", err)
 	}
-	if _, _, _, err := store.SetGoalStatus(GoalStatusPaused, GoalActorUser); err != nil {
+	if _, _, err := store.SetGoalStatus(GoalStatusPaused); err != nil {
 		t.Fatalf("pause metadata-only goal: %v", err)
 	}
-	if _, _, err := store.ClearGoal(GoalActorUser); err != nil {
+	if _, _, err := store.ClearGoal(); err != nil {
 		t.Fatalf("clear metadata-only goal: %v", err)
 	}
 	after := eventLogFingerprint(t, eventsPath)

@@ -61,9 +61,11 @@ func ResolveBootstrapPlan(persistenceRoot string, req BootstrapRequest) (Bootstr
 	if err := errors.Join(targetErr, metadataStore.Close()); err != nil {
 		return BootstrapPlan{}, err
 	}
-	plan.MainWorkspaceRoot = textutil.Value(target.WorkspaceRoot)
-	if !req.WorkspaceRootExplicit && strings.TrimSpace(meta.WorkspaceRoot) != "" {
-		plan.WorkspaceRoot = strings.TrimSpace(meta.WorkspaceRoot)
+	if target.WorkspaceId != nil {
+		plan.MainWorkspaceRoot = textutil.OptionalTrimmedString(target.WorkspaceRoot)
+	}
+	if !req.WorkspaceRootExplicit && plan.MainWorkspaceRoot != nil {
+		plan.WorkspaceRoot = *plan.MainWorkspaceRoot
 	}
 	return plan, nil
 }

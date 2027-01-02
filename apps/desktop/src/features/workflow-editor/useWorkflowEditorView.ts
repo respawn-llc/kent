@@ -1,6 +1,7 @@
 import { useAtomValue, useAtomSet } from "@effect/atom-react";
-import { errorMessage } from "@/api";
+import { useTranslation } from "react-i18next";
 import type { WorkflowEditorViewModel } from "./WorkflowEditorViewModel";
+import { workflowSaveErrorMessage } from "./workflowEditorSave";
 
 export function useWorkflowEditorView(model: WorkflowEditorViewModel) {
   const view = useWorkflowEditorDraftView(model);
@@ -15,6 +16,7 @@ export function useWorkflowEditorView(model: WorkflowEditorViewModel) {
 }
 
 export function useWorkflowEditorDraftView(model: WorkflowEditorViewModel) {
+  const { t } = useTranslation();
   const { draftState, dirtyState } = useAtomValue(model.state);
   const data = useAtomValue(model.data);
   const saving = useAtomValue(model.saveState);
@@ -29,7 +31,7 @@ export function useWorkflowEditorDraftView(model: WorkflowEditorViewModel) {
     draftValidation: null,
     executionValidation: data.validationQuery.data ?? null,
     saving: saving.saving,
-    saveError: saving.error === null ? null : errorMessage(saving.error),
+    saveError: saving.error === null ? null : workflowSaveErrorMessage(saving.error, t),
     saveBlockers: saving.blockers,
     saveValidation: saving.validation,
     save: () => {

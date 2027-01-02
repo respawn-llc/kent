@@ -32,9 +32,6 @@ func (e *Engine) ensureMainPromptFacingContractFresh(ctx context.Context, locked
 		return session.LockedContract{}, err
 	}
 	result, err := e.store.RefreshLockedMainPromptSnapshot(snapshot)
-	if commitErr := e.applyLockedContractMutationResult(result, err, e.lockedContractState().ApplyMainPromptSnapshot); commitErr != nil {
-		return session.LockedContract{}, commitErr
-	}
 	if result.Committed && result.Locked != nil {
 		return *result.Locked, nil
 	}
@@ -67,33 +64,30 @@ func (e *Engine) mainPromptSnapshotFromConfig(workspaceRoot string, reloaded Pro
 	}, nil
 }
 
-func (e *Engine) ensureReviewerPromptFresh(ctx context.Context) (string, bool, error) {
-	if prompt, ok := e.lockedReviewerPromptSnapshot(); ok || strings.TrimSpace(prompt) != "" {
-		return "", false, nil
+func (e *Engine) reviewerSystemPrompt(ctx context.Context) (string, error) {
+	if locked := e.store.LockedContract(); locked != nil && (locked.HasReviewerPrompt || locked.ReviewerPrompt != "") {
+		return locked.ReviewerPrompt, nil
 	}
 	reloaded, err := e.reloadPromptFacingSnapshotConfig(ctx)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	path := reloaded.Settings.Reviewer.SystemPromptFile
 	if path == nil {
-		return prompts.ReviewerSystemPrompt, true, nil
+		return prompts.ReviewerSystemPrompt, nil
 	}
 	prompt, err := buildReviewerPromptSnapshotFromFile(*path)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
-	result, err := e.store.RefreshLockedReviewerPromptSnapshot(session.LockedReviewerPromptSnapshot{
+	_, err = e.store.RefreshLockedReviewerPromptSnapshot(session.LockedReviewerPromptSnapshot{
 		ReviewerPrompt:    prompt,
 		HasReviewerPrompt: true,
 	})
-	if commitErr := e.applyLockedContractMutationResult(result, err, e.lockedContractState().ApplyReviewerPromptSnapshot); commitErr != nil {
-		return "", false, commitErr
-	}
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
-	return prompt, true, nil
+	return prompt, nil
 }
 
 func (e *Engine) reloadPromptFacingSnapshotConfig(ctx context.Context) (PromptFacingSnapshotConfig, error) {
@@ -134,19 +128,11 @@ func (e *Engine) toolPreamblesEnabled(enabled bool) bool {
 }
 
 func (e *Engine) lockedToolIDsFromConfigFallback() []toolspec.ID {
-	if locked, ok := e.lockedContractState().Snapshot(); ok {
+	if locked := e.store.LockedContract(); locked != nil {
 		ids := toolIDsFromNames(locked.EnabledTools)
 		if locked.HasEnabledTools || len(ids) > 0 {
 			return ids
 		}
 	}
 	return append([]toolspec.ID(nil), e.cfg.EnabledTools...)
-}
-
-func (e *Engine) applyLockedContractMutationResult(result session.LockedContractMutationResult, err error, apply func(session.LockedContract)) error {
-	if result.Committed && result.Locked != nil {
-		apply(*result.Locked)
-		return nil
-	}
-	return err
 }

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"strings"
 	"unicode"
 
@@ -10,6 +11,7 @@ import (
 func WithUIPathReferenceSearch(search uiPathReferenceSearch) UIOption {
 	return func(m *uiModel) {
 		if m.pathReferenceSearch != nil && m.pathReferenceSearch != search {
+			m.clearPathReferenceState()
 			m.pathReferenceSearch.Stop()
 		}
 		m.pathReferenceSearch = search
@@ -101,6 +103,15 @@ func (m *uiModel) refreshAutocompleteStateFromInput() {
 	m.refreshPathReferenceFromInput()
 }
 
+func (m *uiModel) reconcilePathReferenceWorkdir() {
+	if m.pathReference.tracked.Active && m.inputMode() == uiInputModeMain &&
+		m.pathReference.workspaceRoot != m.currentExecutionWorkdir(m.currentExecutionTarget()) &&
+		m.shouldTrackPathReferenceQuery() {
+		m.refreshPathReferenceFromInput()
+		m.layout().syncViewport()
+	}
+}
+
 func (m *uiModel) refreshPathReferenceFromInput() {
 	if m.pathReferenceSearch == nil {
 		m.clearPathReferenceState()
@@ -121,23 +132,23 @@ func (m *uiModel) refreshPathReferenceFromInput() {
 	}
 	workspaceRoot := m.currentExecutionWorkdir(m.currentExecutionTarget())
 	if m.pathReference.tracked == query &&
-		m.pathReference.draftToken == m.mainInputDraftToken &&
-		m.pathReference.workspaceRoot == workspaceRoot &&
-		m.pathReference.normalizedQuery == query.NormalizedQuery {
+		m.pathReference.draftRevision == m.mainInputDraftToken &&
+		m.pathReference.workspaceRoot == workspaceRoot {
 		return
 	}
-	m.pathReference.queryToken = nextNonZeroToken(m.pathReference.queryToken)
+	if m.pathReference.workspaceRoot != workspaceRoot {
+		m.pathReference.matches = nil
+	}
+	m.pathReference.finishSearch()
+	ctx, cancel := context.WithCancel(context.Background())
+	m.pathReference.cancelSearch = cancel
 	m.pathReference.tracked = query
 	m.pathReference.selection = 0
-	m.pathReference.draftToken = m.mainInputDraftToken
+	m.pathReference.draftRevision = m.mainInputDraftToken
 	m.pathReference.workspaceRoot = workspaceRoot
-	m.pathReference.normalizedQuery = query.NormalizedQuery
-	m.pathReference.pending = true
-	m.pathReference.loading = false
 	m.pathReferenceSearch.Search(uiPathReferenceSearchRequest{
+		Context:         ctx,
 		WorkspaceRoot:   workspaceRoot,
-		DraftToken:      m.mainInputDraftToken,
-		QueryToken:      m.pathReference.queryToken,
 		NormalizedQuery: query.NormalizedQuery,
 	})
 }
@@ -162,19 +173,20 @@ func (m *uiModel) shouldTrackPathReferenceQuery() bool {
 }
 
 func (m *uiModel) clearPathReferenceState() {
-	m.pathReference.tracked = uiPathReferenceQuery{}
-	m.pathReference.matches = nil
-	m.pathReference.selection = 0
-	m.pathReference.draftToken = 0
-	m.pathReference.workspaceRoot = ""
-	m.pathReference.normalizedQuery = ""
-	m.pathReference.pending = false
-	m.pathReference.loading = false
-	m.pathReference.corpusGeneration = 0
+	m.pathReference.finishSearch()
+	m.pathReference = uiPathReferenceState{}
+}
+
+func (s *uiPathReferenceState) finishSearch() {
+	if s.cancelSearch != nil {
+		s.cancelSearch()
+		s.cancelSearch = nil
+	}
+	s.loading = false
 }
 
 func (m *uiModel) pathReferencePicker() uiPickerPresentation {
-	if !m.pathReference.tracked.Active {
+	if !m.pathReference.tracked.Active || m.pathReference.workspaceRoot != m.currentExecutionWorkdir(m.currentExecutionTarget()) {
 		return uiPickerPresentation{}
 	}
 	if m.pathReference.loading {
@@ -218,7 +230,7 @@ func (m *uiModel) navigatePathReferencePicker(delta int) bool {
 
 func (m *uiModel) acceptPathReferenceSelection() bool {
 	state := m.pathReferencePicker()
-	if !state.visible || len(m.pathReference.matches) == 0 || m.pathReference.loading || m.pathReference.pending {
+	if !state.visible || len(m.pathReference.matches) == 0 || m.pathReference.loading || m.pathReference.cancelSearch != nil {
 		return false
 	}
 	selection := clampSlashPickerIndex(m.pathReference.selection, 0, len(m.pathReference.matches)-1)
@@ -248,7 +260,7 @@ func (m *uiModel) shouldBlockPathReferenceAcceptanceKey() bool {
 	if !state.visible {
 		return false
 	}
-	return m.pathReference.pending || m.pathReference.loading
+	return m.pathReference.cancelSearch != nil || m.pathReference.loading
 }
 
 func terminalSafePathReferenceText(path string) string {
@@ -339,65 +351,27 @@ func (m *uiModel) slashCommandPresentation() uiPickerPresentation {
 	}
 }
 
-func (m *uiModel) handlePathReferenceCorpusReady(msg uiPathReferenceCorpusReadyMsg) {
-	if m.pathReference.workspaceRoot != strings.TrimSpace(msg.WorkspaceRoot) {
-		return
-	}
-	if m.pathReference.corpusGeneration != 0 && msg.CorpusGeneration < m.pathReference.corpusGeneration {
-		return
-	}
-	m.pathReference.corpusGeneration = msg.CorpusGeneration
-}
-
-func (m *uiModel) handlePathReferenceCorpusFailed(msg uiPathReferenceCorpusFailedMsg) {
-	if m.pathReference.workspaceRoot != strings.TrimSpace(msg.WorkspaceRoot) {
-		return
-	}
-	if m.pathReference.corpusGeneration != 0 && msg.CorpusGeneration < m.pathReference.corpusGeneration {
-		return
-	}
-	m.pathReference.corpusGeneration = msg.CorpusGeneration
-	m.pathReference.pending = false
-	m.pathReference.loading = false
-	m.pathReference.matches = nil
-	m.pathReference.selection = 0
+func (m *uiModel) ownsPathReferenceSearch(req uiPathReferenceSearchRequest) bool {
+	return req.Context.Err() == nil &&
+		req.WorkspaceRoot == m.currentExecutionWorkdir(m.currentExecutionTarget())
 }
 
 func (m *uiModel) handlePathReferenceMatchResult(msg uiPathReferenceMatchResultMsg) {
-	if !m.pathReference.tracked.Active {
+	if !m.ownsPathReferenceSearch(msg.Request) {
 		return
 	}
-	if m.pathReference.workspaceRoot != strings.TrimSpace(msg.WorkspaceRoot) ||
-		m.pathReference.draftToken != msg.DraftToken ||
-		m.pathReference.queryToken != msg.QueryToken ||
-		m.pathReference.normalizedQuery != msg.NormalizedQuery {
-		return
+	m.pathReference.finishSearch()
+	if msg.Err != nil && m.logger != nil {
+		m.logger.Logf("path autocomplete: workspace=%q err=%v", msg.Request.WorkspaceRoot, msg.Err)
 	}
-	if m.pathReference.corpusGeneration != 0 && msg.CorpusGeneration != m.pathReference.corpusGeneration {
-		return
-	}
-	m.pathReference.corpusGeneration = msg.CorpusGeneration
-	m.pathReference.pending = false
-	m.pathReference.loading = false
 	m.pathReference.matches = terminalSafePathReferenceCandidates(msg.Matches)
 	m.pathReference.selection = 0
 }
 
 func (m *uiModel) handlePathReferenceLoadingDelay(msg uiPathReferenceLoadingDelayMsg) {
-	if !m.pathReference.tracked.Active {
+	if !m.ownsPathReferenceSearch(msg.Request) {
 		return
 	}
-	if m.pathReference.workspaceRoot != strings.TrimSpace(msg.WorkspaceRoot) ||
-		m.pathReference.draftToken != msg.DraftToken ||
-		m.pathReference.queryToken != msg.QueryToken ||
-		m.pathReference.normalizedQuery != msg.NormalizedQuery ||
-		!m.pathReference.pending {
-		return
-	}
-	if m.pathReference.corpusGeneration != 0 && msg.CorpusGeneration != m.pathReference.corpusGeneration {
-		return
-	}
-	m.pathReference.corpusGeneration = msg.CorpusGeneration
 	m.pathReference.loading = true
 	m.pathReference.matches = nil
 	m.pathReference.selection = 0

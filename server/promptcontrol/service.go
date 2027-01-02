@@ -88,23 +88,19 @@ func (s *PromptControlService) AnswerPromptBatch(
 				value := int(*answer.QuestionAnswer.SelectedOptionNumber)
 				selected = &value
 			}
-			command.Payload = sessionruntime.PromptQuestionAnswerCommand{
-				Answer: askquestion.AskQuestionAnswer{
-					SelectedOptionNumber: selected,
-					Freeform:             answer.QuestionAnswer.Freeform,
-					Answerer:             answerer,
-				},
+			command.Payload = askquestion.AskQuestionAnswer{
+				SelectedOptionNumber: selected,
+				Freeform:             answer.QuestionAnswer.Freeform,
+				Answerer:             answerer,
 			}
 		case *promptpb.AnswerBatchEntry_ApprovalAnswer:
 			decision := protoapi.ApprovalDecisionFromProto(answer.ApprovalAnswer.Decision)
-			command.Payload = sessionruntime.PromptApprovalAnswerCommand{
-				Answer: askquestion.AskQuestionApproval{
-					Decision:   askquestion.AskQuestionApprovalDecision(decision),
-					Commentary: answer.ApprovalAnswer.Commentary,
-				},
+			command.Payload = askquestion.AskQuestionApproval{
+				Decision:   askquestion.AskQuestionApprovalDecision(decision),
+				Commentary: answer.ApprovalAnswer.Commentary,
 			}
 		case *promptpb.AnswerBatchEntry_Declined:
-			command.Payload = sessionruntime.PromptDeclinedCommand{}
+			command.Payload = askquestion.PromptDeclined{}
 		default:
 			return nil, reportPromptBatchTranslationInvariant(command.ToolCallID)
 		}

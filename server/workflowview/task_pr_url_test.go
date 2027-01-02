@@ -19,7 +19,7 @@ func TestTaskPRURLDetailAndBoard(t *testing.T) {
 		if _, err := f.store.UpdateTask(f.ctx, workflowstore.UpdateTaskRequest{TaskID: task.ID, PRURLChange: &workflowstore.TaskPRURLChange{URL: value}}); err != nil {
 			t.Fatal(err)
 		}
-		detail, err := f.detail.GetTask(f.ctx, string(task.ID))
+		detail, err := f.detail.GetTask(f.ctx, task.ID)
 		if err != nil {
 			t.Fatal(err)
 		}

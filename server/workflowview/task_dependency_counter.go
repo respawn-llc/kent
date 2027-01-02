@@ -2,9 +2,9 @@ package workflowview
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"errors"
 	"fmt"
-	"strings"
 
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
@@ -26,12 +26,11 @@ func NewTaskDependencyCounter(metadataStore *metadata.Store) (*TaskDependencyCou
 	return &TaskDependencyCounter{queries: metadataStore.Queries()}, nil
 }
 
-func (c *TaskDependencyCounter) CountUnsatisfiedBlockers(ctx context.Context, taskID string) (int, error) {
+func (c *TaskDependencyCounter) CountUnsatisfiedBlockers(ctx context.Context, taskID runtimeids.TaskID) (int, error) {
 	if c == nil {
 		return 0, errors.New("task dependency counter is required")
 	}
-	taskID = strings.TrimSpace(taskID)
-	progress, err := taskDependencyProgress(ctx, c.queries, []string{taskID})
+	progress, err := taskDependencyProgress(ctx, c.queries, []runtimeids.TaskID{taskID})
 	if err != nil {
 		return 0, err
 	}
@@ -39,12 +38,12 @@ func (c *TaskDependencyCounter) CountUnsatisfiedBlockers(ctx context.Context, ta
 	return int(item.GetTotalCount() - item.GetSatisfiedCount()), nil
 }
 
-func taskDependencyProgress(ctx context.Context, queries *sqlitegen.Queries, taskIDs []string) (map[string]*taskpb.DependencyProgress, error) {
+func taskDependencyProgress(ctx context.Context, queries *sqlitegen.Queries, taskIDs []runtimeids.TaskID) (map[runtimeids.TaskID]*taskpb.DependencyProgress, error) {
 	rows, err := queries.ListTaskDependencyProgressByTasks(ctx, taskIDs)
 	if err != nil {
 		return nil, err
 	}
-	progress := make(map[string]*taskpb.DependencyProgress, len(rows))
+	progress := make(map[runtimeids.TaskID]*taskpb.DependencyProgress, len(rows))
 	for _, row := range rows {
 		total, satisfied := row.DependencyTotalCount, row.DependencySatisfiedCount
 		if total < 1 || total > workflow.MaxTaskDependencies || satisfied < 0 || satisfied > total {

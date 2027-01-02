@@ -164,7 +164,13 @@ func MessageFromNativeResponse(body session.NativeResponseBody) (Message, error)
 	var policy responsesPolicy
 	switch body.Format {
 	case session.NativeResponseOpenAI:
-		policy = openAIResponsesPolicy{}
+		// The saved reasoning type distinguishes DeepSeek's verbatim traces
+		// from the status-prefixed summaries of OpenAI-compatible responses.
+		if body.ReasoningType != nil && *body.ReasoningType == modelcontract.ReasoningTypeUnencrypted {
+			policy = deepseekResponsesPolicy{}
+		} else {
+			policy = openAIResponsesPolicy{showPlaintextReasoning: body.ReasoningType == nil}
+		}
 	case session.NativeResponseGrok:
 		policy = grokResponsesPolicy{}
 	default:

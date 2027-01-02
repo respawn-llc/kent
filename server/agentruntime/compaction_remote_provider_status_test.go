@@ -547,7 +547,7 @@ func TestRemoteCompactionFailureAndCheckpointFallback(t *testing.T) {
 		waitEngineLifecycleTasks(t, engine)
 		buildActiveTurnRequestForTest(t, engine, nil, true)
 		summaries := 0
-		for _, item := range engine.transcriptRuntimeState().SnapshotItems() {
+		for _, item := range engine.transcriptState.SnapshotItems() {
 			if item.Type == llm.ResponseItemTypeMessage &&
 				item.MessageType != nil &&
 				*item.MessageType == llm.MessageTypeCompactionSummary {

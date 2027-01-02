@@ -16,9 +16,11 @@ import (
 	"time"
 
 	modelstub "core/internal/testharness/pty/blackbox"
+	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/launch"
 	"core/server/llm"
+	"core/server/runprompt"
 	"core/server/sessionstore"
 	"core/server/workflow"
 	"core/server/workflowexecution"
@@ -26,6 +28,9 @@ import (
 	"core/server/workflowstore"
 	"core/shared/config"
 	"core/shared/llmerrors"
+	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
+	"core/shared/runtimeids"
+	"core/shared/serverapi"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
@@ -310,7 +315,41 @@ func (c *replacingLazyCompactionClient) Compact(ctx context.Context, request llm
 	return c.compactingScriptedClient.Compact(ctx, request)
 }
 
-func TestDirectCompactAndContinueTaskInterruptPreservesOutgoingConfiguration(t *testing.T) {
+func TestDirectCompactAndContinueRejectsSteerUntilOutgoingExecutionRetires(t *testing.T) {
+	f, _, task, source, unblock := holdDirectContinuationCompaction(t)
+	defer unblock()
+	association, err := f.store.LatestTaskSessionForNode(t.Context(), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := association.SessionID
+	nodes, err := f.store.ListCurrentNodes(t.Context(), task.ID)
+	if err != nil || len(nodes) != 1 || nodes[0].Reference.Equal(source) || nodes[0].SessionID == nil || *nodes[0].SessionID != id {
+		t.Fatalf("committed same-Session successor: %+v, %v", nodes, err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	const text = "send during outgoing compaction"
+	receipt, err := runprompt.LiveSteer(ctx, runprompt.HeadlessBootstrap{
+		Metadata: f.metadata, RuntimeAuthority: f.authority, PromptHistory: f.metadata,
+	}, &runtimepb.LiveSteerRequest{
+		SessionId: requestfixture.Selector(t, id.String()), QueueItemId: runtimeids.NewQueueItemID().String(), Text: text,
+	})
+	if receipt != nil || !errors.Is(err, serverapi.ErrWorkflowSteerScopeClosed) {
+		t.Fatalf("steer during same-Session cutover = %v, %v", receipt, err)
+	}
+	unblock()
+	requests := f.waitForModelRequests(t, 2)
+	f.waitForTaskQuiescence(t, task.ID)
+	for _, message := range llm.MessagesFromItems(requests[1].Items) {
+		if message.Role == llm.RoleUser && message.Content != nil && *message.Content == text {
+			t.Fatal("rejected steer reached the successor")
+		}
+	}
+}
+
+func holdDirectContinuationCompaction(t *testing.T) (*currentNodeRunnerFixture, context.Context, workflowstore.TaskRecord, workflow.CurrentNodeReference, func()) {
+	t.Helper()
 	client := &heldLazyCompactionClient{
 		compactingScriptedClient: NewCompactingScriptedClient(
 			llm.ProviderCapabilities{ProviderID: "test", SupportsResponsesAPI: true, SupportsResponsesCompact: true},
@@ -319,6 +358,7 @@ func TestDirectCompactAndContinueTaskInterruptPreservesOutgoingConfiguration(t *
 				ID: "complete-source", Name: string(toolspec.ToolCompleteNode),
 				Input: json.RawMessage(`{"transition":"next","commentary":"done"}`),
 			}),
+			ScriptedFinalAnswer(`{"commentary":"reviewed"}`),
 		),
 		started: make(chan context.Context, 1),
 		release: make(chan struct{}),
@@ -337,12 +377,18 @@ func TestDirectCompactAndContinueTaskInterruptPreservesOutgoingConfiguration(t *
 	)
 	task := f.createTask(t, workflowID)
 	source := f.startTask(t, task)
-	var compactionContext context.Context
 	select {
-	case compactionContext = <-client.started:
+	case compactionContext := <-client.started:
+		return f, compactionContext, task, source, unblock
 	case <-time.After(currentNodeRunnerWait):
 		t.Fatal("direct continuation did not start compaction")
 	}
+	panic("unreachable")
+}
+
+func TestDirectCompactAndContinueTaskInterruptPreservesOutgoingConfiguration(t *testing.T) {
+	f, compactionContext, task, source, unblock := holdDirectContinuationCompaction(t)
+	defer unblock()
 	interrupted := make(chan error, 1)
 	go func() {
 		interrupted <- f.controller.Interrupt(t.Context(), workflowexecution.InterruptSelector{TaskID: task.ID})
@@ -368,7 +414,7 @@ func TestDirectCompactAndContinueTaskInterruptPreservesOutgoingConfiguration(t *
 		return len(nodes) == 1 && !nodes[0].Reference.Equal(source) &&
 			nodes[0].Scheduling != nil && nodes[0].Scheduling.Interruption != nil
 	})
-	if len(client.Requests()) != 1 || nodes[0].SessionID == nil {
+	if len(f.client.Requests()) != 1 || nodes[0].SessionID == nil {
 		t.Fatal("interrupted direct continuation generated target input or lost the source Session")
 	}
 	meta := lazyCompactionSourceMeta(t, f, source)
@@ -597,7 +643,7 @@ func prepareLazyCompactionManualMove(t *testing.T, f *currentNodeRunnerFixture, 
 		t.Fatalf("prepare Manual Move: %v", err)
 	}
 	return func() error {
-		_, err := f.controller.ApplyManualMove(context.Background(), prepared, nil)
+		_, err := f.controller.ManualMove(context.Background(), prepared, nil)
 		return err
 	}
 }

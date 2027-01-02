@@ -40,7 +40,7 @@ it("keeps one Board observation across selection changes and releases it, with e
         onSelectedTaskDeleted: () => undefined,
       }),
     {
-      initialProps: { taskID: "task-a" },
+      initialProps: { taskID: "00000000-0000-4000-8000-000000002000" },
       wrapper: ({ children }: { children: ReactNode }) => (
         <TestAppProviders services={services}>
           <ProjectLabelsProvider projectID="project-1" subscribeToProject={false}>
@@ -54,7 +54,7 @@ it("keeps one Board observation across selection changes and releases it, with e
     expect(result.current.error).toBe(failure);
   });
   expect(report).toHaveBeenCalledWith(failure);
-  rerender({ taskID: "task-b" });
+  rerender({ taskID: "00000000-0000-4000-8000-000000002001" });
   expect(acquired).toHaveBeenCalledTimes(1);
   expect(released).not.toHaveBeenCalled();
   act(() => {

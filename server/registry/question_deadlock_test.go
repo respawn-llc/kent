@@ -242,9 +242,7 @@ func exerciseQuestionResolution(t *testing.T, answer, delayedSupervisor bool) {
 			}
 			answers, err := authority.ResolvePromptBatch(t.Context(), id, stepID, []sessionruntime.PromptAnswerCommand{{
 				ToolCallID: runtimeids.ToolCallID(prompt.GetQuestion().ToolCallId),
-				Payload: sessionruntime.PromptQuestionAnswerCommand{
-					Answer: tools.AskQuestionAnswer{Freeform: textutil.Value("Native steering")},
-				},
+				Payload:    tools.AskQuestionAnswer{Freeform: textutil.Value("Native steering")},
 			}})
 			if err != nil || len(answers) != 1 || answers[0].Outcome != sessionruntime.PromptAnswerOutcomeResolved {
 				t.Fatalf("resolve question: answers=%+v err=%v", answers, err)

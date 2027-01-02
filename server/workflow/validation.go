@@ -515,6 +515,7 @@ func (s *validationState) validateParameters(edge Edge, ref ValidationError) {
 		key := strings.TrimSpace(parameter.Key)
 		parameterRef := ref
 		parameterRef.FieldName = key
+		parameterRef.ParameterIndex = &index
 		purpose := CanonicalParameterPurpose(parameter.Purpose)
 		switch purpose {
 		case ParameterPurposeOrdinary, ParameterPurposeTargetAssignee, ParameterPurposeTargetThinking:

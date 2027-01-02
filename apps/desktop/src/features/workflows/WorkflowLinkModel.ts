@@ -2,8 +2,14 @@ import { MutationObserver, QueryObserver, type QueryClient } from "@tanstack/rea
 import * as Atom from "effect/reactivity/Atom";
 import * as Effect from "effect/Effect";
 import type { TFunction } from "i18next";
-import { errorMessage, isProjectMissingError, type ApiService, type ProjectWorkflowLink } from "@/api";
-import { queryAction, queryAtom, queryKeys, type StatusController } from "@/app-facade";
+import { isProjectMissingError, type ApiService, type ProjectWorkflowLink } from "@/api";
+import {
+  queryAction,
+  queryAtom,
+  queryKeys,
+  requestFailureMessage,
+  type StatusController,
+} from "@/app-facade";
 
 export function createWorkflowLinksModel(api: ApiService, client: QueryClient, projectID: string) {
   const observer = new QueryObserver(client, {
@@ -56,7 +62,7 @@ export function createWorkflowLinkModel({
           id: `workflow-link-error:${workflowID}`,
           tone: "danger",
           title: t("workflowLibrary.linkFailed"),
-          body: errorMessage(error),
+          body: requestFailureMessage(error, t, t("app.requestFailure.generic")),
         });
         if (isProjectMissingError(error)) submission.onProjectMissing?.();
       },
