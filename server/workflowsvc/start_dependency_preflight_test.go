@@ -141,7 +141,7 @@ func TestExecutableMoveWithProceedSkipsDependencyReaderBeforeTargetInfrastructur
 	}
 	reader := &countingTaskDependencyReadModel{}
 	service.readModels.TaskDependencies = reader
-	service.currentNodeExecution = newManualMoveExecutionStub(service)
+	service.currentNodeExecution = newRealManualMoveController(t, service, nil)
 	service.executionTargets = nil
 
 	_, err = service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
@@ -177,8 +177,7 @@ func TestExecutableMoveDependencyPreflightRequiresExplicitProceed(t *testing.T) 
 		t.Fatalf("GetWorkflow: %v", err)
 	}
 	targetNodeID := workflowServiceNodeIDByKey(t, definition.Definition, "plan")
-	execution := newManualMoveExecutionStub(service)
-	service.currentNodeExecution = execution
+	service.currentNodeExecution = newRealManualMoveController(t, service, nil)
 	targets := &recordingExecutionTargetInfrastructure{}
 	service.executionTargets = targets
 
@@ -195,9 +194,6 @@ func TestExecutableMoveDependencyPreflightRequiresExplicitProceed(t *testing.T) 
 	}
 	if err := protoapi.Validate(warning); err != nil {
 		t.Fatalf("warning Validate: %v", err)
-	}
-	if len(execution.interruptTaskIDs) != 0 || len(execution.started) != 0 {
-		t.Fatalf("execution used during dependency warning: interrupts=%v starts=%v", execution.interruptTaskIDs, execution.started)
 	}
 	if targets.resolveSelection != (workflow.ExecutionTargetSelection{}) || !targets.materializeTaskID.IsZero() {
 		t.Fatalf("target infrastructure used during dependency warning: %+v", targets)
@@ -233,7 +229,7 @@ func TestExecutableMoveWithProceedSkipsDependencyReaderBeforeTargetCompatibility
 	}
 	reader := &countingTaskDependencyReadModel{}
 	service.readModels.TaskDependencies = reader
-	service.currentNodeExecution = newManualMoveExecutionStub(service)
+	service.currentNodeExecution = newRealManualMoveController(t, service, nil)
 
 	_, err = service.MoveWorkflowTask(ctx, &taskpb.MoveRequest{
 		TaskId:                     task.Summary.Id,

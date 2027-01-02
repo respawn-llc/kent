@@ -20,10 +20,13 @@ type responsesPolicy interface {
 	requestHeaders(string, Request, responsesDispatchPreparation) http.Header
 	reasoningDelta(ReasoningEntry) ReasoningSummaryDelta
 	reasoningEntries([]ReasoningEntry) []ReasoningEntry
+	plaintextReasoning() bool
 	isHostedCustomToolCall(string) bool
 }
 
-type openAIResponsesPolicy struct{}
+type openAIResponsesPolicy struct{ showPlaintextReasoning bool }
+
+func (p openAIResponsesPolicy) plaintextReasoning() bool { return p.showPlaintextReasoning }
 
 func (openAIResponsesPolicy) isHostedCustomToolCall(string) bool { return false }
 

@@ -161,7 +161,7 @@ func (t *HTTPTransport) streamResponses(
 
 	requestEvidence := preparation.usageEvidence()
 	attempt := t.startProviderAttempt(ctx, request, preparation, requestEvidence.RequestedServiceTier, operation)
-	stream := service.NewStreaming(ctx, *preparation.payload, reqOpts...)
+	stream := service.NewStreaming(withStreamActivity(ctx, callbacks.OnStreamActivity), *preparation.payload, reqOpts...)
 	defer func() { _ = stream.Close() }()
 
 	dispatch := codexTurnStateObserver(preparation.projection, request.CodexDispatch)
@@ -326,7 +326,7 @@ func (t *HTTPTransport) streamingHTTPClient() *http.Client {
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	return &http.Client{Transport: transport}
+	return &http.Client{Transport: streamActivityRoundTripper{base: transport}}
 }
 
 func (t *HTTPTransport) Compact(ctx context.Context, request Request) (result CompactionResponse, err error) {

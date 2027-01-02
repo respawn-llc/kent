@@ -150,7 +150,7 @@ func (e *Engine) compactWithRetry(ctx context.Context, stepID string, client llm
 			}
 			break
 		}
-		if err := rpcwire.WaitForRetry(ctx, delays[i]); err != nil {
+		if err := rpcwire.WaitForRetry(ctx, llm.RetryDelay(err, delays[i])); err != nil {
 			return llm.CompactionResponse{}, err
 		}
 	}

@@ -115,7 +115,9 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 	})
 	controller, err := workflowexecution.NewCurrentNodeController(
 		service.store,
-		initialBranchControllerRunner{},
+		pendingAgentControllerRunner{
+			prepare: workflowServiceTestManualMoveAssignments(t, metadataStore),
+		},
 		authority,
 		service.taskMutations,
 		workflowexecution.CurrentNodeControllerConfig{AgentConcurrency: 1},
@@ -277,9 +279,13 @@ func (e *approvalCompletionExecution) Interrupt(ctx context.Context, selector wo
 	return e.controller.Interrupt(ctx, selector)
 }
 
-func (e *approvalCompletionExecution) InterruptForManualMove(ctx context.Context, taskID runtimeids.TaskID, beforeSelection func() error) error {
+func (e *approvalCompletionExecution) ManualMove(
+	ctx context.Context,
+	prepared workflowstore.ManualMovePreparation,
+	prepareTarget func(context.Context) (*workflowstore.ExecutionTargetCandidate, error),
+) (workflowstore.ManualMoveResult, error) {
 	e.manualMoveSelections++
-	return e.controller.InterruptForManualMove(ctx, taskID, beforeSelection)
+	return e.controller.ManualMove(ctx, prepared, prepareTarget)
 }
 
 type approvalCompletionFeed struct {
@@ -476,25 +482,6 @@ func (s *currentNodeCompletionExecutionStub) ApplyPendingApproval(ctx context.Co
 	return s.store.CommitPendingApproval(ctx, plan, sessions)
 }
 
-func (s *currentNodeCompletionExecutionStub) ApplyManualMove(
-	ctx context.Context,
-	prepared workflowstore.ManualMovePreparation,
-	candidate *workflowstore.ExecutionTargetCandidate,
-) (workflowstore.ManualMoveResult, error) {
-	if s.store == nil {
-		return workflowstore.ManualMoveResult{}, errors.New("workflow store is required")
-	}
-	plan, err := s.store.PlanManualMove(ctx, prepared, candidate)
-	if err != nil {
-		return workflowstore.ManualMoveResult{}, err
-	}
-	sessions, err := s.manualMoveAssignments(ctx, plan.StartContexts())
-	if err != nil {
-		return workflowstore.ManualMoveResult{}, err
-	}
-	return s.store.CommitManualMove(ctx, plan, sessions)
-}
-
 func (s *currentNodeCompletionExecutionStub) Interrupt(context.Context, workflowexecution.InterruptSelector) error {
 	return nil
 }
@@ -507,8 +494,12 @@ func (*currentNodeCompletionExecutionStub) StartTaskOperation(ctx context.Contex
 	return done, nil
 }
 
-func (*currentNodeCompletionExecutionStub) InterruptForManualMove(context.Context, runtimeids.TaskID, func() error) error {
-	return nil
+func (s *currentNodeCompletionExecutionStub) ManualMove(
+	context.Context,
+	workflowstore.ManualMovePreparation,
+	func(context.Context) (*workflowstore.ExecutionTargetCandidate, error),
+) (workflowstore.ManualMoveResult, error) {
+	return workflowstore.ManualMoveResult{}, errors.New("Manual Move requires a real Current Node controller")
 }
 
 func (*currentNodeCompletionExecutionStub) EnsureTaskQuiescent(runtimeids.TaskID) error {

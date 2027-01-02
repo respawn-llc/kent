@@ -279,7 +279,16 @@ func (s *currentNodeAssignmentRecorder) references() []workflow.CurrentNodeRefer
 
 func currentNodeReferenceForControllerTest(t *testing.T, taskID string, nodeID string) workflow.CurrentNodeReference {
 	t.Helper()
-	reference, err := workflow.NewCurrentNodeReference(idfixture.TaskID(taskID), workflow.NodeID(nodeID), nil)
+	return currentNodeReferenceForControllerTaskID(t, idfixture.TaskID(taskID), nodeID)
+}
+
+func currentNodeReferenceForControllerTaskID(
+	t *testing.T,
+	taskID runtimeids.TaskID,
+	nodeID string,
+) workflow.CurrentNodeReference {
+	t.Helper()
+	reference, err := workflow.NewCurrentNodeReference(taskID, workflow.NodeID(nodeID), nil)
 	if err != nil {
 		t.Fatalf("new current node reference: %v", err)
 	}

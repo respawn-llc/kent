@@ -82,14 +82,35 @@ func taskCompleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 			return 1
 		}
 		if moved := resp.GetForcedMove(); moved != nil {
+			jsonOut := parsed.JSONPayloadSet || parsed.JSONFileSet
+			recoveryArgs := func() ([]string, error) {
+				task, err := getWorkflowTask(context.Background(), remote, &taskpb.GetRequest{TaskId: &moved.TaskId})
+				if err != nil {
+					return nil, err
+				}
+				targetNodeKey, err := taskMoveDestinationKey(
+					context.Background(),
+					remote,
+					task,
+					moved.TargetNodeId,
+				)
+				if err != nil {
+					return nil, err
+				}
+				return []string{
+					config.Command, "task", "move", moved.TaskId, targetNodeKey,
+				}, nil
+			}
 			return writeTaskMoveOutcome(
 				stdout,
 				stderr,
 				moved.TaskId,
 				taskShortID,
 				moved.Outcome,
-				parsed.JSONPayloadSet || parsed.JSONFileSet,
-				fmt.Sprintf("%s task move %s %s", config.Command, moved.TaskId, moved.TargetNodeId),
+				jsonOut,
+				recoveryArgs,
+				nil,
+				nil,
 			)
 		}
 		completion := resp.GetAgentCompletion()

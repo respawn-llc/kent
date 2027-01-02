@@ -54,8 +54,11 @@ type taskExecution interface {
 	PreflightTaskResume(context.Context, runtimeids.TaskID) (workflowexecution.TaskResumePreflight, error)
 	ResumeTask(context.Context, runtimeids.TaskID, *workflowstore.ExecutionTargetCandidate) (workflowexecution.TaskResumeResult, error)
 	ApplyPendingApproval(context.Context, workflow.ApprovalID) (workflowstore.PendingApprovalApplyResult, error)
-	ApplyManualMove(context.Context, workflowstore.ManualMovePreparation, *workflowstore.ExecutionTargetCandidate) (workflowstore.ManualMoveResult, error)
-	InterruptForManualMove(context.Context, runtimeids.TaskID, func() error) error
+	ManualMove(
+		context.Context,
+		workflowstore.ManualMovePreparation,
+		func(context.Context) (*workflowstore.ExecutionTargetCandidate, error),
+	) (workflowstore.ManualMoveResult, error)
 	Interrupt(context.Context, workflowexecution.InterruptSelector) error
 	EnsureTaskQuiescent(runtimeids.TaskID) error
 	CompleteSessionCurrentNode(context.Context, runtimeids.SessionID, runtimeids.StepID, string, map[string]string, string) (workflowruntime.CompletionResult, error)
@@ -78,14 +81,6 @@ type initiatingActionTargetPreflight struct {
 
 func (t initiatingActionTargetPreflight) restoring() bool {
 	return t.context.Task.ExecutionTarget != nil && t.originalUnavailable == nil
-}
-
-type manualMoveNoOpBeforeInterruptError struct {
-	currentNodes []workflow.CurrentNode
-}
-
-func (e *manualMoveNoOpBeforeInterruptError) Error() string {
-	return "manual move became a no-op before interruption"
 }
 
 type executionTargetInfrastructure interface {
@@ -1670,54 +1665,32 @@ func (s *Service) moveWorkflowTask(ctx context.Context, moveRequest workflowstor
 			return moveSelection(required, err)
 		}
 	}
-	err = s.currentNodeExecution.InterruptForManualMove(ctx, taskID, func() error {
-		preview, err := s.store.PreviewManualMove(ctx, moveRequest)
-		if err != nil {
-			return err
-		}
-		if preview.Outcome == workflowstore.ManualMovePreviewOutcomeNoOp {
-			return &manualMoveNoOpBeforeInterruptError{currentNodes: preview.CurrentNodes}
-		}
-		return nil
-	})
-	var noOp *manualMoveNoOpBeforeInterruptError
-	if errors.As(err, &noOp) {
-		if target.pendingBranchReplaced {
-			return nil, workflowexecution.ErrManualMoveLifecycleConflict
-		}
-		return s.moveNoOp(ctx, noOp.currentNodes, nil)
-	}
-	if err != nil {
-		return nil, err
-	}
 	var root preparedInitiatingActionTarget
-	var required *taskpb.SelectionRequired
-	var moved workflowstore.ManualMoveResult
-	err = s.taskMutations.Run(ctx, taskID, func(ctx context.Context) error {
-		if err := s.currentNodeExecution.EnsureTaskQuiescent(taskID); err != nil {
-			return err
+	moved, err := s.currentNodeExecution.ManualMove(ctx, prepared, func(ctx context.Context) (*workflowstore.ExecutionTargetCandidate, error) {
+		root = preparedInitiatingActionTarget{}
+		fresh, err := s.preflightInitiatingActionTarget(ctx, taskID, selection, target.initialBranchAssertion)
+		if err != nil {
+			return nil, err
 		}
-		if prepared.RequiresExecutionTarget() {
-			fresh, err := s.preflightInitiatingActionTarget(ctx, taskID, selection, target.initialBranchAssertion)
-			if err != nil {
-				return err
-			}
-			var snapshot *workflowstore.ExecutionTargetSnapshot
-			snapshot, required, err = s.resolveInitiatingActionTarget(ctx, fresh)
-			if err != nil || required != nil {
-				return err
-			}
-			root, err = s.prepareExistingTaskTarget(ctx, fresh, snapshot)
-			if err != nil {
-				return err
-			}
+		snapshot, required, err := s.resolveInitiatingActionTarget(ctx, fresh)
+		if err != nil {
+			return nil, err
 		}
-		var applyErr error
-		moved, applyErr = s.currentNodeExecution.ApplyManualMove(ctx, prepared, root.candidate)
-		return applyErr
+		if required != nil {
+			return nil, &manualMoveTargetSelectionRequiredError{selection: required}
+		}
+		root, err = s.prepareExistingTaskTarget(ctx, fresh, snapshot)
+		if err != nil {
+			return nil, err
+		}
+		return root.candidate, nil
 	})
-	if required != nil {
-		return moveSelection(required, err)
+	var selectionRequired *manualMoveTargetSelectionRequiredError
+	if errors.As(err, &selectionRequired) {
+		if selectionRequired.selection == nil {
+			return nil, errors.New("manual move target selection requirement has no selection details")
+		}
+		return moveSelection(selectionRequired.selection, nil)
 	}
 	if err != nil {
 		if moved.Outcome != workflowstore.ManualMoveResultOutcomeApplied && moved.Outcome != workflowstore.ManualMoveResultOutcomeNoOp {
@@ -1725,11 +1698,15 @@ func (s *Service) moveWorkflowTask(ctx context.Context, moveRequest workflowstor
 		}
 		slog.Error("manual move committed with post-commit lifecycle error", "task_id", taskID, "target_node_id", moveRequest.TargetNodeID, "error", err)
 	}
-	if moved.Outcome == workflowstore.ManualMoveResultOutcomeNoOp {
+	switch moved.Outcome {
+	case workflowstore.ManualMoveResultOutcomeNoOp:
 		if target.pendingBranchReplaced {
 			return nil, workflowexecution.ErrManualMoveLifecycleConflict
 		}
 		return s.moveNoOp(ctx, moved.CurrentNodes, root.retainedPreviousWorktree)
+	case workflowstore.ManualMoveResultOutcomeApplied:
+	default:
+		return nil, errors.New("manual move completed without an applied or no-op result")
 	}
 	s.finalizeTaskAttentionResolution(moved.TaskAttentionResolution)
 	s.publishTaskEvent(ctx, taskID, workflowcontract.EventActionMoved)
@@ -1742,6 +1719,14 @@ func (s *Service) moveWorkflowTask(ctx context.Context, moveRequest workflowstor
 			CurrentNodes: nodes, RetainedPreviousWorktree: root.retainedPreviousWorktree,
 		}},
 	}, nil
+}
+
+type manualMoveTargetSelectionRequiredError struct {
+	selection *taskpb.SelectionRequired
+}
+
+func (e *manualMoveTargetSelectionRequiredError) Error() string {
+	return "manual move requires execution-target selection"
 }
 
 func moveSelection(required *taskpb.SelectionRequired, err error) (*taskpb.MoveSuccess, error) {

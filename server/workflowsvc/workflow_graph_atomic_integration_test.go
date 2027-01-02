@@ -206,7 +206,7 @@ func TestServiceWorkflowGraphSaveAllowsCompletedSessionProvenanceDeletion(t *tes
 	taskID := idfixture.ParseTaskID(task.Summary.Id)
 	reference := workflowServiceCurrentNodeReference(t, taskID, started.CurrentNodes[0])
 	sessionID := bindWorkflowServiceSessionToTask(t, service, metadataStore, binding, taskID, started.CurrentNodes[0])
-	service.currentNodeExecution = newManualMoveExecutionStub(service)
+	service.currentNodeExecution = newRealManualMoveController(t, service, nil)
 	completed, err := service.CompleteWorkflowTask(ctx, &taskpb.CompleteRequest{
 		ActorKind: taskpb.CompleteActorKind_COMPLETE_ACTOR_KIND_USER, TaskId: proto.String(task.Summary.Id), TransitionId: proto.String("next"),
 		OutputValues: []*taskpb.NamedValue{{Name: "prior_summary", Value: "completed"}}, Force: true,

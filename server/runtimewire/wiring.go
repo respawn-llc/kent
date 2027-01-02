@@ -174,6 +174,7 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 			}
 			return modelCapabilities.SupportsVisionInputs
 		},
+		SupportsDocuments:        func() bool { return eng.SupportsDocumentInputs() },
 		Logger:                   deps.Logger,
 		Background:               deps.Background,
 		ShellPostprocessor:       shellPostprocessor,
