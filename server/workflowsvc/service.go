@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"core/server/internal/broadcast"
 	"core/server/metadata"
 	"core/server/sessionruntime"
 	"core/server/workflow"
@@ -40,7 +39,7 @@ type Service struct {
 	roleResolver         workflow.RoleResolver
 	executionTargets     executionTargetInfrastructure
 	taskWorktreeCleanup  taskWorktreeDeleter
-	events               *broadcast.Broker[*pb.ProjectEvent]
+	events               *workflowProjectEventBroker
 	attentionFinalizer   workflowAttentionFinalizer
 	taskMutations        *workflowexecution.TaskMutationCoordinator
 	currentNodeExecution taskExecution
@@ -145,8 +144,8 @@ func New(store *workflowstore.Store, metadataStore *metadata.Store, readModels R
 	if err := readModels.validate(); err != nil {
 		return nil, err
 	}
-	events := broadcast.New[*pb.ProjectEvent](workflowProjectEventBufferSize)
-	store.SetWorkflowEventPublisher(workflowProjectEventPublisher{events: events})
+	events := newWorkflowProjectEventBroker()
+	store.SetWorkflowEventPublisher(events)
 	service := &Service{store: store, metadata: metadataStore, readModels: readModels, roleResolver: roleResolver, events: events, taskMutations: taskMutations}
 	for _, opt := range opts {
 		opt(service)

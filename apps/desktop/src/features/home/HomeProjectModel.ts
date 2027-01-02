@@ -94,7 +94,7 @@ export function useHomeSessionPages(projectID: string, category: "main" | "subag
     fetchNextPage: useAtomSet(model.nextPage),
     refetch: () => {
       retry();
-      observation.retry();
+      if (observation.error !== null) observation.retry();
     },
   };
 }

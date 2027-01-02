@@ -3,11 +3,13 @@ import { create, operationName } from "@app/server-api-contract";
 import {
   SessionCatalogService,
   SessionCategory as GeneratedSessionCategory,
+  SessionStatus as GeneratedSessionStatus,
   type SessionSummaryValid,
 } from "@app/server-api-contract/gen/kent/api/project/session_catalog_pb";
 import {
   sessionCatalogPageSize,
   type SessionCatalogPage,
+  type SessionCatalogStatus,
   type SessionCatalogSummary,
   type SessionCategory,
 } from "./models";
@@ -65,7 +67,31 @@ function sessionSummary(summary: SessionSummaryValid): SessionCatalogSummary {
     name: summary.name ?? null,
     firstPromptPreview: summary.firstPromptPreview ?? null,
     updatedAt: timestampMillis(summary.updatedAt),
+    status: sessionStatus(summary.status),
   };
+}
+
+function sessionStatus(status: GeneratedSessionStatus): SessionCatalogStatus {
+  switch (status) {
+    case GeneratedSessionStatus.WORKING:
+      return "working";
+    case GeneratedSessionStatus.COMPACTING:
+      return "compacting";
+    case GeneratedSessionStatus.WAITING_FOR_QUESTION:
+      return "waiting_for_question";
+    case GeneratedSessionStatus.WAITING_FOR_APPROVAL:
+      return "waiting_for_approval";
+    case GeneratedSessionStatus.ERROR:
+      return "error";
+    case GeneratedSessionStatus.STOPPED:
+      return "stopped";
+    case GeneratedSessionStatus.IDLE:
+      return "idle";
+    case GeneratedSessionStatus.UNSPECIFIED:
+      throw new ContractError("Session status is unspecified.");
+    default:
+      throw new ContractError("Session status is unknown.");
+  }
 }
 
 function sessionCategoryToGenerated(category: SessionCategory): GeneratedSessionCategory {

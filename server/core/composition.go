@@ -32,7 +32,6 @@ import (
 	"core/server/runtimecontrol"
 	"core/server/runtimewire"
 	"core/server/serverstatus"
-	"core/server/sessionlaunch"
 	"core/server/sessionnaming"
 	"core/server/sessionruntime"
 	"core/server/sessionservice"
@@ -54,7 +53,6 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
-	"core/shared/workflowcontract"
 )
 
 func New(cfg config.App, authSupport serverbootstrap.AuthSupport, background *shelltool.Manager) (*Core, error) {
@@ -273,7 +271,10 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 	if err != nil {
 		return nil, fmt.Errorf("workflow bundle: task dependencies: %w", err)
 	}
-	runtimeRegistry.WithWorkflowEventPublisher(workflowStore.PublishWorkflowEvent)
+	settingsChanges, err := bindSessionCatalog(projectService, runtimeRegistry, workflowStore, runtimeAuthority)
+	if err != nil {
+		return nil, fmt.Errorf("session catalog: %w", err)
+	}
 	workflowTaskMutations := workflowexecution.NewTaskMutationCoordinator()
 	workflowRuntimeStarter, err := workflowrunner.NewStarter(cfg.Settings, metadataStore, workflowStore, connections, workflowrunner.StarterOptions{
 		ConnectionRotation:   connectionRotation,
@@ -351,16 +352,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 		importer: taskimport.New(metadataStore, workflowService, gitInspector, http.DefaultClient, authSupport.LookupEnv),
 		owner:    workflowController,
 	}
-	core.settingsChanges = sessionlaunch.NewSettingsBroadcaster(func(id runtimeids.SessionID) error {
-		projectID, err := metadataStore.ResolveSessionProjectID(context.Background(), id.String())
-		if err != nil {
-			return err
-		}
-		return workflowStore.PublishWorkflowEvent(context.Background(), workflowcontract.Event{
-			ProjectID: &projectID, Resource: workflowcontract.EventResourceSessionCatalog,
-			Action: workflowcontract.EventActionUpdated, PrimaryEntityID: projectID,
-		})
-	})
+	core.settingsChanges = settingsChanges
 	core.connectionRotation = connectionRotation
 	core.freshWorkspace = workspaceConfigResolver
 	core.capability = capabilityFactsService

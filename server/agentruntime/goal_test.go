@@ -1449,3 +1449,21 @@ func assertWaitStillBlocked(t *testing.T, waitDone <-chan error) {
 	default:
 	}
 }
+
+func TestSessionCatalogInactiveGoalTurnEndsIdle(t *testing.T) {
+	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
+	var states []SessionCatalogExecutionState
+	engine.SetSessionCatalogExecutionObserver(func(change SessionCatalogExecutionChange) {
+		if change.State != nil {
+			states = append(states, *change.State)
+		}
+	})
+	// A Goal may finish after the loop admits a turn but before the
+	// exclusive Step reads it. The same turn must end successfully in both views.
+	if _, err := engine.runGoalTurn(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if len(states) != 2 || states[0] != SessionCatalogExecutionWorking || states[1] != SessionCatalogExecutionIdle {
+		t.Fatalf("inactive Goal catalog transitions = %v, want Working then Idle", states)
+	}
+}

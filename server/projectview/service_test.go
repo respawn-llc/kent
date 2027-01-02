@@ -17,6 +17,7 @@ import (
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
 	"core/server/operation"
+	"core/server/registry"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 
@@ -1108,7 +1109,8 @@ func newProjectViewMetadataService(t testing.TB, store *metadata.Store) *Service
 	if err != nil {
 		t.Fatalf("workflowstore.New: %v", err)
 	}
-	return svc.WithWorkflowExecution(workflowexecution.NewTaskMutationCoordinator(), projectViewQuiescentExecution{}, workflowStore)
+	return svc.WithSessionCatalogRuntime(registry.NewRuntimeRegistry(store)).
+		WithWorkflowExecution(workflowexecution.NewTaskMutationCoordinator(), projectViewQuiescentExecution{}, workflowStore)
 }
 
 type projectViewQuiescentExecution struct {

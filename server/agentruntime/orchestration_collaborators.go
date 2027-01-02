@@ -7,10 +7,11 @@ import (
 )
 
 type exclusiveStepOptions struct {
-	EmitRunState bool
-	ActiveKind   ActiveKind
-	Reservation  *exclusiveStepWaiter
-	QueuedTurn   *session.CommitReceipt
+	EmitRunState      bool
+	ActiveKind        ActiveKind
+	Reservation       *exclusiveStepWaiter
+	QueuedTurn        *session.CommitReceipt
+	CatalogCompaction *catalogCompactionStep
 }
 
 type stepLoopOptions struct {

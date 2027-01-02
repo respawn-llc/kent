@@ -2267,7 +2267,8 @@ SELECT
     s.detached_workspace_container,
     s.worktree_id,
     wt.canonical_root_path AS worktree_root,
-    s.cwd_relpath
+    s.cwd_relpath,
+    s.launch_visible
 FROM sessions s
 LEFT JOIN workspaces w ON w.id = s.workspace_id
 LEFT JOIN worktrees wt ON wt.id = s.worktree_id
@@ -2285,6 +2286,7 @@ type GetSessionExecutionTargetByIDRow struct {
 	WorktreeID                 sql.NullString
 	WorktreeRoot               sql.NullString
 	CwdRelpath                 string
+	LaunchVisible              int64
 }
 
 func (q *Queries) GetSessionExecutionTargetByID(ctx context.Context, sessionID string) (GetSessionExecutionTargetByIDRow, error) {
@@ -2300,6 +2302,7 @@ func (q *Queries) GetSessionExecutionTargetByID(ctx context.Context, sessionID s
 		&i.WorktreeID,
 		&i.WorktreeRoot,
 		&i.CwdRelpath,
+		&i.LaunchVisible,
 	), getSessionExecutionTargetByID, 1)
 
 	return i, err

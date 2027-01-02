@@ -2272,6 +2272,9 @@ func (s *Store) upsertSessionSnapshotWithQueries(
 		if err != nil {
 			return sessionWriteIntent{}, err
 		}
+		// Restored settings can make the reconstructed metadata appear visible
+		// even when the persisted catalog row is still hidden.
+		priorFacts.LaunchVisible = target.LaunchVisible != 0
 		changes := sessionEditChanges(priorFacts, next)
 		if err := changes.write(ctx, q, next); err != nil {
 			return sessionWriteIntent{}, err

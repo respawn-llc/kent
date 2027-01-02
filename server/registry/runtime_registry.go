@@ -22,6 +22,7 @@ import (
 	shelltool "core/server/tools/shell"
 	"core/shared/clientui"
 	"core/shared/protoapi"
+	projectpb "core/shared/protoapi/gen/kent/api/project"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
@@ -44,6 +45,10 @@ type RuntimeRegistry struct {
 	workflowEventPublisher     func(context.Context, workflowcontract.Event) error
 	executionTargetResolver    func(context.Context, string) (*worktreepb.SessionExecutionTarget, error)
 	backgroundProcessSnapshots func() []shelltool.Snapshot
+	catalogMu                  sync.Mutex
+	catalogExecution           sync.Map
+	catalogChanges             map[runtimeids.SessionID]struct{}
+	catalogWake                chan struct{}
 }
 
 type authorityRuntimeEntry struct {
@@ -59,6 +64,8 @@ type authorityRuntimeEntry struct {
 	phase         atomic.Uint32
 	pending       atomic.Pointer[pendingPrompts]
 	batch         *pendingQuestionBatch
+	// Protected by the registry's catalogMu; used only to suppress duplicate invalidations.
+	catalogStatus projectpb.SessionStatus
 }
 
 const (
@@ -73,6 +80,8 @@ func NewRuntimeRegistry(store *metadata.Store) *RuntimeRegistry {
 		metadata:                 store,
 		authorityChanged:         make(chan struct{}),
 		blockingActivitySessions: make(map[*authorityRuntimeEntry]struct{}),
+		catalogChanges:           make(map[runtimeids.SessionID]struct{}),
+		catalogWake:              make(chan struct{}, 1),
 	}
 }
 
@@ -97,10 +106,11 @@ func (r *RuntimeRegistry) ResourceReady(
 	}
 	sessionID := ref.SessionID().String()
 	entry := &authorityRuntimeEntry{
-		ref:         ref,
-		engine:      engine,
-		sessionFeed: new(sessionFeedSequencer),
-		observe:     observe,
+		ref:           ref,
+		engine:        engine,
+		sessionFeed:   new(sessionFeedSequencer),
+		observe:       observe,
+		catalogStatus: r.SessionCatalogStatus(ref.SessionID()),
 	}
 	r.authorityMu.Lock()
 	if existing := r.authorityEntryBySession(sessionID); existing != nil {
@@ -114,6 +124,9 @@ func (r *RuntimeRegistry) ResourceReady(
 	}
 	r.authorityBySession.Store(sessionID, entry)
 	r.authorityMu.Unlock()
+	engine.SetSessionCatalogExecutionObserver(func(change runtime.SessionCatalogExecutionChange) {
+		r.recordSessionCatalogExecution(ref, change)
+	})
 	if err := r.publishCurrentRuntimeActivity(entry); err != nil {
 		return errors.Join(fmt.Errorf("initialize authority runtime feed for session %s: %w", sessionID, err), r.retireEntry(entry))
 	}
@@ -146,6 +159,7 @@ func (r *RuntimeRegistry) ResourceDraining(_ context.Context, resource sessionru
 	entry.mainView.Store(nil)
 	pending := entry.prompts()
 	entry.pending.Store(nil)
+	r.sessionCatalogStatusChanged(ref)
 	r.resolveQuestionBatchAttention(entry)
 	entry.batch = nil
 	entry.publicationMu.Unlock()
@@ -768,6 +782,7 @@ func (r *RuntimeRegistry) PromptPendingScope(scope sessionruntime.ExecutionScope
 func (r *RuntimeRegistry) projectPendingPrompt(entry *authorityRuntimeEntry, scopeID runtimeids.ExecutionScopeID, req askquestion.AskQuestionRequest, createdAt time.Time) (runtimeview.PendingPromptSnapshot, bool) {
 	snapshot, projected, firstBatchQuestion := entry.beginPrompt(scopeID, req, createdAt)
 	if projected {
+		r.sessionCatalogStatusChanged(entry.ref)
 		id := entry.ref.SessionID().String()
 		if req.QuestionBatch != nil {
 			r.publishQuestionBatchPending(entry, req.StepID)
@@ -809,6 +824,7 @@ func (r *RuntimeRegistry) PromptResolvedScope(scope sessionruntime.ExecutionScop
 func (r *RuntimeRegistry) projectResolvedPrompt(entry *authorityRuntimeEntry, scopeID runtimeids.ExecutionScopeID, requestID string) (runtimeview.PendingPromptSnapshot, bool) {
 	snapshot, resolved := entry.completePrompt(scopeID, requestID)
 	if resolved {
+		r.sessionCatalogStatusChanged(entry.ref)
 		r.publishResolvedPrompt(entry, entry.ref.SessionID().String(), snapshot)
 		r.finishQuestionBatchIfIdle(entry)
 	}

@@ -13,6 +13,7 @@ import (
 	"core/shared/invariant"
 	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
+	"core/shared/textutil"
 )
 
 var ErrNoActiveLiveRun = errors.New("no active live run")
@@ -101,6 +102,7 @@ type liveRunCoordinator struct {
 	mu               sync.Mutex
 	current          *liveRunGroup
 	onCompleted      func(LiveRunResult)
+	catalogObserver  func(SessionCatalogExecutionChange)
 	readinessChanged chan struct{}
 }
 
@@ -371,6 +373,7 @@ func (c *liveRunCoordinator) beginStep(snapshot *RunSnapshot) {
 			startedAt: snapshot.StartedAt,
 			outcome:   &LiveRunWaitHandle{done: make(chan struct{})},
 		}
+		c.publishCatalogExecutionLocked(SessionCatalogExecutionChange{State: textutil.Value(SessionCatalogExecutionWorking)})
 	}
 	group := c.current
 	group.step = *snapshot
@@ -428,6 +431,8 @@ func (c *liveRunCoordinator) sealLocked() func() {
 		result.NoFinalReason = LiveRunNoFinalAnswerReasonUnknown
 	}
 	c.current = nil
+	state := catalogExecutionOutcome(result.Status, result.Error)
+	c.publishCatalogExecutionLocked(SessionCatalogExecutionChange{State: &state})
 	c.signalReadinessChangedLocked()
 	group.outcome.result = result
 	close(group.outcome.done)

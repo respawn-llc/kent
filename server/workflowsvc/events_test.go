@@ -1,0 +1,82 @@
+package workflowsvc
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
+	"core/shared/runtimeids"
+	"core/shared/serverapi"
+	"core/shared/workflowcontract"
+)
+
+func workflowEventID() *runtimeids.WorkflowID {
+	value := runtimeids.NewWorkflowID()
+	return &value
+}
+
+func TestWorkflowProjectEventBrokerRetainsBoundAndClosesOnGap(t *testing.T) {
+	broker := newWorkflowProjectEventBroker()
+	sub := broker.Subscribe()
+	defer func() { _ = sub.Close() }()
+
+	for index := 0; index <= workflowProjectEventBufferSize; index++ {
+		if err := broker.PublishWorkflowEvent(context.Background(), workflowcontract.Event{
+			ProjectID:        stringPtr("project-1"),
+			WorkflowID:       workflowEventID(),
+			Resource:         workflowcontract.EventResourceTask,
+			Action:           workflowcontract.EventActionUpdated,
+			PrimaryEntityID:  "task-1",
+			OccurredAtUnixMs: int64(index + 1),
+		}); err != nil {
+			t.Fatalf("publish %d: %v", index, err)
+		}
+	}
+
+	for index := 0; index < workflowProjectEventBufferSize; index++ {
+		if _, err := sub.Next(context.Background()); err != nil {
+			t.Fatalf("Next buffered event %d: %v", index, err)
+		}
+	}
+	if _, err := sub.Next(context.Background()); !errors.Is(err, serverapi.ErrStreamGap) {
+		t.Fatalf("Next overflow error = %v, want stream gap", err)
+	}
+}
+
+func TestSessionCatalogBurstPreservesWorkflowEventCapacity(t *testing.T) {
+	broker := newWorkflowProjectEventBroker()
+	sub := broker.Subscribe()
+	defer func() { _ = sub.Close() }()
+	publish := func(project string, resource workflowcontract.EventResource, entity string) {
+		t.Helper()
+		if err := broker.PublishWorkflowEvent(t.Context(), workflowcontract.Event{
+			ProjectID: &project, Resource: resource, Action: workflowcontract.EventActionUpdated, PrimaryEntityID: entity,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 4 * workflowProjectEventBufferSize {
+		publish("first", workflowcontract.EventResourceSessionCatalog, "first")
+		publish("second", workflowcontract.EventResourceSessionCatalog, "second")
+	}
+	for range workflowProjectEventBufferSize {
+		publish("first", workflowcontract.EventResourceTask, "task")
+	}
+	counts := make(map[string]int)
+	for range workflowProjectEventBufferSize + 2 {
+		event, err := sub.Next(t.Context())
+		if err != nil {
+			t.Fatalf("catalog invalidations closed the Project stream: %v", err)
+		}
+		counts[event.PrimaryEntityId]++
+	}
+	if counts["first"] != 1 || counts["second"] != 1 || counts["task"] != workflowProjectEventBufferSize {
+		t.Fatalf("unexpected event counts after burst: %v", counts)
+	}
+	publish("first", workflowcontract.EventResourceSessionCatalog, "first")
+	event, err := sub.Next(t.Context())
+	if err != nil || event.Resource != pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG {
+		t.Fatalf("missing subsequent catalog invalidation: %v, %v", event, err)
+	}
+}

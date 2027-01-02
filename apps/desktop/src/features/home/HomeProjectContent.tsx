@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { PictureInPicture, Plus } from "lucide-react";
 
@@ -18,6 +18,8 @@ import {
   useStatusController,
 } from "@/app-facade";
 import {
+  autoLoadAvailable,
+  ControlTooltip,
   directionalBoundary,
   EmptyState,
   IconTooltipButton,
@@ -32,6 +34,7 @@ import { OverlappingCrossfade } from "./OverlappingCrossfade";
 import { ProjectTasksSurface } from "./ProjectTasksSurface";
 import { createProjectTasksViewMemory } from "./projectTasksViewMemory";
 import { useHomeProjectModel, useHomeSessionPages } from "./HomeProjectModel";
+import { SessionCatalogStatusIcon } from "./SessionCatalogStatusIcon";
 
 export function HomeProjectContent({
   projectID,
@@ -145,27 +148,14 @@ function SessionList({
 }: Readonly<{
   category: "main" | "subagent";
   projectID: string;
-  query: Readonly<{
-    data:
-      | Readonly<{
-          pages: readonly Readonly<{ sessions: readonly SessionCatalogSummary[] }>[];
-        }>
-      | undefined;
-    error: Error | null;
-    fetchNextPage: () => void;
-    hasNextPage: boolean;
-    isError: boolean;
-    isFetchingNextPage: boolean;
-    isPending: boolean;
-    refetch: () => void;
-  }>;
+  query: ReturnType<typeof useHomeSessionPages>;
 }>) {
   const { t } = useTranslation();
   const navigation = useAppNavigation();
   const { nativeBridge } = useAppServices();
   const sessions = query.data?.pages.flatMap((page) => page.sessions) ?? [];
   const initialBoundary = directionalBoundary({
-    failed: query.isError,
+    failed: query.isError && !query.isFetchNextPageError,
     loading: query.isPending,
     message: query.isError ? errorMessage(query.error) : "",
     onRetry: () => {
@@ -173,40 +163,55 @@ function SessionList({
     },
     retryLabel: t("app.retry"),
   });
+  const nextBoundary = directionalBoundary({
+    failed: query.isFetchNextPageError,
+    loading: query.isFetchingNextPage,
+    message: query.isFetchNextPageError ? errorMessage(query.error) : "",
+    onRetry: () => {
+      query.fetchNextPage();
+    },
+    retryLabel: t("app.retry"),
+  });
   return (
-    <VirtualizedInfiniteList
-      className="h-full min-h-0 overflow-auto px-[var(--space-4)] hide-scrollbar contain-strict"
-      empty={
-        initialBoundary === undefined ? (
-          <EmptyState
-            body={t("home.prototype.noSessionsBody")}
-            fullPage={false}
-            title={t("home.prototype.noSessionsTitle")}
+    <div className="flex h-full min-h-0 flex-col">
+      {sessions.length > 0 && initialBoundary !== undefined ? (
+        <InfiniteListBoundary direction="replacement" state={initialBoundary} />
+      ) : null}
+      <VirtualizedInfiniteList
+        className="min-h-0 flex-1 overflow-auto px-[var(--space-4)] hide-scrollbar contain-strict"
+        empty={
+          initialBoundary === undefined ? (
+            <EmptyState
+              body={t("home.prototype.noSessionsBody")}
+              fullPage={false}
+              title={t("home.prototype.noSessionsTitle")}
+            />
+          ) : (
+            <InfiniteListBoundary direction="initial" state={initialBoundary} />
+          )
+        }
+        estimateSize={() => 96}
+        getItemKey={(session) => session.id}
+        hasNextPage={autoLoadAvailable(query.hasNextPage, nextBoundary)}
+        nextBoundary={nextBoundary}
+        isFetchingNextPage={query.isFetchingNextPage}
+        items={sessions}
+        onLoadMore={() => {
+          query.fetchNextPage();
+        }}
+        paddingEnd={16}
+        paddingStart={16}
+        renderItem={(session) => (
+          <SessionCatalogRow
+            category={category}
+            nativeWindowsAvailable={nativeBridge.capabilities.dialogWindows}
+            onOpen={async (target) => navigation.openSessionChat(target)}
+            projectID={projectID}
+            session={session}
           />
-        ) : (
-          <InfiniteListBoundary direction="initial" state={initialBoundary} />
-        )
-      }
-      estimateSize={() => 96}
-      getItemKey={(session) => session.id}
-      hasNextPage={query.hasNextPage}
-      isFetchingNextPage={query.isFetchingNextPage}
-      items={sessions}
-      onLoadMore={() => {
-        query.fetchNextPage();
-      }}
-      paddingEnd={16}
-      paddingStart={16}
-      renderItem={(session) => (
-        <SessionCatalogRow
-          category={category}
-          nativeWindowsAvailable={nativeBridge.capabilities.dialogWindows}
-          onOpen={async (target) => navigation.openSessionChat(target)}
-          projectID={projectID}
-          session={session}
-        />
-      )}
-    />
+        )}
+      />
+    </div>
   );
 }
 
@@ -228,22 +233,31 @@ function SessionCatalogRow({
   const title = sessionDisplayTitle({ ...session, category }, (id) => t("home.subagentTitle", { id }));
   const pending = nativeChat.pendingSessionID === session.id;
   const target = { projectID, sessionID: session.id };
+  const statusDescriptionID = useId();
+  const statusLabel = t(`home.prototype.sessionStatus.${session.status}`);
+  const activate = (shiftKey: boolean) => {
+    if (nativeWindowsAvailable && shiftKey) {
+      if (pending) return;
+      nativeChat.open(target);
+      return;
+    }
+    onOpen({ ...target, catalogOrigin: { category } });
+  };
   return (
     <div className="group/session-catalog relative min-w-0">
-      <Item
-        className="absolute inset-0 h-full group-hover/session-catalog:bg-[var(--color-island-1)]"
-        aria-label={title}
-        onClick={(event) => {
-          if (nativeWindowsAvailable && event.shiftKey) {
-            if (pending) return;
-            nativeChat.open(target);
-            return;
-          }
-          onOpen({ ...target, catalogOrigin: { category } });
-        }}
-      />
+      <ControlTooltip className="absolute inset-0" label={statusLabel} openOnFocus>
+        <Item
+          className="h-full w-full group-hover/session-catalog:bg-[var(--color-island-1)]"
+          aria-describedby={statusDescriptionID}
+          aria-label={title}
+          onClick={(event) => {
+            activate(event.shiftKey);
+          }}
+        />
+      </ControlTooltip>
       <ItemContent className="pointer-events-none relative min-w-0 px-[var(--space-2)] py-[var(--space-3)]">
         <div className="flex min-w-0 items-center gap-[var(--space-2)]">
+          <SessionCatalogStatusIcon status={session.status} />
           <ItemTitle className="min-w-0 flex-1">
             <strong className="min-w-0 flex-1 truncate">{title}</strong>
           </ItemTitle>
@@ -270,6 +284,9 @@ function SessionCatalogRow({
         )}
         <span className="text-xs text-[var(--color-muted)]">{formatRelativeTime(session.updatedAt)}</span>
       </ItemContent>
+      <span className="sr-only" id={statusDescriptionID}>
+        {statusLabel}
+      </span>
     </div>
   );
 }

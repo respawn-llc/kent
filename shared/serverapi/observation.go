@@ -32,8 +32,13 @@ func (q ObservationQuestion) Earliest(other *ObservationQuestion) *ObservationQu
 	}
 	at, id := q.order()
 	otherAt, otherID := other.order()
-	if at.Before(otherAt) || (at.Equal(otherAt) && id < otherID) {
+	if PendingPromptPrecedes(at, id, otherAt, otherID) {
 		return &q
 	}
 	return other
+}
+
+// PendingPromptPrecedes orders actionable prompts for both Watch and the Session catalog.
+func PendingPromptPrecedes(at time.Time, id runtimeids.ToolCallID, otherAt time.Time, otherID runtimeids.ToolCallID) bool {
+	return at.Before(otherAt) || (at.Equal(otherAt) && id < otherID)
 }

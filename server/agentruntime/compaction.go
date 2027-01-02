@@ -64,7 +64,7 @@ func (e *Engine) CompactContextForWorkflowContinuation(ctx context.Context) erro
 	if !e.WorkflowContinuationCompactionRequired() {
 		return nil
 	}
-	_, err := e.CompactContextForWorkflowPostCompletion(ctx)
+	_, err := e.compactContext(ctx, compactionModeWorkflowPostCompletion, compactionInstructionsInput{}, nil, &catalogCompactionStep{})
 	return err
 }
 
@@ -118,7 +118,7 @@ func (e *Engine) CompactContextAdmissionWithAcceptance(
 		item:   item,
 		accept: accept,
 		run: func(pendingCtx context.Context, reservation *exclusiveStepWaiter) error {
-			receipt, runErr := e.compactContext(pendingCtx, compactionModeManual, instructions, reservation)
+			receipt, runErr := e.compactContext(pendingCtx, compactionModeManual, instructions, reservation, &catalogCompactionStep{})
 			var rejected manualCompactionSelectionFailure
 			if runErr != nil && !receipt.Committed && !errors.Is(runErr, errPendingOperationalWorkRemoved) && !errors.As(runErr, &rejected) {
 				runErr = errors.Join(runErr, e.publishPendingWorkTechnicalRestoration(item))
@@ -155,7 +155,7 @@ func (e *Engine) manualCompactionEligibility() error {
 }
 
 func (e *Engine) CompactContextForWorkflowPostCompletion(ctx context.Context) (session.CommitReceipt, error) {
-	return e.compactContext(ctx, compactionModeWorkflowPostCompletion, compactionInstructionsInput{}, nil)
+	return e.compactContext(ctx, compactionModeWorkflowPostCompletion, compactionInstructionsInput{}, nil, nil)
 }
 
 func isAgentStepKind(kind ActiveKind) bool {
@@ -192,11 +192,12 @@ func (e *Engine) compactContext(
 	mode compactionMode,
 	instructions compactionInstructionsInput,
 	reservation *exclusiveStepWaiter,
+	execution *catalogCompactionStep,
 ) (session.CommitReceipt, error) {
 	e.pauseQueuedUserAutoDrain()
 	defer e.resumeQueuedUserAutoDrain()
 	var receipt session.CommitReceipt
-	err := e.stepLifecycle.RunNext(ctx, exclusiveStepOptions{ActiveKind: ActiveKindCompaction, Reservation: reservation}, func(stepCtx context.Context, stepID string) error {
+	err := e.stepLifecycle.RunNext(ctx, exclusiveStepOptions{ActiveKind: ActiveKindCompaction, Reservation: reservation, CatalogCompaction: execution}, func(stepCtx context.Context, stepID string) error {
 		if _, pending := e.generationContextSnapshot().(pendingGenerationContext); pending {
 			return nil
 		}
@@ -205,13 +206,19 @@ func (e *Engine) compactContext(
 				return manualCompactionSelectionFailure{e.reportManualCompactionTechnicalFailure(stepID, err)}
 			}
 		}
+		// A fresh Session prepares context before compaction can begin. For a
+		// prepared Session, no-op compactions must preserve the previous outcome.
+		if _, fresh := e.generationContextSnapshot().(freshGenerationContext); fresh && !e.compactionDisabled() {
+			e.startCatalogCompactionExecution(execution)
+		}
 		if err := e.ensureMetaContextForCompaction(stepCtx, stepID); err != nil {
+			e.startCatalogCompactionExecution(execution)
 			if mode == compactionModeManual {
 				return e.reportManualCompactionTechnicalFailure(stepID, err)
 			}
 			return err
 		}
-		_, compactReceipt, err := e.compactNow(stepCtx, stepID, mode, instructions, llm.RetryOrdinary)
+		_, compactReceipt, err := e.runCompaction(stepCtx, stepID, mode, instructions, llm.RetryOrdinary, execution)
 		receipt = compactReceipt
 		return err
 	})
@@ -327,6 +334,18 @@ func (e *Engine) compactNow(
 	instructionsInput compactionInstructionsInput,
 	retryPolicy llm.GenerationRetryPolicy,
 	preview ...llm.ResponseItem,
+) (compactionResult, session.CommitReceipt, error) {
+	return e.runCompaction(ctx, stepID, mode, instructionsInput, retryPolicy, nil, preview...)
+}
+
+func (e *Engine) runCompaction(
+	ctx context.Context,
+	stepID string,
+	mode compactionMode,
+	instructionsInput compactionInstructionsInput,
+	retryPolicy llm.GenerationRetryPolicy,
+	execution *catalogCompactionStep,
+	preview ...llm.ResponseItem,
 ) (_ compactionResult, receipt session.CommitReceipt, err error) {
 	defer func() {
 		if err == nil || receipt.Committed {
@@ -347,6 +366,9 @@ func (e *Engine) compactNow(
 	if len(input) == 0 {
 		return compactionResult{}, session.CommitReceipt{}, nil
 	}
+
+	finishCatalogCompaction := e.beginCatalogCompaction(execution)
+	defer finishCatalogCompaction()
 
 	providerID := e.connectionSnapshot().TransportCapabilities.ProviderID
 

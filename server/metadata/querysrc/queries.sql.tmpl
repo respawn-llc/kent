@@ -2542,7 +2542,8 @@ SELECT
     s.detached_workspace_container,
     s.worktree_id,
     wt.canonical_root_path AS worktree_root,
-    s.cwd_relpath
+    s.cwd_relpath,
+    s.launch_visible
 FROM sessions s
 LEFT JOIN workspaces w ON w.id = s.workspace_id
 LEFT JOIN worktrees wt ON wt.id = s.worktree_id
