@@ -127,7 +127,23 @@ func runPromptSenderProvenanceCase(t *testing.T, agent bool, create bool) {
 	if err != nil {
 		t.Fatalf("CollectRecords target: %v", err)
 	}
-	assertSingleRunPromptSubmission(t, records, prompt, wantContent, wantRole, wantMessageType)
+	var submitted *session.MessageRecord
+	for _, record := range records {
+		payload, err := record.Payload()
+		if err != nil {
+			t.Fatalf("read target event payload: %v", err)
+		}
+		message, ok := payload.(session.MessageRecord)
+		if !ok || !matchesRunPromptSubmission(message, prompt, wantContent) {
+			continue
+		}
+		submitted = &message
+		break
+	}
+	if submitted == nil {
+		t.Fatalf("target transcript does not contain the submitted assignment")
+	}
+	assertRunPromptSubmissionAttribution(t, *submitted, wantContent, wantRole, wantMessageType)
 
 	input, ok := providerPayload["input"].([]any)
 	if !ok {

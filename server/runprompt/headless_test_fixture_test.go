@@ -116,6 +116,15 @@ func (f *headlessRunPromptTestFixture) newClient(
 	})
 }
 
+func matchesRunPromptSubmission(
+	message session.MessageRecord,
+	promptText string,
+	expectedContent string,
+) bool {
+	return message.Content != nil &&
+		(*message.Content == promptText || *message.Content == expectedContent)
+}
+
 func assertSingleRunPromptSubmission(
 	t testing.TB,
 	records []session.EventRecord,
@@ -125,24 +134,33 @@ func assertSingleRunPromptSubmission(
 	expectedMessageType *session.MessageType,
 ) {
 	t.Helper()
-	var submitted []session.MessageRecord
+	var submissionCount int
+	var submitted session.MessageRecord
 	for _, record := range records {
 		payload, err := record.Payload()
 		if err != nil {
 			t.Fatalf("decode transcript record: %v", err)
 		}
 		message, ok := payload.(session.MessageRecord)
-		if !ok || message.Content == nil {
-			continue
-		}
-		if *message.Content == promptText || *message.Content == expectedContent {
-			submitted = append(submitted, message)
+		if ok && matchesRunPromptSubmission(message, promptText, expectedContent) {
+			submissionCount++
+			submitted = message
 		}
 	}
-	if len(submitted) != 1 {
-		t.Fatalf("transcript has %d submissions matching the Run prompt, want one", len(submitted))
+	if submissionCount != 1 {
+		t.Fatalf("transcript has %d submissions matching the Run prompt, want one", submissionCount)
 	}
-	message := submitted[0]
+	assertRunPromptSubmissionAttribution(t, submitted, expectedContent, expectedRole, expectedMessageType)
+}
+
+func assertRunPromptSubmissionAttribution(
+	t testing.TB,
+	message session.MessageRecord,
+	expectedContent string,
+	expectedRole session.MessageRole,
+	expectedMessageType *session.MessageType,
+) {
+	t.Helper()
 	if message.Role != expectedRole ||
 		message.Content == nil ||
 		*message.Content != expectedContent ||
