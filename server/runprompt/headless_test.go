@@ -446,6 +446,30 @@ func newObservedTestHeadlessRuntime(
 	openRunLog runlog.OpenSink,
 	storeOptions ...session.StoreOption,
 ) observedHeadlessTestRuntime {
+	return newObservedTestHeadlessRuntimeWithEventObserver(
+		t,
+		root,
+		sessionStore,
+		metadataStore,
+		authManager,
+		background,
+		openRunLog,
+		nil,
+		storeOptions...,
+	)
+}
+
+func newObservedTestHeadlessRuntimeWithEventObserver(
+	t *testing.T,
+	root string,
+	sessionStore *session.Store,
+	metadataStore *metadata.Store,
+	authManager *auth.Manager,
+	background *shelltool.Manager,
+	openRunLog runlog.OpenSink,
+	eventObserver func(runtime.Event),
+	storeOptions ...session.StoreOption,
+) observedHeadlessTestRuntime {
 	if metadataStore == nil {
 		metadataRoot := root
 		if sessionStore != nil {
@@ -470,6 +494,9 @@ func newObservedTestHeadlessRuntime(
 		PromptFeed:                    runtimeRegistry,
 		OpenRunLog:                    openRunLog,
 		EventFeed: func(ref runtimeids.SessionResourceRef, event runtime.Event) {
+			if eventObserver != nil {
+				eventObserver(event)
+			}
 			if err := runtimeRegistry.PublishAuthorityRuntimeEvent(ref, event); err != nil {
 				panic(err)
 			}
