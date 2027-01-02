@@ -449,27 +449,36 @@
 - `kent task wait <task>` and `kent task watch <task>` must follow [existing Task selection](#existing-task-selection) and observe the selected Task through server-owned event notification.
 - Both commands must accept `--force` for the [possible-cycle override](shared-resource-leases.md#possible-deadlocks).
 - Task observation never polls read commands or mutates the Task.
-- Task wait ignores Questions, access requests, Workflow Transition Approvals, and successful intermediate Node completion.
+- Task wait ignores Questions, access requests, and successful intermediate Node completion.
+- Task wait must ignore Workflow Transition Approvals by default. With `--include-approvals`, Task wait must use the same current-projection rule for Workflow Transition Approvals as Task watch.
 - Task wait returns for a current-work Interrupted outcome, a current Session or Script Execution error, or Task done.
-- Task done is durable. Task wait behavior is independent of a transient projection.
+- Task done is durable. Task wait must return for Task done independently of transient outcomes.
 - Task watch subscribes before its first Task projection.
 - The initial projection and each matching Task event trigger a new Task projection.
 - Task watch returns an eligible Task Question or access request, current-work Interrupted outcome, or current Session or Script Execution error only when that projection contains the outcome.
 - A transient Question, access request, Interrupted outcome, or Execution error that disappears before projection is not guaranteed to be returned.
 - Task watch returns when a projection reports that the Task is done.
-- Task watch ignores Workflow Transition Approvals and successful intermediate Node completion.
+- Task watch must return a Workflow Transition Approval if its initial Task projection or a later Task projection contains the pending Approval. A new watch must not report an Approval that has already been applied.
+- With `--ignore-approvals`, Task watch must ignore Workflow Transition Approvals and Session access requests without changing how it handles Questions.
+- Task watch ignores successful intermediate Node completion.
 - Typed stream, cancellation, and observation failures must be reported as failures.
 - Without JSON mode, Task observation uses the human output and exit behavior specified above.
+- The human Workflow Transition Approval outcome must show the available source and target Node names and keys and list the Transition output fields and their values. It must omit the Task title, Task Short ID, and example commands.
+- Human Workflow Transition Approval output values and completion commentary must be rendered verbatim.
+- When completion commentary is present, the human Workflow Transition Approval outcome must list it under Outputs as `commentary`.
+- If a pending Approval's choice is unavailable, both output formats must mark it unavailable and show the source Node and saved output values. They must omit missing Transition Keys and targets.
+- Task observation must not expose Workflow Transition Approval IDs in either output format.
 
 ## Observation Prompt Filters
 
-- `kent task watch` and `kent run watch` must accept `--ignore-questions` to exclude Questions and `--ignore-approvals` to exclude Session access requests. Callers may use either flag alone or both together.
-- The corresponding wait commands must not accept either flag.
-- Watch must apply the exclusions to each prompt independently before choosing an outcome from the initial or any later projection.
+- `kent task watch` and `kent run watch` must accept `--ignore-questions` to exclude Questions.
+- `kent run watch` must accept `--ignore-approvals` to exclude Session access requests. Run callers may use either flag alone or both together.
+- The corresponding wait commands must not accept these prompt-filter flags.
+- Watch must apply its prompt-filter exclusions independently to each Session prompt before choosing an outcome from the initial or any later projection.
 - Watch must preserve the order and output of eligible outcomes except for the human prompt hint below. Excluding a prompt must not prevent watch from returning another eligible outcome.
 - If the projection contains only excluded prompts and watch can still observe eligible outcomes, it must continue waiting for them through its existing event notifications.
-- Excluding a prompt must not answer or dismiss it.
-- When Task watch or Run watch shows an eligible prompt in human output with an exclusion enabled, it must direct the caller to review pending prompts in the Session. Exact answer targeting must use the prompt ID in JSON.
+- Excluding an outcome must not answer or dismiss it.
+- When Task watch or Run watch shows an eligible Session prompt in human output after its Session prompt exclusions apply, it must direct the caller to review pending prompts in the Session. Exact answer targeting must use the prompt ID in JSON.
 
 ## Observation Command Help
 
@@ -492,7 +501,7 @@
 - A Task Question uses its typed Question Session as `answer_target` because one Task may expose Questions from different Sessions.
 - A command that cannot establish a canonical target omits `target`.
 - Each outcome is a flat object whose `kind` selects its remaining fields.
-- Outcome kinds are `question`, `final_answer`, `execution_error`, `interrupted`, and `task_done`.
+- Outcome kinds are `question`, `final_answer`, `execution_error`, `interrupted`, `task_done`, and `workflow_transition_approval`.
 - A Question outcome contains `question_id`, `text`, ordered `suggestions`, optional one-based `recommended_option_index`, and `answer_target: {"session_id":"…"}`.
 - The `question_id` and `answer_target.session_id` pair must identify the exact pending prompt for `kent question answer`.
 - A freeform Question uses an empty `suggestions` array.
@@ -503,6 +512,8 @@
 - A Task Question outcome may contain `node_key`. It must not repeat `answer_target.session_id` as an outcome-level `session_id`.
 - Non-Question Task outcomes may contain `node_key`, `session_id`, and `script_path` when those typed facts apply.
 - A `task_done` outcome contains only `kind`.
+- A `workflow_transition_approval` outcome contains `source_node` and `target_nodes` with each available Node's name and key, and `output_values` keyed by output field name. It must include `transition_key` when the Transition exists.
+- When completion commentary is present, a `workflow_transition_approval` outcome must report it as a separate `commentary` field, not inside `output_values`.
 - Run observation returns exactly one outcome.
 - Task observation reports every returned outcome in server order.
 - Any Task Execution error produces `status: "error"` and exit 1.
@@ -633,6 +644,9 @@
 - During Execution Target replacement, Task move and resume must accept `--branch-name <name>` for the new branch without renaming the original branch.
 - When a locked original Execution Target is reusable, an explicit replacement must be rejected. Supplying only `--branch-name` must not bypass this restriction or rename the existing branch.
 - Task start, resume, approve, and move never prompt interactively.
+- `kent task approve <task>` must select the Task's sole pending Workflow Transition Approval when no selector is given. It must accept `--transition <transition-key>` and `--from <source-node-key>` separately or together. If the request does not match exactly one pending Approval, the command must fail without approving anything.
+- Each `kent task approve` invocation selects against the Task's current pending Approvals. After an uncertain result, the operator must inspect the current Task before deciding whether to invoke approval again.
+- Before matching, Kent trims surrounding whitespace from values supplied to `--transition` and `--from`.
 - When the server reports that a Task is already resumed, `kent task resume` must report the no-op and exit successfully without retrying or changing work.
 - If an interrupted execution is still stopping and prevents Resume, `kent task resume` must wait for it to finish and then re-evaluate which Current Nodes can resume.
 - Selection-required output identifies the reason and concrete rerun flags.
@@ -658,12 +672,12 @@
 - Outside an agent Session, Task complete requires `--force` plus a Session or Task selector. It must not select an idle completion authority.
 - Human `kent task complete --force` composes Workflow operations: Interrupt the selected Task's live execution, wait until that Interrupt completes, then invoke the same Manual Move owner with the selected outgoing Transition, commentary, and Parameter values.
 - Forced Task complete may begin while the selected Task is executing. It adds no completion-specific gate, fallback, or lifecycle state.
-- The plain-text `kent task complete` acknowledgement must display the named transition according to the [Node Completion label rules](workflow-orchestration.md#node-completion).
+- The plain-text `kent task complete` acknowledgement must display the same named transition whether or not a Workflow Transition Approval is pending, according to the [Node Completion label rules](workflow-orchestration.md#node-completion).
 - Task complete accepts dynamic Parameter flags, repeatable `--param name=value`, and `--json` or `--json-file` completion payload input.
 - JSON input modes print JSON responses.
 - Live agent completion uses the completion acknowledgement. Forced human completion uses the ordinary Manual Move outcome after its Interrupt phase.
-- Neither acknowledgement promises that another Agent Turn will occur.
-- The acknowledgement exposes no Approval or Transition state.
+- Task complete must not promise immediate Transition execution or another Agent Turn.
+- Neither the plain-text acknowledgement nor JSON completion output may expose Approval state or Approval IDs.
 - JSON completion output omits the plain-text acknowledgement.
 
 ### Labels and Task listing

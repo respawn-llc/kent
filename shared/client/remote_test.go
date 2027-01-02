@@ -405,7 +405,11 @@ func stringPointer(value string) *string {
 func TestRemoteObserveWorkflowTaskRejectsMalformedResponse(t *testing.T) {
 	server := newRemoteTestServer(t, func(ws *websocket.Conn) {
 		acceptRemoteHandshake(t, ws)
-		call := receiveRemoteGeneratedCall(t, ws, "TaskObservationService", "Observe", &taskpb.ObserveRequest{})
+		call := receiveRemoteGeneratedCall(t, ws, "TaskObservationService", "Observe", &taskpb.ObserveRequest{
+			TaskId: "task-1", ProjectId: "project-1",
+			Mode:           taskpb.ObservationMode_OBSERVATION_MODE_WAIT,
+			ApprovalPolicy: taskpb.ApprovalObservationPolicy_APPROVAL_OBSERVATION_POLICY_IGNORE,
+		})
 		sendRemoteGeneratedResult(t, ws, call, &taskpb.ObserveResult{
 			Outcome: &taskpb.ObserveResult_Success{Success: &taskpb.ObserveSuccess{TaskId: idfixture.UUID("task-1")}},
 		})
@@ -418,6 +422,7 @@ func TestRemoteObserveWorkflowTaskRejectsMalformedResponse(t *testing.T) {
 
 	_, err = remote.ObserveWorkflowTask(context.Background(), &taskpb.ObserveRequest{
 		TaskId: idfixture.UUID("task-1"), ProjectId: "project-1", Mode: taskpb.ObservationMode_OBSERVATION_MODE_WAIT,
+		ApprovalPolicy: taskpb.ApprovalObservationPolicy_APPROVAL_OBSERVATION_POLICY_IGNORE,
 	})
 	var invalidResponse *InvalidResponseError
 	if err == nil || !errors.As(err, &invalidResponse) {

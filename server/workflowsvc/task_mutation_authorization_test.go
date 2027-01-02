@@ -99,7 +99,7 @@ func TestWorkflowSessionCannotApproveItsOwnTask(t *testing.T) {
 	}
 
 	_, err = service.ApproveWorkflowTask(ctx, &taskpb.ApproveRequest{
-		ApprovalId:        completed.PendingApproval.ID.String(),
+		Target:            &taskpb.ApproveRequest_ApprovalId{ApprovalId: completed.PendingApproval.ID.String()},
 		InvokingSessionId: proto.String(sessionID.String()),
 	})
 	var denied *serverapi.WorkflowTaskMutationSelfTargetError
@@ -252,7 +252,7 @@ func TestWorkflowSessionCanApproveAnotherTask(t *testing.T) {
 	}
 
 	response, err := service.ApproveWorkflowTask(ctx, &taskpb.ApproveRequest{
-		ApprovalId:        completed.PendingApproval.ID.String(),
+		Target:            &taskpb.ApproveRequest_ApprovalId{ApprovalId: completed.PendingApproval.ID.String()},
 		InvokingSessionId: proto.String(sessionID.String()),
 	})
 	if err != nil {
@@ -414,7 +414,7 @@ func TestUnboundSessionCanMutateAnyTask(t *testing.T) {
 		t.Fatalf("CompleteCurrentNode = %+v, %v; want pending Approval", completed, err)
 	}
 	approvalResponse, err := service.ApproveWorkflowTask(ctx, &taskpb.ApproveRequest{
-		ApprovalId:        completed.PendingApproval.ID.String(),
+		Target:            &taskpb.ApproveRequest_ApprovalId{ApprovalId: completed.PendingApproval.ID.String()},
 		InvokingSessionId: proto.String(sessionID.String()),
 	})
 	if err != nil || approvalResponse.GetApplied() == nil || approvalResponse.GetApplied().TaskId != approvalTask.Summary.Id {

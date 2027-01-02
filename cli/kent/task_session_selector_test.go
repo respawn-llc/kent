@@ -3,9 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
 
-	"core/internal/testharness/idfixture"
 	"core/shared/apicontract"
 	"core/shared/config"
 	"core/shared/protoapi"
@@ -13,6 +13,7 @@ import (
 	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
+	"core/shared/serverapi"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -21,6 +22,46 @@ import (
 type taskSelectorCapture struct {
 	apicontract.WorkflowService
 	target *sharedpb.SessionSelector
+}
+
+type taskApprovalSelectorCapture struct {
+	apicontract.WorkflowService
+	request *taskpb.ApproveRequest
+}
+
+type ambiguousTaskApprovalCapture struct {
+	apicontract.WorkflowService
+	getRequests  []*taskpb.GetRequest
+	approveCalls int
+}
+
+func (s *ambiguousTaskApprovalCapture) GetWorkflowTask(
+	_ context.Context,
+	req *taskpb.GetRequest,
+) (*taskpb.GetSuccess, error) {
+	s.getRequests = append(s.getRequests, proto.Clone(req).(*taskpb.GetRequest))
+	if req.ProjectId == nil {
+		return nil, serverapi.ErrWorkflowTaskShortIDAmbiguous
+	}
+	return &taskpb.GetSuccess{Task: &taskpb.TaskDetail{
+		Summary: &taskpb.TaskSummary{Id: uuid.NewString(), ShortId: req.GetShortId()},
+	}}, nil
+}
+
+func (s *ambiguousTaskApprovalCapture) ApproveWorkflowTask(
+	context.Context,
+	*taskpb.ApproveRequest,
+) (*taskpb.ApproveSuccess, error) {
+	s.approveCalls++
+	return nil, errors.New("unexpected approval request")
+}
+
+func (s *taskApprovalSelectorCapture) ApproveWorkflowTask(
+	ctx context.Context,
+	req *taskpb.ApproveRequest,
+) (*taskpb.ApproveSuccess, error) {
+	s.request = proto.Clone(req).(*taskpb.ApproveRequest)
+	return s.WorkflowService.ApproveWorkflowTask(ctx, req)
 }
 
 func (s *taskSelectorCapture) InterruptWorkflowTask(ctx context.Context, req *taskpb.InterruptRequest) (*emptypb.Empty, error) {
@@ -91,7 +132,10 @@ func TestWorkflowCommandsSubmitNormalizedSessionSelectors(t *testing.T) {
 		}
 	}
 	agentID, _ := saveTaskMoveTestGraph(t, service, created.Workflow.Id, "agent")
-	taskID := idfixture.ParseTaskID(task.Summary.Id)
+	taskID, err := runtimeids.ParseTaskID(task.Summary.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := fixture.core.MetadataStore().DB().ExecContext(t.Context(), "UPDATE sessions SET task_id = ? WHERE id = ?", taskID, fixture.sessionID); err != nil {
 		t.Fatal(err)
 	}
@@ -116,6 +160,58 @@ func TestWorkflowCommandsSubmitNormalizedSessionSelectors(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := taskCompleteSubcommand([]string{"--force", "--transition", "done", "--session", "000" + record.ShortID.String()}, &stdout, &stderr); code != 0 {
 		t.Fatalf("valid completion after rejected whitespace: exit %d, stderr %s", code, stderr.String())
+	}
+}
+
+func TestTaskApproveTrimsWorkflowKeySelectorsBeforeSending(t *testing.T) {
+	fixture := newWorktreeCommandFixture(t)
+	service := fixture.core.WorkflowClient()
+	created, err := service.CreateAndLinkWorkflowToProject(t.Context(), &workflowpb.CreateAndLinkProjectRequest{
+		ProjectId: fixture.a.ProjectID, Name: "Approval selectors",
+		DefaultPolicy: workflowpb.ProjectLinkDefaultMode_WORKFLOW_PROJECT_LINK_DEFAULT_MODE_ALWAYS.Enum(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := service.CreateWorkflowTask(t.Context(), &taskpb.CreateRequest{
+		ProjectId: fixture.a.ProjectID, WorkflowId: proto.String(created.Workflow.Id), Title: "Selector target",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := &taskApprovalSelectorCapture{WorkflowService: service}
+	useTaskLifecycleCommandGateway(t, fixture, capture, nil)
+
+	var stdout, stderr bytes.Buffer
+	code := taskApproveSubcommand(
+		[]string{task.Summary.Id, "--transition", " review_ready ", "--from", " review "},
+		&stdout,
+		&stderr,
+	)
+	if code != 1 || capture.request == nil {
+		t.Fatalf("approve exit=%d request=%+v stdout=%q stderr=%q", code, capture.request, stdout.String(), stderr.String())
+	}
+	target := capture.request.GetTask()
+	if target == nil || target.TransitionKey == nil || *target.TransitionKey != "review_ready" ||
+		target.SourceNodeKey == nil || *target.SourceNodeKey != "review" {
+		t.Fatalf("approval selectors = %+v, want trimmed Transition and source Node keys", target)
+	}
+}
+
+func TestTaskApproveRequiresProjectForAmbiguousShortID(t *testing.T) {
+	unsetSessionIDEnvironmentForTest(t)
+	fixture := newWorktreeCommandFixture(t)
+	capture := &ambiguousTaskApprovalCapture{WorkflowService: fixture.core.WorkflowClient()}
+	useTaskLifecycleCommandGateway(t, fixture, capture, nil)
+
+	var stdout, stderr bytes.Buffer
+	code := taskApproveSubcommand([]string{"KNT-1"}, &stdout, &stderr)
+	if code != 1 || capture.approveCalls != 0 {
+		t.Fatalf("approve exit=%d calls=%d stdout=%q stderr=%q", code, capture.approveCalls, stdout.String(), stderr.String())
+	}
+	if len(capture.getRequests) != 1 || capture.getRequests[0].ProjectId != nil ||
+		capture.getRequests[0].GetShortId() != "KNT-1" {
+		t.Fatalf("ambiguous Task lookup requests = %+v", capture.getRequests)
 	}
 }
 
@@ -157,14 +253,14 @@ func saveTaskMoveTestGraph(
 			AssigneeSelection: workflowpb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED,
 			ThinkingSelection: workflowpb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED,
 			ContextMode:       workflowpb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, PromptTemplate: "Work",
-			ContextSource: &workflowpb.ContextSource{Kind: workflowpb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
+			ContextSource: &workflowpb.GraphDraftContextSource{Kind: workflowpb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
 		},
 		&workflowpb.GraphDraftEdge{
 			Id: uuid.NewString(), TransitionGroupId: groupID, Key: "done", TargetNodeId: terminalID,
 			AssigneeSelection: workflowpb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED,
 			ThinkingSelection: workflowpb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED,
 			ContextMode:       workflowpb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION,
-			ContextSource:     &workflowpb.ContextSource{Kind: workflowpb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
+			ContextSource:     &workflowpb.GraphDraftContextSource{Kind: workflowpb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
 		},
 	)
 	saved, err := service.SaveWorkflowGraph(t.Context(), &workflowpb.GraphSaveRequest{

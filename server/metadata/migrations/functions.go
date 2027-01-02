@@ -15,6 +15,7 @@ import (
 	"core/server/workflow"
 	"core/shared/runtimeids"
 	"core/shared/sessioncontract"
+	"core/shared/workflowkey"
 
 	"github.com/google/uuid"
 	sqlitedriver "modernc.org/sqlite"
@@ -26,6 +27,7 @@ const migrationPriorNodeValuesFunction = "kent_migration_prior_node_values_v1"
 const migrationWorkflowIDBlobFunction = "kent_migration_workflow_id_blob_v1"
 const migrationWorkflowIDTextFunction = "kent_migration_workflow_id_text_v1"
 const migrationGraphEntityIDBlobFunction = "kent_migration_graph_entity_id_blob_v1"
+const migrationWorkflowKeyCanonicalFunction = "kent_migration_workflow_key_canonical_v1"
 const migrationTaskIDBlobFunction = "kent_migration_task_id_blob_v1"
 const migrationWorkflowRunHistoryCutoverIrreversibleFunction = "kent_workflow_run_history_cutover_is_irreversible"
 const migrationCurrentNodePriorValuesIrreversibleFunction = "kent_current_node_prior_transition_parameters_are_irreversible"
@@ -141,6 +143,14 @@ func registerMetadataSQLiteFunctions() error {
 		if registerMetadataSQLiteFunctionsErr != nil {
 			return
 		}
+		registerMetadataSQLiteFunctionsErr = sqlitedriver.RegisterDeterministicScalarFunction(
+			migrationWorkflowKeyCanonicalFunction,
+			1,
+			migrationWorkflowKeyCanonical,
+		)
+		if registerMetadataSQLiteFunctionsErr != nil {
+			return
+		}
 		registerMetadataSQLiteFunctionsErr = sqlitedriver.RegisterScalarFunction(
 			migrationGraphEntityIDBlobFunction,
 			2,
@@ -230,6 +240,17 @@ func migrationGraphEntityIDBlob(_ *sqlitedriver.FunctionContext, args []driver.V
 	}
 	generated := uuid.New()
 	return append([]byte(nil), generated[:]...), nil
+}
+
+func migrationWorkflowKeyCanonical(_ *sqlitedriver.FunctionContext, args []driver.Value) (driver.Value, error) {
+	if len(args) != 1 {
+		return nil, fmt.Errorf("%s requires 1 argument", migrationWorkflowKeyCanonicalFunction)
+	}
+	raw, err := migrationStringArgument(args[0], "Workflow Node key")
+	if err != nil {
+		return nil, err
+	}
+	return workflowkey.Canonical(raw), nil
 }
 
 func migrationCurrentNodeAgentExecution(_ *sqlitedriver.FunctionContext, args []driver.Value) (driver.Value, error) {

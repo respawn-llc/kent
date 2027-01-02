@@ -18,11 +18,16 @@ var reservedParameters = map[string]bool{
 // ReservedParameter reports whether a key is reserved and cannot be declared as a
 // transition parameter.
 func ReservedParameter(value string) bool {
-	return reservedParameters[strings.TrimSpace(value)]
+	return reservedParameters[Canonical(value)]
+}
+
+// Canonical trims surrounding whitespace from a Workflow key.
+func Canonical(value string) string {
+	return strings.TrimSpace(value)
 }
 
 func Valid(value string) bool {
-	trimmed := strings.TrimSpace(value)
+	trimmed := Canonical(value)
 	if len(trimmed) == 0 || len(trimmed) > MaxChars {
 		return false
 	}

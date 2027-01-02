@@ -28,6 +28,7 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
+	"core/shared/workflowkey"
 	"core/shared/worktreecontract"
 
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -1486,12 +1487,32 @@ func (s *Service) ApproveWorkflowTask(ctx context.Context, req *taskpb.ApproveRe
 		return nil, errors.New("current node workflow execution is required")
 	}
 	if req.InvokingSessionId != nil {
-		approval, err := s.store.PendingApproval(ctx, workflow.ApprovalID(req.ApprovalId))
-		if err != nil {
-			return nil, err
-		}
-		if err := s.authorizeWorkflowTaskMutation(ctx, approval.Source.TaskID, req.InvokingSessionId); err != nil {
-			return nil, err
+		switch target := req.GetTarget().(type) {
+		case *taskpb.ApproveRequest_Task:
+			taskID, err := runtimeids.TaskIDFromProto(target.Task.TaskId)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.authorizeWorkflowTaskMutation(ctx, taskID, req.InvokingSessionId); err != nil {
+				return nil, err
+			}
+		case *taskpb.ApproveRequest_ApprovalId:
+			approval, err := s.store.PendingApproval(ctx, workflow.ApprovalID(target.ApprovalId))
+			if err != nil {
+				if errors.Is(err, workflowstore.ErrPendingApprovalNotFound) {
+					return nil, &serverapi.WorkflowTaskApprovalSelectionError{
+						Details: &taskpb.ApprovalSelectionDetails{
+							Reason: taskpb.ApprovalSelectionReason_APPROVAL_SELECTION_REASON_NO_LONGER_PENDING,
+						},
+					}
+				}
+				return nil, err
+			}
+			if err := s.authorizeWorkflowTaskMutation(ctx, approval.Source.TaskID, req.InvokingSessionId); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, errors.New("workflow Task approval target is required")
 		}
 	}
 	response, err := observeTaskOperation(ctx, s.currentNodeExecution, func(ctx context.Context) (*taskpb.ApproveSuccess, error) {
@@ -1512,14 +1533,40 @@ func (s *Service) approveWorkflowTask(ctx context.Context, req *taskpb.ApproveRe
 	if s.currentNodeExecution == nil {
 		return nil, errors.New("current node workflow execution is required")
 	}
-	approvalID := workflow.ApprovalID(req.ApprovalId)
+	var approvalID workflow.ApprovalID
+	switch target := req.GetTarget().(type) {
+	case *taskpb.ApproveRequest_ApprovalId:
+		approvalID = workflow.ApprovalID(target.ApprovalId)
+	case *taskpb.ApproveRequest_Task:
+		selectedApprovalID, err := s.selectTaskApproval(ctx, target.Task)
+		if err != nil {
+			return nil, err
+		}
+		approvalID = selectedApprovalID
+	default:
+		return nil, errors.New("workflow Task approval target is required")
+	}
 	approved, err := s.currentNodeExecution.ApplyPendingApproval(ctx, approvalID)
 	if err != nil {
+		if errors.Is(err, workflowstore.ErrPendingApprovalNotFound) {
+			details := &taskpb.ApprovalSelectionDetails{
+				Reason: taskpb.ApprovalSelectionReason_APPROVAL_SELECTION_REASON_NO_LONGER_PENDING,
+			}
+			if target := req.GetTask(); target != nil {
+				taskID := target.TaskId
+				details.TaskId = &taskID
+				details.TransitionKey = target.TransitionKey
+				details.SourceNodeKey = target.SourceNodeKey
+			}
+			return nil, &serverapi.WorkflowTaskApprovalSelectionError{
+				Details: details,
+			}
+		}
 		return nil, err
 	}
 	s.finalizeTaskAttentionResolution(approved.TaskAttentionResolution)
 	taskID := approved.ResolvedApproval.Source.TaskID.String()
-	s.publishTaskEvent(ctx, approved.ResolvedApproval.Source.TaskID, workflowcontract.EventActionApproved, req.ApprovalId)
+	s.publishTaskEvent(ctx, approved.ResolvedApproval.Source.TaskID, workflowcontract.EventActionApproved, approvalID.String())
 	nodes, err := workflowview.ProjectCurrentNodes(ctx, s.metadata, approved.Mutation.Created)
 	if err != nil {
 		return nil, err
@@ -1530,6 +1577,79 @@ func (s *Service) approveWorkflowTask(ctx context.Context, req *taskpb.ApproveRe
 			CurrentNodes: nodes,
 		}},
 	}, nil
+}
+
+func (s *Service) selectTaskApproval(
+	ctx context.Context,
+	target *taskpb.ApproveTaskTarget,
+) (workflow.ApprovalID, error) {
+	taskID, err := runtimeids.TaskIDFromProto(target.TaskId)
+	if err != nil {
+		return "", err
+	}
+	approvals, err := s.store.ListPendingApprovals(ctx, taskID)
+	if err != nil {
+		return "", err
+	}
+	if len(approvals) == 0 {
+		if _, err := s.store.TaskExecutionScope(ctx, taskID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return "", serverapi.ErrWorkflowTaskNotFound
+			}
+			return "", err
+		}
+		taskID := target.TaskId
+		return "", &serverapi.WorkflowTaskApprovalSelectionError{
+			Details: &taskpb.ApprovalSelectionDetails{
+				TaskId: &taskID, Reason: taskpb.ApprovalSelectionReason_APPROVAL_SELECTION_REASON_NO_PENDING,
+			},
+		}
+	}
+
+	matches := make([]workflow.ApprovalID, 0, len(approvals))
+	candidates := make([]*taskpb.ApprovalSelectionCandidate, 0, len(approvals))
+	for _, approval := range approvals {
+		var transitionKey *string
+		if key := approval.CurrentTransitionKey(); key != nil {
+			value := string(*key)
+			transitionKey = &value
+		}
+		sourceNodeKey := approval.Transition.SourceNodeKey
+		candidate := &taskpb.ApprovalSelectionCandidate{
+			TransitionKey: transitionKey,
+			SourceNodeKey: &sourceNodeKey,
+		}
+		candidates = append(candidates, candidate)
+		if target.TransitionKey != nil &&
+			(candidate.TransitionKey == nil || *candidate.TransitionKey != *target.TransitionKey) {
+			continue
+		}
+		if target.SourceNodeKey != nil && *candidate.SourceNodeKey != *target.SourceNodeKey {
+			continue
+		}
+		matches = append(matches, approval.ID)
+	}
+	if len(matches) == 0 {
+		taskID := target.TaskId
+		return "", &serverapi.WorkflowTaskApprovalSelectionError{
+			Details: &taskpb.ApprovalSelectionDetails{
+				Reason: taskpb.ApprovalSelectionReason_APPROVAL_SELECTION_REASON_NO_MATCH,
+				TaskId: &taskID, TransitionKey: target.TransitionKey,
+				SourceNodeKey: target.SourceNodeKey, Candidates: candidates,
+			},
+		}
+	}
+	if len(matches) > 1 {
+		taskID := target.TaskId
+		return "", &serverapi.WorkflowTaskApprovalSelectionError{
+			Details: &taskpb.ApprovalSelectionDetails{
+				Reason: taskpb.ApprovalSelectionReason_APPROVAL_SELECTION_REASON_AMBIGUOUS,
+				TaskId: &taskID, TransitionKey: target.TransitionKey,
+				SourceNodeKey: target.SourceNodeKey, Candidates: candidates,
+			},
+		}
+	}
+	return matches[0], nil
 }
 
 func (s *Service) MoveWorkflowTask(ctx context.Context, req *taskpb.MoveRequest) (*taskpb.MoveSuccess, error) {
@@ -1841,8 +1961,6 @@ func (s *Service) completeWorkflowTask(ctx context.Context, req *taskpb.Complete
 		},
 	}
 	if completed.PendingApproval != nil {
-		approvalID := completed.PendingApproval.ID.String()
-		completion.PendingApprovalId = &approvalID
 		if s.attentionFinalizer != nil {
 			finalizeCtx, cancel := workflowAttentionContext(ctx)
 			defer cancel()
@@ -2298,7 +2416,7 @@ func workflowDefinitionFromGraphDraft(workflowID runtimeids.WorkflowID, graph *p
 			workflow.NodeIdentity{
 				WorkflowID:  workflowID,
 				ID:          workflow.NodeID(node.Id),
-				Key:         workflow.ModelKey(node.Key),
+				Key:         workflow.ModelKey(workflowkey.Canonical(node.Key)),
 				DisplayName: node.DisplayName,
 				GroupID:     textutil.OptionalExactString(groupID),
 			},

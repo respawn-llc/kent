@@ -226,6 +226,9 @@
 - Cycles/self-loops are allowed outside restricted fan-out branch paths.
 - Workflow graph identity must follow the [key-based file contract](declarative-workflows.md#file-identity).
 - `node_key`, `transition_id`, `edge_key`, Parameter Keys, and binding names match `^[a-z][a-z0-9_]{0,63}$`.
+- Kent trims surrounding whitespace from a supplied Node key before validation and storage. Applied Workflow definitions and Approval selectors use the trimmed Node key.
+- Node keys that become equal after trimming are duplicates and invalidate the Workflow graph.
+- When Kent upgrades a saved Workflow with padded Node keys, it trims those keys while preserving Node IDs. If normalization would make two Node keys in one Workflow equal, the upgrade fails without changing the saved graph.
 - Workflow display names are trimmed non-empty labels capped at 120 chars. They cannot serve as references.
 - Node display labels may be empty. They must be trimmed and capped at 120 characters.
 - Node Group names must be optional and represent absence as null. A supplied Group name must survive save and reload.

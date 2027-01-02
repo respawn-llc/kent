@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 )
 
@@ -68,6 +69,14 @@ func (e *WorkflowTaskMutationSelfTargetError) Error() string {
 		return "workflow task mutation self-target denied"
 	}
 	return fmt.Sprintf("workflow task mutation self-target denied for task %q", e.TaskID)
+}
+
+type WorkflowTaskApprovalSelectionError struct {
+	Details *taskpb.ApprovalSelectionDetails
+}
+
+func (e *WorkflowTaskApprovalSelectionError) Error() string {
+	return "workflow task approval selection failed"
 }
 
 type WorkflowTaskStartConflictReason string

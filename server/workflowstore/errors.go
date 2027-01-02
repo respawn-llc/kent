@@ -86,6 +86,10 @@ var (
 	// execute a current node that is awaiting its Approval.
 	ErrCurrentNodePendingApproval = errors.New("current node has a pending approval")
 
+	// ErrPendingApprovalNotFound marks the exact pending Approval selected for
+	// application as already resolved or removed.
+	ErrPendingApprovalNotFound = errors.New("pending approval is no longer pending")
+
 	// ErrTaskAskNotPending is returned when resolving a task waiting-ask that has
 	// no matching pending ask.
 	ErrTaskAskNotPending = errors.New("task ask is not pending")

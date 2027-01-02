@@ -51,6 +51,12 @@ type WorkflowTaskSessionReadModel interface {
 type WorkflowAttentionReadModel interface {
 	List(context.Context, *taskpb.AttentionListRequest) (*taskpb.AttentionListSuccess, error)
 	ListTask(context.Context, runtimeids.TaskID) (*taskpb.TaskAttentionListSuccess, error)
+	ListTaskForObservation(
+		context.Context,
+		runtimeids.TaskID,
+		[]workflow.PendingApproval,
+		bool,
+	) ([]*taskpb.AttentionItem, error)
 }
 
 type ReadModels struct {

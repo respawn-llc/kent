@@ -5,6 +5,7 @@ import (
 	"core/internal/testharness/idfixture"
 	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"sync"
@@ -26,47 +27,73 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
 
-func TestCompleteWorkflowTaskReturnsPendingApprovalWithoutReplacingCurrentNode(t *testing.T) {
-	source := currentNodeCompletionReference(t, "task-pending-approval", "node-agent")
-	approvalID := workflow.NewApprovalID()
-	execution := &currentNodeCompletionExecutionStub{
-		sessionResult: workflowstore.CurrentNodeCompletionResult{
-			PendingApproval: &workflow.PendingApproval{
-				ID:     approvalID,
-				Source: source,
-			},
-		},
+func TestCompleteWorkflowTaskUsesTheSameHandoffForGatedAndUngatedSuccess(t *testing.T) {
+	handoff := workflowstore.CompletionHandoff{
+		SourceNodeDisplayName:  "Scope Review",
+		DestinationDisplayName: "Implementation",
 	}
-	service := currentNodeCompletionService(execution)
-	sessionID := runtimeids.NewSessionID()
+	for _, test := range []struct {
+		name  string
+		gated bool
+	}{
+		{name: "gated", gated: true},
+		{name: "ungated"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source := currentNodeCompletionReference(t, "task-"+test.name, "node-agent")
+			result := workflowstore.CurrentNodeCompletionResult{Handoff: handoff}
+			if test.gated {
+				result.PendingApproval = &workflow.PendingApproval{
+					ID:     workflow.NewApprovalID(),
+					Source: source,
+				}
+			} else {
+				result.Mutation.Removed = []workflow.CurrentNodeReference{source}
+			}
+			execution := &currentNodeCompletionExecutionStub{sessionResult: result}
+			service := currentNodeCompletionService(execution)
+			sessionID := runtimeids.NewSessionID()
 
-	response, err := service.CompleteWorkflowTask(context.Background(), &taskpb.CompleteRequest{
-		ActorKind:      taskpb.CompleteActorKind_COMPLETE_ACTOR_KIND_AGENT,
-		AgentSessionId: proto.String(sessionID.String()),
-		StepId:         proto.String(currentNodeCompletionStepID(t).String()),
-		TransitionId:   proto.String("done"),
-	})
-	if err != nil {
-		t.Fatalf("CompleteWorkflowTask: %v", err)
-	}
-	if response.GetAgentCompletion() == nil {
-		t.Fatalf("agent completion response = %+v", response)
-	}
-	completion := response.GetAgentCompletion()
-	if completion.TaskId != source.TaskID.String() {
-		t.Fatalf("task id = %q, want %q", completion.TaskId, source.TaskID)
-	}
-	if completion.PendingApprovalId == nil || *completion.PendingApprovalId != approvalID.String() {
-		t.Fatalf("pending approval id = %v, want %q", completion.PendingApprovalId, approvalID)
-	}
-	if len(completion.CurrentNodes) != 0 {
-		t.Fatalf("current nodes = %+v, want none while source remains pending approval", completion.CurrentNodes)
-	}
-	if execution.sessionID != sessionID {
-		t.Fatalf("completion dispatch = %+v, want live Session completion", execution)
+			response, err := service.CompleteWorkflowTask(context.Background(), &taskpb.CompleteRequest{
+				ActorKind:      taskpb.CompleteActorKind_COMPLETE_ACTOR_KIND_AGENT,
+				AgentSessionId: proto.String(sessionID.String()),
+				StepId:         proto.String(currentNodeCompletionStepID(t).String()),
+				TransitionId:   proto.String("done"),
+			})
+			if err != nil {
+				t.Fatalf("CompleteWorkflowTask: %v", err)
+			}
+			completion := response.GetAgentCompletion()
+			if completion == nil {
+				t.Fatalf("agent completion response = %+v", response)
+			}
+			if completion.TaskId != source.TaskID.String() {
+				t.Fatalf("task id = %q, want %q", completion.TaskId, source.TaskID)
+			}
+			if completion.Handoff == nil ||
+				completion.Handoff.SourceNodeDisplayName != handoff.SourceNodeDisplayName ||
+				completion.Handoff.DestinationDisplayName != handoff.DestinationDisplayName {
+				t.Fatalf("handoff = %+v, want %+v", completion.Handoff, handoff)
+			}
+			encoded, err := protojson.Marshal(completion)
+			if err != nil {
+				t.Fatalf("marshal agent completion response: %v", err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(encoded, &fields); err != nil {
+				t.Fatalf("decode agent completion response: %v", err)
+			}
+			if _, exists := fields["pendingApprovalId"]; exists {
+				t.Fatalf("agent completion response exposed an Approval ID: %s", encoded)
+			}
+			if execution.sessionID != sessionID {
+				t.Fatalf("completion dispatch = %+v, want live Session completion", execution)
+			}
+		})
 	}
 }
 

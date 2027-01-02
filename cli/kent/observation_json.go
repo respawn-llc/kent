@@ -76,6 +76,19 @@ type observationJSONInterrupted struct {
 	NodeKey    *string `json:"node_key,omitempty"`
 }
 type observationJSONTaskDone struct{ observationJSONKind }
+type observationJSONWorkflowNode struct {
+	Name string  `json:"name"`
+	Key  *string `json:"key,omitempty"`
+}
+type observationJSONWorkflowTransitionApproval struct {
+	observationJSONKind
+	TransitionKey   *string                       `json:"transition_key,omitempty"`
+	SourceNode      observationJSONWorkflowNode   `json:"source_node"`
+	TargetNodes     []observationJSONWorkflowNode `json:"target_nodes"`
+	OutputValues    map[string]string             `json:"output_values"`
+	Commentary      *string                       `json:"commentary,omitempty"`
+	ChoiceAvailable bool                          `json:"choice_available"`
+}
 type observationJSONEnvelope struct {
 	Status   string                   `json:"status"`
 	Target   observationJSONTarget    `json:"target,omitempty"`
@@ -283,6 +296,30 @@ func projectTaskObservationJSON(targetTaskID string, response *taskpb.ObserveSuc
 			} else if exitCode == 0 {
 				status, exitCode = "interrupted", 130
 			}
+		case *taskpb.ObserveOutcome_WorkflowTransitionApproval:
+			snapshot := selected.WorkflowTransitionApproval.GetApprovalSnapshot()
+			if snapshot == nil {
+				return observationJSONEnvelope{}, 1, errors.New("workflow transition approval outcome has no snapshot")
+			}
+			targetNodes := make([]observationJSONWorkflowNode, 0, len(snapshot.Targets))
+			for _, target := range snapshot.Targets {
+				targetNodes = append(targetNodes, observationJSONWorkflowNode{Name: target.DisplayName, Key: target.Key})
+			}
+			outputValues := make(map[string]string, len(snapshot.OutputValues))
+			for _, output := range snapshot.OutputValues {
+				outputValues[output.Name] = output.Value
+			}
+			outcomes = append(outcomes, observationJSONWorkflowTransitionApproval{
+				observationJSONKind: observationJSONKind{Kind: "workflow_transition_approval"},
+				TransitionKey:       snapshot.TransitionKey,
+				SourceNode: observationJSONWorkflowNode{
+					Name: snapshot.SourceNodeDisplayName, Key: snapshot.SourceNodeKey,
+				},
+				TargetNodes: targetNodes, OutputValues: outputValues,
+				Commentary: snapshot.Commentary,
+				ChoiceAvailable: snapshot.ChoiceAvailability ==
+					taskpb.ApprovalChoiceAvailability_APPROVAL_CHOICE_AVAILABILITY_AVAILABLE,
+			})
 		default:
 			return observationJSONEnvelope{}, 1, errors.New("task observation outcome is required")
 		}

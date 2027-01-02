@@ -43,11 +43,17 @@ func WorkflowGraphDraftFromDefinition(definition *pb.WorkflowDefinition) *pb.Gra
 		for _, parameter := range edge.Parameters {
 			parameters = append(parameters, proto.CloneOf(parameter))
 		}
+		var contextSource *pb.GraphDraftContextSource
+		if edge.ContextSource != nil {
+			contextSource = &pb.GraphDraftContextSource{
+				Kind: edge.ContextSource.Kind, NodeKey: clonePointer(edge.ContextSource.NodeKey),
+			}
+		}
 		graph.Edges = append(graph.Edges, &pb.GraphDraftEdge{
 			Id: edge.Id, TransitionGroupId: edge.TransitionGroupId, Key: edge.Key, TargetNodeId: edge.TargetNodeId,
 			AssigneeSelection: edge.AssigneeSelection, ThinkingSelection: edge.ThinkingSelection,
 			RequiresApproval: edge.RequiresApproval, ContextMode: edge.ContextMode,
-			ContextSource: proto.CloneOf(edge.ContextSource), PromptTemplate: edge.PromptTemplate, Parameters: parameters,
+			ContextSource: contextSource, PromptTemplate: edge.PromptTemplate, Parameters: parameters,
 		})
 	}
 	return graph
