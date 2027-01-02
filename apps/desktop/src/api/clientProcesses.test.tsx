@@ -80,7 +80,9 @@ it("observes initial lists only while mounted and releases the descriptor subscr
       create(ViewService.method.event.input),
     );
   });
-  expect(context.received).toEqual([[]]);
+  await waitFor(() => {
+    expect(context.received).toEqual([[]]);
+  });
   view.unmount();
   await waitFor(() => {
     expect(context.transport.descriptorSubscriptions).toHaveLength(0);
