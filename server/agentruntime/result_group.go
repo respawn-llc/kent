@@ -244,6 +244,15 @@ type resultGroupPreparedUnit struct {
 type resultGroupProjectionPlan struct {
 	payloads []session.EventRecordPayload
 	units    []resultGroupPreparedUnit
+	webps    []session.WebPArtifact
+}
+
+func (plan resultGroupProjectionPlan) discardWebPs(store *session.Store) error {
+	var err error
+	for _, webp := range plan.webps {
+		err = errors.Join(err, store.ReleaseWebP(webp))
+	}
+	return err
 }
 
 func (e *outputReducer) flushResultGroup(
@@ -262,7 +271,7 @@ func (e *outputReducer) flushResultGroup(
 	}
 	plan, err := e.prepareResultGroupProjection(stepID, ready)
 	if err != nil {
-		return collector.abort(resultGroupFatal{Cause: err})
+		return collector.abort(resultGroupFatal{Cause: errors.Join(err, plan.discardWebPs(e.store))})
 	}
 	records, receipt, appendErr := e.writer.AppendRecordsAtomic(
 		textutil.OptionalExactString(stepID),
@@ -272,6 +281,10 @@ func (e *outputReducer) flushResultGroup(
 		fatal := resultGroupFatal{Committed: false, Cause: appendErr}
 		if fatal.Cause == nil {
 			fatal.Cause = errors.New("result group append did not commit")
+		}
+		var indeterminate *session.IndeterminatePersistenceError
+		if !errors.As(appendErr, &indeterminate) {
+			fatal.Cause = errors.Join(fatal.Cause, plan.discardWebPs(e.store))
 		}
 		return collector.abort(fatal)
 	}
@@ -314,23 +327,39 @@ func (e *Engine) prepareResultGroupProjection(
 		units:    make([]resultGroupPreparedUnit, 0, len(ready)),
 	}
 	for _, slot := range ready {
-		completion, err := e.prepareFinalizedToolCompletion(e.finalizeLiveToolCompletion(cloneToolResult(*slot.result)))
+		result := cloneToolResult(*slot.result)
+		var webp *externalWebPCompletion
+		if prepared := result.WebP; prepared != nil && e.store.UsesExternalWebP() {
+			artifact, err := e.store.StageWebP(prepared.Bytes, prepared.OriginalPath, prepared.OriginalDigest, prepared.Raw, prepared.Detail)
+			if err != nil {
+				return plan, err
+			}
+			plan.webps = append(plan.webps, artifact)
+			kind := session.ToolOutputKindFunction
+			if slot.custom {
+				kind = session.ToolOutputKindCustom
+			}
+			webp = &externalWebPCompletion{file: artifact, kind: kind}
+		}
+		completion, err := e.prepareFinalizedToolCompletion(e.finalizeLiveToolCompletion(result), webp)
 		if err != nil {
-			return resultGroupProjectionPlan{}, fmt.Errorf("prepare result group completion %q: %w", slot.callID, err)
+			return plan, fmt.Errorf("prepare result group completion %q: %w", slot.callID, err)
 		}
 		prepared := resultGroupPreparedUnit{completion: completion, completionStart: len(plan.payloads)}
 		plan.payloads = append(plan.payloads, completion.records...)
-		result := completion.storedCompletion.Result
+		result = completion.storedCompletion.Result
 		output := llm.Message{
 			Role:        llm.RoleTool,
-			Content:     textutil.Value(string(result.Output)),
 			ToolCallID:  textutil.Value(result.CallID),
 			Name:        textutil.Value(string(result.Name)),
 			MessageType: llm.ToolOutputMessageType(slot.custom),
 		}
+		if webp == nil {
+			output.Content = textutil.Value(string(result.Output))
+		}
 		preparedOutput, err := e.prepareMessageProjection(textutil.OptionalExactString(stepID), output)
 		if err != nil {
-			return resultGroupProjectionPlan{}, fmt.Errorf("prepare result group output %q: %w", slot.callID, err)
+			return plan, fmt.Errorf("prepare result group output %q: %w", slot.callID, err)
 		}
 		prepared.output = preparedOutput
 		prepared.outputRecordIndex = len(plan.payloads)

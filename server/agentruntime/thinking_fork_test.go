@@ -124,7 +124,7 @@ func TestThinkingForkPortability(t *testing.T) {
 func collectThinkingForkItems(t *testing.T, log session.MaterializedEventLog) []session.ProviderHistoryItem {
 	t.Helper()
 	var items []session.ProviderHistoryItem
-	if err := log.WalkRecords(func(record session.EventRecord) error {
+	if err := walkFixtureRecords(log, func(record session.EventRecord) error {
 		payload, err := record.Payload()
 		if err != nil {
 			return err

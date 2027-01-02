@@ -10,7 +10,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 
+	"core/shared/config"
 	"core/shared/fileinstall"
 	"core/shared/runtimeids"
 	"github.com/klauspost/compress/zstd"
@@ -21,6 +23,7 @@ type InvalidArchiveOutputPathReason uint8
 const (
 	InvalidArchiveOutputPathReasonAbsolute InvalidArchiveOutputPathReason = iota + 1
 	InvalidArchiveOutputPathReasonSuffix
+	InvalidArchiveOutputPathReasonPrivateImageDirectory
 )
 
 type InvalidArchiveOutputPathError struct {
@@ -34,6 +37,8 @@ func (e *InvalidArchiveOutputPathError) Error() string {
 		return fmt.Sprintf("archive output path %q must be absolute", e.Path)
 	case InvalidArchiveOutputPathReasonSuffix:
 		return fmt.Sprintf("archive output path %q must end in .tar.zst", e.Path)
+	case InvalidArchiveOutputPathReasonPrivateImageDirectory:
+		return fmt.Sprintf("archive output path %q must be outside the private Session image folder", e.Path)
 	default:
 		return fmt.Sprintf("archive output path %q is invalid", e.Path)
 	}
@@ -70,6 +75,7 @@ func ArchiveSessionDirectory(
 	sessionID runtimeids.SessionID,
 	sessionDir string,
 	outputPath string,
+	layout *ImageStorageLayout,
 ) error {
 	if !filepath.IsAbs(sessionDir) {
 		return errors.New("Session directory must be absolute")
@@ -78,6 +84,11 @@ func ArchiveSessionDirectory(
 		return err
 	}
 	outputPath = filepath.Clean(outputPath)
+	if layout != nil && *layout == ImageStorageExternalWebP {
+		if err := validateArchiveOutsideWebPDirectory(sessionDir, outputPath); err != nil {
+			return err
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
 		return &ArchivePathError{
 			Path: outputPath,
@@ -90,6 +101,75 @@ func ArchiveSessionDirectory(
 		return err
 	}
 	return prepared.publish()
+}
+
+func validateArchiveOutsideWebPDirectory(sessionDir, outputPath string) error {
+	root, err := config.CanonicalPathIdentity(sessionDir)
+	if err != nil {
+		return &ArchivePathError{Path: sessionDir, Err: err}
+	}
+	privateDir := filepath.Join(root, webpArtifactDirectory)
+	// A symlink inside the private directory can make an external destination
+	// reachable only until cleanup. Inspect it before following its target.
+	linksRemaining := 255
+	var checkDirectory func(base, directory string) (string, error)
+	checkDirectory = func(base, directory string) (string, error) {
+		volume := filepath.VolumeName(directory)
+		components := directory[len(volume):]
+		if volume != "" || (len(components) > 0 && os.IsPathSeparator(components[0])) {
+			if volume == "" {
+				volume = filepath.VolumeName(base)
+			}
+			base = volume + string(os.PathSeparator)
+		}
+		for _, component := range strings.FieldsFunc(components, func(r rune) bool {
+			return r == '/' || r == rune(os.PathSeparator)
+		}) {
+			if component == "." || component == ".." {
+				if component == ".." {
+					base = filepath.Dir(base)
+				}
+				continue
+			}
+			entry := filepath.Join(base, component)
+			key, err := config.CanonicalLexicalPathIdentity(entry)
+			if err != nil {
+				return "", err
+			}
+			if key == privateDir {
+				return "", &InvalidArchiveOutputPathError{Path: outputPath, Reason: InvalidArchiveOutputPathReasonPrivateImageDirectory}
+			}
+			info, err := os.Lstat(entry)
+			if errors.Is(err, os.ErrNotExist) || (err == nil && info.Mode()&os.ModeSymlink == 0) {
+				base = entry
+				continue
+			}
+			if err != nil {
+				return "", err
+			}
+			if linksRemaining == 0 {
+				return "", errors.New("too many symbolic links in archive destination")
+			}
+			linksRemaining--
+			target, err := os.Readlink(entry)
+			if err != nil {
+				return "", err
+			}
+			base, err = checkDirectory(base, target)
+			if err != nil {
+				return "", err
+			}
+		}
+		return base, nil
+	}
+	if _, err := checkDirectory("", filepath.Dir(outputPath)); err != nil {
+		var invalid *InvalidArchiveOutputPathError
+		if errors.As(err, &invalid) {
+			return err
+		}
+		return &ArchivePathError{Path: outputPath, Err: err}
+	}
+	return nil
 }
 
 func PreflightSessionArchiveDestination(outputPath string) error {

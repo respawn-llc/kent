@@ -48,7 +48,7 @@ func TestArchiveAndRemoveSessionArtifactsPreserveUnknownContent(t *testing.T) {
 		t.Skipf("root symlinks unavailable: %v", err)
 	}
 	outputPath := filepath.Join(sessionAlias, "analysis", "session.tar.zst")
-	if err := ArchiveSessionDirectory(context.Background(), sessionID, sessionAlias, outputPath); err != nil {
+	if err := ArchiveSessionDirectory(context.Background(), sessionID, sessionAlias, outputPath, nil); err != nil {
 		t.Fatalf("ArchiveSessionDirectory: %v", err)
 	}
 
@@ -77,7 +77,7 @@ func TestArchiveAndRemoveSessionArtifactsPreserveUnknownContent(t *testing.T) {
 			t.Fatalf("archive entry %q = %#v, %t; want %#v", name, got, ok, wantEntry)
 		}
 	}
-	schedule, err := PreflightSessionArtifactRemoval(sessionAlias)
+	schedule, err := PreflightSessionArtifactRemoval(sessionAlias, nil)
 	if err != nil {
 		t.Fatalf("PreflightSessionArtifactRemoval: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestPreflightSessionArtifactRemovalLeavesArtifactsOnFailure(t *testing.T) {
 	eventsPath := filepath.Join(sessionDir, eventsFile)
 	writeArchiveFixtureFile(t, eventsPath, "events")
 	requireUnwritableDirectory(t, sessionDir)
-	_, err := PreflightSessionArtifactRemoval(sessionDir)
+	_, err := PreflightSessionArtifactRemoval(sessionDir, nil)
 	var preflightErr *SessionArtifactPreflightError
 	if !errors.As(err, &preflightErr) || preflightErr.Path != eventsPath {
 		t.Fatalf("PreflightSessionArtifactRemoval error = %v, want failure for %q", err, eventsPath)
@@ -122,7 +122,7 @@ func TestRemovePreflightedSessionArtifactsReportsExactRemainingPath(t *testing.T
 	sessionDir := t.TempDir()
 	eventsPath := filepath.Join(sessionDir, eventsFile)
 	writeArchiveFixtureFile(t, eventsPath, "events")
-	schedule, err := PreflightSessionArtifactRemoval(sessionDir)
+	schedule, err := PreflightSessionArtifactRemoval(sessionDir, nil)
 	if err != nil {
 		t.Fatalf("PreflightSessionArtifactRemoval: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestArchiveSessionDirectoryReportsFilesystemFailurePaths(t *testing.T) {
 	}
 	requireUnwritableDirectory(t, outputDir)
 	outputPath := filepath.Join(outputDir, "session.tar.zst")
-	err := ArchiveSessionDirectory(context.Background(), runtimeids.NewSessionID(), sessionDir, outputPath)
+	err := ArchiveSessionDirectory(context.Background(), runtimeids.NewSessionID(), sessionDir, outputPath, nil)
 	var pathErr *ArchivePathError
 	if !errors.As(err, &pathErr) || pathErr.Path != outputPath {
 		t.Fatalf("archive path error = %+v, want path %q", pathErr, outputPath)
@@ -152,7 +152,7 @@ func TestArchiveSessionDirectoryReportsFilesystemFailurePaths(t *testing.T) {
 		t.Fatalf("output exists after failure: %v", statErr)
 	}
 	sourcePath := filepath.Join(t.TempDir(), "missing")
-	if err = ArchiveSessionDirectory(context.Background(), runtimeids.NewSessionID(), sourcePath, filepath.Join(t.TempDir(), "source.tar.zst")); !errors.As(err, &pathErr) || pathErr.Path != sourcePath {
+	if err = ArchiveSessionDirectory(context.Background(), runtimeids.NewSessionID(), sourcePath, filepath.Join(t.TempDir(), "source.tar.zst"), nil); !errors.As(err, &pathErr) || pathErr.Path != sourcePath {
 		t.Fatalf("archive source error = %v, want path %q", err, sourcePath)
 	}
 	cleanupErr := (&preparedSessionArchive{outputPath: outputPath, tempPath: sessionDir}).cleanup()

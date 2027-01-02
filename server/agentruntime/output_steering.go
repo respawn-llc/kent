@@ -610,6 +610,7 @@ func (e *outputReducer) ReasoningDelta(delta llm.ReasoningSummaryDelta) error {
 }
 
 func (e *outputReducer) replaceHistoryRaw(stepID string, payload historyReplacementPayload) (session.CommitReceipt, error) {
+	webps := e.transcriptState.activeWebPArtifacts()
 	if output := payload.Output; output != nil && output.workflowInputEnd != nil {
 		notices, err := e.transcriptState.backgroundNoticesSince(*output.workflowInputEnd)
 		if err != nil {
@@ -630,13 +631,19 @@ func (e *outputReducer) replaceHistoryRaw(stepID string, payload historyReplacem
 		textutil.OptionalExactString(stepID),
 		record,
 	)
-	if appendErr != nil && !receipt.Committed {
+	if !receipt.Committed {
 		return receipt, appendErr
 	}
 	e.compaction.SetSoonReminderIssued(false)
 	entries, installErr := e.installHistoryReplacement(appended, payload)
 	if installErr != nil {
 		return receipt, errors.Join(appendErr, installErr)
+	}
+	var cleanupErr error
+	for _, file := range webps {
+		if err := e.store.ReleaseWebP(file); err != nil {
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("release compacted WebP %s: %w", file.ID, err))
+		}
 	}
 	emitErr := e.emitProjectedHistoryReplacementEntriesRaw(
 		stepID,
@@ -645,6 +652,7 @@ func (e *outputReducer) replaceHistoryRaw(stepID string, payload historyReplacem
 	finishErr := e.finishCompactionCommit(stepID)
 	return receipt, errors.Join(
 		appendErr,
+		cleanupErr,
 		emitErr,
 		finishErr,
 	)

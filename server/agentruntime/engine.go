@@ -78,6 +78,7 @@ type Config struct {
 	ConnectionID                    *config.ConnectionID
 	ResolveConnection               ConnectionResolver
 	RawImageOriginalDetail          bool
+	WebPRecovery                    session.WebPRecovery
 	SessionNaming                   *SessionNamingConfig
 	Model                           string
 	TokenEstimator                  llm.TokenEstimator

@@ -936,9 +936,9 @@ func InterpretViewImageOutput(raw json.RawMessage) (string, *transcript.ViewedIm
 	for _, item := range items {
 		switch strings.ToLower(strings.TrimSpace(item.Type)) {
 		case "input_image":
-			value := transcript.ViewedImageRaster
-			kind = &value
-			labels = append(labels, "attached image")
+			var label string
+			label, kind = ViewedRasterImage()
+			labels = append(labels, label)
 		case "input_file":
 			value := transcript.ViewedImagePDF
 			kind = &value
@@ -956,6 +956,11 @@ func InterpretViewImageOutput(raw json.RawMessage) (string, *transcript.ViewedIm
 		return "", nil, false
 	}
 	return strings.Join(labels, "\n"), kind, true
+}
+
+func ViewedRasterImage() (string, *transcript.ViewedImageKind) {
+	kind := transcript.ViewedImageRaster
+	return "attached image", &kind
 }
 
 func formatRawJSON(raw json.RawMessage) string {

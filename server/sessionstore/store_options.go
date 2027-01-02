@@ -15,6 +15,11 @@ type storeOptions struct {
 	contextFactWriter  SessionContextFactWriter
 	records            RecordStorage
 	now                func() time.Time
+	webpRecovery       WebPRecovery
+}
+
+func WithWebPRecovery(recoverOriginal WebPRecovery) StoreOption {
+	return func(options *storeOptions) { options.webpRecovery = recoverOriginal }
 }
 
 func WithPersistenceObserver(observer PersistenceObserver) StoreOption {

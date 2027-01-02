@@ -140,51 +140,6 @@ func (c MaterializedEventLog) ReadSegmentForward(
 	return windowsFor(log).forward(startOffset, match)
 }
 
-// WalkRecords is reserved for explicit whole-history materialization such as
-// fork and clone replay. Transcript and working-set reads must use bounded
-// segment methods.
-func (c MaterializedEventLog) WalkRecords(visit func(EventRecord) error) error {
-	if visit == nil {
-		return errors.New("event record visitor is required")
-	}
-	if c.store == nil {
-		return errors.New("materialized event log owning Store is required")
-	}
-	s := c.store
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-	if c.log == nil || s.materializedEventLog != c.log {
-		s.mu.Unlock()
-		return errors.New("event walk requires materialized event-log capability")
-	}
-	snapshot := c.log.snapshot
-	revision := s.meta.LastSequence
-	s.mu.Unlock()
-	log, offset, err := snapshot.OpenReplaySnapshot(revision)
-	if err != nil {
-		return err
-	}
-	for {
-		window, err := windowsFor(log).forward(offset, nil)
-		if err != nil {
-			return err
-		}
-		for _, record := range window.Records {
-			if err := visit(record); err != nil {
-				return err
-			}
-		}
-		if window.ReachedEnd {
-			return nil
-		}
-		if window.EndOffset <= offset {
-			return errors.New("event walk did not advance")
-		}
-		offset = window.EndOffset
-	}
-}
-
 func (c MaterializedEventLog) currentLogForUse() (MutableRecordSnapshot, error) {
 	log, release, err := c.currentLogForQuery()
 	if err == nil {

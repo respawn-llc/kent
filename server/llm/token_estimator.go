@@ -68,7 +68,7 @@ func (estimator OpenAITokenEstimator) EstimateImageBytes(input ImageEstimateInpu
 	if input.Detail == nil || *input.Detail != "original" {
 		return estimator.DefaultTokenEstimator.EstimateImageBytes(input)
 	}
-	mediaType, data, inline, err := decodeImageDataURL(input.Reference)
+	mediaType, data, inline, err := DecodeImageDataURL(input.Reference)
 	if err != nil {
 		slog.Warn("Unable to read original image dimensions; using ordinary image estimate", "error", err)
 		return estimator.DefaultTokenEstimator.EstimateImageBytes(input)
@@ -202,7 +202,7 @@ func referenceBytes(value string) int {
 	return len(value)
 }
 
-func decodeImageDataURL(reference string) (string, []byte, bool, error) {
+func DecodeImageDataURL(reference string) (string, []byte, bool, error) {
 	parsed, err := url.Parse(reference)
 	if err != nil {
 		return "", nil, false, err

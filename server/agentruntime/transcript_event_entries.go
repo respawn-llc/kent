@@ -155,6 +155,10 @@ type toolResultContent struct {
 }
 
 func projectToolResultContent(result tools.Result) toolResultContent {
+	if result.ViewedImageKind != nil && *result.ViewedImageKind == transcript.ViewedImageRaster {
+		text, kind := tools.ViewedRasterImage()
+		return toolResultContent{text: text, viewedImageKind: kind}
+	}
 	if result.Name == toolspec.ToolViewImage && !result.IsError {
 		if text, kind, ok := tools.InterpretViewImageOutput(result.Output); ok {
 			return toolResultContent{text: text, viewedImageKind: kind}

@@ -191,7 +191,7 @@ func TestDestructiveSessionAdmissionHasOneAtomicWinner(t *testing.T) {
 				if resolveErr != nil {
 					return resolveErr
 				}
-				schedule, preflightErr := session.PreflightSessionArtifactRemoval(record.SessionDir)
+				schedule, preflightErr := session.PreflightSessionArtifactRemoval(record.SessionDir, record.Meta.ImageStorageLayout)
 				if preflightErr != nil {
 					return preflightErr
 				}

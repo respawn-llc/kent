@@ -138,7 +138,9 @@ it.each([-1n, 0n, 255n, 2147483648n, 3221225477n, 4294967295n])(
         }),
       );
     });
-    expect(context.received[0]?.[0]?.exitCode).toBe(Number(exitCode));
+    await waitFor(() => {
+      expect(context.received[0]?.[0]?.exitCode).toBe(Number(exitCode));
+    });
     view.unmount();
   },
 );

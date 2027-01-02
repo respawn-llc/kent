@@ -150,7 +150,7 @@
 - Archive output is an absolute path on the server filesystem and must end in `.tar.zst`.
 - Archive creates missing output parent directories and fails without changing an existing destination.
 - The tar+Zstandard archive has one top-level directory named with the Session ID. Each Session entry uses its relative path. Nested symbolic links must be archived as symbolic links.
-- An archive output path inside the source Session directory is supported.
+- An archive output path inside the source Session directory is supported outside the private WebP folder.
 - The in-Session `.tar.zst` artifact survives Session removal at the requested path.
 - Archive removes the Session only after the artifact is complete. A failure before that leaves the Session available.
 - If the artifact is complete but Session removal fails, the valid artifact and Session both exist and the diagnostic directs the operator to `kent session delete <session-id>`.
@@ -166,7 +166,7 @@
 - When invoked by an agent, archive and delete cannot target the invoking agent's own Session.
 - Self-targeting reports exactly `You're trying to delete your own session, which is effectively a suicide. Don't do it, you still have things worth living for! Seek help immediately via ask_question, or exclude your session if this is accidental`.
 - An otherwise-idle Session is eligible when it is open in a client.
-- Delete and archive never remove unknown files or directories from a Session directory.
+- Delete and archive remove the entire private WebP folder for Sessions that store WebPs separately. Elsewhere in the Session directory, delete and archive preserve unknown files and directories.
 - Kent removes the Session directory only when it is empty. A non-empty directory survives removal without making the removed Session visible or resumable.
 - A missing Session fails with a readable message.
 - An accepted archive has an overall five-minute timeout under the Kent server lifetime.

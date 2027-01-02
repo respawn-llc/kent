@@ -9,6 +9,7 @@ import (
 	"core/server/metadata"
 	"core/server/operation"
 	"core/server/projectview"
+	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	"core/shared/config"
@@ -40,6 +41,7 @@ type SessionLifecycleService struct {
 
 type SessionLifecycleMetadata interface {
 	session.PersistedSessionResolver
+	runtimewire.WorkspaceMembership
 	ResolveSessionProjectID(context.Context, string) (string, error)
 	ProjectSessionStoreOptions(string) []session.StoreOption
 	SessionIdentity(context.Context, runtimeids.SessionID) (runtimeids.SessionIdentity, error)
@@ -197,13 +199,15 @@ func (s *SessionLifecycleService) ResolveTransition(ctx context.Context, req *se
 		)
 	}
 	if req.Transition.Action == sessionlaunchpb.SessionTransitionAction_SESSION_TRANSITION_ACTION_FORK_ROLLBACK {
-		var resolved *sessionlaunchpb.SessionDirective
-		err := s.withStore(ctx, req.GetSessionId(), func(runCtx context.Context, store *session.Store) error {
-			var err error
-			resolved, err = s.resolveForkRollbackTransition(runCtx, req, store)
-			return err
+		return operation.Run(ctx, s.operations, func(scope operation.OperationScope) (*sessionlaunchpb.SessionDirective, error) {
+			var resolved *sessionlaunchpb.SessionDirective
+			err := s.withStore(scope.Context(), req.GetSessionId(), func(runCtx context.Context, store *session.Store) error {
+				var err error
+				resolved, err = s.resolveForkRollbackTransition(runCtx, req, store)
+				return err
+			})
+			return resolved, err
 		})
-		return resolved, err
 	}
 	if req.Transition.Action == sessionlaunchpb.SessionTransitionAction_SESSION_TRANSITION_ACTION_OPEN_SESSION {
 		resolved, err := resolveSessionTransition(ctx, sessionTransitionResolveRequest{Transition: sessionTransition{
@@ -253,10 +257,11 @@ func (s *SessionLifecycleService) resolveForkRollbackTransition(ctx context.Cont
 		return nil, err
 	}
 	resolved, err := resolveSessionTransition(ctx, sessionTransitionResolveRequest{
-		Store:            store,
-		Transition:       transition,
-		ForkTarget:       targetSettings,
-		ForkStoreOptions: s.metadata.ProjectSessionStoreOptions(projectID),
+		Store:      store,
+		Transition: transition,
+		ForkTarget: targetSettings,
+		ForkStoreOptions: append(s.metadata.ProjectSessionStoreOptions(projectID),
+			session.WithWebPRecovery(runtimewire.TargetWebPRecovery(ctx, target, projectID, s.metadata, app.Settings.AllowNonCwdEdits, s.debug))),
 	})
 	if err != nil {
 		return &sessionlaunchpb.SessionDirective{}, err

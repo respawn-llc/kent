@@ -92,7 +92,8 @@ type AssistantStreamSnapshot struct {
 
 type storedToolCompletion struct {
 	tools.Result
-	ProviderItems []llm.ResponseItem `json:"provider_items,omitempty"`
+	ProviderItems []llm.ResponseItem      `json:"provider_items,omitempty"`
+	WebP          *session.WebPAttachment `json:"-"`
 }
 
 // A completion can arrive before its assistant message during replay. Once
@@ -211,6 +212,15 @@ func (s *chatStore) AppendMessage(stepID *string, msg llm.Message, at *transcrip
 	if err := s.validateMessageLocked(stepID, msg); err != nil {
 		return err
 	}
+	providerItemOnly := false
+	if msg.Role == llm.RoleTool && msg.ToolCallID != nil {
+		if call := s.calls[*msg.ToolCallID]; call != nil && call.completion != nil {
+			if call.completion.WebP != nil {
+				msg.Content = textutil.Value(string(call.completion.Output))
+			}
+			providerItemOnly = call.completion.ProviderItemOnly
+		}
+	}
 	providerItems := llm.ItemsFromMessages([]llm.Message{msg})
 	for _, item := range providerItems {
 		if item.IsCompactionBoundary() {
@@ -224,12 +234,9 @@ func (s *chatStore) AppendMessage(stepID *string, msg llm.Message, at *transcrip
 			s.userInstructions = append(s.userInstructions, message)
 		}
 	}
-	if msg.Role == llm.RoleTool && msg.ToolCallID != nil {
-		if call := s.calls[*msg.ToolCallID]; call != nil && call.completion != nil && call.completion.ProviderItemOnly {
-			providerItems = nil
-		}
+	if !providerItemOnly {
+		s.providerItems = append(s.providerItems, providerItems...)
 	}
-	s.providerItems = append(s.providerItems, providerItems...)
 	s.applyMessageStatsLocked(stepID, msg)
 	s.providerTokenEstimateDirty = true
 	return nil
@@ -434,15 +441,6 @@ func toolCallSnapshotFromItems(items []llm.ResponseItem, callID runtimeids.ToolC
 	return llm.ToolCall{}, false
 }
 
-func (s *chatStore) RestoreToolCompletionRecord(record session.ToolCompletionRecord) error {
-	completion, err := storedToolCompletionFromSessionRecord(record)
-	if err != nil {
-		return fmt.Errorf("restore session tool completion record: %w", err)
-	}
-	s.RecordStoredToolCompletion(completion)
-	return nil
-}
-
 func (s *chatStore) RecordStoredToolCompletion(completion storedToolCompletion) {
 	if completion.CallID == "" {
 		return
@@ -626,6 +624,18 @@ func (s *chatStore) CommittedEntryCount() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.transcriptEntryCount
+}
+
+func (s *chatStore) activeWebPArtifacts() map[runtimeids.ToolCallID]session.WebPArtifact {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	files := make(map[runtimeids.ToolCallID]session.WebPArtifact)
+	for id, call := range s.calls {
+		if completion := call.completion; completion != nil && completion.WebP != nil && completion.WebP.File != nil {
+			files[id] = *completion.WebP.File
+		}
+	}
+	return files
 }
 
 func (s *chatStore) LastCommittedAssistantFinalAnswer() *string {

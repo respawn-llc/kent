@@ -99,7 +99,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 				reminderIssued = true
 			}
 		case session.ToolCompletionRecord:
-			if err := e.transcriptState.RestoreToolCompletionRecord(payload); err != nil {
+			if err := e.restoreToolCompletion(payload); err != nil {
 				return err
 			}
 			e.compaction.ApplyWorkflowPostCompletionActivity(workflowPostCompletionDurableActivity)

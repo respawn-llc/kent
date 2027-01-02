@@ -2343,6 +2343,7 @@ SELECT
     s.chat_questions,
     s.chat_auto_compaction,
     s.original_thinking_effort,
+    s.image_storage_layout,
     s.conversation_established,
     s.headless_active,
     s.generated_recovered_warning_issued,
@@ -2434,6 +2435,7 @@ type GetSessionRecordByIDRow struct {
 	ChatQuestions                   sql.NullInt64
 	ChatAutoCompaction              sql.NullInt64
 	OriginalThinkingEffort          sql.NullString
+	ImageStorageLayout              sql.NullString
 	ConversationEstablished         int64
 	HeadlessActive                  int64
 	GeneratedRecoveredWarningIssued int64
@@ -2520,6 +2522,7 @@ func (q *Queries) GetSessionRecordByID(ctx context.Context, sessionID string) (G
 		&i.ChatQuestions,
 		&i.ChatAutoCompaction,
 		&i.OriginalThinkingEffort,
+		&i.ImageStorageLayout,
 		&i.ConversationEstablished,
 		&i.HeadlessActive,
 		&i.GeneratedRecoveredWarningIssued,
@@ -3426,6 +3429,7 @@ INSERT INTO sessions (
     chat_questions,
     chat_auto_compaction,
     original_thinking_effort,
+    image_storage_layout,
     conversation_established,
     headless_active,
     generated_recovered_warning_issued,
@@ -3482,7 +3486,8 @@ INSERT INTO sessions (
     ?38,
     ?39,
     ?40,
-    ?41
+    ?41,
+    ?42
 )
 `
 
@@ -3513,6 +3518,7 @@ type InsertSessionParams struct {
 	ChatQuestions                   sql.NullInt64
 	ChatAutoCompaction              sql.NullInt64
 	OriginalThinkingEffort          sql.NullString
+	ImageStorageLayout              sql.NullString
 	ConversationEstablished         int64
 	HeadlessActive                  int64
 	GeneratedRecoveredWarningIssued int64
@@ -3558,6 +3564,7 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 		arg.ChatQuestions,
 		arg.ChatAutoCompaction,
 		arg.OriginalThinkingEffort,
+		arg.ImageStorageLayout,
 		arg.ConversationEstablished,
 		arg.HeadlessActive,
 		arg.GeneratedRecoveredWarningIssued,
@@ -3574,7 +3581,7 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 		arg.CompletedCompactionCount,
 		arg.ManualCompactEligible,
 	)
-	err = recordQueryError(ctx, err, insertSession, 41)
+	err = recordQueryError(ctx, err, insertSession, 42)
 
 	return err
 }

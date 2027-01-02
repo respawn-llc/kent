@@ -156,6 +156,8 @@ CREATE TABLE "sessions" (
     last_agent_activity_at_unix_ms INTEGER, continuation_agent_role TEXT, connection_id TEXT, chat_supervisor TEXT, chat_thinking TEXT, chat_fast INTEGER CHECK (chat_fast IN (0, 1)), chat_questions INTEGER CHECK (chat_questions IN (0, 1)), chat_auto_compaction INTEGER CHECK (chat_auto_compaction IN (0, 1)), original_thinking_effort TEXT, conversation_established INTEGER NOT NULL DEFAULT 0 CHECK (conversation_established IN (0, 1)), headless_active INTEGER NOT NULL DEFAULT 0 CHECK (headless_active IN (0, 1)), generated_recovered_warning_issued INTEGER NOT NULL DEFAULT 0 CHECK (generated_recovered_warning_issued IN (0, 1)), workflow_completion_mode TEXT, retained_tools_present INTEGER NOT NULL DEFAULT 0 CHECK (retained_tools_present IN (0, 1)), assignment_initialized INTEGER NOT NULL DEFAULT 0 CHECK (assignment_initialized IN (0, 1)), assignment_identity TEXT
     CHECK (assignment_identity IS NULL OR (assignment_initialized = 1 AND length(assignment_identity) > 0)), detached_workspace_root TEXT, detached_workspace_container TEXT, worktree_reminder_mode TEXT CHECK (worktree_reminder_mode IN ('enter', 'exit')), worktree_reminder_context_id TEXT, worktree_reminder_branch TEXT, worktree_reminder_worktree_path TEXT, worktree_reminder_workspace_root TEXT, worktree_reminder_effective_cwd TEXT, usage_state_json TEXT);
 
+ALTER TABLE sessions ADD COLUMN image_storage_layout TEXT CHECK (image_storage_layout = 'external_webp');
+
 CREATE TABLE "task_active_fanout_branches" (
     task_id BLOB NOT NULL REFERENCES "task_active_fanouts"(task_id) ON DELETE CASCADE
         CHECK (typeof(task_id) = 'blob' AND length(task_id) = 16 AND task_id != zeroblob(16)),

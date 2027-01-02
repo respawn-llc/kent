@@ -346,7 +346,8 @@ func materializeCommittedCreation(ctx context.Context, plan CreationPlan, source
 	if err := opts.records.InstallCreation(ctx, RecordCreation{plan: plan, record: record, source: source, opts: opts}); err != nil {
 		return nil, err
 	}
-	return Open(record.SessionDir, options...)
+	opts.webpRecovery = nil
+	return Open(record.SessionDir, func(out *storeOptions) { *out = opts })
 }
 
 func (fileRecordStorage) InstallCreation(ctx context.Context, creation RecordCreation) (resultErr error) {
@@ -420,7 +421,14 @@ func (fileRecordStorage) InstallCreation(ctx context.Context, creation RecordCre
 			return errPersistenceObserverRequired
 		}
 		staged := cloneMeta(*record.Meta)
-		derived, _, err := streamReplay(*source, version, func(records []EventRecord) (recordAppendOutcome, error) {
+		replay, err := prepareSessionReplay(*source, nil, record.SessionDir)
+		if err != nil {
+			return err
+		}
+		if err := replay.recoverWebPs(record.SessionDir, opts.webpRecovery); err != nil {
+			return errors.Join(err, replay.close())
+		}
+		derived, err := streamReplay(replay, version, func(records []EventRecord) (recordAppendOutcome, error) {
 			inputs, err := replayRecordInputs(records)
 			if err != nil {
 				return recordAppendOutcome{}, err
@@ -434,8 +442,8 @@ func (fileRecordStorage) InstallCreation(ctx context.Context, creation RecordCre
 			}
 			end, err := log.appendRecords(projected)
 			return recordAppendOutcome{records: projected, endByteCursor: &end}, err
-		}, 0, plan.clone.thinking.PreserveNativeUpdates)
-		if err != nil {
+		}, plan.clone.thinking.PreserveNativeUpdates)
+		if err := errors.Join(err, replay.close()); err != nil {
 			return err
 		}
 		staged.LastSequence = log.lastSequence

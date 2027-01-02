@@ -206,6 +206,7 @@ type Session struct {
 	WorktreeReminderWorkspaceRoot   sql.NullString
 	WorktreeReminderEffectiveCwd    sql.NullString
 	UsageStateJson                  sql.NullString
+	ImageStorageLayout              sql.NullString
 }
 
 type SessionContract struct {

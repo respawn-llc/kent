@@ -207,6 +207,7 @@ func (s *SessionLifecycleService) runAcceptedArchive(
 					sessionID,
 					record.SessionDir,
 					outputPath,
+					record.Meta.ImageStorageLayout,
 				); err != nil {
 					return err
 				}
@@ -267,7 +268,7 @@ func (s *SessionLifecycleService) removeSessionUnderAdmission(
 	if err != nil {
 		return err
 	}
-	schedule, err := session.PreflightSessionArtifactRemoval(record.SessionDir)
+	schedule, err := session.PreflightSessionArtifactRemoval(record.SessionDir, record.Meta.ImageStorageLayout)
 	if err != nil {
 		return err
 	}

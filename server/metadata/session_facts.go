@@ -85,6 +85,7 @@ func (s *Store) sessionInsertParams(
 		ChatQuestions:                   settings.ChatQuestions,
 		ChatAutoCompaction:              settings.ChatAutoCompaction,
 		OriginalThinkingEffort:          settings.OriginalThinkingEffort,
+		ImageStorageLayout:              nullableSessionImageStorageLayout(snapshot.Meta.ImageStorageLayout),
 		ConversationEstablished:         progress.ConversationEstablished,
 		HeadlessActive:                  settings.HeadlessActive,
 		GeneratedRecoveredWarningIssued: settings.GeneratedRecoveredWarningIssued,
@@ -102,6 +103,21 @@ func (s *Store) sessionInsertParams(
 		ManualCompactEligible:           nullableContextFactBool(snapshot.ContextFacts.ManualCompactEligible),
 	}
 	return params, nil
+}
+
+func nullableSessionImageStorageLayout(layout *session.ImageStorageLayout) sql.NullString {
+	if layout == nil {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: string(*layout), Valid: true}
+}
+
+func optionalSessionImageStorageLayout(value sql.NullString) *session.ImageStorageLayout {
+	if !value.Valid {
+		return nil
+	}
+	layout := session.ImageStorageLayout(value.String)
+	return &layout
 }
 
 func normalizeSessionFacts(meta session.Meta) (sessionFacts, error) {
@@ -353,6 +369,7 @@ func sessionMetaFromRecordRow(row sqlitegen.GetSessionRecordByIDRow, tools []sql
 		ChatSettings:                    settings.chat,
 		WorkflowSnapshot:                workflow,
 		OriginalThinkingEffort:          originalThinking,
+		ImageStorageLayout:              optionalSessionImageStorageLayout(row.ImageStorageLayout),
 		RetainedToolSelection:           retained,
 		CreatedAt:                       timeFromStoredTimestamp(row.CreatedAtUnixMs),
 		UpdatedAt:                       timeFromStoredTimestamp(row.UpdatedAtUnixMs),

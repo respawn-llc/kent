@@ -104,24 +104,32 @@ func (t *Tool) Call(ctx context.Context, c tools.Call) (tools.Result, error) {
 		return tools.ErrorResult(c, "path is required"), nil
 	}
 
-	resolvedPath, err := t.resolvePath(ctx, requestedPath)
+	resolvedPath, data, err := t.readAttachmentInput(ctx, requestedPath, in.Raw)
 	if err != nil {
 		return tools.ErrorResult(c, err.Error()), nil
+	}
+	return t.prepareAttachment(c, resolvedPath, data, in.Raw)
+}
+
+func (t *Tool) readAttachmentInput(ctx context.Context, path string, raw bool) (string, []byte, error) {
+	resolvedPath, err := t.resolvePath(ctx, path)
+	if err != nil {
+		return "", nil, err
 	}
 
 	info, err := statResolvedRegularFile(resolvedPath)
 	if err != nil {
-		return tools.ErrorResult(c, err.Error()), nil
+		return "", nil, err
 	}
-	if err := validateAttachmentInputSize(resolvedPath, info.Size(), in.Raw); err != nil {
-		return tools.ErrorResult(c, err.Error()), nil
+	if err := validateAttachmentInputSize(resolvedPath, info.Size(), raw); err != nil {
+		return "", nil, err
 	}
 
 	data, err := imagefileio.Read(ctx, resolvedPath, maxOriginalRasterSizeBytes)
 	if err != nil {
-		return tools.ErrorResult(c, fmt.Sprintf("unable to read file at %q: %v", resolvedPath, err)), nil
+		return "", nil, fmt.Errorf("unable to read file at %q: %w", resolvedPath, err)
 	}
-	return t.prepareAttachment(c, resolvedPath, data, in.Raw)
+	return resolvedPath, data, nil
 }
 
 func validateAttachmentInputSize(path string, size int64, raw bool) error {
@@ -144,16 +152,9 @@ func attachmentSizeMessage(path string, size int64) string {
 }
 
 func (t *Tool) prepareAttachment(c tools.Call, resolvedPath string, data []byte, raw bool) (tools.Result, error) {
-	if err := validateAttachmentInputSize(resolvedPath, int64(len(data)), raw); err != nil {
+	contentData, contentMIME, err := prepareAttachmentContent(resolvedPath, data, raw)
+	if err != nil {
 		return tools.ErrorResult(c, err.Error()), nil
-	}
-	mimeType := detectFileMIME(resolvedPath, data)
-	contentData, contentMIME, prepareErr := prepareFileForAttachment(resolvedPath, mimeType, data, raw)
-	if prepareErr != nil {
-		return tools.ErrorResult(c, prepareErr.Error()), nil
-	}
-	if int64(len(contentData)) > maxFileSizeBytes {
-		return tools.ErrorResult(c, attachmentSizeMessage(resolvedPath, int64(len(contentData)))), nil
 	}
 	if contentMIME == "application/pdf" && t.supportsDocuments != nil && !t.supportsDocuments() {
 		return tools.ErrorResult(c, fmt.Sprintf("This model does not support PDF attachments. Extract the relevant text from %q or convert the relevant pages to images.", resolvedPath)), nil
@@ -162,6 +163,11 @@ func (t *Tool) prepareAttachment(c tools.Call, resolvedPath string, data []byte,
 	detail := "auto"
 	if raw && t.rawImageOriginalDetail != nil && t.rawImageOriginalDetail() {
 		detail = "original"
+	}
+	if contentMIME == "image/webp" {
+		return tools.Result{CallID: c.ID, Name: c.Name, WebP: &tools.PreparedWebP{
+			Bytes: contentData, OriginalPath: resolvedPath, OriginalDigest: imagefileio.SHA256(data), Raw: raw, Detail: detail,
+		}}, nil
 	}
 	items, buildErr := buildContentItemsForFile(resolvedPath, contentMIME, contentData, detail)
 	if buildErr != nil {
@@ -173,6 +179,50 @@ func (t *Tool) prepareAttachment(c tools.Call, resolvedPath string, data []byte,
 	}
 
 	return tools.Result{CallID: c.ID, Name: c.Name, Output: body}, nil
+}
+
+func prepareAttachmentContent(path string, data []byte, raw bool) ([]byte, string, error) {
+	if err := validateAttachmentInputSize(path, int64(len(data)), raw); err != nil {
+		return nil, "", err
+	}
+	content, mimeType, err := prepareFileForAttachment(path, detectFileMIME(path, data), data, raw)
+	if err != nil {
+		return nil, "", err
+	}
+	if int64(len(content)) > maxFileSizeBytes {
+		return nil, "", errors.New(attachmentSizeMessage(path, int64(len(content))))
+	}
+	return content, mimeType, nil
+}
+
+func NewWebPRecovery(access tools.FileAccessPolicyConfig) (func(ctx context.Context, path string, raw bool, originalDigest string) ([]byte, error), error) {
+	access.Approver = nil
+	policy, err := tools.NewFileAccessPolicy(tools.FileAccessRead, access)
+	if err != nil {
+		return nil, err
+	}
+	reader := Tool{fileAccess: policy}
+	return func(ctx context.Context, path string, raw bool, originalDigest string) ([]byte, error) {
+		resolved, data, err := reader.readAttachmentInput(ctx, path, raw)
+		if err != nil {
+			var policyFailure *readImagePolicyFailure
+			if errors.As(err, &policyFailure) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return nil, err
+			}
+			return nil, ctx.Err()
+		}
+		if imagefileio.SHA256(data) != originalDigest {
+			return nil, ctx.Err()
+		}
+		content, mimeType, err := prepareAttachmentContent(resolved, data, raw)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil || mimeType != "image/webp" {
+			return nil, nil
+		}
+		return content, nil
+	}, nil
 }
 
 func (t *Tool) resolvePath(ctx context.Context, path string) (string, error) {
@@ -258,13 +308,17 @@ func readImageFileAccessFailure(outcome tools.FileAccessOutcome) error {
 		return readImageOutsideWorkspaceApprovalFailed(outcome.Request, outcome.Cause)
 	case tools.FileAccessPolicyFailed:
 		if outcome.Cause != nil {
-			return outcome.Cause
+			return &readImagePolicyFailure{outcome.Cause}
 		}
 		return errors.New("view_image file access policy failed")
 	default:
 		return fmt.Errorf("unexpected view_image file access outcome %d", outcome.Kind)
 	}
 }
+
+type readImagePolicyFailure struct{ error }
+
+func (e *readImagePolicyFailure) Unwrap() error { return e.error }
 
 func readImageOutsideWorkspaceApprovalFailed(req tools.FileAccessRequest, err error) error {
 	path := readImageOutsideWorkspacePath(req)
@@ -331,12 +385,20 @@ func buildContentItemsForFile(path, mimeType string, data []byte, detail string)
 		if _, ok := supportedImageMIMEs[mimeType]; !ok {
 			return nil, fmt.Errorf("cannot attach image at %q: unsupported image format %q", path, mimeType)
 		}
-		return []contentItem{{
-			Type:     "input_image",
-			ImageURL: fmt.Sprintf("data:%s;base64,%s", mimeType, base64.StdEncoding.EncodeToString(data)),
-			Detail:   &detail,
-		}}, nil
+		return rasterContent(mimeType, data, detail), nil
 	}
 
 	return nil, fmt.Errorf("unsupported file type at %q: expected an image or PDF", path)
+}
+
+func rasterContent(mimeType string, data []byte, detail string) []contentItem {
+	return []contentItem{{
+		Type:     "input_image",
+		ImageURL: fmt.Sprintf("data:%s;base64,%s", mimeType, base64.StdEncoding.EncodeToString(data)),
+		Detail:   &detail,
+	}}
+}
+
+func WebPOutput(data []byte, detail string) (json.RawMessage, error) {
+	return json.Marshal(rasterContent("image/webp", data, detail))
 }

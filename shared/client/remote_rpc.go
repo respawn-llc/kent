@@ -278,16 +278,16 @@ func (c *Remote) sessionSubscriptionTarget(ctx context.Context, selector runtime
 	c.mu.Lock()
 	attachment, current := c.attachment, c.draftHandoff
 	c.mu.Unlock()
-	if attachment.GetSession() != nil {
+	// Other streams authorize the requested target through their own server operation.
+	if session := attachment.GetSession(); session != nil && (!transcript || session.SessionId == selector.String()) {
 		return subscriptionTarget{remote: c}, nil
 	}
 	intent := sessionAttachmentIntent(selector)
-	if !transcript || attachment.GetProject() == nil {
+	if !transcript || attachment == nil {
 		return subscriptionTarget{remote: c, attachment: intent}, nil
 	}
-	// A Project-attached control connection loses access as soon as the Session
-	// moves. Establish the exact-Session control while the source Project still
-	// owns it so the composer draft can be persisted before TUI reattachment.
+	// Bind the transcript and the composer draft to the requested Session.
+	// This also keeps draft writes available when the Session moves projects.
 	if err := c.ensureOpen(); err != nil {
 		return subscriptionTarget{}, err
 	}

@@ -182,6 +182,7 @@ func (target CreationTarget) newStore(options ...StoreOption) (*Store, error) {
 		eventsFP:   filepath.Join(sessionDir, eventsFile),
 		options:    storeOpts,
 		meta: Meta{
+			ImageStorageLayout:            textutil.Value(ImageStorageExternalWebP),
 			SessionID:                     sid,
 			Category:                      sessionCategoryPointer(validatedCategory),
 			WorkspaceRoot:                 target.WorkspaceRoot,
@@ -334,6 +335,9 @@ func validatePersistedSessionRecord(sessionID string, record PersistedSessionRec
 			record.Meta.SessionID,
 			errResolverRecordSessionIDMismatch,
 		)
+	}
+	if layout := record.Meta.ImageStorageLayout; layout != nil && *layout != ImageStorageExternalWebP {
+		return fmt.Errorf("session %q: unsupported image storage layout %q", id, *layout)
 	}
 	return nil
 }

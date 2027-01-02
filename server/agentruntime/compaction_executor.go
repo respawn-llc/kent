@@ -8,6 +8,7 @@ import (
 
 	"core/server/llm"
 	"core/server/tools"
+	"core/shared/config"
 	"core/shared/modelcontract"
 	"core/shared/rpcwire"
 	"core/shared/textutil"
@@ -39,7 +40,15 @@ func (e *Engine) compactRemote(ctx context.Context, stepID string, input []llm.R
 				if err != nil {
 					return llm.CompactionResponse{}, err
 				}
-				return e.compactWithRetry(ctx, stepID, connection.Client, req, retryPolicy)
+				response, err := e.compactWithRetry(ctx, stepID, connection.Client, req, retryPolicy)
+				if err != nil {
+					return response, err
+				}
+				switch config.ConnectionProtocol(connection.TransportCapabilities.ProviderID) {
+				case config.ConnectionGrokOAuthAPI, config.ConnectionGrokAPIKey:
+					err = validateCompactionWebPReplacement(req.Items, response.OutputItems, e.transcriptState.activeWebPArtifacts())
+				}
+				return response, err
 			})
 	})
 	if err != nil {

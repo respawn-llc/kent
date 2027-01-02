@@ -233,7 +233,15 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 			decision.Nano = llm.BindNanoDecision(active, deps.AdmitNano)
 		}
 	}
+	recoverWebP := sessionWebPRecovery(deps.Context, func() (tools.FileAccessPolicyConfig, error) {
+		return tools.FileAccessPolicyConfig{
+			Context:               opts.FilesystemContext,
+			Permissions:           tools.NewWorkspacePermissions(workspaceRootLookup(deps.WorkspaceMembership, active.Debug)),
+			AllowOutsideWorkspace: active.AllowNonCwdEdits,
+		}, nil
+	})
 	eng, err = runtime.New(store, deps.EventLog, preparedConnection.Client, toolRegistry, runtime.Config{
+		WebPRecovery:                    recoverWebP,
 		Decision:                        decision,
 		InitialConnection:               preparedConnection,
 		ResolveConnection:               deps.connectionMaterializer(opts, mainPurpose),

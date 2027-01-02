@@ -269,7 +269,7 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 		t.Fatalf("clone pending workflow handoff: %v", err)
 	}
 	var clonedThinkingUpdates int
-	if err := mustMaterializeTestEventLog(t, clone).WalkRecords(func(record session.EventRecord) error {
+	if err := walkFixtureRecords(mustMaterializeTestEventLog(t, clone), func(record session.EventRecord) error {
 		payload, err := record.Payload()
 		if err != nil {
 			return err

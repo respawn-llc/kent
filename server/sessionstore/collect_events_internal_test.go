@@ -6,12 +6,6 @@ func collectEvents(s *Store) ([]EventRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	records := make([]EventRecord, 0)
-	if err := log.WalkRecords(func(record EventRecord) error {
-		records = append(records, record)
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return records, nil
+	window, err := log.ReadSegmentForward(0, nil)
+	return window.Records, err
 }

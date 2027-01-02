@@ -318,6 +318,9 @@ func writePNGChunk(buf *bytes.Buffer, chunkType string, data []byte) {
 
 func decodeSingleImageDataURL(t *testing.T, result tools.Result) (string, []byte) {
 	t.Helper()
+	if result.WebP != nil {
+		return "image/webp", result.WebP.Bytes
+	}
 	var items []map[string]any
 	if err := json.Unmarshal(result.Output, &items); err != nil {
 		t.Fatalf("decode output: %v", err)

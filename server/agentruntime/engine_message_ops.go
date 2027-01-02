@@ -14,6 +14,7 @@ import (
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
+	"core/server/tools/readimage"
 	shelltool "core/server/tools/shell"
 	"core/shared/rollbacktarget"
 	"core/shared/runtimeids"
@@ -31,14 +32,35 @@ type preparedFinalizedToolCompletion struct {
 
 func (e *Engine) prepareFinalizedToolCompletion(
 	completion finalizedToolCompletion,
+	webp *externalWebPCompletion,
 ) (preparedFinalizedToolCompletion, error) {
-	stored, backgroundSessionID, hasBackgroundSession, err := e.prepareStoredToolCompletion(completion.Result)
+	result := completion.Result
+	preparedWebP := result.WebP
+	result.WebP = nil
+	if preparedWebP != nil && webp == nil {
+		var err error
+		result.Output, err = readimage.WebPOutput(preparedWebP.Bytes, preparedWebP.Detail)
+		if err != nil {
+			return preparedFinalizedToolCompletion{}, err
+		}
+	}
+	stored, backgroundSessionID, hasBackgroundSession, err := e.prepareStoredToolCompletion(result)
 	if err != nil {
 		return preparedFinalizedToolCompletion{}, err
 	}
-	completionRecord, err := sessionToolCompletionRecordFromRuntime(stored.Result, stored.ProviderItems)
+	if webp == nil {
+		stored.ProviderItems = e.providerItemsForToolCompletion(stored.Result)
+	}
+	completionRecord, err := sessionToolCompletionRecordFromRuntime(stored.Result, stored.ProviderItems, webp)
 	if err != nil {
 		return preparedFinalizedToolCompletion{}, fmt.Errorf("adapt tool completion record: %w", err)
+	}
+	if webp != nil {
+		stored.WebP = completionRecord.WebP
+		applyWebPResult(&stored)
+		if err := projectWebPCompletion(&stored, preparedWebP.Bytes); err != nil {
+			return preparedFinalizedToolCompletion{}, err
+		}
 	}
 	prepared := preparedFinalizedToolCompletion{
 		storedCompletion:     stored,
@@ -141,8 +163,7 @@ func (e *Engine) prepareStoredToolCompletion(
 		return storedToolCompletion{}, "", false, err
 	}
 	payload := storedToolCompletion{
-		Result:        cloneToolResult(r),
-		ProviderItems: e.providerItemsForToolCompletion(r),
+		Result: cloneToolResult(r),
 	}
 	return payload, backgroundSessionID, hasBackgroundSession, nil
 }

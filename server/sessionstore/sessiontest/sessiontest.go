@@ -259,14 +259,8 @@ func CollectRecords(store *session.Store) ([]session.EventRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	records := make([]session.EventRecord, 0)
-	if err := eventLog.WalkRecords(func(record session.EventRecord) error {
-		records = append(records, record)
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return records, nil
+	window, err := eventLog.ReadSegmentForward(0, nil)
+	return window.Records, err
 }
 
 // AgentRole constructs a present continuation agent-role fixture. Test-only.

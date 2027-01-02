@@ -324,6 +324,8 @@ func invalidArchiveOutputPathMessage(details *sessionlaunchpb.InvalidArchiveOutp
 		return fmt.Sprintf("Archive output path %s must be absolute.", details.Path)
 	case sessionlaunchpb.InvalidArchiveOutputPathReason_INVALID_ARCHIVE_OUTPUT_PATH_REASON_INVALID_SUFFIX:
 		return fmt.Sprintf("Archive output path %s must end in .tar.zst.", details.Path)
+	case sessionlaunchpb.InvalidArchiveOutputPathReason_INVALID_ARCHIVE_OUTPUT_PATH_REASON_PRIVATE_IMAGE_DIRECTORY:
+		return fmt.Sprintf("Choose an archive output path outside the private Session image folder: %s", details.Path)
 	default:
 		return fmt.Sprintf("Archive output path %s is invalid.", details.Path)
 	}

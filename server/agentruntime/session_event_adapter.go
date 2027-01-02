@@ -163,9 +163,15 @@ func llmMessageFromSessionRecord(record session.MessageRecord) (llm.Message, err
 	return message, nil
 }
 
+type externalWebPCompletion struct {
+	file session.WebPArtifact
+	kind session.ToolOutputKind
+}
+
 func sessionToolCompletionRecordFromRuntime(
 	result tools.Result,
 	providerItems []llm.ResponseItem,
+	webp *externalWebPCompletion,
 ) (session.ToolCompletionRecord, error) {
 	if result.ProviderItemOnly && len(providerItems) != 0 {
 		return session.ToolCompletionRecord{}, errors.New("provider-hosted completion cannot contain tool output items")
@@ -196,7 +202,10 @@ func sessionToolCompletionRecordFromRuntime(
 		}
 		record.Presentation = presentation
 	}
-	if !result.ProviderItemOnly {
+	if webp != nil {
+		record.WebP = &session.WebPAttachment{File: &webp.file}
+		record.OutputKind = webp.kind
+	} else if !result.ProviderItemOnly {
 		kind, items, err := sessionToolOutput(providerItems)
 		if err != nil {
 			return session.ToolCompletionRecord{}, err
@@ -250,7 +259,7 @@ func storedToolCompletionFromSessionRecord(
 		}
 		providerItems = append(providerItems, providerItem)
 	}
-	return storedToolCompletion{
+	completion := storedToolCompletion{
 		Result: tools.Result{
 			CallID:              runtimeids.ToolCallID(record.CallID),
 			Name:                toolspec.ID(record.Name),
@@ -264,7 +273,10 @@ func storedToolCompletionFromSessionRecord(
 			AnsweredBySessionID: cloneOptionalRuntimeSessionID(record.AnsweredBySessionID),
 		},
 		ProviderItems: providerItems,
-	}, nil
+		WebP:          record.WebP,
+	}
+	applyWebPResult(&completion)
+	return completion, nil
 }
 
 func cloneOptionalRuntimeSessionID(id *runtimeids.SessionID) *runtimeids.SessionID {

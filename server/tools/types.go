@@ -75,18 +75,20 @@ func (b *questionBatch) Equal(other QuestionBatch) bool {
 }
 
 type Result struct {
-	CallID              runtimeids.ToolCallID    `json:"call_id"`
-	Name                toolspec.ID              `json:"name"`
-	Output              json.RawMessage          `json:"output"`
-	IsError             bool                     `json:"is_error"`
-	ProviderItemOnly    bool                     `json:"-"`
-	Terminal            bool                     `json:"terminal,omitempty"`
-	Summary             *string                  `json:"summary,omitempty"`
-	CondensedText       *string                  `json:"condensed_text,omitempty"`
-	ModelWarnings       []ModelWarning           `json:"-"`
-	Presentation        *transcript.ToolCallMeta `json:"presentation,omitempty"`
-	QuestionAnswer      *AskQuestionAnswer       `json:"question_answer,omitempty"`
-	AnsweredBySessionID *runtimeids.SessionID    `json:"-"`
+	WebP                *PreparedWebP               `json:"-"`
+	ViewedImageKind     *transcript.ViewedImageKind `json:"-"`
+	CallID              runtimeids.ToolCallID       `json:"call_id"`
+	Name                toolspec.ID                 `json:"name"`
+	Output              json.RawMessage             `json:"output"`
+	IsError             bool                        `json:"is_error"`
+	ProviderItemOnly    bool                        `json:"-"`
+	Terminal            bool                        `json:"terminal,omitempty"`
+	Summary             *string                     `json:"summary,omitempty"`
+	CondensedText       *string                     `json:"condensed_text,omitempty"`
+	ModelWarnings       []ModelWarning              `json:"-"`
+	Presentation        *transcript.ToolCallMeta    `json:"presentation,omitempty"`
+	QuestionAnswer      *AskQuestionAnswer          `json:"question_answer,omitempty"`
+	AnsweredBySessionID *runtimeids.SessionID       `json:"-"`
 	// PresentationDelta is transient handler output. Runtime consumes it before
 	// persistence and materializes Presentation from authoritative call input.
 	PresentationDelta *transcript.ToolResultPresentationDelta `json:"-"`
@@ -94,6 +96,14 @@ type Result struct {
 	// CompletedBackgroundSessionID is transient completion provenance consumed
 	// by runtime orchestration before the result is persisted.
 	CompletedBackgroundSessionID *int `json:"-"`
+}
+
+type PreparedWebP struct {
+	Bytes          []byte
+	OriginalPath   string
+	OriginalDigest string
+	Raw            bool
+	Detail         string
 }
 
 type Definition struct {

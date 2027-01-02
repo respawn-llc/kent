@@ -151,15 +151,8 @@ func TestDiagnosticSessionCopyContainsOnlyTheActiveEventSegment(t *testing.T) {
 		t.Fatalf("materialize diagnostic event log: %v", err)
 	}
 	var payloads []EventRecordPayload
-	if err := inspectionLog.WalkRecords(func(record EventRecord) error {
-		payload, err := record.Payload()
-		if err != nil {
-			return err
-		}
-		payloads = append(payloads, payload)
-		return nil
-	}); err != nil {
-		t.Fatalf("walk diagnostic event log: %v", err)
+	for _, record := range collectForkRecords(t, inspectionLog) {
+		payloads = append(payloads, mustEventRecordPayload(record))
 	}
 	if len(payloads) != 2 {
 		t.Fatalf("diagnostic active event count = %d, want replacement and active event", len(payloads))

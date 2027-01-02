@@ -13,8 +13,6 @@ import (
 	"core/shared/textutil"
 )
 
-var errForkReplayBoundary = errors.New("fork replay boundary reached")
-
 // forkReplayFlushEventCount and forkReplayFlushByteBudget bound how much of the
 // parent conversation is buffered in memory before a chunk is flushed to the
 // child store. Fork/clone stream the parent event log instead of materializing
@@ -149,9 +147,8 @@ func CloneSession(parentLog MaterializedEventLog, forkName *string, category ses
 
 // streamChildFromParent creates a child session and streams the parent event
 // log into it in bounded chunks. A targetSeq > 0 stops replay just before the
-// visible user message persisted at that sequence (fork-at-message); targetSeq
-// == 0 clones everything. It returns the 1-based ordinal of the cut user
-// message among the parent's visible user messages (0 when cloning).
+// visible user message persisted at that sequence. It returns the 1-based
+// ordinal of the cut message among the parent's visible user messages.
 func streamChildFromParent(
 	parentLog MaterializedEventLog,
 	forkName string,
@@ -185,6 +182,17 @@ func streamChildFromParent(
 	if err := InitializeCreationContext(child, parent, SessionCreationSourcePreviousSession, contextOptions); err != nil {
 		return nil, 0, err
 	}
+	childDir := child.Dir()
+	replay, err := prepareSessionReplay(parentLog, &targetSeq, childDir)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, replay.close()) }()
+	recoverOriginal := child.options.webpRecovery
+	child.options.webpRecovery = nil
+	if err := replay.recoverWebPs(childDir, recoverOriginal); err != nil {
+		return nil, 0, err
+	}
 
 	name, err := sessioncontract.NormalizeSessionName(&forkName)
 	if err != nil {
@@ -205,18 +213,15 @@ func streamChildFromParent(
 	if err != nil {
 		return nil, 0, fmt.Errorf("materialize fork child event log: %w", err)
 	}
-	derived, cutOrdinal, err := streamReplay(parentLog, childLog.version(), childLog.appendReplayRecords, targetSeq, thinking.PreserveNativeUpdates)
+	derived, err := streamReplay(replay, childLog.version(), childLog.appendReplayRecords, thinking.PreserveNativeUpdates)
 	if err != nil {
 		return nil, 0, fmt.Errorf("stream fork replay events: %w", err)
-	}
-	if targetSeq > 0 && cutOrdinal == 0 {
-		return nil, 0, fmt.Errorf("user message seq %d is out of range", targetSeq)
 	}
 	if err := child.applyForkDerivedState(derived); err != nil {
 		return nil, 0, fmt.Errorf("finalize fork replay: %w", err)
 	}
 	keepChild = true
-	return child, cutOrdinal, nil
+	return child, replay.cutOrdinal, nil
 }
 
 // ForkThinking is resolved by the launch owner for the child's first provider
@@ -237,15 +242,10 @@ func materializedForkParent(parentLog MaterializedEventLog) (*Store, error) {
 	return parent, nil
 }
 
-// streamReplay walks the parent event log and appends each event to the
-// child in bounded chunks, folding replay-derived metadata incrementally. When
-// targetSeq > 0 it stops just before the visible user message persisted at that
-// sequence and returns that message's 1-based visible-user-message ordinal; it
-// returns 0 when the target is not found (or when cloning the whole log).
-func streamReplay(parentLog MaterializedEventLog, version int, appendBatch func([]EventRecord) (recordAppendOutcome, error), targetSeq int64, preserveNativeUpdates bool) (replayDerivedState, int, error) {
+// streamReplay copies the prepared prefix in bounded batches, deriving child
+// metadata as each batch commits.
+func streamReplay(replay *sessionReplay, version int, appendBatch func([]EventRecord) (recordAppendOutcome, error), preserveNativeUpdates bool) (replayDerivedState, error) {
 	derived := replayDerivedState{}
-	visibleUserCount := 0
-	cutOrdinal := 0
 	batch := newForkReplayBatch()
 	var latestRollbackCandidate *rollbacktarget.CandidateLocator
 	flush := func() error {
@@ -272,24 +272,22 @@ func streamReplay(parentLog MaterializedEventLog, version int, appendBatch func(
 		batch.reset()
 		return nil
 	}
-	walkErr := parentLog.WalkRecords(func(record EventRecord) error {
-		visible, err := isForkVisibleUserMessage(record)
-		if err != nil {
-			return err
-		}
-		if visible {
-			visibleUserCount++
-			if targetSeq > 0 && record.Seq() == targetSeq {
-				cutOrdinal = visibleUserCount
-				return errForkReplayBoundary
-			}
-		}
+	walkErr := replay.walk(func(record EventRecord) error {
 		payload, err := record.Payload()
 		if err != nil {
 			return err
 		}
 		if _, configuration := payload.(ConfigurationUpdateRecord); configuration && !preserveNativeUpdates {
 			return nil
+		}
+		if completion, ok := payload.(ToolCompletionRecord); ok && completion.WebP != nil && completion.WebP.File != nil {
+			if _, unavailable := replay.missing[completion.WebP.File.ID]; unavailable {
+				completion.WebP = &WebPAttachment{}
+				record, err = newEventRecord(record.Seq(), record.StepID(), completion, record.CommittedAtUnixMs())
+				if err != nil {
+					return err
+				}
+			}
 		}
 		if IsContextBoundary(payload.eventKind()) {
 			if err := flush(); err != nil {
@@ -339,16 +337,16 @@ func streamReplay(parentLog MaterializedEventLog, version int, appendBatch func(
 		}
 		return nil
 	})
-	if walkErr != nil && !errors.Is(walkErr, errForkReplayBoundary) {
-		return derived, 0, walkErr
+	if walkErr != nil {
+		return derived, walkErr
 	}
 	if err := flush(); err != nil {
-		return derived, 0, err
+		return derived, err
 	}
 	if err := batch.validateDrained(); err != nil {
-		return derived, 0, err
+		return derived, err
 	}
-	return derived, cutOrdinal, nil
+	return derived, nil
 }
 
 func isForkVisibleUserMessage(record EventRecord) (bool, error) {

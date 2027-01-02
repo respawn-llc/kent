@@ -49,6 +49,7 @@ type ToolCompletionRecord struct {
 	OutputKind          ToolOutputKind               `json:"output_kind"`
 	IsError             bool                         `json:"is_error"`
 	Output              json.RawMessage              `json:"output"`
+	WebP                *WebPAttachment              `json:"webp,omitempty"`
 	Summary             *string                      `json:"summary,omitempty"`
 	CondensedText       *string                      `json:"condensed_text,omitempty"`
 	Presentation        json.RawMessage              `json:"presentation,omitempty"`
@@ -175,10 +176,27 @@ func normalizeToolCompletionFallbackFields(record ToolCompletionRecord) (ToolCom
 	if record.CallID == "" {
 		return ToolCompletionRecord{}, fmt.Errorf("call identity is required")
 	}
-	if err := validateJSONValue("output", record.Output); err != nil {
-		return ToolCompletionRecord{}, err
+	if record.WebP != nil {
+		if record.Name != "view_image" || record.IsError ||
+			(record.OutputKind != ToolOutputKindFunction && record.OutputKind != ToolOutputKindCustom) ||
+			len(record.Output) != 0 || len(record.ProviderItems) != 0 {
+			return ToolCompletionRecord{}, errors.New("WebP attachment requires a successful view_image completion without inline output")
+		}
+		attachment := *record.WebP
+		if attachment.File != nil {
+			file := *attachment.File
+			if err := file.validate(); err != nil {
+				return ToolCompletionRecord{}, err
+			}
+			attachment.File = &file
+		}
+		record.WebP = &attachment
+	} else {
+		if err := validateJSONValue("output", record.Output); err != nil {
+			return ToolCompletionRecord{}, err
+		}
+		record.Output = append(json.RawMessage(nil), record.Output...)
 	}
-	record.Output = append(json.RawMessage(nil), record.Output...)
 	var err error
 	if record.Summary, err = normalizeOptionalEventText("summary", record.Summary); err != nil {
 		return ToolCompletionRecord{}, err
@@ -331,11 +349,17 @@ func encodeToolCompletionRecord(version int, record ToolCompletionRecord) ([]byt
 		{"name", record.Name},
 		{"output_kind", record.OutputKind},
 		{"is_error", record.IsError},
-		{"output", record.Output},
 	} {
 		if err := writeMarshaledJSONField(&buffer, field.name, field.value, index > 0); err != nil {
 			return nil, err
 		}
+	}
+	if record.WebP != nil {
+		if err := writeMarshaledJSONField(&buffer, "webp", record.WebP, true); err != nil {
+			return nil, err
+		}
+	} else if err := writeMarshaledJSONField(&buffer, "output", record.Output, true); err != nil {
+		return nil, err
 	}
 	if record.Summary != nil {
 		if err := writeMarshaledJSONField(&buffer, "summary", record.Summary, true); err != nil {

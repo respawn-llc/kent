@@ -20,6 +20,7 @@ const workerWaitDelay = time.Second
 // Keep source failures distinct from Go's panic exit status.
 const acquisitionFailureExitCode = 66
 const MaxReadBytes int64 = 10 << 20
+const MaxAttachmentBytes int64 = 800 << 10
 
 var errReadTimeout = errors.New("image file open or read timed out")
 

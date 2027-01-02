@@ -8,6 +8,7 @@ import (
 
 	"core/server/launch"
 	"core/server/metadata"
+	"core/server/runtimewire"
 	"core/server/sessionstore"
 	"core/server/workflow"
 	"core/server/workflowconfig"
@@ -26,6 +27,7 @@ import (
 // to materialize after the cutover.
 type plannedCurrentNodeSession struct {
 	creation       *session.CreationPlan
+	recoverWebP    func(context.Context) session.WebPRecovery
 	outgoing       *launch.SessionPlan
 	finalizeTarget func(context.Context, *config.ConnectionID) (preparedCurrentNodeAgentSession, error)
 }
@@ -97,7 +99,9 @@ func (s *Starter) PrepareCurrentNode(
 		}
 		freshOverrides = &prepared
 	}
-	preparation := plannedCurrentNodeSession{}
+	preparation := plannedCurrentNodeSession{recoverWebP: func(ctx context.Context) session.WebPRecovery {
+		return runtimewire.TargetWebPRecovery(ctx, target, input.Task.ProjectID, s.metadata, cfg.Settings.AllowNonCwdEdits, cfg.Settings.Debug)
+	}}
 	var plan launch.SessionPlan
 	var meta session.Meta
 	var cloneSourceMeta *session.Meta
@@ -152,7 +156,8 @@ func (s *Starter) PrepareCurrentNode(
 				return workflowexecution.CurrentNodePreparation{}, err
 			}
 			if creation != nil {
-				recovery := plannedCurrentNodeSession{creation: creation}
+				recovery := preparation
+				recovery.creation = creation
 				if err := recovery.materializeCreation(ctx, s); err != nil {
 					return workflowexecution.CurrentNodePreparation{}, err
 				}
@@ -434,7 +439,8 @@ func (p *plannedCurrentNodeSession) materializeCreation(ctx context.Context, sta
 			if err != nil {
 				return err
 			}
-			_, err = session.MaterializeCommittedClone(ctx, *p.creation, log, starter.storeOptions...)
+			options := append(slices.Clone(starter.storeOptions), session.WithWebPRecovery(p.recoverWebP(ctx)))
+			_, err = session.MaterializeCommittedClone(ctx, *p.creation, log, options...)
 			return err
 		})
 	}

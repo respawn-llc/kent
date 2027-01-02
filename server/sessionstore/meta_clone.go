@@ -8,6 +8,7 @@ import (
 
 func cloneMeta(in Meta) Meta {
 	out := in
+	out.ImageStorageLayout = textutil.Pointer(in.ImageStorageLayout)
 	out.Name = textutil.Pointer(in.Name)
 	if in.ConnectionID != nil {
 		id := *in.ConnectionID
