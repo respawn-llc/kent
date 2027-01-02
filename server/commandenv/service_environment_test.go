@@ -86,7 +86,7 @@ func TestServiceEnvironmentSelectsNativeOrManagedCommandEnvironment(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := native.Entries(); !reflect.DeepEqual(got, nativeEntries) {
+	if got := native.Exports; !reflect.DeepEqual(got, nativeEntries) {
 		t.Fatalf("native child exports = %#v, want %#v", got, nativeEntries)
 	}
 
@@ -106,14 +106,13 @@ func TestServiceEnvironmentSelectsNativeOrManagedCommandEnvironment(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	selected, isManaged := managed.ManagedEnvironment()
-	if !isManaged {
+	if !managed.Managed {
 		t.Fatal("service child environment lost managed PATH lookup")
 	}
-	if path, present := selected.Lookup("PATH"); !present || path != "/developer/bin" {
+	if path, present := LookupEntry(managed.Exports, "PATH"); !present || path != "/developer/bin" {
 		t.Fatalf("managed child PATH = %q, present %t", path, present)
 	}
-	if javaHome, present := selected.Lookup("JAVA_HOME"); !present || javaHome != "/developer/java" {
+	if javaHome, present := LookupEntry(managed.Exports, "JAVA_HOME"); !present || javaHome != "/developer/java" {
 		t.Fatalf("managed child JAVA_HOME = %q, present %t", javaHome, present)
 	}
 }

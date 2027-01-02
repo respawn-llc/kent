@@ -25,15 +25,14 @@ func prepareManagedShell(
 	invocation managedShellInvocation,
 	selectedCommandEnvironment commandenv.CommandEnvironment,
 ) (preparedManagedShell, error) {
-	selectedEnvironment, managed := selectedCommandEnvironment.ManagedEnvironment()
-	if !managed {
+	if !selectedCommandEnvironment.Managed {
 		return preparedManagedShell{}, errors.New("managed shell command requires a managed environment")
 	}
 	shell := ""
 	if invocation.shell != nil {
 		shell = strings.TrimSpace(*invocation.shell)
 	} else {
-		shell, _ = selectedEnvironment.Lookup("SHELL")
+		shell, _ = commandenv.LookupEntry(selectedCommandEnvironment.Exports, "SHELL")
 		shell = strings.TrimSpace(shell)
 	}
 	if shell == "" {
@@ -42,40 +41,41 @@ func prepareManagedShell(
 	script := invocation.command
 	if !invocation.login && commandenv.ConfiguredShellFamily(shell) == commandenv.ShellFamilyBash {
 		var err error
-		script, selectedEnvironment, err = prepareManagedBash(script, selectedEnvironment)
+		script, selectedCommandEnvironment.Exports, err = prepareManagedBash(
+			script,
+			selectedCommandEnvironment.Exports,
+		)
 		if err != nil {
 			return preparedManagedShell{}, err
 		}
 	}
 	shellInvocation := commandenv.BuildShellInvocation(shell, script, invocation.login, !invocation.login)
 	command := append([]string{shell}, shellInvocation.Arguments...)
-	preparedEnvironment, err := selectedCommandEnvironment.WithManagedEnvironment(selectedEnvironment)
-	if err != nil {
-		return preparedManagedShell{}, err
-	}
-	return preparedManagedShell{command: command, environment: preparedEnvironment, argv0: shellInvocation.Argv0}, nil
+	return preparedManagedShell{
+		command: command, environment: selectedCommandEnvironment, argv0: shellInvocation.Argv0,
+	}, nil
 }
 
-func prepareManagedBash(userCommand string, environment commandenv.Environment) (string, commandenv.Environment, error) {
-	if value, present := environment.Lookup("BASH_ENV"); present {
+func prepareManagedBash(userCommand string, environment []string) (string, []string, error) {
+	if value, present := commandenv.LookupEntry(environment, "BASH_ENV"); present {
 		key, err := bashEnvironmentTransferKey(environment)
 		if err != nil {
-			return "", commandenv.Environment{}, err
+			return "", nil, err
 		}
-		environment = environment.With("BASH_ENV", "/dev/null").With(key, value)
+		environment = append(environment, "BASH_ENV=/dev/null", key+"="+value)
 		prelude := `export BASH_ENV="$` + key + `"` + "\nunset " + key + "\n"
 		return prelude + userCommand, environment, nil
 	}
 	return userCommand, environment, nil
 }
 
-func bashEnvironmentTransferKey(environment commandenv.Environment) (string, error) {
+func bashEnvironmentTransferKey(environment []string) (string, error) {
 	id, err := uuid.NewRandom()
 	if err != nil {
 		return "", fmt.Errorf("prepare Bash startup environment transfer: %w", err)
 	}
 	key := "KENT_INTERNAL_BASH_ENV_" + strings.ReplaceAll(id.String(), "-", "_")
-	if _, present := environment.Lookup(key); present {
+	if _, present := commandenv.LookupEntry(environment, key); present {
 		return "", errors.New("Bash startup environment transfer key already exists")
 	}
 	return key, nil

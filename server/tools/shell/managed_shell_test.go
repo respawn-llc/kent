@@ -1,10 +1,45 @@
 package shell
 
 import (
+	"context"
 	"testing"
 
 	"core/server/commandenv"
 )
+
+func TestPrepareManagedBashRestoresBASHENVForCommand(t *testing.T) {
+	value := "/developer/bash startup\nprofile"
+	environment, err := commandenv.NewEnvironment([]string{
+		"PATH=/usr/bin:/bin",
+		"SHELL=/bin/bash",
+		"BASH_ENV=" + value,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := prepareManagedShell(managedShellInvocation{
+		command: `printf '%s' "$BASH_ENV"`,
+	}, commandenv.ManagedCommandEnvironment(environment))
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, err := commandenv.CommandContext(
+		context.Background(),
+		prepared.environment,
+		prepared.command[0],
+		prepared.command[1:]...,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := command.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(output); got != value {
+		t.Fatalf("command BASH_ENV = %q, want the captured value", got)
+	}
+}
 
 func TestPrepareManagedShellPreservesBASHENVForOtherShellFamilies(t *testing.T) {
 	value := "/developer/bash\nstartup"
@@ -23,11 +58,10 @@ func TestPrepareManagedShellPreservesBASHENVForOtherShellFamilies(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			preparedEnvironment, managed := prepared.environment.ManagedEnvironment()
-			if !managed {
+			if !prepared.environment.Managed {
 				t.Fatal("prepared command lost its managed environment")
 			}
-			if got, present := preparedEnvironment.Lookup("BASH_ENV"); !present || got != value {
+			if got, present := commandenv.LookupEntry(prepared.environment.Exports, "BASH_ENV"); !present || got != value {
 				t.Fatalf("selected BASH_ENV = %q, present %t; want the captured value", got, present)
 			}
 			if prepared.command[len(prepared.command)-1] != "command" {

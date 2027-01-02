@@ -2072,7 +2072,7 @@ func (s *Service) runSetupScript(ctx context.Context, attempt preparedSetupAttem
 	if environmentErr != nil {
 		return &setupScriptError{Message: fmt.Sprintf("build setup environment: %v", environmentErr), ScriptPath: scriptPath, WorktreeRoot: payload.WorktreeRoot}
 	}
-	baseEnvironment := commandEnvironment.Entries()
+	baseEnvironment := commandEnvironment.Exports
 	environment, err := buildSetupEnvironment(baseEnvironment, payload, platformSetupEnvironmentKeyCanonicalizer)
 	if err == nil {
 		environment, err = tools.FilterCredentialEnvironment(s.persistenceRoot, environment)
@@ -2080,10 +2080,7 @@ func (s *Service) runSetupScript(ctx context.Context, attempt preparedSetupAttem
 	if err != nil {
 		return &setupScriptError{Message: fmt.Sprintf("build setup environment: %v", err), ScriptPath: scriptPath, WorktreeRoot: payload.WorktreeRoot}
 	}
-	commandEnvironment, err = commandEnvironment.WithEntries(environment)
-	if err != nil {
-		return &setupScriptError{Message: fmt.Sprintf("build setup environment: %v", err), ScriptPath: scriptPath, WorktreeRoot: payload.WorktreeRoot}
-	}
+	commandEnvironment.Exports = environment
 	cmd, err := commandenv.CommandContext(
 		setupCtx,
 		commandEnvironment,

@@ -3,6 +3,7 @@ package commandenv
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -14,57 +15,22 @@ type Environment struct {
 	values map[string]string
 }
 
-// CommandEnvironment is a native ordered export list or a managed environment with PATH lookup.
-// Its zero value inherits the process environment.
+// CommandEnvironment is the final ordered export list passed to a command.
+// Managed enables executable lookup through that same list's PATH. Its zero
+// value inherits the process environment.
 type CommandEnvironment struct {
-	native  []string
-	managed *Environment
+	Exports []string
+	Managed bool
 }
 
 // NativeCommandEnvironment preserves the supplied export order and nil-versus-empty state.
 func NativeCommandEnvironment(entries []string) CommandEnvironment {
-	return CommandEnvironment{native: slices.Clone(entries)}
+	return CommandEnvironment{Exports: slices.Clone(entries)}
 }
 
-// ManagedCommandEnvironment enables executable lookup through the typed environment PATH.
+// ManagedCommandEnvironment serializes a selected managed environment once.
 func ManagedCommandEnvironment(environment Environment) CommandEnvironment {
-	return CommandEnvironment{managed: &environment}
-}
-
-// WithEntries replaces exports while preserving the selected native or managed behavior.
-func (e CommandEnvironment) WithEntries(entries []string) (CommandEnvironment, error) {
-	if e.managed == nil {
-		return NativeCommandEnvironment(entries), nil
-	}
-	environment, err := NewEnvironment(entries)
-	if err != nil {
-		return CommandEnvironment{}, err
-	}
-	return ManagedCommandEnvironment(environment), nil
-}
-
-// Entries returns the exports ready to pass to a child process.
-func (e CommandEnvironment) Entries() []string {
-	if e.managed != nil {
-		return e.managed.Entries()
-	}
-	return slices.Clone(e.native)
-}
-
-// ManagedEnvironment reports the typed environment when executable lookup is enabled.
-func (e CommandEnvironment) ManagedEnvironment() (Environment, bool) {
-	if e.managed == nil {
-		return Environment{}, false
-	}
-	return *e.managed, true
-}
-
-// WithManagedEnvironment replaces values without changing a managed command environment.
-func (e CommandEnvironment) WithManagedEnvironment(environment Environment) (CommandEnvironment, error) {
-	if e.managed == nil {
-		return CommandEnvironment{}, errors.New("managed command environment is required")
-	}
-	return ManagedCommandEnvironment(environment), nil
+	return CommandEnvironment{Exports: environment.Entries(), Managed: true}
 }
 
 func (e *ServiceEnvironment) commandEnvironment(
@@ -113,21 +79,25 @@ func (e Environment) Lookup(key string) (string, bool) {
 	return value, ok
 }
 
-func (e Environment) With(key, value string) Environment {
-	values := make(map[string]string, len(e.values)+1)
-	for existingKey, existingValue := range e.values {
-		values[existingKey] = existingValue
+// LookupEntry returns the last matching export, as exec uses the last duplicate
+// when constructing a child environment.
+func LookupEntry(entries []string, key string) (string, bool) {
+	for index := len(entries) - 1; index >= 0; index-- {
+		entryKey, value, ok := strings.Cut(entries[index], "=")
+		if ok && entryKey == key {
+			return value, true
+		}
 	}
-	values[key] = value
-	return Environment{values: values}
+	return "", false
 }
 
-func (e Environment) Without(key string) Environment {
-	values := make(map[string]string, len(e.values))
-	for existingKey, existingValue := range e.values {
-		if existingKey != key {
-			values[existingKey] = existingValue
-		}
+func (e Environment) WithValues(overrides map[string]string) Environment {
+	values := maps.Clone(e.values)
+	if values == nil {
+		values = make(map[string]string, len(overrides))
+	}
+	for key, value := range overrides {
+		values[key] = value
 	}
 	return Environment{values: values}
 }
@@ -164,10 +134,6 @@ func NewServiceEnvironment(resolver EnvironmentCapturer, startup Environment) (S
 		return ServiceEnvironment{}, errors.New("service startup environment has no PATH")
 	}
 	return ServiceEnvironment{startup: startup, resolver: resolver}, nil
-}
-
-func (e ServiceEnvironment) Startup() Environment {
-	return e.startup
 }
 
 func (e ServiceEnvironment) CaptureChildEnvironment(
@@ -219,24 +185,26 @@ func (e ServiceEnvironment) childEnvironment(base Environment, persistenceRoot s
 	if err != nil {
 		return Environment{}, err
 	}
-	child := base.With(config.PersistenceRootEnvName, root)
+	child := maps.Clone(base.values)
+	child[config.PersistenceRootEnvName] = root
 	for _, key := range []string{
 		config.ServerHostEnvName,
 		config.ServerPortEnvName,
 	} {
 		if value, present := e.resolver.LaunchEnvironment().Lookup(key); present {
-			child = child.With(key, value)
+			child[key] = value
 		} else {
-			child = child.Without(key)
+			delete(child, key)
 		}
 	}
-	child = child.Without(config.SessionIDEnv).Without(config.SessionStepIDEnv)
+	delete(child, config.SessionIDEnv)
+	delete(child, config.SessionStepIDEnv)
 	if preserveLaunchCI {
 		if value, present := e.resolver.LaunchEnvironment().Lookup("CI"); present {
-			child = child.With("CI", value)
+			child["CI"] = value
 		} else {
-			child = child.Without("CI")
+			delete(child, "CI")
 		}
 	}
-	return child, nil
+	return Environment{values: child}, nil
 }

@@ -201,16 +201,13 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 		return processResult{}, fmt.Errorf("prepare shell environment: %w", environmentErr)
 	}
 	hookEnvironment := commandEnvironment
-	baseEnvironment := commandEnvironment.Entries()
+	baseEnvironment := commandEnvironment.Exports
 	environment := tools.EnrichShellEnvForInvocation(baseEnvironment, ownerSessionID, ownerStepID)
 	environment, err := tools.FilterCredentialEnvironment(m.persistenceRoot, environment)
 	if err != nil {
 		return processResult{}, fmt.Errorf("prepare shell environment: %w", err)
 	}
-	commandEnvironment, err = commandEnvironment.WithEntries(environment)
-	if err != nil {
-		return processResult{}, fmt.Errorf("prepare shell environment: %w", err)
-	}
+	commandEnvironment.Exports = environment
 	commandArgs := req.Command
 	argv0 := ""
 	if req.managedShell != nil {

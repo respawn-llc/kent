@@ -9,10 +9,8 @@ import (
 
 func TestCommandContextPreservesNativeEnvironmentEntriesAndOrder(t *testing.T) {
 	entries := []string{"=C:=C:\\work", "term=lowercase", "TERM=dumb"}
-	selected, err := NativeCommandEnvironment([]string{"PATH=/launch"}).WithEntries(entries)
-	if err != nil {
-		t.Fatal(err)
-	}
+	selected := NativeCommandEnvironment([]string{"PATH=/launch"})
+	selected.Exports = entries
 	command, err := CommandContext(
 		context.Background(),
 		selected,
@@ -32,17 +30,18 @@ func TestCommandContextKeepsManagedEnvironmentAfterEntryOverlays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	selected, err := ManagedCommandEnvironment(base).WithEntries([]string{
+	selected := ManagedCommandEnvironment(base)
+	selected.Exports = []string{
 		"PATH=/turn/bin",
 		"JAVA_HOME=/turn/java",
 		"TERM=dumb",
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 	command, err := CommandContext(context.Background(), selected, "/absolute/tool")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(command.Env, selected.Exports) {
+		t.Fatalf("managed child environment = %#v, want final exports %#v", command.Env, selected.Exports)
 	}
 	got := make(map[string]string, len(command.Env))
 	for _, entry := range command.Env {
@@ -59,6 +58,20 @@ func TestCommandContextKeepsManagedEnvironmentAfterEntryOverlays(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("managed command exports = %#v, want %#v", got, want)
+	}
+}
+
+func TestLookupEntryUsesLastExactExport(t *testing.T) {
+	entries := []string{
+		"PATH=/startup/bin",
+		"PATH_EXTRA=/unrelated/bin",
+		"PATH=/turn/bin",
+	}
+	if got, present := LookupEntry(entries, "PATH"); !present || got != "/turn/bin" {
+		t.Fatalf("effective PATH = %q, present %t; want /turn/bin", got, present)
+	}
+	if got, present := LookupEntry(entries, "PATH_EXTRA"); !present || got != "/unrelated/bin" {
+		t.Fatalf("PATH_EXTRA = %q, present %t; want /unrelated/bin", got, present)
 	}
 }
 

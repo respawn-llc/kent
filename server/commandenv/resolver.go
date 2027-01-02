@@ -63,13 +63,14 @@ func (r *Resolver) Capture(ctx context.Context) (Environment, error) {
 		return Environment{}, fmt.Errorf("prepare login-shell environment capture: %w", err)
 	}
 
-	seed := r.seed.
-		With("HOME", current.home).
-		With("USER", current.username).
-		With("LOGNAME", current.username).
-		With("SHELL", current.shell).
-		With("PWD", current.home).
-		With("PATH", bootstrapSearchPath)
+	seed := r.seed.WithValues(map[string]string{
+		"HOME":    current.home,
+		"USER":    current.username,
+		"LOGNAME": current.username,
+		"SHELL":   current.shell,
+		"PWD":     current.home,
+		"PATH":    bootstrapSearchPath,
+	})
 	invocation := BuildShellInvocation(
 		current.shell,
 		captureScript(ConfiguredShellFamily(current.shell), markers.start, markers.end),
@@ -104,11 +105,12 @@ func (r *Resolver) LaunchEnvironment() Environment {
 }
 
 func environmentForAccount(captured Environment, current account) Environment {
-	return captured.
-		With("HOME", current.home).
-		With("USER", current.username).
-		With("LOGNAME", current.username).
-		With("SHELL", current.shell)
+	return captured.WithValues(map[string]string{
+		"HOME":    current.home,
+		"USER":    current.username,
+		"LOGNAME": current.username,
+		"SHELL":   current.shell,
+	})
 }
 
 func validateAccount(current account) error {
@@ -250,13 +252,9 @@ func captureProcessError(err error) error {
 }
 
 func bootstrapEnvironmentLookup(path string) (string, error) {
-	for _, directory := range filepath.SplitList(bootstrapSearchPath) {
-		candidate := filepath.Join(directory, path)
-		info, err := os.Stat(candidate)
-		if err != nil || !info.Mode().IsRegular() || !canExecute(candidate) {
-			continue
-		}
-		return candidate, nil
+	candidate, err := resolveExecutableInPath(path, bootstrapSearchPath)
+	if err != nil {
+		return "", fmt.Errorf("cannot find %s in the operating-system bootstrap path", strconv.Quote(path))
 	}
-	return "", fmt.Errorf("cannot find %s in the operating-system bootstrap path", strconv.Quote(path))
+	return candidate, nil
 }

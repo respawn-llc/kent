@@ -1223,12 +1223,9 @@ func (r execGitCommandRunner) Run(ctx context.Context, dir string, args ...strin
 	if err != nil {
 		return nil, -1, err
 	}
-	environment := commandEnvironment.Entries()
+	environment := commandEnvironment.Exports
 	environment = gitenv.WithoutRepositoryOverrides(environment)
-	commandEnvironment, err = commandEnvironment.WithEntries(environment)
-	if err != nil {
-		return nil, -1, err
-	}
+	commandEnvironment.Exports = environment
 	cmd, err := commandenv.CommandContext(ctx, commandEnvironment, "git", argv...)
 	if err != nil {
 		return nil, -1, err

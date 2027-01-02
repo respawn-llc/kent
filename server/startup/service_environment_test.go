@@ -24,7 +24,11 @@ func TestServiceEnvironmentAfterCaptureCarriesTheStartupEnvironment(t *testing.T
 	if serviceEnvironment == nil {
 		t.Fatal("service startup environment is missing")
 	}
-	if got, ok := serviceEnvironment.Startup().Lookup("JAVA_HOME"); !ok || got != "/developer/java" {
+	childEnvironment, err := serviceEnvironment.ChildEnvironment("/kent/config", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := childEnvironment.Lookup("JAVA_HOME"); !ok || got != "/developer/java" {
 		t.Fatalf("startup JAVA_HOME = %q, present %t", got, ok)
 	}
 }

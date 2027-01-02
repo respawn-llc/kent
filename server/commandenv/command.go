@@ -20,8 +20,8 @@ func CommandContext(
 		return nil, errors.New("command executable is required")
 	}
 	executable := name
-	if environment.managed != nil {
-		resolved, err := resolveExecutable(name, *environment.managed)
+	if environment.Managed {
+		resolved, err := resolveExecutable(name, environment.Exports)
 		if err != nil {
 			return nil, err
 		}
@@ -29,18 +29,22 @@ func CommandContext(
 	}
 	command := exec.CommandContext(ctx, executable, args...)
 	command.Args[0] = name
-	command.Env = environment.Entries()
+	command.Env = environment.Exports
 	return command, nil
 }
 
-func resolveExecutable(name string, environment Environment) (string, error) {
+func resolveExecutable(name string, entries []string) (string, error) {
 	if strings.ContainsRune(name, filepath.Separator) {
 		return name, nil
 	}
-	path, present := environment.Lookup("PATH")
+	path, present := LookupEntry(entries, "PATH")
 	if !present {
 		return "", fmt.Errorf("resolve executable %q without an effective PATH: %w", name, exec.ErrNotFound)
 	}
+	return resolveExecutableInPath(name, path)
+}
+
+func resolveExecutableInPath(name, path string) (string, error) {
 	for _, directory := range filepath.SplitList(path) {
 		if directory == "" {
 			directory = "."
